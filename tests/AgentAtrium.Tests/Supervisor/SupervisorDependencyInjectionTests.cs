@@ -30,6 +30,9 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.NotNull(provider.GetRequiredService<RunExecutor>());
         Assert.NotSame(provider.GetRequiredService<RunExecutor>(), provider.GetRequiredService<RunExecutor>());
 
+        Assert.NotNull(provider.GetRequiredService<RunLifecycle>());
+        Assert.NotSame(provider.GetRequiredService<RunLifecycle>(), provider.GetRequiredService<RunLifecycle>());
+
         var state = provider.GetRequiredService<SupervisorState>();
         Assert.Same(state, provider.GetRequiredService<SupervisorState>());
 
@@ -56,7 +59,8 @@ public sealed class SupervisorDependencyInjectionTests
             ["Supervisor:MaxLoopHours"] = "19",
             ["Supervisor:RetryBackoffSeconds"] = "23",
             ["Supervisor:MaxConsecutiveFailures"] = "29",
-            ["Supervisor:RequireNonEmptyDiff"] = "false"
+            ["Supervisor:RequireNonEmptyDiff"] = "false",
+            ["Supervisor:AutoCompleteReview"] = "false"
         });
 
         using var provider = BuildProvider(configuration);
@@ -71,6 +75,7 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Equal(23, options.RetryBackoffSeconds);
         Assert.Equal(29, options.MaxConsecutiveFailures);
         Assert.False(options.RequireNonEmptyDiff);
+        Assert.False(options.AutoCompleteReview);
     }
 
     [Fact]
@@ -89,6 +94,7 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Equal(30, options.RetryBackoffSeconds);
         Assert.Equal(3, options.MaxConsecutiveFailures);
         Assert.True(options.RequireNonEmptyDiff);
+        Assert.True(options.AutoCompleteReview);
     }
 
     [Theory]
