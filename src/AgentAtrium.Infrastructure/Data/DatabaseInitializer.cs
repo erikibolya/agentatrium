@@ -19,7 +19,7 @@ public sealed class DatabaseInitializer(
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Database is unavailable; the dashboard will use demo data.");
+            logger.LogWarning(ex, "Database is unavailable; the board will report the read failure until it is back.");
         }
     }
 

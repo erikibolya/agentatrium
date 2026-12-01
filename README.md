@@ -44,7 +44,7 @@ dotnet tool restore
 dotnet run --project src/AgentAtrium.Web
 ```
 
-Open <http://localhost:5080>. The app applies migrations and seeds a demo team on the first start. If PostgreSQL is unavailable, the dashboard falls back to demo data and says so.
+Open <http://localhost:5080>. The app applies migrations and seeds a demo team (ordinary persisted rows) on the first start. If PostgreSQL is unavailable, the board keeps the last good snapshot and shows it as paused with the read error; it never substitutes demo data. A reachable database without a project shows an empty state.
 
 ### Web assets
 

@@ -46,11 +46,11 @@ The first version is a modular monolith. The supervisor runs in the web process 
 
 1. The Blazor page calls `DashboardService.GetSnapshotAsync`.
 2. The service asks `IOpenCodeClient` for health and active sessions.
-3. It queries Postgres for the project, agent instances and tasks.
-4. If Postgres is unavailable, it returns a clearly marked demo snapshot.
+3. It queries Postgres for the project, agent instances and tasks; the newest run per task is selected in SQL.
+4. There is no demo fallback. A database failure or a cancelled read propagates to the page, which keeps the last good snapshot and reports `Paused`; a reachable database without a project returns `null` and the page shows the empty state.
 5. The page renders board and office from the same snapshot.
 
-The read path never mutates agent state.
+The read path never mutates agent state and never invents one.
 
 ### 3.2 Supervisor loop (M2)
 
@@ -168,10 +168,11 @@ Known M2.10 limitations: `Role.Model` and `Role.AgentName` are validated before 
 
 - `Home` reads through `IDashboardService` (registered to `DashboardService`) and refreshes with a `PeriodicTimer` every `RefreshInterval` (default 3 s; zero or negative disables polling). The loop starts in `OnAfterRenderAsync`, so a static prerender never starts a timer and the interactive circuit starts exactly one.
 - One read at a time. `_loadInProgress` drops a tick while a read is running and a load version prevents an older completion from replacing a newer result. A failed read keeps the last good `DashboardSnapshot`, sets `_refreshError`, and the header switches from `Live · updated HH:mm:ss` to `Paused · last update HH:mm:ss`; the banner shows the error. No failed read is ever reported as live.
-- Selection is page state: `_selectedAgentId`, `_selectedTaskId` and `_view`. A refresh preserves all three and only prunes an id that disappeared (the agent falls back to the first working agent, the task clears the run panel). Switching to the office does not reset the board selection.
-- `DashboardService` adds the newest run per task with one ordered, projected `Runs` query scoped to the project, then joins it in memory by `TaskId`. That replaces the per-task `Include(t => t.Runs)` walk, so the board costs a fixed number of queries and never guesses a run. A task without a run carries `LatestRun = null`; the card renders `No run yet`.
+- Selection is page state: `_selectedAgentId`, `_selectedTaskId` and `_view`. A refresh preserves all three and only prunes an id that disappeared (the agent falls back to the first working agent, otherwise the first agent; a vanished task clears the run panel). Switching to the office does not reset the board selection.
+- `DashboardService.GetSnapshotAsync` is deliberately catch-free: a database failure or cancellation reaches the page, and a database without a project returns `null`. `Home` owns the policy: it keeps the last non-null snapshot on failure, shows `Paused · last update HH:mm:ss` plus the error, and shows the read-failed screen when the first read fails. `DemoDashboard` was deleted; the demo team in a fresh database is ordinary persisted seed data, never a fallback for a failed read.
+- `DashboardService` projects each task with its newest run in one query, resolved in SQL with `ROW_NUMBER() OVER (PARTITION BY "TaskId" ORDER BY "StartedAt" DESC, "Id" DESC)` filtered to row 1 and scoped to the project. The app never receives the project's run history, and a task without a run carries `LatestRun = null`; the card renders `No run yet`.
 - The sidebar run detail is `IRunQueryService.GetAsync(runId)`, the same read-only `RunQueryService` that serves `/runs/{id}`. It reloads only when the selected task's latest run id changes and renders persisted fields only: summary, diff stat, commit/branch/worktree, verify command/exit/stdout/stderr excerpt, failure/feedback and the `RunEvents` timeline. Empty states are explicit (`No run selected.`, `No run events recorded.`). The M0 `TimelineFor`/`ToolsFor` role scripts and the disabled Pause/Stop/Review controls are deleted.
-- `OfficeView` imports `./js/office.js` once, calls `init("office-canvas", state)` on the first interactive render and `update(state)` whenever the snapshot reference changes; it never remounts the canvas for a refresh. `destroy` stays on deactivate and dispose, and `JSDisconnectedException` marks the badge offline instead of throwing. The payload is only the snapshot's project name and agent desks/state — the canvas adds no animation, wander or invented activity. The header badge shows the snapshot time from the page's last successful read.
+- `OfficeView` imports `./js/office.js` once, calls `init("office-canvas", state)` on the first interactive render and `update(state)` whenever the snapshot reference changes; it never remounts the canvas for a refresh. An in-flight guard is set before the awaited import/init so a render that lands during the import cannot initialize twice, and dispose during init destroys the canvas once init returns. `destroy` stays on deactivate and dispose, and `JSDisconnectedException` marks the badge offline (with a re-render) instead of throwing. The badge takes an explicit `live|paused|unknown` state plus the snapshot time from `Home`, so a paused board never shows a live canvas. The payload is only the snapshot's project name and agent desks/state — the canvas adds no animation, wander or invented activity.
 
 ## 4. Key decisions
 
@@ -205,7 +206,7 @@ A prompt like "keep going until the tasks are done" is not a loop. It cannot enf
 
 | Failure | Behaviour |
 |---|---|
-| PostgreSQL down | App starts, dashboard uses demo data, banner explains why |
+| PostgreSQL down | App starts; the board shows the last good snapshot as `Paused` with the read error, or the read-failed screen when the first read fails. No demo data is substituted. |
 | OpenCode down | Dashboard shows offline; supervisor refuses to claim work |
 | SSE disconnect | Reconnect with backoff; resync sessions from the API; no duplicate runs |
 | Session timeout | Run marked `TimedOut`; task returns to `Ready` or `Blocked` |

@@ -88,6 +88,18 @@ internal sealed class FakeJSModule : IJSObjectReference
     private readonly object _gate = new();
     private readonly List<JsCall> _calls = [];
 
+    /// <summary>Identifier that should throw <see cref="JSDisconnectedException"/>.</summary>
+    public string? ThrowOnIdentifier { get; set; }
+
+    /// <summary>Identifier that should block until <see cref="Gate"/> is released.</summary>
+    public string? GateIdentifier { get; set; }
+
+    public TaskCompletionSource Gate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource GateEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public bool Disposed { get; private set; }
+
     public IReadOnlyList<JsCall> Calls
     {
         get
@@ -111,15 +123,30 @@ internal sealed class FakeJSModule : IJSObjectReference
         object?[]? args) =>
         Record<TValue>(identifier, args);
 
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    public ValueTask DisposeAsync()
+    {
+        Disposed = true;
+        return ValueTask.CompletedTask;
+    }
 
-    private ValueTask<TValue> Record<TValue>(string identifier, object?[]? args)
+    private async ValueTask<TValue> Record<TValue>(string identifier, object?[]? args)
     {
         lock (_gate)
         {
             _calls.Add(new JsCall(identifier, args));
         }
 
-        return ValueTask.FromResult(default(TValue)!);
+        if (GateIdentifier == identifier)
+        {
+            GateEntered.TrySetResult();
+            await Gate.Task;
+        }
+
+        if (ThrowOnIdentifier == identifier)
+        {
+            throw new JSDisconnectedException("The circuit is gone.");
+        }
+
+        return default(TValue)!;
     }
 }

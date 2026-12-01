@@ -263,6 +263,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - Detail panel: for a selected task, the latest persisted run from `RunQueryService.GetAsync(runId)` — summary, diff stat, commit/branch/worktree, verify command/exit/stdout/stderr excerpt, failure and feedback, and the real `RunEvents` timeline (type + time, or `No run events recorded.`). For an agent selection it shows the persisted state, current task and cost with `No run selected.`. The panel is read-only and has no role scripts, tool-call list or disabled controls.
 - Supervisor card: loop state pill, stop reason/detail, claimable queue depth, active task, last supervisor tick and worker-alive dot. Start is offered only while Stopped, Pause/Stop while Running, and Resume/Stop while Paused. An action re-reads the durable row; an invalid or lost race shows a message and the real state instead of an optimistic change.
 - Live refresh: the page re-reads the snapshot every 3 seconds (`RefreshInterval` on `Home` via `PeriodicTimer`; zero or negative disables polling). The selected agent, selected task and board/office view survive a refresh; a selection is pruned only when its id disappears. Loads never overlap. The header shows `Live · updated HH:mm:ss` after a successful read. A failed read keeps the last good snapshot, shows `Paused · last update HH:mm:ss` and the error banner, and is never reported as live.
+- Read failures and empty data: the read path never falls back to demo data. A database failure (including a cancelled read) propagates; the first failed read shows a read-failed screen with the error and the paused indicator. A reachable database without a project shows the empty-atrium screen. The live indicator is visible at every viewport width.
 
 ### Office
 
@@ -271,7 +272,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - Meeting room for handoffs; front desk for approvals; kitchen for idle.
 - Click a desk: same detail panel as the board.
 - The office is read-only until the supervisor milestone.
-- The canvas is initialized once and then updated from each new snapshot through `update(state)` without a page reload. A visible badge shows the snapshot time (`Live · HH:mm:ss`); when no snapshot has been read it says `No snapshot yet`. The floor has no idle animation, wandering agents or invented activity: it draws exactly the agent states and desks in the board snapshot.
+- The canvas is initialized once and then updated from each new snapshot through `update(state)` without a page reload. A visible badge mirrors the page's read state: `Live · HH:mm:ss` when the last read succeeded, `Paused · last update HH:mm:ss` when it failed, and `No snapshot yet` when no read has succeeded. The floor has no idle animation, wandering agents or invented activity: it draws exactly the agent states and desks in the board snapshot.
 
 ### Runs (M2.15 read-only history, M3+ actions)
 

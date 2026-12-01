@@ -13,8 +13,7 @@ public sealed record DashboardSnapshot(
     IReadOnlyList<TaskCard> Tasks,
     OpenCodeHealth OpenCode,
     int SessionCount,
-    SupervisorSnapshot Supervisor,
-    bool IsDemo);
+    SupervisorSnapshot Supervisor);
 
 public sealed record AgentCard(
     Guid Id,

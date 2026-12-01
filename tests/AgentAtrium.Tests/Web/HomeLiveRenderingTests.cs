@@ -175,6 +175,67 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_InitialReadFailure_ShowsTheErrorScreenAndNeverAFakeLiveBoard()
+    {
+        var html = await RenderHtmlAsync(new AlwaysFailingDashboardService(), new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("The board could not be read.", rendered);
+        Assert.Contains("Postgres is unreachable", rendered);
+        Assert.Contains("never substitutes demo data", rendered);
+        Assert.Contains("data-live=\"paused\"", html);
+        Assert.Contains("Paused · no successful read", rendered);
+        Assert.DoesNotContain("data-live=\"live\"", html);
+        Assert.DoesNotContain("Live · updated", rendered);
+        Assert.DoesNotContain("Aria", rendered);
+        Assert.DoesNotContain("Demo data", rendered);
+    }
+
+    [Fact]
+    public async Task Home_EmptyDatabase_ShowsTheEmptyStateInsteadOfADemoBoard()
+    {
+        var html = await RenderHtmlAsync(new NullDashboardService(), new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("No project is persisted yet.", rendered);
+        Assert.Contains("data-live=\"unknown\"", html);
+        Assert.Contains("No snapshot yet", rendered);
+        Assert.DoesNotContain("data-live=\"live\"", html);
+        Assert.DoesNotContain("Live · updated", rendered);
+        Assert.DoesNotContain("Demo data", rendered);
+        Assert.DoesNotContain("Aria", rendered);
+    }
+
+    [Fact]
+    public async Task Home_TransientRunDetailFailure_RetriesOnTheNextRefresh()
+    {
+        var run = new TaskRunEvidence(RunIdA, RunStatus.Failed, 2, "VerifyFailed", 1, null, "atrium/live-board", 0.84m, Now.AddMinutes(-10), Now.AddMinutes(-2));
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Persisted board task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Plan the loop")],
+            run);
+        var dashboard = new SequenceDashboardService(snapshot);
+        var runQuery = new FakeRunQueryService { FailuresRemaining = 1 }
+            .Add(BuildRunDetail(RunIdA, "Recovered run summary."));
+
+        await using var host = await HomeHost.StartAsync(dashboard, runQuery, TimeSpan.FromMilliseconds(100));
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(snapshot.Tasks.Single()));
+
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("Could not load the run evidence"),
+            "the first run detail failure");
+
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("Recovered run summary."),
+            "the retried run detail");
+
+        Assert.True(runQuery.Calls >= 2, $"Expected the run detail to be retried, saw {runQuery.Calls} read(s).");
+        Assert.Contains("data-testid=\"run-detail\"", host.Html);
+        Assert.DoesNotContain("Could not load the run evidence", host.Html);
+    }
+
+    [Fact]
     public async Task Home_AutoRefresh_KeepsTheAgentSelectionAndTheBoardView()
     {
         var first = BuildSnapshot(
@@ -273,6 +334,7 @@ public sealed class HomeLiveRenderingTests
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.True(dashboard.Calls >= 2, $"Expected at least two reads, saw {dashboard.Calls}.");
+        Assert.Contains("data-testid=\"board\"", html);
         Assert.Contains("data-testid=\"live-error\"", html);
         Assert.Contains("Postgres is unreachable", rendered);
         Assert.Contains("Paused · last update ", rendered);
@@ -294,10 +356,11 @@ public sealed class HomeLiveRenderingTests
         await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.FromMilliseconds(50));
 
         await BoundedWait.UntilAsync(() => dashboard.Calls >= 2, "the slow refresh to start");
-        await Task.Delay(150);
+        await BoundedWait.UntilAsync(() => dashboard.MaxActive == 1, "the slow refresh to be in flight");
 
         // The timer keeps ticking while the read is blocked; the guard must drop those ticks
-        // instead of stacking reads that could land out of order.
+        // instead of stacking reads that could land out of order. No fixed sleep: the loop is
+        // still blocked on the gate while we assert that only one read is active.
         Assert.Equal(1, dashboard.MaxActive);
 
         dashboard.Release();
@@ -382,8 +445,7 @@ public sealed class HomeLiveRenderingTests
         ]),
         new OpenCodeHealth(false, null, "offline"),
         0,
-        new SupervisorSnapshot(false, string.Empty, "idle", null, null),
-        false);
+        new SupervisorSnapshot(false, string.Empty, "idle", null, null));
 
     private static AgentCard Agent(Guid id, string name, AgentState state, string? currentTask) => new(
         id,
@@ -474,13 +536,13 @@ public sealed class HomeLiveRenderingTests
             }
         }
 
-        public Task<DashboardSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
+        public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default)
         {
             lock (_gate)
             {
                 var index = Math.Min(_calls, snapshots.Length - 1);
                 _calls++;
-                return Task.FromResult(snapshots[index]);
+                return Task.FromResult<DashboardSnapshot?>(snapshots[index]);
             }
         }
     }
@@ -491,10 +553,27 @@ public sealed class HomeLiveRenderingTests
 
         public int Calls => Volatile.Read(ref _calls);
 
-        public Task<DashboardSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
+        public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
             Interlocked.Increment(ref _calls) == 1
-                ? Task.FromResult(first)
-                : Task.FromException<DashboardSnapshot>(new InvalidOperationException("Postgres is unreachable"));
+                ? Task.FromResult<DashboardSnapshot?>(first)
+                : Task.FromException<DashboardSnapshot?>(new InvalidOperationException("Postgres is unreachable"));
+    }
+
+    private sealed class AlwaysFailingDashboardService : IDashboardService
+    {
+        public int Calls { get; private set; }
+
+        public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return Task.FromException<DashboardSnapshot?>(new InvalidOperationException("Postgres is unreachable"));
+        }
+    }
+
+    private sealed class NullDashboardService : IDashboardService
+    {
+        public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<DashboardSnapshot?>(null);
     }
 
     private sealed class GatedDashboardService(DashboardSnapshot first, DashboardSnapshot second) : IDashboardService
@@ -507,7 +586,7 @@ public sealed class HomeLiveRenderingTests
         public int Calls => Volatile.Read(ref _calls);
         public int MaxActive => Volatile.Read(ref _maxActive);
 
-        public async Task<DashboardSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
+        public async Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default)
         {
             if (Interlocked.Increment(ref _calls) == 1)
             {
@@ -537,6 +616,9 @@ public sealed class HomeLiveRenderingTests
 
         public int Calls { get; private set; }
 
+        /// <summary>Number of upcoming reads that throw, to model a transient database blip.</summary>
+        public int FailuresRemaining { get; set; }
+
         public FakeRunQueryService Add(RunDetail detail)
         {
             _details[detail.Id] = detail;
@@ -546,6 +628,13 @@ public sealed class HomeLiveRenderingTests
         public Task<RunDetail?> GetAsync(Guid runId, CancellationToken cancellationToken = default)
         {
             Calls++;
+
+            if (FailuresRemaining > 0)
+            {
+                FailuresRemaining--;
+                throw new InvalidOperationException("run read timed out");
+            }
+
             return Task.FromResult(_details.TryGetValue(runId, out var detail) ? (RunDetail?)detail : null);
         }
     }

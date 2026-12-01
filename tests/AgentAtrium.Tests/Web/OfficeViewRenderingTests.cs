@@ -17,8 +17,8 @@ namespace AgentAtrium.Tests.Web;
 
 /// <summary>
 /// The office canvas is a JS island. These tests pin the interop contract: one <c>init</c> on the
-/// first render, then <c>update</c> with the new snapshot instead of a remount, and only the
-/// persisted agent state and project name in the payload.
+/// first render, then <c>update</c> with the new snapshot instead of a remount; the badge follows
+/// the board's honest read state; and deactivate, dispose and a dead circuit are handled.
 /// </summary>
 public sealed class OfficeViewRenderingTests
 {
@@ -29,7 +29,7 @@ public sealed class OfficeViewRenderingTests
     public async Task FirstRender_ImportsTheModuleAndInitializesTheCanvasWithTheSnapshot()
     {
         var js = new FakeJSRuntime();
-        await using var host = await OfficeHost.StartAsync(js, BuildSnapshot("Project A", AgentState.Working), Now);
+        await using var host = await OfficeHost.StartAsync(js, BuildSnapshot("Project A", AgentState.Working), Now, "live");
 
         await BoundedWait.UntilAsync(
             () => host.Calls("init").Count == 1,
@@ -62,13 +62,13 @@ public sealed class OfficeViewRenderingTests
     public async Task SnapshotChange_UpdatesTheExistingCanvasInsteadOfReinitializingIt()
     {
         var js = new FakeJSRuntime();
-        await using var host = await OfficeHost.StartAsync(js, BuildSnapshot("Project A", AgentState.Working), Now);
+        await using var host = await OfficeHost.StartAsync(js, BuildSnapshot("Project A", AgentState.Working), Now, "live");
 
         await BoundedWait.UntilAsync(
             () => host.Calls("init").Count == 1,
             "the office canvas to initialize");
 
-        await host.SetSnapshotAsync(BuildSnapshot("Project B", AgentState.Idle));
+        await host.UpdateAsync(BuildSnapshot("Project B", AgentState.Idle), Now, "live");
 
         await BoundedWait.UntilAsync(
             () => host.Calls("update").Count == 1,
@@ -89,18 +89,90 @@ public sealed class OfficeViewRenderingTests
     }
 
     [Fact]
-    public async Task WithoutASnapshotTime_TheBadgeSaysNoSnapshotInsteadOfLive()
+    public async Task PausedBoard_RendersPausedInsteadOfLive()
     {
         var js = new FakeJSRuntime();
-        await using var host = await OfficeHost.StartAsync(js, BuildSnapshot("Project A", AgentState.Idle), snapshotAt: null);
+        await using var host = await OfficeHost.StartAsync(js, BuildSnapshot("Project A", AgentState.Idle), Now, "paused");
+
+        var html = host.Html;
+        Assert.Contains("data-live=\"paused\"", html);
+        Assert.Contains("Paused · last update ", html);
+        Assert.DoesNotContain("Live · ", html);
+    }
+
+    [Fact]
+    public async Task UnknownStateWithoutASnapshotTime_RendersNoSnapshotInsteadOfLive()
+    {
+        var js = new FakeJSRuntime();
+        await using var host = await OfficeHost.StartAsync(js, BuildSnapshot("Project A", AgentState.Idle), snapshotAt: null, liveState: "unknown");
+
+        Assert.Contains("data-live=\"unknown\"", host.Html);
+        Assert.Contains("No snapshot yet", host.Html);
+        Assert.DoesNotContain("Live · ", host.Html);
+    }
+
+    [Fact]
+    public async Task Deactivate_DestroysTheCanvasAndReinitializesItOnReturn()
+    {
+        var js = new FakeJSRuntime();
+        var first = BuildSnapshot("Project A", AgentState.Working);
+        await using var host = await OfficeHost.StartAsync(js, first, Now, "live");
 
         await BoundedWait.UntilAsync(
             () => host.Calls("init").Count == 1,
             "the office canvas to initialize");
 
-        Assert.Contains("data-live=\"unknown\"", host.Html);
-        Assert.Contains("No snapshot yet", host.Html);
+        await host.UpdateAsync(first, Now, "live", active: false);
+
+        await BoundedWait.UntilAsync(
+            () => host.Calls("destroy").Count == 1,
+            "the office canvas to be destroyed");
+
+        // A snapshot change while the office is hidden must not draw on a destroyed canvas.
+        await host.UpdateAsync(BuildSnapshot("Project B", AgentState.Idle), Now, "live", active: false);
+        Assert.Empty(host.Calls("update"));
+
+        await host.UpdateAsync(BuildSnapshot("Project C", AgentState.Working), Now, "live", active: true);
+
+        await BoundedWait.UntilAsync(
+            () => host.Calls("init").Count == 2,
+            "the office canvas to initialize again");
+
+        var payload = JsonSerializer.Serialize(host.Calls("init")[1].Args![1], Json);
+        Assert.Contains("Project C", payload);
+    }
+
+    [Fact]
+    public async Task DisconnectedCircuit_MarksTheCanvasOfflineInsteadOfThrowing()
+    {
+        var js = new FakeJSRuntime();
+        js.Module.ThrowOnIdentifier = "init";
+
+        await using var host = await OfficeHost.StartAsync(js, BuildSnapshot("Project A", AgentState.Idle), Now, "live");
+
+        Assert.Contains("data-live=\"offline\"", host.Html);
+        Assert.Contains("Canvas offline", host.Html);
         Assert.DoesNotContain("Live · ", host.Html);
+
+        // Once the circuit is gone, later snapshots do not attempt more interop.
+        await host.UpdateAsync(BuildSnapshot("Project B", AgentState.Idle), Now, "live");
+        Assert.DoesNotContain(js.Module.Calls, call => call.Identifier == "update");
+    }
+
+    [Fact]
+    public async Task Dispose_DestroysAndReleasesTheCanvas()
+    {
+        var js = new FakeJSRuntime();
+        await using var host = await OfficeHost.StartAsync(js, BuildSnapshot("Project A", AgentState.Working), Now, "live");
+
+        await BoundedWait.UntilAsync(
+            () => host.Calls("init").Count == 1,
+            "the office canvas to initialize");
+
+        await host.DisposeComponentAsync();
+
+        Assert.Single(host.Calls("destroy"));
+        Assert.True(js.Module.Disposed, "The JS module reference must be released on dispose.");
     }
 
     private static DashboardSnapshot BuildSnapshot(string projectName, AgentState state) => new(
@@ -124,27 +196,23 @@ public sealed class OfficeViewRenderingTests
         [],
         new OpenCodeHealth(false, null, "offline"),
         0,
-        new SupervisorSnapshot(false, string.Empty, "idle", null, null),
-        false);
+        new SupervisorSnapshot(false, string.Empty, "idle", null, null));
 
     private sealed class OfficeHost : IAsyncDisposable
     {
         private readonly ServiceProvider _provider;
         private readonly ComponentTestRenderer _renderer;
         private readonly RenderedComponent<OfficeView> _view;
-        private readonly DateTimeOffset? _snapshotAt;
 
         private OfficeHost(
             ServiceProvider provider,
             ComponentTestRenderer renderer,
             RenderedComponent<OfficeView> view,
-            FakeJSRuntime js,
-            DateTimeOffset? snapshotAt)
+            FakeJSRuntime js)
         {
             _provider = provider;
             _renderer = renderer;
             _view = view;
-            _snapshotAt = snapshotAt;
             JS = js;
         }
 
@@ -157,7 +225,9 @@ public sealed class OfficeViewRenderingTests
         public static async Task<OfficeHost> StartAsync(
             FakeJSRuntime js,
             DashboardSnapshot snapshot,
-            DateTimeOffset? snapshotAt)
+            DateTimeOffset? snapshotAt,
+            string liveState,
+            bool active = true)
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -169,29 +239,42 @@ public sealed class OfficeViewRenderingTests
             var provider = services.BuildServiceProvider();
             var renderer = new ComponentTestRenderer(provider);
 
-            var view = await renderer.RenderAsync<OfficeView>(Parameters(snapshot, snapshotAt));
-            return new OfficeHost(provider, renderer, view, js, snapshotAt);
+            var view = await renderer.RenderAsync<OfficeView>(
+                Parameters(snapshot, snapshotAt, liveState, active));
+            return new OfficeHost(provider, renderer, view, js);
         }
 
-        public async Task SetSnapshotAsync(DashboardSnapshot snapshot)
+        public async Task UpdateAsync(
+            DashboardSnapshot snapshot,
+            DateTimeOffset? snapshotAt,
+            string liveState,
+            bool active = true)
         {
             Task nextRender = Task.CompletedTask;
 
             await _renderer.Dispatcher.InvokeAsync(async () =>
             {
                 nextRender = _renderer.NextRenderAsync();
-                await _view.Component.SetParametersAsync(Parameters(snapshot, _snapshotAt));
+                await _view.Component.SetParametersAsync(Parameters(snapshot, snapshotAt, liveState, active));
             });
 
             await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
         }
 
-        private static ParameterView Parameters(DashboardSnapshot snapshot, DateTimeOffset? snapshotAt) =>
+        public Task DisposeComponentAsync() =>
+            _renderer.Dispatcher.InvokeAsync(async () => await _view.Component.DisposeAsync());
+
+        private static ParameterView Parameters(
+            DashboardSnapshot snapshot,
+            DateTimeOffset? snapshotAt,
+            string liveState,
+            bool active) =>
             ParameterView.FromDictionary(new Dictionary<string, object?>
             {
                 ["Snapshot"] = snapshot,
                 ["SnapshotAt"] = snapshotAt,
-                ["Active"] = true
+                ["LiveState"] = liveState,
+                ["Active"] = active
             });
 
         public async ValueTask DisposeAsync()
