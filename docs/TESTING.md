@@ -92,7 +92,24 @@ public sealed class QueueClaimTests(PostgresFixture fixture) : DatabaseTestBase(
 | Prompt is LF-only and independent of the current culture | `TaskPromptRendererTests.Render_IsLfOnlyAndIndependentOfCurrentCulture` | ✅ |
 | Dashboard renders seeded board | — | ⏳ M1 |
 | OpenCode health and session list | — | ⏳ M1 |
-| Event stream projection | — | ⏳ M1 |
+| SSE client emits an event with the default type | `OpenCodeEventStreamClientTests.ReadAsync_EmitsEventWithMessageTypeWhenEventFieldIsAbsent` | ✅ |
+| SSE multi-line data and CRLF line endings | `OpenCodeEventStreamClientTests.ReadAsync_JoinsMultiLineDataAndHandlesCrlf` | ✅ |
+| SSE comments and keep-alives are ignored | `OpenCodeEventStreamClientTests.ReadAsync_IgnoresCommentsAndKeepAlives` | ✅ |
+| Unknown SSE event types are preserved | `OpenCodeEventStreamClientTests.ReadAsync_PreservesUnknownEventType` | ✅ |
+| SSE event field without data emits nothing | `OpenCodeEventStreamClientTests.ReadAsync_DoesNotEmitEventFieldWithoutData` | ✅ |
+| SSE reconnects after a clean disconnect | `OpenCodeEventStreamClientTests.ReadAsync_ReconnectsAfterServerClosesStream` | ✅ |
+| SSE reconnects after a 5xx response | `OpenCodeEventStreamClientTests.ReadAsync_ReconnectsAfterServerError` | ✅ |
+| SSE disposal after a voluntary stop does not throw | `OpenCodeEventStreamClientTests.ReadAsync_DoesNotThrowWhenDisposedAfterVoluntaryStop` | ✅ |
+| Flapping endpoint does not busy-loop | `OpenCodeEventStreamClientTests.ReadAsync_DoesNotBusyLoopWhenServerClosesImmediately` | ✅ |
+| Flapping endpoint grows the backoff | `OpenCodeEventStreamClientTests.ReadAsync_GrowsBackoffWhileEndpointFlaps` | ✅ |
+| Backoff resets after a productive connection | `OpenCodeEventStreamClientTests.ReadAsync_ResetsBackoffAfterProductiveConnection` | ✅ |
+| SSE cancellation stops promptly without reconnecting | `OpenCodeEventStreamClientTests.ReadAsync_StopsPromptlyWhenCancelledWithoutReconnecting` | ✅ |
+| SSE 401/403/404 fails fast without retrying | `OpenCodeEventStreamClientTests.ReadAsync_ThrowsForNonRetryableStatusWithoutRetrying` | ✅ |
+| SSE respects the `BaseUrl` path prefix | `OpenCodeEventStreamClientTests.ReadAsync_UsesBaseUrlPathPrefix` | ✅ |
+| Default `EventPath` resolves against the base address | `OpenCodeEventStreamClientTests.ReadAsync_ResolvesDefaultEventPathAgainstBaseAddress` | ✅ |
+| SSE option defaults | `OpenCodeEventStreamClientTests.OpenCodeOptions_HaveStreamingDefaults` | ✅ |
+| Event stream DI uses an infinite request timeout | `OpenCodeEventStreamClientTests.AddAtriumInfrastructure_RegistersEventStreamWithInfiniteTimeout` | ✅ |
+| Event projection into agent state | — | ⏳ M1 |
 | Queue claim with `SKIP LOCKED` | — | ⏳ M2 |
 | Supervisor drains a toy queue | — | ⏳ M2 |
 | Review rejection returns to Ready | — | ⏳ M3 |
@@ -154,6 +171,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Board card | Click card | Agent detail panel shows the matching agent |
 | Office canvas | Open office view | Canvas mounts, agents match the board |
 | OpenCode observer | Live session starts | Card updates without refresh |
+| OpenCode event stream | OpenCode streams events over SSE | SSE type + raw payload exposed; reconnect with backoff; 401/403/404 fails fast |
 | Supervisor loop | Start a project loop | Queue drains; stop reason recorded |
 | Task prompt | Supervisor starts a run | Exact attempt 1 and retry prompts; 4 KB feedback tail; constraints present |
 | Approval | Click approve | Run resumes; approval row is approved |

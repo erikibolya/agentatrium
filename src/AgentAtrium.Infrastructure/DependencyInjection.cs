@@ -10,6 +10,8 @@ namespace AgentAtrium.Infrastructure;
 
 public static class DependencyInjection
 {
+    public const string EventStreamHttpClientName = "opencode-event-stream";
+
     public static IServiceCollection AddAtriumInfrastructure(
         this IServiceCollection services,
         IConfiguration configuration)
@@ -28,6 +30,16 @@ public static class DependencyInjection
             client.BaseAddress = new Uri(options.BaseUrl);
             client.Timeout = TimeSpan.FromSeconds(Math.Max(1, options.TimeoutSeconds));
         });
+
+        services.AddHttpClient<IOpenCodeEventStream, OpenCodeEventStreamClient>(
+            EventStreamHttpClientName,
+            (sp, client) =>
+            {
+                var options = sp.GetRequiredService<IOptions<OpenCodeOptions>>().Value;
+                client.BaseAddress = new Uri(options.BaseUrl);
+                // The event stream is long-lived; only cancellation may end a request.
+                client.Timeout = Timeout.InfiniteTimeSpan;
+            });
 
         services.AddHostedService<DatabaseInitializer>();
         return services;
