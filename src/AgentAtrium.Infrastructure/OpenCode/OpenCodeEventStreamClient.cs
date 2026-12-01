@@ -206,8 +206,11 @@ public sealed class OpenCodeEventStreamClient(
             ? OpenCodeOptions.DefaultEventPath
             : options.Value.EventPath;
 
-        if (Uri.TryCreate(eventPath, UriKind.Absolute, out var absoluteUri))
+        if (Uri.TryCreate(eventPath, UriKind.Absolute, out var absoluteUri) &&
+            (absoluteUri.Scheme == Uri.UriSchemeHttp || absoluteUri.Scheme == Uri.UriSchemeHttps))
         {
+            // Only http(s) targets are absolute; on Unix a rooted path such as "/event"
+            // parses as a file:// URI and must still resolve against the base address.
             return absoluteUri;
         }
 

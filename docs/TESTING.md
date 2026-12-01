@@ -106,6 +106,7 @@ public sealed class QueueClaimTests(PostgresFixture fixture) : DatabaseTestBase(
 | SSE cancellation stops promptly without reconnecting | `OpenCodeEventStreamClientTests.ReadAsync_StopsPromptlyWhenCancelledWithoutReconnecting` | ✅ |
 | SSE 401/403/404 fails fast without retrying | `OpenCodeEventStreamClientTests.ReadAsync_ThrowsForNonRetryableStatusWithoutRetrying` | ✅ |
 | SSE respects the `BaseUrl` path prefix | `OpenCodeEventStreamClientTests.ReadAsync_UsesBaseUrlPathPrefix` | ✅ |
+| Default `EventPath` resolves against the base address | `OpenCodeEventStreamClientTests.ReadAsync_ResolvesDefaultEventPathAgainstBaseAddress` | ✅ |
 | SSE option defaults | `OpenCodeEventStreamClientTests.OpenCodeOptions_HaveStreamingDefaults` | ✅ |
 | Event stream DI uses an infinite request timeout | `OpenCodeEventStreamClientTests.AddAtriumInfrastructure_RegistersEventStreamWithInfiniteTimeout` | ✅ |
 | Event projection into agent state | — | ⏳ M1 |

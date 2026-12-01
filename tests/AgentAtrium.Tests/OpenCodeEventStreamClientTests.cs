@@ -458,6 +458,36 @@ public sealed class OpenCodeEventStreamClientTests
     }
 
     [Fact]
+    public async Task ReadAsync_ResolvesDefaultEventPathAgainstBaseAddress()
+    {
+        string? requestedPath = null;
+        await using var server = await FakeSseServer.StartAsync(async context =>
+        {
+            requestedPath = context.Request.Path.Value;
+            if (requestedPath != "/opencode/event")
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            await WriteAsync(context, "data: resolved\n\n");
+            await HoldUntilAbortedAsync(context);
+        });
+
+        using var http = new HttpClient
+        {
+            BaseAddress = new Uri(server.BaseAddress, "opencode/"),
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
+        var client = CreateClient(http, eventPath: OpenCodeOptions.DefaultEventPath);
+
+        var events = await ReadEventsAsync(client, count: 1);
+
+        Assert.Equal("/opencode/event", requestedPath);
+        Assert.Equal("resolved", Assert.Single(events).PayloadJson);
+    }
+
+    [Fact]
     public void OpenCodeOptions_HaveStreamingDefaults()
     {
         var options = new OpenCodeOptions();
@@ -494,10 +524,12 @@ public sealed class OpenCodeEventStreamClientTests
     private static OpenCodeEventStreamClient CreateClient(
         HttpClient http,
         int baseDelayMs = 25,
-        int maxDelayMs = 200)
+        int maxDelayMs = 200,
+        string? eventPath = null)
     {
         var options = Options.Create(new OpenCodeOptions
         {
+            EventPath = eventPath ?? OpenCodeOptions.DefaultEventPath,
             ReconnectBaseDelayMs = baseDelayMs,
             ReconnectMaxDelayMs = maxDelayMs,
         });
