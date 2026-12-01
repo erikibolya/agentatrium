@@ -63,6 +63,7 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
     private int _disposed;
     private string _editRelativePath = "agent-output.txt";
     private string _editContent = "edited by fake agent\n";
+    private int _promptStatusCode = StatusCodes.Status204NoContent;
 
     private FakeOpenCodeServer(FakeOpenCodeMode mode)
     {
@@ -119,6 +120,30 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
     /// <summary>Error text returned by prompt and wait in <see cref="FakeOpenCodeMode.Fail"/> mode.</summary>
     public string FailureMessage { get; set; } = "Scripted OpenCode failure.";
+
+    /// <summary>
+    /// Status code returned by a successful prompt. Defaults to 204; set to 202 to exercise
+    /// the queued response variant.
+    /// </summary>
+    public int PromptStatusCode
+    {
+        get => _promptStatusCode;
+        set => _promptStatusCode = value is >= 200 and < 300
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(value), "The prompt status must be 2xx.");
+    }
+
+    /// <summary>When true the wait endpoint returns 404 so polling is used.</summary>
+    public bool WaitEndpointUnavailable { get; set; }
+
+    /// <summary>When true a successful wait returns 204, like the documented OpenCode server.</summary>
+    public bool WaitReturnsNoContent { get; set; }
+
+    /// <summary>When true the message and stats endpoints return malformed JSON.</summary>
+    public bool ReturnMalformedJson { get; set; }
+
+    /// <summary>When false <c>/global/health</c> returns 404 and the client must use <c>/api/info</c>.</summary>
+    public bool HealthEndpointAvailable { get; set; } = true;
 
     /// <summary>Requests received so far, in arrival order.</summary>
     public IReadOnlyList<FakeOpenCodeRequest> Requests => _requests.ToArray();
@@ -203,7 +228,11 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
     private void MapEndpoints(WebApplication app)
     {
+        app.MapGet("/global/health", GetHealth);
+        app.MapGet("/api/info", GetInfo);
         app.MapPost("/api/session", CreateSessionAsync);
+        app.MapGet("/api/session/active", GetActiveSessions);
+        app.MapGet("/api/session/{id}", GetSession);
         app.MapPost("/api/session/{id}/agent", SetAgentAsync);
         app.MapPost("/api/session/{id}/prompt", PromptAsync);
         app.MapPost("/api/experimental/session/{id}/wait", WaitAsync);
@@ -211,6 +240,53 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         app.MapGet("/api/experimental/session/stats", GetStats);
         app.MapPost("/api/session/{id}/interrupt", Interrupt);
         app.MapGet("/api/session/{id}/diff", GetDiff);
+    }
+
+    private IResult GetHealth(HttpContext context)
+    {
+        Record(context, null);
+
+        if (!HealthEndpointAvailable)
+        {
+            return Results.NotFound(new { error = "The health endpoint is disabled." });
+        }
+
+        return Results.Json(new
+        {
+            healthy = true,
+            version = "fake-1.0",
+            message = "Fake OpenCode server"
+        });
+    }
+
+    private IResult GetInfo(HttpContext context)
+    {
+        Record(context, null);
+
+        return Results.Json(new
+        {
+            version = "fake-1.0",
+            pid = Environment.ProcessId,
+            urls = new[] { BaseAddress.ToString() },
+            paths = new { tmp = Path.GetTempPath() }
+        });
+    }
+
+    private IResult GetActiveSessions(HttpContext context)
+    {
+        Record(context, null);
+
+        var active = Sessions
+            .Where(session => session.Status is "prompted" or "running" or "waiting_for_permission")
+            .Select(session => new
+            {
+                session.Id,
+                session.Title,
+                session.Directory,
+                session.Status
+            });
+
+        return Results.Json(new { data = active });
     }
 
     private async Task<IResult> CreateSessionAsync(HttpContext context, CancellationToken cancellationToken)
@@ -221,8 +297,9 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         using var document = TryParse(body);
         var root = document?.RootElement;
         var requestedDirectory = ReadString(root, "directory")
-            ?? ReadString(root, "location")
-            ?? ReadString(root, "path");
+            ?? ReadDirectory(root, "location")
+            ?? ReadString(root, "path")
+            ?? context.Request.Query["directory"].FirstOrDefault();
 
         if (string.IsNullOrWhiteSpace(requestedDirectory))
         {
@@ -300,16 +377,55 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         }
 
         session.SetStatus("prompted");
-        return Results.NoContent();
+        return Results.StatusCode(PromptStatusCode);
     }
 
-    private async Task<IResult> WaitAsync(HttpContext context, string id, CancellationToken cancellationToken)
+    private IResult GetSession(HttpContext context, string id)
     {
         Record(context, null);
 
         if (!_sessions.TryGetValue(id, out var session))
         {
             return NotFound(id);
+        }
+
+        var snapshot = session.Snapshot();
+
+        // In success mode a status poll means the scripted agent has finished. Hang mode
+        // keeps the session prompted so the polling fallback can reach its deadline.
+        if (Mode == FakeOpenCodeMode.Succeed && snapshot.Status == "prompted")
+        {
+            session.SetStatus("completed");
+            snapshot = session.Snapshot();
+        }
+
+        return Results.Json(new
+        {
+            id = snapshot.Id,
+            title = snapshot.Title,
+            directory = snapshot.Directory,
+            status = snapshot.Status
+        });
+    }
+
+    private async Task<IResult> WaitAsync(HttpContext context, string id, CancellationToken cancellationToken)
+    {
+        Record(context, null);
+
+        if (WaitEndpointUnavailable)
+        {
+            return Results.NotFound(new { error = "The experimental wait endpoint is unavailable." });
+        }
+
+        if (!_sessions.TryGetValue(id, out var session))
+        {
+            return NotFound(id);
+        }
+
+        if (WaitReturnsNoContent)
+        {
+            session.SetStatus("completed");
+            return Results.NoContent();
         }
 
         switch (Mode)
@@ -373,6 +489,11 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
     {
         Record(context, null);
 
+        if (ReturnMalformedJson)
+        {
+            return Results.Text("{ \"data\": [", "application/json");
+        }
+
         if (!_sessions.TryGetValue(id, out var session))
         {
             return NotFound(id);
@@ -406,6 +527,11 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
     private IResult GetStats(HttpContext context)
     {
         Record(context, null);
+
+        if (ReturnMalformedJson)
+        {
+            return Results.Text("{ \"sessions\": [", "application/json");
+        }
 
         const decimal costPerSession = 0.01m;
         const long tokensPerSession = 1234;
@@ -550,6 +676,22 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         }
 
         return propertyValue.GetString();
+    }
+
+    private static string? ReadDirectory(JsonElement? element, string property)
+    {
+        if (element is not { ValueKind: JsonValueKind.Object } value ||
+            !value.TryGetProperty(property, out var propertyValue))
+        {
+            return null;
+        }
+
+        return propertyValue.ValueKind switch
+        {
+            JsonValueKind.String => propertyValue.GetString(),
+            JsonValueKind.Object => ReadString(propertyValue, "directory"),
+            _ => null
+        };
     }
 
     private static string? ReadString(JsonElement element, string property)

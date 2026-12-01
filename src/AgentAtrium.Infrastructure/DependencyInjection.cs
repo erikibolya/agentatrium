@@ -11,6 +11,7 @@ namespace AgentAtrium.Infrastructure;
 public static class DependencyInjection
 {
     public const string EventStreamHttpClientName = "opencode-event-stream";
+    public const string RunApiHttpClientName = "opencode-run-api";
 
     public static IServiceCollection AddAtriumInfrastructure(
         this IServiceCollection services,
@@ -41,6 +42,16 @@ public static class DependencyInjection
                 var options = sp.GetRequiredService<IOptions<OpenCodeOptions>>().Value;
                 client.BaseAddress = new Uri(options.BaseUrl);
                 // The event stream is long-lived; only cancellation may end a request.
+                client.Timeout = Timeout.InfiniteTimeSpan;
+            });
+
+        services.AddHttpClient<IOpenCodeRunApi, OpenCodeRunApi>(
+            RunApiHttpClientName,
+            (sp, client) =>
+            {
+                var options = sp.GetRequiredService<IOptions<OpenCodeOptions>>().Value;
+                client.BaseAddress = new Uri(options.BaseUrl);
+                // Run calls are bounded by per-call cancellation tokens and the wait deadline.
                 client.Timeout = Timeout.InfiniteTimeSpan;
             });
 

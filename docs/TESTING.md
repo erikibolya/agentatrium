@@ -98,6 +98,25 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Fake OpenCode failure mode is observable | `FakeOpenCodeServerTests.Fail_IsObservable` | ✅ |
 | Fake OpenCode permission mode returns a permission request | `FakeOpenCodeServerTests.PermissionAsked_WaitReturnsPermissionRequest` | ✅ |
 | Fake OpenCode server stops on dispose | `FakeOpenCodeServerTests.DisposeAsync_StopsServer` | ✅ |
+| Run API creates a session in the requested directory | `OpenCodeRunApiTests.CreateSession_SendsDirectoryAndTitle_AndReturnsCreatedDirectory` | ✅ |
+| Run API sets agent/model before prompting and accepts 202/204 | `OpenCodeRunApiTests.SetAgentAndPrompt_SendExpectedBodies_AndAcceptQueuedResponses` | ✅ |
+| Run API wait returns completed when the agent stops | `OpenCodeRunApiTests.Wait_ReturnsCompleted_WhenAgentStops` | ✅ |
+| Run API wait accepts 204 as idle | `OpenCodeRunApiTests.Wait_AcceptsNoContentAsCompleted` | ✅ |
+| Run API wait surfaces a permission state without interrupting | `OpenCodeRunApiTests.Wait_ReturnsPermissionStateWithoutInterrupting` | ✅ |
+| Run API wait timeout is typed and interrupts exactly once | `OpenCodeRunApiTests.Wait_ThrowsTimeout_AndInterruptsExactlyOnce` | ✅ |
+| Run API wait falls back to session-status polling on 404 | `OpenCodeRunApiTests.Wait_FallsBackToSessionPolling_WhenWaitEndpointIsMissing` | ✅ |
+| Run API polling fallback honours the deadline | `OpenCodeRunApiTests.Wait_FallsBackToSessionPolling_AndTimesOut` | ✅ |
+| Run API maps messages and the assistant summary | `OpenCodeRunApiTests.Messages_MapAssistantReplyAndSummary` | ✅ |
+| Run API maps cost, tokens and per-session usage | `OpenCodeRunApiTests.Stats_MapCostTokensAndSessionUsage` | ✅ |
+| Run API maps changed files and patches | `OpenCodeRunApiTests.Diff_MapsChangedFiles` | ✅ |
+| Run API maps HTTP 500 to unavailable and keeps the body | `OpenCodeRunApiTests.ServerError_ThrowsUnavailableWithBody` | ✅ |
+| Run API maps an unknown session body to a protocol error | `OpenCodeRunApiTests.UnknownSession_ThrowsProtocolWithRawBody` | ✅ |
+| Run API maps connection failure to unavailable | `OpenCodeRunApiTests.ConnectionFailure_ThrowsUnavailable` | ✅ |
+| Run API maps malformed JSON to a protocol error | `OpenCodeRunApiTests.MalformedJson_ThrowsProtocol` | ✅ |
+| Run API exposes a wrong session directory to the caller | `OpenCodeRunApiTests.WrongDirectory_IsVisibleInTheCreatedSession` | ✅ |
+| Fake OpenCode health, info and active sessions work with the observer | `OpenCodeRunApiTests.HealthInfoAndActiveSessions_WorkWithOpenCodeClient` | ✅ |
+| Fake OpenCode health falls back to `/api/info` | `OpenCodeRunApiTests.Health_FallsBackToInfo_WhenGlobalHealthIsMissing` | ✅ |
+| Run API DI uses a dedicated infinite-timeout client | `OpenCodeRunApiTests.AddAtriumInfrastructure_RegistersRunApiWithInfiniteTimeout` | ✅ |
 | Task prompt renderer emits the exact first-attempt prompt | `TaskPromptRendererTests.Render_AttemptOne_MatchesExactExpectedPrompt` | ✅ |
 | Retry prompt includes failure reason and verify output | `TaskPromptRendererTests.Render_AttemptTwo_MatchesExactExpectedPrompt` | ✅ |
 | Prompt states when no verify command is configured | `TaskPromptRendererTests.Render_WithoutVerifyCommand_StatesThatNoneIsConfigured` | ✅ |
@@ -142,9 +161,33 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 `tests/AgentAtrium.Tests/Fixtures/` holds the deterministic fixtures for the M2 supervisor:
 
 - `ToyRepoFixture` creates a disposable git repository on `dev` with local identity and signing config, one initial commit, and `verify.sh`/`verify.cmd` scripts that exit 0 only when `verified.marker` exists. Use `RunGit`, `WriteFile`, `Commit` and `RunVerify`.
-- `FakeOpenCodeServer` runs Kestrel on a random loopback port and records every request. Modes: `Succeed`, `SucceedWithEdit` (writes a file into the session directory), `Fail`, `Hang` (wait blocks until cancelled), `WrongDirectory` and `PermissionAsked`. Use `CreateClient()` and `FindSession(id)` for assertions.
+- `FakeOpenCodeServer` runs Kestrel on a random loopback port and records every request. Modes: `Succeed`, `SucceedWithEdit` (writes a file into the session directory), `Fail`, `Hang` (wait blocks until cancelled), `WrongDirectory` and `PermissionAsked`. Use `CreateClient()` and `FindSession(id)` for assertions. It serves health, info, active sessions, session status and the run endpoints; `WaitEndpointUnavailable` forces the polling fallback, `WaitReturnsNoContent` returns the documented 204 wait response, `PromptStatusCode` selects 202/204, `ReturnMalformedJson` exercises protocol errors, and `HealthEndpointAvailable` exercises the `/api/info` fallback.
 
 Supervisor tests must use these fixtures rather than a real OpenCode server or the main checkout.
+
+### OpenCode run API contract
+
+`OpenCodeRunApi` implements `IOpenCodeRunApi` over a dedicated typed `HttpClient` (`opencode-run-api`) with `Timeout.InfiniteTimeSpan`; the 3-second health client is never reused. Calls are bounded by the caller's token, and `WaitAsync` uses its explicit deadline.
+
+| Operation | OpenCode surface | Contract |
+|---|---|---|
+| Create session | `POST /api/session` | Body carries the absolute directory and title; the returned directory is exposed so the supervisor can assert it equals the worktree |
+| Select agent | `POST /api/session/{id}/agent` | Agent and optional model are sent before the prompt |
+| Prompt | `POST /api/session/{id}/prompt` | Queued semantics; any 2xx including 202 and 204 is success |
+| Wait | `POST /api/experimental/session/{id}/wait` | 204 means idle; a 404 falls back to polling `GET /api/session/{id}` every 2 s until the deadline |
+| Messages | `GET /api/session/{id}/message` | Role, text parts and the last assistant reply as the summary |
+| Stats | `GET /api/experimental/session/stats` | Cost, token totals and the matching per-session usage when reported |
+| Diff | `GET /api/session/{id}/diff` | File, patch, additions, deletions |
+| Interrupt | `POST /api/session/{id}/interrupt` | Best-effort stop; used once when the wait deadline expires |
+
+Failure mapping:
+
+- HTTP 5xx, 408, 429 and transport failures raise `OpenCodeUnavailableException`.
+- Unexpected 4xx, missing bodies and malformed JSON raise `OpenCodeProtocolException`; the raw body is logged and kept on the exception.
+- Deadline expiry interrupts the session exactly once and raises `OpenCodeTimeoutException` with the deadline.
+- Unknown response fields are ignored. Responses wrapped in `{ "data": ... }` and the older unwrapped shapes are both accepted.
+
+The deadline tests use short (600 ms) deadlines and bounded outer tokens, so a regression cannot hang the suite.
 
 ## 4. Commands
 
@@ -197,6 +240,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Office canvas | Open office view | Canvas mounts, agents match the board |
 | OpenCode observer | Live session starts | Card updates without refresh |
 | OpenCode event stream | OpenCode streams events over SSE | SSE type + raw payload exposed; reconnect with backoff; 401/403/404 fails fast |
+| OpenCode run API | Supervisor starts a run | Session directory echoed; agent/model before prompt; 202/204 queued; wait or poll; messages/stats/diff mapped; timeout interrupts once |
 | Supervisor loop | Start a project loop | Queue drains; stop reason recorded |
 | Task prompt | Supervisor starts a run | Exact attempt 1 and retry prompts; 4 KB feedback tail; constraints present |
 | Approval | Click approve | Run resumes; approval row is approved |
