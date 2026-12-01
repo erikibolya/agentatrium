@@ -122,6 +122,50 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_HappyPathWithProductionRetryingContext_SucceedsAndMovesTaskToReview()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo, claimed: false);
+
+        // The production context enables NpgsqlRetryingExecutionStrategy. The success transaction
+        // must commit through Database.CreateExecutionStrategy() like every other user transaction.
+        var factory = Database.CreateRetryingFactory();
+        var queue = new DapperTaskQueue(factory);
+        var claim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(claim);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue,
+            factory: factory);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim!, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        Assert.NotNull(outcome.RunId);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(RunStatus.Succeeded, stored.Run.Status);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+        Assert.Null(task.LeaseOwner);
+
+        var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.StateChangedAt);
+    }
+
+    [Fact]
     public async Task Execute_HeartbeatLossBeforeTerminal_KeepsTheWorktree()
     {
         using var repo = new ToyRepoFixture();
@@ -1216,9 +1260,10 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         TimeProvider? clock = null,
         SupervisorOptions? settings = null,
         IWorktreeService? worktrees = null,
-        IRunEventSink? events = null)
+        IRunEventSink? events = null,
+        IDbContextFactory<AtriumDbContext>? factory = null)
     {
-        var factory = Database.CreateFactory();
+        factory ??= Database.CreateFactory();
         var time = clock ?? TimeProvider.System;
         var worktreeService = worktrees ?? new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
 

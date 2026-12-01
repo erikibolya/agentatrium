@@ -103,6 +103,106 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
+    public async Task Apply_SuccessWithProductionRetryingContext_CompletesReviewAndUpdatesTheAgent()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistSucceededRunAsync(graph, claim, cost: 0.25m);
+        var lifecycle = CreateLifecycle(retrying: true);
+
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.Completed, result.Action);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.25m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, task.Status);
+        Assert.Equal(Clock, task.CompletedAt);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(Clock, agent.StateChangedAt);
+        Assert.Equal(SeedCost + 0.25m, agent.CostToday);
+
+        var transition = Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == RunLifecycle.TransitionedEventType);
+        using var payload = JsonDocument.Parse(transition.PayloadJson);
+        Assert.Equal("Review", payload.RootElement.GetProperty("from").GetString());
+        Assert.Equal("Done", payload.RootElement.GetProperty("to").GetString());
+        Assert.Equal(RunLifecycle.SupervisorActor, payload.RootElement.GetProperty("actor").GetString());
+
+        var second = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+        Assert.Equal(RunLifecycleAction.NoOp, second.Action);
+        Assert.False(second.AgentUpdated);
+        Assert.Equal(0m, second.CostAddedUsd);
+        Assert.Equal(SeedCost + 0.25m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
+        Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == RunLifecycle.TransitionedEventType);
+    }
+
+    [Fact]
+    public async Task Apply_ReviewPendingWithProductionRetryingContext_UpdatesTheAgentOnce()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistSucceededRunAsync(graph, claim, cost: 0.25m);
+        var lifecycle = CreateLifecycle(autoCompleteReview: false, retrying: true);
+        var outcome = RunOutcome.FromRun(run);
+
+        var first = await lifecycle.ApplyAsync(outcome, claim);
+        var second = await lifecycle.ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.ReviewPending, first.Action);
+        Assert.True(first.AgentUpdated);
+        Assert.Equal(0.25m, first.CostAddedUsd);
+        Assert.Equal(RunLifecycleAction.NoOp, second.Action);
+        Assert.False(second.AgentUpdated);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(SeedCost + 0.25m, agent.CostToday);
+
+        Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == RunLifecycle.ReviewPendingEventType);
+    }
+
+    [Fact]
+    public async Task Apply_ReviewCasMissWithProductionRetryingContext_IsANoOpWithoutCost()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistSucceededRunAsync(graph, claim, cost: 0.25m);
+
+        // The review already moved on, for example back to Ready after changes were requested.
+        await using (var db = Database.CreateRetryingDbContext())
+        {
+            await db.TaskItems
+                .Where(task => task.Id == graph.Task.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(task => task.Status, WorkItemStatus.Ready));
+        }
+
+        var lifecycle = CreateLifecycle(retrying: true);
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.NoOp, result.Action);
+        Assert.False(result.AgentUpdated);
+        Assert.Equal(0m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Null(task.CompletedAt);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Working, agent.State);
+        Assert.Equal(graph.Task.Title, agent.CurrentTask);
+        Assert.Equal(SeedCost, agent.CostToday);
+        Assert.Empty(await ReadEventsAsync(run.Id));
+    }
+
+    [Fact]
     public async Task Apply_FailureBelowMaxAttempts_RequeuesWithBackoffAndUpdatesTheAgent()
     {
         var graph = await SeedGraphAsync();
@@ -459,10 +559,10 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal(TaskStopReason.Cancelled, RunLifecycle.MapStopReason(RunFailureReason.None, RunStatus.Cancelled));
     }
 
-    private RunLifecycle CreateLifecycle(bool autoCompleteReview = true)
+    private RunLifecycle CreateLifecycle(bool autoCompleteReview = true, bool retrying = false)
     {
         var clock = new ManualTimeProvider(Clock);
-        var factory = Database.CreateFactory();
+        var factory = retrying ? Database.CreateRetryingFactory() : Database.CreateFactory();
 
         return new RunLifecycle(
             factory,

@@ -23,6 +23,7 @@ Integration tests use `PostgresFixture` in `tests/AgentAtrium.Tests/Database/`:
 - one `postgres:17` container per test assembly, started once with a bounded startup timeout and disposed once;
 - one database per xUnit collection on that container, so a parallel collection cannot truncate another collection's rows;
 - `PostgresFixture.InitializeAsync` applies migrations with `db.Database.MigrateAsync()` before the first test;
+- `CreateRetryingDbContext()` / `CreateRetryingFactory()` produce contexts with the production `EnableRetryOnFailure(3, 2s, null)` policy, so a test can prove that a user-initiated transaction runs through `Database.CreateExecutionStrategy()`;
 - `ResetAsync()` builds `TRUNCATE ... RESTART IDENTITY CASCADE` from every table mapped by `AtriumDbContext` (no hard-coded list) and runs it before every test.
 
 Database tests require Docker. There is no skip path: when Docker is not running the tests fail and the run is blocked rather than silently green.
@@ -562,6 +563,8 @@ All tests use bounded cancellation tokens and short deadlines; none sleeps for a
 - Outcomes with no task decision (`None`, `Unexpected`, a non-terminal run status): typed `NoOp`.
 - A missing run row: the task still completes, the agent update is skipped.
 - `PlanTransition`/`MapStopReason`: an illegal pair throws through `TaskStateMachine`, and every blocked failure reason maps to a documented `TaskStopReason`.
+- Production retry policy: the success and review-pending paths are run again against the fixture's `EnableRetryOnFailure` factory. Before the fix both threw `InvalidOperationException` from `NpgsqlRetryingExecutionStrategy` at the first EF query inside the user transaction; the retrying context now completes, adds the cost once and commits the event. A failed `Review` CAS under the same context returns a typed `NoOp` without cost.
+- The executor happy path is also run against the retrying factory: its success CAS commits through the execution strategy and the post-commit run read stays outside the retried unit.
 
 ### Verify command contract
 
@@ -693,6 +696,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Run lifecycle (guards) | Recovery, a human or a new owner moved the task before the outcome was applied | The conditional task update or the queue lease/attempt guard fails first; the result is a typed `NoOp`, the agent is untouched, no cost is added and no event is fabricated |
 | Run lifecycle (idempotency) | The same outcome is applied twice | One transition (or one `review.pending` marker), one cost addition; the second call is a no-op |
 | Run lifecycle (mapping) | A failed run blocks | `PlanTransition` throws through `TaskStateMachine` for an illegal pair; every blocked failure reason maps to a documented `TaskStopReason` |
+| Production retry policy | Supervisor commits a successful outcome while Npgsql retries are enabled | Lifecycle `Review -> Done`/review-pending and the executor success CAS run through `Database.CreateExecutionStrategy()`; before the fix the lifecycle threw `NpgsqlRetryingExecutionStrategy does not support user-initiated transactions`; after it the task is Done, agent cost is added once, the event is committed and a failed Review CAS is a typed NoOp |
 | Verify command runner | Supervisor verify step | Runner returns exit code, streams, timeout and truncation; the executor runs the command line in the run worktree and persists the result |
 | Worktree isolation | Supervisor creates and retains a run worktree | `atrium/<task>` at `{WorktreeRoot}/<task>` from `origin/<default>` or the local default; the default `.atrium` root stays self-ignoring, so the main checkout remains clean; `CreateAsync` refuses an unrelated branch/path with git stderr; `EnsureWithResultAsync` finds registered worktrees (including an old root), prunes stale registrations, never adopts the main checkout or a foreign repository, adopts a checkout, recreates a kept branch or creates a new one and reports which happened; a linked project path compares common dirs; the worktree is retained after success for M3 review/merge |
 | Approval | Click approve | Run resumes; approval row is approved |
