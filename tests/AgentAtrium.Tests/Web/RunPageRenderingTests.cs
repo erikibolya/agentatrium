@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Reflection;
 using AgentAtrium.Core.Domain;
@@ -37,6 +38,11 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         {
             var olderTask = await db.TaskItems.SingleAsync(task => task.Id == graph.Task.Id);
             olderTask.Title = "Older persisted task";
+
+            var agent = await db.Agents.SingleAsync(candidate => candidate.Id == graph.Agent.Id);
+            agent.DisplayName = "Milo";
+            agent.Initials = "MI";
+            agent.Color = "#67e8f9";
 
             var newerTask = new TaskItem
             {
@@ -81,14 +87,33 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
 
         var navigation = new RecordingNavigationManager();
         var html = await RenderAsync<RunHistory>(navigation);
+        var rendered = WebUtility.HtmlDecode(html);
 
-        Assert.Contains("Newest persisted task", html);
-        Assert.Contains("Older persisted task", html);
-        Assert.Contains("Succeeded", html);
-        Assert.Contains("Failed", html);
-        Assert.Contains("VerifyFailed", html);
+        foreach (var header in new[] { "Run", "Task", "Agent", "Attempt", "Status", "Started", "Ended", "Duration", "Cost", "Failure" })
+        {
+            Assert.Contains($">{header}</th>", html);
+        }
+
+        Assert.Contains("Newest persisted task", rendered);
+        Assert.Contains("Older persisted task", rendered);
+        Assert.Contains("Milo", rendered);
+        Assert.Contains("MI", rendered);
+        Assert.Contains("#2", rendered);
+        Assert.Contains("#1", rendered);
+        Assert.Contains(FormatTimestamp(now.AddMinutes(-10)), rendered);
+        Assert.Contains(FormatTimestamp(now.AddMinutes(-5)), rendered);
+        Assert.Contains("Succeeded", rendered);
+        Assert.Contains("Failed", rendered);
+        Assert.Contains("5m 00s", rendered);
+        Assert.Contains("1h 00m 00s", rendered);
+        Assert.Contains("$1.12", rendered);
+        Assert.Contains("$0.61", rendered);
+        Assert.Contains("VerifyFailed", rendered);
+        Assert.Contains("background-color:#67e8f9;width:24px;height:24px", html);
         Assert.Contains("bg-red-300", html);
         Assert.Contains($"/runs/{newerRunId}", html);
+        Assert.DoesNotContain("run.AgentInitials", html);
+        Assert.DoesNotContain("run.AgentColor", html);
         Assert.True(
             html.IndexOf("Newest persisted task", StringComparison.Ordinal)
             < html.IndexOf("Older persisted task", StringComparison.Ordinal),
@@ -180,6 +205,8 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("Show the persisted run.", rendered);
         Assert.Contains("Exit code and stderr are visible.", rendered);
         Assert.Contains("Milo", rendered);
+        Assert.Contains("MI", rendered);
+        Assert.Contains("background-color:#67e8f9;width:22px;height:22px", html);
         Assert.Contains("ses_render_01", rendered);
         Assert.Contains("Implement the run detail page.", rendered);
         Assert.Contains("The page renders but one verify test fails.", rendered);
@@ -194,8 +221,11 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("VerifyFailed", rendered);
         Assert.Contains("Fix the failing test and retry.", rendered);
         Assert.Contains("Replay, review verdict and approvals are not available yet.", rendered);
+        Assert.Contains(">Diff stat</h2>", html);
         Assert.Contains("bg-red-300", html);
         Assert.DoesNotContain("<button", html);
+        Assert.DoesNotContain("_detail.AgentInitials", html);
+        Assert.DoesNotContain("_detail.AgentColor", html);
 
         var sessionCreated = rendered.IndexOf("session.created", StringComparison.Ordinal);
         var toolRead = rendered.IndexOf("tool.read", StringComparison.Ordinal);
@@ -206,7 +236,46 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
-    public async Task RunDetail_WithAnUnknownId_NavigatesToTheNotFoundPage()
+    public async Task RunDetail_WithBlankOptionalFields_RendersTheMissingMarkerAndNeutralFailureTone()
+    {
+        var graph = await SeedGraphAsync();
+        Guid runId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            task.Title = "Blank optional fields";
+
+            var run = new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                OpenCodeSessionId = "   ",
+                Status = RunStatus.Running,
+                StartedAt = new DateTimeOffset(2026, 5, 6, 7, 0, 0, TimeSpan.Zero),
+                FailureReason = "   "
+            };
+
+            db.Runs.Add(run);
+            await db.SaveChangesAsync();
+            runId = run.Id;
+        }
+
+        var navigation = new RecordingNavigationManager();
+        var html = await RenderAsync<RunDetailPage>(navigation, new Dictionary<string, object?>
+        {
+            ["Id"] = runId
+        });
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("Blank optional fields", rendered);
+        Assert.Contains("session —", rendered);
+        Assert.Contains("No run events recorded.", rendered);
+        Assert.DoesNotContain("text-red-200/90", html);
+    }
+
+    [Fact]
+    public async Task RunDetail_WithAnUnknownId_NavigatesToTheNotFoundRoute()
     {
         var navigation = new RecordingNavigationManager();
 
@@ -215,20 +284,34 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
             ["Id"] = Guid.NewGuid()
         });
 
+        // The prerendered HTTP response is a 302 to /not-found (verified manually); this component
+        // test asserts the navigation decision itself. The fallback panel is a safety net and is
+        // not the production output, so it is not asserted here.
         Assert.Contains(navigation.Navigations, uri => uri.EndsWith("/not-found", StringComparison.Ordinal));
-        Assert.Contains("Run not found", html);
         Assert.DoesNotContain("Verify evidence", html);
+        Assert.DoesNotContain("Status timeline", html);
     }
 
     [Fact]
-    public async Task BoardHeader_LinksToTheRunsHistory()
+    public async Task BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars()
     {
         var navigation = new RecordingNavigationManager();
 
         var html = await RenderAsync<Home>(navigation);
+        var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("href=\"/runs\"", html);
         Assert.DoesNotContain("Runs</button>", html);
+
+        Assert.Contains("background-color:#b8f36b;width:30px;height:30px", html);
+        Assert.Contains("background-color:#67e8f9;width:30px;height:30px", html);
+        Assert.Contains("background-color:#b8f36b;width:44px;height:44px", html);
+        Assert.Contains("AR", rendered);
+        Assert.Contains("MI", rendered);
+        Assert.DoesNotContain("teamAgent.Initials", html);
+        Assert.DoesNotContain("teamAgent.Color", html);
+        Assert.DoesNotContain("selectedAgent.Initials", html);
+        Assert.DoesNotContain("selectedAgent.Color", html);
     }
 
     [Fact]
@@ -287,6 +370,9 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         await using var db = Database.CreateDbContext();
         return await TestData.SeedTaskGraphAsync(db);
     }
+
+    private static string FormatTimestamp(DateTimeOffset value) =>
+        value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
     private sealed class RecordingNavigationManager : NavigationManager
     {

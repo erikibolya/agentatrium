@@ -121,9 +121,11 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Blank task or agent fields render the missing marker | `RunQueryServiceTests.BlankTaskAndAgentFields_RenderAsTheMissingMarker` | ✅ |
 | Run history page renders persisted runs newest first | `RunPageRenderingTests.RunHistory_RendersNewestFirstWithTaskAgentStatusAndFailure` | ✅ |
 | Run detail page renders task, verify exit code, stderr and timeline order | `RunPageRenderingTests.RunDetail_RendersTaskEvidenceExitCodeStderrAndEventOrder` | ✅ |
-| Unknown run id navigates to `/not-found` | `RunPageRenderingTests.RunDetail_WithAnUnknownId_NavigatesToTheNotFoundPage` | ✅ |
+| Agent avatars render persisted initials and color, not parameter literals | `RunPageRenderingTests.RunHistory_RendersNewestFirstWithTaskAgentStatusAndFailure` / `RunDetail_RendersTaskEvidenceExitCodeStderrAndEventOrder` / `BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars` | ✅ |
+| Blank session id and failure reason render `—` with a neutral failure tone | `RunPageRenderingTests.RunDetail_WithBlankOptionalFields_RendersTheMissingMarkerAndNeutralFailureTone` | ✅ |
+| Unknown run id navigates to `/not-found` (component decision; HTTP 302 checked manually) | `RunPageRenderingTests.RunDetail_WithAnUnknownId_NavigatesToTheNotFoundRoute` | ✅ |
 | Empty run history renders the empty state | `RunPageRenderingTests.RunHistory_WithoutRuns_RendersTheEmptyState` | ✅ |
-| Board header links the Runs tab to `/runs` | `RunPageRenderingTests.BoardHeader_LinksToTheRunsHistory` | ✅ |
+| Board header links the Runs tab to `/runs` and renders persisted team/sidebar avatars | `RunPageRenderingTests.BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars` | ✅ |
 | Run pages declare the documented routes | `RunPageRenderingTests.RunPages_DeclareTheDocumentedRoutes` | ✅ |
 | Infrastructure registration exposes the project loop store | `DependencyInjectionTests.AddAtriumInfrastructure_RegistersProjectLoopStore` | ✅ |
 | Reset removes an inserted project | `DatabaseResetTests.ResetAsync_RemovesInsertedProject` | ✅ |
@@ -287,19 +289,22 @@ The run history is read-only and has no Playwright coverage yet. The rendered-pa
 2. `dotnet run --project src/AgentAtrium.Web`
 3. Open `/runs`: every seeded or recorded run appears newest first with task, agent, attempt,
    status, started/ended, duration, cost and failure reason. An empty database shows the empty state.
-4. Open a run: task description and acceptance criteria, run summary, timeline, prompt, diff,
+4. Open a run: task description and acceptance criteria, run summary, timeline, prompt, diff stat,
    commit/worktree, verify command/exit/stdout/stderr/duration and failure/feedback come from the
    `Runs` and `RunEvents` rows. Missing values render as `—`. Long prompt, stdout and stderr are
    collapsible and scrollable; nothing is truncated or faked.
-5. Open `/runs/<unknown-guid>`: the page redirects to `/not-found` (verified manually: the
-   prerendered response is an HTTP 302 to `/not-found`).
+5. Open `/runs/<unknown-guid>`: the page redirects to `/not-found` and the NotFound page returns
+   200. This HTTP path is checked manually because the component rendering test does not start
+   Kestrel; that test asserts only the `NavigateTo("/not-found")` decision, not the fallback panel.
 6. The page has no replay, review verdict or approval controls; the footer note says they arrive
    with M3.
 
 `RunPageRenderingTests` renders the pages with `HtmlRenderer` and a small service provider: the
 Postgres context factory, `RunQueryService`, an offline OpenCode client, `SupervisorState`, a
 recording `NavigationManager` and a minimal `IWebHostEnvironment`. It asserts rendered text, the
-failed-status class, the route templates and the timeline order; it does not start Kestrel.
+failed-status class, the route templates, the timeline order, the persisted avatar initials and
+colors, every list column, and that parameter identifiers such as `run.AgentInitials` never leak
+into the HTML. It does not start Kestrel.
 
 ### Supervisor fixtures
 
@@ -434,6 +439,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Worktree isolation | Supervisor creates a run worktree | `atrium/<task>` at `{WorktreeRoot}/<task>` from `origin/<default>` or the local default; the default `.atrium` root stays self-ignoring, so the main checkout remains clean; duplicate branch/path refused with git stderr; the staged diff includes untracked and staged files before commit; dirty removal is blocked without force; lock errors keep git stderr; the branch tip survives removal; a retry reuses the kept worktree |
 | Approval | Click approve | Run resumes; approval row is approved |
 | Budget guard | Exhaust a task budget | Run stops; task blocked with reason |
-| Runs history | Open `/runs` | Newest first; task, agent, attempt, status, started/ended, duration, cost and failure reason from `Runs` only; empty state when there are no runs; each row links to `/runs/{id}` |
-| Run detail | Open `/runs/{id}` | Task description/acceptance criteria, project, agent, session, prompt, summary, diff, commit/worktree, verify command/exit/stdout/stderr/duration, failure/feedback and a timeline ordered by `(CreatedAt, Id)`; missing values show `—`; an unknown id redirects to NotFound; no write controls |
-| Runs navigation | Board Runs tab and the run detail back link | The board's Runs tab links to `/runs`; the detail page links back to `/runs`; unknown run ids go to `/not-found` |
+| Runs history | Open `/runs` | Newest first; task, agent name/initials/color, attempt, status, started/ended, duration, cost and failure reason from `Runs` only; empty state when there are no runs; each row links to `/runs/{id}` |
+| Run detail | Open `/runs/{id}` | Task description/acceptance criteria, project, agent initials/color, session, prompt, summary, diff stat, commit/worktree, verify command/exit/stdout/stderr/duration, failure/feedback and a timeline ordered by `(CreatedAt, Id)`; missing values show `—`; an unknown id redirects to NotFound; no write controls |
+| Runs navigation | Board Runs tab and the run detail back link | The board's Runs tab links to `/runs`; the detail page links back to `/runs`; the board team/sidebar avatars and the run list/detail avatars render persisted initials and colors, never the parameter expression text |
+| Unknown run id | Open `/runs/<unknown-guid>` | Prerender responds with a 302 to `/not-found`; the NotFound page renders for the redirected request (manual HTTP check) |
