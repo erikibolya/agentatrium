@@ -1,0 +1,319 @@
+using System.Net;
+using System.Reflection;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using AgentAtrium.Web.Components.Pages;
+using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// Renders the run history pages and the board navigation from the Postgres fixture through
+/// <see cref="HtmlRenderer"/>. The HTML is the assertion target: persisted task, status, exit
+/// code, stderr and event order.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    [Fact]
+    public async Task RunHistory_RendersNewestFirstWithTaskAgentStatusAndFailure()
+    {
+        var now = new DateTimeOffset(2026, 3, 4, 10, 0, 0, TimeSpan.Zero);
+        var graph = await SeedGraphAsync();
+        Guid newerRunId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var olderTask = await db.TaskItems.SingleAsync(task => task.Id == graph.Task.Id);
+            olderTask.Title = "Older persisted task";
+
+            var newerTask = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                Title = "Newest persisted task",
+                Description = "newer",
+                AcceptanceCriteria = "newer",
+                Status = WorkItemStatus.Done,
+                CreatedAt = now
+            };
+
+            db.TaskItems.Add(newerTask);
+            await db.SaveChangesAsync();
+
+            var newerRun = new Run
+            {
+                TaskId = newerTask.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Failed,
+                Attempt = 2,
+                StartedAt = now.AddMinutes(-10),
+                EndedAt = now.AddMinutes(-5),
+                CostUsd = 1.12m,
+                FailureReason = "VerifyFailed"
+            };
+
+            var olderRun = new Run
+            {
+                TaskId = olderTask.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 1,
+                StartedAt = now.AddHours(-2),
+                EndedAt = now.AddHours(-1),
+                CostUsd = 0.61m
+            };
+
+            db.Runs.AddRange(newerRun, olderRun);
+            await db.SaveChangesAsync();
+            newerRunId = newerRun.Id;
+        }
+
+        var navigation = new RecordingNavigationManager();
+        var html = await RenderAsync<RunHistory>(navigation);
+
+        Assert.Contains("Newest persisted task", html);
+        Assert.Contains("Older persisted task", html);
+        Assert.Contains("Succeeded", html);
+        Assert.Contains("Failed", html);
+        Assert.Contains("VerifyFailed", html);
+        Assert.Contains("bg-red-300", html);
+        Assert.Contains($"/runs/{newerRunId}", html);
+        Assert.True(
+            html.IndexOf("Newest persisted task", StringComparison.Ordinal)
+            < html.IndexOf("Older persisted task", StringComparison.Ordinal),
+            "The newest run must render before the older run.");
+    }
+
+    [Fact]
+    public async Task RunDetail_RendersTaskEvidenceExitCodeStderrAndEventOrder()
+    {
+        var startedAt = new DateTimeOffset(2026, 4, 5, 8, 0, 0, TimeSpan.Zero);
+        var graph = await SeedGraphAsync();
+        Guid runId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            task.Title = "Rendered detail task";
+            task.Description = "Show the persisted run.";
+            task.AcceptanceCriteria = "Exit code and stderr are visible.";
+
+            var agent = await db.Agents.SingleAsync(candidate => candidate.Id == graph.Agent.Id);
+            agent.DisplayName = "Milo";
+            agent.Initials = "MI";
+            agent.Color = "#67e8f9";
+
+            var run = new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = agent.Id,
+                OpenCodeSessionId = "ses_render_01",
+                Status = RunStatus.Failed,
+                Attempt = 2,
+                WorktreePath = "/tmp/atrium-worktrees/render",
+                BranchName = "atrium/task-render",
+                CommitSha = "0123456789abcdef0123456789abcdef01234567",
+                PromptText = "Implement the run detail page.",
+                DiffStat = "2 files changed, 10 insertions(+), 3 deletions(-)",
+                VerifyCommand = "dotnet test AgentAtrium.slnx",
+                VerifyExitCode = 1,
+                VerifyStdout = "passed 10, failed 1",
+                VerifyStderr = "error: one test failed",
+                VerifyDurationMs = 4321,
+                FailureReason = "VerifyFailed",
+                Feedback = "Fix the failing test and retry.",
+                StartedAt = startedAt,
+                EndedAt = startedAt.AddMinutes(12),
+                CostUsd = 0.84m,
+                Tokens = 18400,
+                Summary = "The page renders but one verify test fails."
+            };
+
+            db.Runs.Add(run);
+            db.RunEvents.AddRange(
+                new RunEvent
+                {
+                    Run = run,
+                    Type = "session.created",
+                    PayloadJson = """{"agent":"programmer"}""",
+                    CreatedAt = startedAt
+                },
+                new RunEvent
+                {
+                    Run = run,
+                    Type = "tool.read",
+                    PayloadJson = """{"path":"src/App.razor"}""",
+                    CreatedAt = startedAt.AddMinutes(1)
+                },
+                new RunEvent
+                {
+                    Run = run,
+                    Type = "verify.failed",
+                    PayloadJson = """{"exit":1}""",
+                    CreatedAt = startedAt.AddMinutes(2)
+                });
+
+            await db.SaveChangesAsync();
+            runId = run.Id;
+        }
+
+        var navigation = new RecordingNavigationManager();
+        var html = await RenderAsync<RunDetailPage>(navigation, new Dictionary<string, object?>
+        {
+            ["Id"] = runId
+        });
+
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("Rendered detail task", rendered);
+        Assert.Contains("Show the persisted run.", rendered);
+        Assert.Contains("Exit code and stderr are visible.", rendered);
+        Assert.Contains("Milo", rendered);
+        Assert.Contains("ses_render_01", rendered);
+        Assert.Contains("Implement the run detail page.", rendered);
+        Assert.Contains("The page renders but one verify test fails.", rendered);
+        Assert.Contains("2 files changed, 10 insertions(+), 3 deletions(-)", rendered);
+        Assert.Contains("0123456789abcdef0123456789abcdef01234567", rendered);
+        Assert.Contains("atrium/task-render", rendered);
+        Assert.Contains("/tmp/atrium-worktrees/render", rendered);
+        Assert.Contains("dotnet test AgentAtrium.slnx", rendered);
+        Assert.Contains("Exit 1", rendered);
+        Assert.Contains("4321 ms", rendered);
+        Assert.Contains("error: one test failed", rendered);
+        Assert.Contains("VerifyFailed", rendered);
+        Assert.Contains("Fix the failing test and retry.", rendered);
+        Assert.Contains("Replay, review verdict and approvals are not available yet.", rendered);
+        Assert.Contains("bg-red-300", html);
+        Assert.DoesNotContain("<button", html);
+
+        var sessionCreated = rendered.IndexOf("session.created", StringComparison.Ordinal);
+        var toolRead = rendered.IndexOf("tool.read", StringComparison.Ordinal);
+        var verifyFailed = rendered.IndexOf("verify.failed", StringComparison.Ordinal);
+
+        Assert.True(sessionCreated >= 0 && toolRead > sessionCreated && verifyFailed > toolRead,
+            "Timeline events must render in (CreatedAt, Id) order.");
+    }
+
+    [Fact]
+    public async Task RunDetail_WithAnUnknownId_NavigatesToTheNotFoundPage()
+    {
+        var navigation = new RecordingNavigationManager();
+
+        var html = await RenderAsync<RunDetailPage>(navigation, new Dictionary<string, object?>
+        {
+            ["Id"] = Guid.NewGuid()
+        });
+
+        Assert.Contains(navigation.Navigations, uri => uri.EndsWith("/not-found", StringComparison.Ordinal));
+        Assert.Contains("Run not found", html);
+        Assert.DoesNotContain("Verify evidence", html);
+    }
+
+    [Fact]
+    public async Task BoardHeader_LinksToTheRunsHistory()
+    {
+        var navigation = new RecordingNavigationManager();
+
+        var html = await RenderAsync<Home>(navigation);
+
+        Assert.Contains("href=\"/runs\"", html);
+        Assert.DoesNotContain("Runs</button>", html);
+    }
+
+    [Fact]
+    public void RunPages_DeclareTheDocumentedRoutes()
+    {
+        var listRoute = typeof(RunHistory).GetCustomAttributes<RouteAttribute>().Single();
+        var detailRoute = typeof(RunDetailPage).GetCustomAttributes<RouteAttribute>().Single();
+
+        Assert.Equal("/runs", listRoute.Template);
+        Assert.Equal("/runs/{Id:guid}", detailRoute.Template);
+    }
+
+    [Fact]
+    public async Task RunHistory_WithoutRuns_RendersTheEmptyState()
+    {
+        var navigation = new RecordingNavigationManager();
+
+        var html = await RenderAsync<RunHistory>(navigation);
+
+        Assert.Contains("No runs recorded yet", html);
+        Assert.Contains("The history is empty.", html);
+        Assert.DoesNotContain("<tbody", html);
+    }
+
+    private async Task<string> RenderAsync<TComponent>(
+        RecordingNavigationManager navigation,
+        Dictionary<string, object?>? parameters = null)
+        where TComponent : IComponent
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
+        services.AddRazorComponents();
+        services.AddSingleton<IDbContextFactory<AtriumDbContext>>(Database.CreateFactory());
+        services.AddSingleton<RunQueryService>();
+        services.AddSingleton<IOpenCodeClient>(new OfflineOpenCodeClient());
+        services.AddSingleton(new SupervisorState(TimeProvider.System));
+        services.AddSingleton<DashboardService>();
+        services.AddSingleton<NavigationManager>(navigation);
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
+
+        return await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var view = ParameterView.FromDictionary(
+                parameters ?? new Dictionary<string, object?>());
+            var output = await renderer.RenderComponentAsync<TComponent>(view);
+            return output.ToHtmlString();
+        });
+    }
+
+    private async Task<TaskGraph> SeedGraphAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        return await TestData.SeedTaskGraphAsync(db);
+    }
+
+    private sealed class RecordingNavigationManager : NavigationManager
+    {
+        public RecordingNavigationManager() => Initialize("http://localhost/", "http://localhost/");
+
+        public List<string> Navigations { get; } = [];
+
+        protected override void NavigateToCore(string uri, bool forceLoad) => Navigations.Add(uri);
+    }
+
+    private sealed class TestWebHostEnvironment : IWebHostEnvironment
+    {
+        public string ApplicationName { get; set; } = "AgentAtrium.Tests";
+        public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();
+        public string WebRootPath { get; set; } = string.Empty;
+        public string EnvironmentName { get; set; } = "Development";
+        public string ContentRootPath { get; set; } = string.Empty;
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
+
+    private sealed class OfflineOpenCodeClient : IOpenCodeClient
+    {
+        public Task<OpenCodeHealth> GetHealthAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new OpenCodeHealth(false, null, "offline"));
+
+        public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>([]);
+    }
+}

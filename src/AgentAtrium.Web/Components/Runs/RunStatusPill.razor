@@ -1,0 +1,44 @@
+<span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] @Tone">
+    <span class="h-1.5 w-1.5 rounded-full @Dot"></span>
+    @Text
+</span>
+
+@code {
+    [Parameter, EditorRequired] public RunStatus Status { get; set; }
+
+    private string Text => Status switch
+    {
+        RunStatus.Starting => "Starting",
+        RunStatus.Running => "Running",
+        RunStatus.WaitingForApproval => "Needs approval",
+        RunStatus.Succeeded => "Succeeded",
+        RunStatus.Failed => "Failed",
+        RunStatus.TimedOut => "Timed out",
+        RunStatus.Cancelled => "Cancelled",
+        _ => Status.ToString()
+    };
+
+    private string Tone => Status switch
+    {
+        RunStatus.Starting => "border-sky-300/30 bg-sky-300/10 text-sky-200",
+        RunStatus.Running => "border-lime-300/30 bg-lime-300/10 text-lime-200",
+        RunStatus.WaitingForApproval => "border-amber-300/30 bg-amber-300/10 text-amber-200",
+        RunStatus.Succeeded => "border-emerald-300/30 bg-emerald-300/10 text-emerald-200",
+        RunStatus.Failed => "border-red-300/30 bg-red-300/10 text-red-200",
+        RunStatus.TimedOut => "border-amber-300/30 bg-amber-300/10 text-amber-200",
+        RunStatus.Cancelled => "border-white/10 bg-white/5 text-slate-300",
+        _ => "border-white/10 bg-white/5 text-slate-300"
+    };
+
+    private string Dot => Status switch
+    {
+        RunStatus.Starting => "bg-sky-300",
+        RunStatus.Running => "bg-lime-300",
+        RunStatus.WaitingForApproval => "bg-amber-300",
+        RunStatus.Succeeded => "bg-emerald-300",
+        RunStatus.Failed => "bg-red-300",
+        RunStatus.TimedOut => "bg-amber-300",
+        RunStatus.Cancelled => "bg-slate-400",
+        _ => "bg-slate-400"
+    };
+}
