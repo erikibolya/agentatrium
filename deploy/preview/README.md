@@ -68,7 +68,10 @@ Compose overrides the user to `1000:1000` and clears the entrypoint explicitly
 cannot produce `opencode opencode serve ...`. The service environment is `HOME=/home/ubuntu`,
 `OPENCODE_PASSWORD` is the 2.1.4 serve password variable, the data volume is
 `/home/ubuntu/.local/share/opencode`, and the model auth file is mounted read-only at
-`/home/ubuntu/.local/share/opencode/auth.json`. Re-check these facts when the image tag changes.
+`/home/ubuntu/.local/share/opencode/auth.json`. The image's `/home/ubuntu` is not writable by
+uid 1000, so the service also sets `XDG_STATE_HOME`, `XDG_CACHE_HOME` and `XDG_CONFIG_HOME` under
+that writable data volume; without them `opencode serve` fails with `EACCES` on
+`/home/ubuntu/.local/state`. Re-check these facts when the image tag changes.
 
 ## HTTPS and forwarded headers
 
@@ -230,15 +233,17 @@ The `stat` output is metadata only; never print the auth file contents.
    | Repo path (host) | `/mnt/user/Development/repos/AgentAtrium-preview` |
    | Default branch | `dev` |
    | Verify | `dotnet build AgentAtrium.slnx` |
-   | Model | `anthropic/claude-sonnet-5-5` |
+   | Model | `opencode/big-pickle` |
    | Agent name | `build` |
    | Demo data | disabled |
 
-   **Model.** The preview pins every seeded role to `anthropic/claude-sonnet-5-5`, which the
-   dedicated server exposes. The local Designer/QA defaults (`openai/gpt-5.4` and
-   `openai/gpt-5.4-mini`) are not in that server's model list. If the target server exposes
-   different models, override `AgentAtrium__Seed__Model` deliberately before the first seed; a
-   model the server does not expose fails at model selection during the run.
+   **Model.** The isolated dedicated server's model list in this environment contains the free
+   `opencode/*` models; it does not expose the local `anthropic/claude-sonnet-5-5` or the
+   Designer/QA `openai/*` defaults. The preview therefore pins every seeded role to
+   `opencode/big-pickle`. If the target server exposes different models, override
+   `AgentAtrium__Seed__Model` deliberately before the first seed; a model the server does not
+   expose fails at model selection during the run. The model can also be corrected per role in
+   the existing database only before the next claim; the env override applies to a fresh seed.
 
    **Agent name.** The dedicated server exposes only the built-in agents `build`, `general`,
    `explore` and `plan`. The seeded role names (`programmer`, `reviewer`, `qa`, …) do not exist
