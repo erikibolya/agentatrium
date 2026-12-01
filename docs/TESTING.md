@@ -46,6 +46,8 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
 
 Migration tests that need a controlled history use `TemporaryDatabase`: it creates a throwaway database on the shared container, so a test can apply `Initial`, insert old-shaped rows with raw SQL, then apply M2 or run `Down` without disturbing the collection database. `SchemaCatalog` reads `information_schema` and `pg_indexes`, which is the only way to cover indexes that exist in the migration SQL but not in the EF model.
 
+Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) with a fake `IDashboardService` that returns snapshot A then B and counts reads. `HtmlRenderer` never calls `OnAfterRenderAsync`, so static page tests never start the refresh loop; the interaction tests do, and they wait on rendered state through the bounded `BoundedWait` helper (poll plus hard deadline) instead of fixed sleeps. The office interop contract is asserted with `FakeJSRuntime`/`FakeJSModule`, which records `import`, `init`, `update`, `destroy` and their payloads and can gate or fail a call, so the canvas does not need a browser or a manual smoke check.
+
 ## 3. Current inventory
 
 | Feature | Test | Status |
@@ -155,9 +157,31 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Unknown run id navigates to `/not-found` (component decision; HTTP 302 checked manually) | `RunPageRenderingTests.RunDetail_WithAnUnknownId_NavigatesToTheNotFoundRoute` | ✅ |
 | Empty run history renders the empty state | `RunPageRenderingTests.RunHistory_WithoutRuns_RendersTheEmptyState` | ✅ |
 | Board header links the Runs tab to `/runs` and renders persisted team/sidebar avatars | `RunPageRenderingTests.BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars` | ✅ |
-| Home renders the loop panel, with a demo notice when no project is persisted | `RunPageRenderingTests.BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars` | ✅ |
+| Home renders the loop panel for the persisted project and its persisted avatars | `RunPageRenderingTests.BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars` | ✅ |
+| Home without a project shows the empty board, never demo data | `RunPageRenderingTests.Home_WithoutAProject_ShowsAnEmptyBoardAndNoDemoData` | ✅ |
 | Home renders the loop panel with Start for a persisted Stopped project | `RunPageRenderingTests.Home_RendersTheLoopPanelForThePersistedProject` | ✅ |
 | Run pages declare the documented routes | `RunPageRenderingTests.RunPages_DeclareTheDocumentedRoutes` | ✅ |
+| Board projects the newest run per task and leaves tasks without a run empty | `DashboardServiceTests.GetSnapshot_ProjectsTheNewestRunPerTaskAndLeavesTasksWithoutARunEmpty` | ✅ |
+| Board selects the newest run per task in SQL with a window function and breaks ties on id | `DashboardServiceTests.GetSnapshot_SelectsTheNewestRunPerTaskInSqlAndBreaksTiesOnId` | ✅ |
+| A database without a project reads as null instead of an invented board | `DashboardServiceTests.GetSnapshot_WithoutAProject_ReturnsNullInsteadOfAnInventedBoard` | ✅ |
+| A database failure throws instead of returning demo data | `DashboardServiceTests.GetSnapshot_WhenTheDatabaseIsUnreachable_ThrowsInsteadOfReturningDemoData` | ✅ |
+| A cancelled dashboard read propagates the cancellation | `DashboardServiceTests.GetSnapshot_WhenTheReadIsCancelled_PropagatesTheCancellation` | ✅ |
+| Board card renders verified, verify failed, no verify and no-run states with the failure reason | `TaskCardViewRenderingTests.VerifiedRun_RendersTheVerifiedBadgeRunMetaAndBranch` / `FailedVerify_RendersTheFailedBadgeExitCodeAndPersistedFailureReason` / `RunWithoutVerifyEvidence_RendersNoVerifyInsteadOfAPass` / `TaskWithoutARun_RendersNoRunAndNoFabricatedEvidence` | ✅ |
+| Home renders persisted run evidence and none of the removed role scripts or disabled controls | `HomeLiveRenderingTests.Home_RendersThePersistedRunEvidenceAndNotTheRemovedFakeScript` | ✅ |
+| Selecting a task renders its persisted run detail and event timeline in the sidebar | `HomeLiveRenderingTests.Home_SelectedTask_RendersThePersistedRunDetailAndEventTimeline` | ✅ |
+| A selected task without a run shows the empty state and reads no run | `HomeLiveRenderingTests.Home_SelectedTaskWithoutARun_ShowsTheEmptyStateAndReadsNoRun` | ✅ |
+| Auto-refresh keeps the agent selection and the board view | `HomeLiveRenderingTests.Home_AutoRefresh_KeepsTheAgentSelectionAndTheBoardView` | ✅ |
+| Auto-refresh keeps the task selection and the office view and reloads changed run evidence | `HomeLiveRenderingTests.Home_AutoRefresh_KeepsTheSelectedTaskAndTheOfficeView` | ✅ |
+| A failed refresh keeps the last good snapshot and reports paused, never live | `HomeLiveRenderingTests.Home_FailedRefresh_KeepsTheLastGoodSnapshotAndShowsTheHonestHint` | ✅ |
+| A first read failure shows the read-failed screen, never a live demo board | `HomeLiveRenderingTests.Home_InitialReadFailure_ShowsTheErrorScreenAndNeverAFakeLiveBoard` | ✅ |
+| A reachable database without a project shows the empty state | `HomeLiveRenderingTests.Home_EmptyDatabase_ShowsTheEmptyStateInsteadOfADemoBoard` | ✅ |
+| A transient run-detail failure is retried on the next refresh | `HomeLiveRenderingTests.Home_TransientRunDetailFailure_RetriesOnTheNextRefresh` | ✅ |
+| A slow refresh never starts a second concurrent read | `HomeLiveRenderingTests.Home_SlowLoad_DoesNotStartASecondRead` | ✅ |
+| Office initializes the canvas once and updates it from a new snapshot without a remount | `OfficeViewRenderingTests.FirstRender_ImportsTheModuleAndInitializesTheCanvasWithTheSnapshot` / `SnapshotChange_UpdatesTheExistingCanvasInsteadOfReinitializingIt` | ✅ |
+| The office badge follows the board state: paused, unknown and no snapshot time | `OfficeViewRenderingTests.PausedBoard_RendersPausedInsteadOfLive` / `UnknownStateWithoutASnapshotTime_RendersNoSnapshotInsteadOfLive` | ✅ |
+| Deactivating the office destroys the canvas and returning reinitializes it | `OfficeViewRenderingTests.Deactivate_DestroysTheCanvasAndReinitializesItOnReturn` | ✅ |
+| A disconnected circuit marks the canvas offline instead of throwing | `OfficeViewRenderingTests.DisconnectedCircuit_MarksTheCanvasOfflineInsteadOfThrowing` | ✅ |
+| Disposing the office destroys and releases the canvas | `OfficeViewRenderingTests.Dispose_DestroysAndReleasesTheCanvas` | ✅ |
 | Loop start/pause/resume/stop round-trips through the durable row and wakes the worker | `LoopControlServiceTests.StartPauseResumeStop_RoundTripsThroughTheDurableRowAndSignalsTheWorker` | ✅ |
 | An invalid loop action returns a typed error and persists nothing | `LoopControlServiceTests.InvalidAction_ReturnsATypedErrorAndDoesNotPersistOrSignal` | ✅ |
 | A loop action after another actor's transition loses cleanly and keeps their state | `LoopControlServiceTests.Action_AfterAnotherActorChangedTheRow_LosesCleanlyAndKeepsTheirState` | ✅ |
@@ -169,7 +193,7 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Starting from the panel persists and renders the re-read Running state | `LoopPanelRenderingTests.StartAction_PersistsAndRendersTheReReadRunningState` | ✅ |
 | An invalid panel action renders the typed message and keeps the current state | `LoopPanelRenderingTests.InvalidAction_RendersTheTypedMessageAndKeepsTheCurrentState` | ✅ |
 | A panel action lost to another actor re-reads their state, not an optimistic one | `LoopPanelRenderingTests.ActionLostToAnotherActor_ReReadsTheirStateInsteadOfShowingOptimisticState` | ✅ |
-| A demo project renders no loop controls and says why | `LoopPanelRenderingTests.DemoProject_RendersNoLoopControlsAndSaysWhy` | ✅ |
+| A missing project renders no loop controls and says why | `LoopPanelRenderingTests.MissingProject_RendersNoLoopControlsAndSaysWhy` | ✅ |
 | Loop HTTP endpoints return the same state as the persisted row | `LoopApiTests.StartPauseResumeStop_ReturnsTheSameStateAsTheDatabase` | ✅ |
 | An invalid loop HTTP transition returns 409 and leaves the row untouched | `LoopApiTests.InvalidTransition_ReturnsConflictAndKeepsThePersistedRow` | ✅ |
 | Unknown loop HTTP projects return 404 for reads and actions | `LoopApiTests.UnknownProject_ReturnsNotFoundForReadsAndActions` | ✅ |

@@ -1,3 +1,4 @@
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
@@ -6,37 +7,35 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AgentAtrium.Web.Services;
 
+/// <summary>
+/// The board read model. It never substitutes demo data: a database failure propagates to the
+/// page (which keeps the last good snapshot and reports the failure), a cancellation propagates,
+/// and a database without a project reads as <c>null</c> — an empty board, not a fake one.
+/// </summary>
 public sealed class DashboardService(
     IDbContextFactory<AtriumDbContext> factory,
     IOpenCodeClient openCode,
-    SupervisorState supervisor,
-    ILogger<DashboardService> logger)
+    SupervisorState supervisor) : IDashboardService
 {
-    public async Task<DashboardSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
+    public async Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default)
     {
         var health = await openCode.GetHealthAsync(cancellationToken);
         var sessions = health.IsOnline
             ? await openCode.GetActiveSessionsAsync(cancellationToken)
             : [];
 
-        DashboardSnapshot? snapshot = null;
-        try
-        {
-            snapshot = await LoadFromDatabaseAsync(cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Could not load the dashboard from Postgres; using demo data.");
-        }
+        // No catch here on purpose. A failing or cancelled read is a failed read; the page owns
+        // the last-good-snapshot policy and the honest paused indicator.
+        var snapshot = await LoadFromDatabaseAsync(cancellationToken);
 
-        snapshot ??= DemoDashboard.Create();
-
-        return snapshot with
-        {
-            OpenCode = health,
-            SessionCount = sessions.Count,
-            Supervisor = supervisor.Snapshot()
-        };
+        return snapshot is null
+            ? null
+            : snapshot with
+            {
+                OpenCode = health,
+                SessionCount = sessions.Count,
+                Supervisor = supervisor.Snapshot()
+            };
     }
 
     private async Task<DashboardSnapshot?> LoadFromDatabaseAsync(CancellationToken cancellationToken)
@@ -61,12 +60,42 @@ public sealed class DashboardService(
             .OrderBy(a => a.DeskIndex)
             .ToListAsync(cancellationToken);
 
+        // One query, one row per task. The newest run is selected in SQL with ORDER BY
+        // (StartedAt DESC, Id DESC) LIMIT 1 per task, so the database never ships the run history
+        // of the project to discard all but the last row in memory.
         var tasks = await db.TaskItems
             .AsNoTracking()
-            .Include(t => t.Role)
-            .Include(t => t.Runs)
-            .ThenInclude(r => r.Agent)
             .Where(t => t.ProjectId == project.Id)
+            .Select(t => new
+            {
+                t.Id,
+                t.Title,
+                RoleName = t.Role != null ? t.Role.Name : null,
+                t.Status,
+                t.Priority,
+                t.StartedAt,
+                t.Description,
+                t.CreatedAt,
+                LatestRun = t.Runs
+                    .Where(r => r.Task.ProjectId == project.Id)
+                    .OrderByDescending(r => r.StartedAt)
+                    .ThenByDescending(r => r.Id)
+                    .Select(r => new LatestRunRow(
+                        r.Id,
+                        r.Status,
+                        r.Attempt,
+                        r.FailureReason,
+                        r.VerifyExitCode,
+                        r.CommitSha,
+                        r.BranchName,
+                        r.CostUsd,
+                        r.StartedAt,
+                        r.EndedAt,
+                        r.Agent.DisplayName,
+                        r.Agent.Initials,
+                        r.Agent.Color))
+                    .FirstOrDefault()
+            })
             .ToListAsync(cancellationToken);
 
         var agentCards = agents
@@ -84,26 +113,31 @@ public sealed class DashboardService(
             .ToList();
 
         var taskCards = BoardOrdering.Sort(
-            tasks.Select(t =>
-            {
-                var latestAgent = t.Runs
-                    .OrderByDescending(r => r.StartedAt)
-                    .Select(r => r.Agent)
-                    .FirstOrDefault();
-
-                return new TaskCard(
-                    t.Id,
-                    t.Title,
-                    t.Role?.Name ?? "Unassigned",
-                    t.Status,
-                    t.Priority,
-                    latestAgent?.DisplayName,
-                    latestAgent?.Initials,
-                    latestAgent?.Color,
-                    t.StartedAt,
-                    t.Description,
-                    t.CreatedAt);
-            }));
+            tasks.Select(t => new TaskCard(
+                t.Id,
+                t.Title,
+                t.RoleName ?? "Unassigned",
+                t.Status,
+                t.Priority,
+                t.LatestRun?.AgentName,
+                t.LatestRun?.AgentInitials,
+                t.LatestRun?.AgentColor,
+                t.StartedAt,
+                t.Description,
+                t.CreatedAt,
+                t.LatestRun is null
+                    ? null
+                    : new TaskRunEvidence(
+                        t.LatestRun.Id,
+                        t.LatestRun.Status,
+                        t.LatestRun.Attempt,
+                        t.LatestRun.FailureReason,
+                        t.LatestRun.VerifyExitCode,
+                        t.LatestRun.CommitSha,
+                        t.LatestRun.BranchName,
+                        t.LatestRun.CostUsd,
+                        t.LatestRun.StartedAt,
+                        t.LatestRun.EndedAt))));
 
         return new DashboardSnapshot(
             project.Id,
@@ -114,7 +148,25 @@ public sealed class DashboardService(
             taskCards,
             new OpenCodeHealth(false, null, "OpenCode has not been queried yet."),
             0,
-            supervisor.Snapshot(),
-            false);
+            supervisor.Snapshot());
     }
+
+    /// <summary>
+    /// The newest run columns for a task. The projection is resolved inside the per-task
+    /// subquery, so the ids come back with the row instead of being matched in memory.
+    /// </summary>
+    private sealed record LatestRunRow(
+        Guid Id,
+        RunStatus Status,
+        int Attempt,
+        string? FailureReason,
+        int? VerifyExitCode,
+        string? CommitSha,
+        string? BranchName,
+        decimal CostUsd,
+        DateTimeOffset StartedAt,
+        DateTimeOffset? EndedAt,
+        string AgentName,
+        string AgentInitials,
+        string AgentColor);
 }

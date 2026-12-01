@@ -1,0 +1,152 @@
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.JSInterop;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// Bounded wait for asynchronous component state. Polls a condition with a hard deadline so a
+/// broken refresh fails the test instead of hanging it; there is no unbounded sleep.
+/// </summary>
+internal static class BoundedWait
+{
+    public static async Task UntilAsync(
+        Func<bool> condition,
+        string description,
+        int timeoutMs = 5000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+
+        while (!condition())
+        {
+            if (Environment.TickCount64 > deadline)
+            {
+                throw new TimeoutException($"Timed out waiting for {description}.");
+            }
+
+            await Task.Delay(10);
+        }
+    }
+
+    public static async Task UntilAsync(
+        Func<Task<bool>> condition,
+        string description,
+        int timeoutMs = 5000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+
+        while (!await condition())
+        {
+            if (Environment.TickCount64 > deadline)
+            {
+                throw new TimeoutException($"Timed out waiting for {description}.");
+            }
+
+            await Task.Delay(10);
+        }
+    }
+}
+
+internal sealed class TestWebHostEnvironment : IWebHostEnvironment
+{
+    public string ApplicationName { get; set; } = "AgentAtrium.Tests";
+    public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();
+    public string WebRootPath { get; set; } = string.Empty;
+    public string EnvironmentName { get; set; } = "Development";
+    public string ContentRootPath { get; set; } = string.Empty;
+    public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+}
+
+internal sealed record JsCall(string Identifier, object?[]? Args);
+
+/// <summary>
+/// Records every JS interop call so a test can assert the office canvas contract (import, init,
+/// update) without a browser. Only <c>import</c> is served, and it returns <see cref="Module"/>.
+/// </summary>
+internal sealed class FakeJSRuntime : IJSRuntime
+{
+    public FakeJSModule Module { get; } = new();
+
+    /// <summary>Runtime-level calls such as <c>import</c>; module calls live on <see cref="Module"/>.</summary>
+    public List<JsCall> RuntimeCalls { get; } = [];
+
+    public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) =>
+        InvokeAsync<TValue>(identifier, CancellationToken.None, args);
+
+    public ValueTask<TValue> InvokeAsync<TValue>(
+        string identifier,
+        CancellationToken cancellationToken,
+        object?[]? args)
+    {
+        RuntimeCalls.Add(new JsCall(identifier, args));
+        return ValueTask.FromResult((TValue)(object)Module);
+    }
+}
+
+internal sealed class FakeJSModule : IJSObjectReference
+{
+    private readonly object _gate = new();
+    private readonly List<JsCall> _calls = [];
+
+    /// <summary>Identifier that should throw <see cref="JSDisconnectedException"/>.</summary>
+    public string? ThrowOnIdentifier { get; set; }
+
+    /// <summary>Identifier that should block until <see cref="Gate"/> is released.</summary>
+    public string? GateIdentifier { get; set; }
+
+    public TaskCompletionSource Gate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource GateEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public bool Disposed { get; private set; }
+
+    public IReadOnlyList<JsCall> Calls
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _calls.ToArray();
+            }
+        }
+    }
+
+    public IReadOnlyList<JsCall> CallsFor(string identifier) =>
+        Calls.Where(call => call.Identifier == identifier).ToArray();
+
+    public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) =>
+        Record<TValue>(identifier, args);
+
+    public ValueTask<TValue> InvokeAsync<TValue>(
+        string identifier,
+        CancellationToken cancellationToken,
+        object?[]? args) =>
+        Record<TValue>(identifier, args);
+
+    public ValueTask DisposeAsync()
+    {
+        Disposed = true;
+        return ValueTask.CompletedTask;
+    }
+
+    private async ValueTask<TValue> Record<TValue>(string identifier, object?[]? args)
+    {
+        lock (_gate)
+        {
+            _calls.Add(new JsCall(identifier, args));
+        }
+
+        if (GateIdentifier == identifier)
+        {
+            GateEntered.TrySetResult();
+            await Gate.Task;
+        }
+
+        if (ThrowOnIdentifier == identifier)
+        {
+            throw new JSDisconnectedException("The circuit is gone.");
+        }
+
+        return default(TValue)!;
+    }
+}

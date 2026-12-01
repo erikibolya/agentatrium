@@ -297,6 +297,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
     [Fact]
     public async Task BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars()
     {
+        await SeedGraphAsync();
         var navigation = new RecordingNavigationManager();
 
         var html = await RenderAsync<Home>(navigation);
@@ -305,17 +306,32 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("href=\"/runs\"", html);
         Assert.DoesNotContain("Runs</button>", html);
         Assert.Contains("data-testid=\"loop-panel\"", html);
-        Assert.Contains("Loop controls need a persisted project", rendered);
+        Assert.DoesNotContain("Loop controls need a persisted project", rendered);
 
-        Assert.Contains("background-color:#b8f36b;width:30px;height:30px", html);
-        Assert.Contains("background-color:#67e8f9;width:30px;height:30px", html);
-        Assert.Contains("background-color:#b8f36b;width:44px;height:44px", html);
-        Assert.Contains("AR", rendered);
-        Assert.Contains("MI", rendered);
+        Assert.Contains("background-color:#ffffff;width:30px;height:30px", html);
+        Assert.Contains("background-color:#ffffff;width:44px;height:44px", html);
+        Assert.Contains(">TA<", rendered);
         Assert.DoesNotContain("teamAgent.Initials", html);
         Assert.DoesNotContain("teamAgent.Color", html);
         Assert.DoesNotContain("selectedAgent.Initials", html);
         Assert.DoesNotContain("selectedAgent.Color", html);
+    }
+
+    [Fact]
+    public async Task Home_WithoutAProject_ShowsAnEmptyBoardAndNoDemoData()
+    {
+        var navigation = new RecordingNavigationManager();
+
+        var html = await RenderAsync<Home>(navigation);
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("No project is persisted yet.", rendered);
+        Assert.Contains("data-live=\"unknown\"", html);
+        Assert.Contains("No snapshot yet", rendered);
+        Assert.Contains("never substitutes demo data", rendered);
+        Assert.DoesNotContain("Demo data", rendered);
+        Assert.DoesNotContain("Aria", rendered);
+        Assert.DoesNotContain("href=\"/runs\"", html);
     }
 
     [Fact]
@@ -367,6 +383,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         services.AddRazorComponents();
         services.AddSingleton<IDbContextFactory<AtriumDbContext>>(Database.CreateFactory());
         services.AddSingleton<RunQueryService>();
+        services.AddSingleton<IRunQueryService>(services => services.GetRequiredService<RunQueryService>());
         services.AddSingleton<IOpenCodeClient>(new OfflineOpenCodeClient());
         services.AddSingleton<TimeProvider>(TimeProvider.System);
         services.AddSingleton(new SupervisorState(TimeProvider.System));
@@ -376,6 +393,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         services.AddSingleton<ITaskQueue>(new DapperTaskQueue(Database.CreateFactory()));
         services.AddSingleton<LoopControlService>();
         services.AddSingleton<DashboardService>();
+        services.AddSingleton<IDashboardService>(services => services.GetRequiredService<DashboardService>());
         services.AddSingleton<NavigationManager>(navigation);
 
         await using var provider = services.BuildServiceProvider();

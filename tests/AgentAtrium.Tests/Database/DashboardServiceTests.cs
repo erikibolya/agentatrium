@@ -1,7 +1,12 @@
+using System.Data.Common;
+using System.Text.RegularExpressions;
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Services;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace AgentAtrium.Tests.Database;
 
@@ -25,20 +30,241 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
             await db.SaveChangesAsync();
         }
 
-        var service = new DashboardService(
-            Database.CreateFactory(),
-            new OfflineOpenCodeClient(),
-            new SupervisorState(TimeProvider.System),
-            NullLogger<DashboardService>.Instance);
+        var snapshot = await CreateService().GetSnapshotAsync();
 
-        var snapshot = await service.GetSnapshotAsync();
-
-        Assert.False(snapshot.IsDemo);
+        Assert.NotNull(snapshot);
         Assert.Equal(
             ["high-old", "high-new", "middle", "low"],
             snapshot.Tasks.Select(task => task.Title).ToArray());
         Assert.Equal([1, 1, 2, 3], snapshot.Tasks.Select(task => task.Priority).ToArray());
         Assert.All(snapshot.Tasks, task => Assert.NotEqual(default, task.CreatedAt));
+        Assert.All(snapshot.Tasks, task => Assert.Null(task.LatestRun));
+    }
+
+    [Fact]
+    public async Task GetSnapshot_WithoutAProject_ReturnsNullInsteadOfAnInventedBoard()
+    {
+        var snapshot = await CreateService().GetSnapshotAsync();
+
+        Assert.Null(snapshot);
+    }
+
+    [Fact]
+    public async Task GetSnapshot_WhenTheDatabaseIsUnreachable_ThrowsInsteadOfReturningDemoData()
+    {
+        var service = new DashboardService(
+            new ThrowingDbContextFactory(new InvalidOperationException("connection refused")),
+            new OfflineOpenCodeClient(),
+            new SupervisorState(TimeProvider.System));
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => service.GetSnapshotAsync());
+
+        // A failed read is a failure. The page owns the last-good-snapshot policy.
+        Assert.Equal("connection refused", error.Message);
+    }
+
+    [Fact]
+    public async Task GetSnapshot_WhenTheReadIsCancelled_PropagatesTheCancellation()
+    {
+        var cancellationToken = new CancellationToken(canceled: true);
+        var service = new DashboardService(
+            new ThrowingDbContextFactory(new OperationCanceledException(cancellationToken)),
+            new OfflineOpenCodeClient(),
+            new SupervisorState(TimeProvider.System));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => service.GetSnapshotAsync(cancellationToken));
+    }
+
+    [Fact]
+    public async Task GetSnapshot_SelectsTheNewestRunPerTaskInSqlAndBreaksTiesOnId()
+    {
+        var startedAt = new DateTimeOffset(2026, 6, 1, 9, 0, 0, TimeSpan.Zero);
+        var graph = await SeedGraphAsync();
+
+        // The last two runs share a StartedAt. Their ids share a prefix and differ only in the
+        // final byte, where .NET and Postgres agree on the descending order.
+        var lowerId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+        var higherId = Guid.Parse("11111111-1111-1111-1111-222222222222");
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            task.Status = WorkItemStatus.Review;
+
+            for (var attempt = 1; attempt <= 40; attempt++)
+            {
+                db.Runs.Add(new Run
+                {
+                    TaskId = task.Id,
+                    AgentInstanceId = graph.Agent.Id,
+                    Status = RunStatus.Succeeded,
+                    Attempt = attempt,
+                    StartedAt = startedAt.AddMinutes(-attempt),
+                    EndedAt = startedAt.AddMinutes(-attempt).AddSeconds(30),
+                    VerifyExitCode = 0
+                });
+            }
+
+            db.Runs.Add(new Run
+            {
+                Id = lowerId,
+                TaskId = task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 41,
+                StartedAt = startedAt,
+                EndedAt = startedAt.AddMinutes(1),
+                VerifyExitCode = 0
+            });
+
+            db.Runs.Add(new Run
+            {
+                Id = higherId,
+                TaskId = task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Failed,
+                Attempt = 42,
+                StartedAt = startedAt,
+                EndedAt = startedAt.AddMinutes(2),
+                VerifyExitCode = 1,
+                FailureReason = "VerifyFailed"
+            });
+
+            await db.SaveChangesAsync();
+        }
+
+        var interceptor = new SqlCaptureInterceptor();
+        var options = new DbContextOptionsBuilder<AtriumDbContext>()
+            .UseNpgsql(Fixture.ConnectionString)
+            .AddInterceptors(interceptor)
+            .Options;
+
+        var snapshot = await CreateService(new SqlCapturingDbContextFactory(options)).GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        var card = snapshot.Tasks.Single(task => task.Id == graph.Task.Id);
+        Assert.NotNull(card.LatestRun);
+        Assert.Equal(higherId, card.LatestRun!.Id);
+        Assert.Equal(42, card.LatestRun.Attempt);
+        Assert.Equal(RunStatus.Failed, card.LatestRun.Status);
+        Assert.Equal("VerifyFailed", card.LatestRun.FailureReason);
+
+        // The newest run is chosen by SQL, not by shipping the 42 runs to the app and filtering
+        // in memory: exactly one command reads Runs and it keeps row 1 per task.
+        var runCommand = Assert.Single(
+            interceptor.Commands,
+            sql => sql.Contains("\"Runs\"", StringComparison.Ordinal));
+
+        // The provider resolves the newest run per task with a window function in SQL. The app
+        // receives one run row per task instead of the whole project history.
+        Assert.Matches(
+            new Regex("ROW_NUMBER\\(\\) OVER\\(PARTITION BY [a-z0-9]+\\.\"TaskId\" ORDER BY [a-z0-9]+\\.\"StartedAt\" DESC, [a-z0-9]+\\.\"Id\" DESC\\)"),
+            runCommand);
+        Assert.Matches(new Regex("WHERE [a-z0-9]+\\.row <= 1"), runCommand);
+        Assert.Contains("\"ProjectId\" = @project_Id", runCommand);
+
+        // Three reads per refresh: the project, its agents and its tasks with the newest run.
+        // No command returns more than one run row per task.
+        Assert.Equal(3, interceptor.Commands.Count);
+        Assert.DoesNotContain("SELECT r.*", runCommand, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("SELECT r.*", runCommand, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task GetSnapshot_ProjectsTheNewestRunPerTaskAndLeavesTasksWithoutARunEmpty()
+    {
+        var startedAt = new DateTimeOffset(2026, 6, 1, 9, 0, 0, TimeSpan.Zero);
+        var graph = await SeedGraphAsync();
+        Guid latestRunId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            task.Status = WorkItemStatus.Review;
+
+            db.TaskItems.Add(new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = "never-ran",
+                Description = "no run",
+                AcceptanceCriteria = "no run",
+                Status = WorkItemStatus.Ready,
+                CreatedAt = startedAt
+            });
+
+            var newest = new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Failed,
+                Attempt = 2,
+                StartedAt = startedAt.AddMinutes(20),
+                EndedAt = startedAt.AddMinutes(25),
+                FailureReason = "VerifyFailed",
+                VerifyExitCode = 1,
+                CommitSha = "0123456789abcdef0123456789abcdef01234567",
+                BranchName = "atrium/latest-run",
+                CostUsd = 0.75m
+            };
+
+            db.Runs.Add(newest);
+            await db.SaveChangesAsync();
+            latestRunId = newest.Id;
+
+            // The older run is inserted after the newer one, so insertion order cannot decide
+            // which run the board considers latest.
+            db.Runs.Add(new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 1,
+                StartedAt = startedAt,
+                EndedAt = startedAt.AddMinutes(5),
+                VerifyExitCode = 0,
+                CommitSha = "older-sha",
+                BranchName = "atrium/older-run",
+                CostUsd = 0.10m
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var snapshot = await CreateService().GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        var card = snapshot.Tasks.Single(task => task.Id == graph.Task.Id);
+        Assert.NotNull(card.LatestRun);
+        Assert.Equal(latestRunId, card.LatestRun!.Id);
+        Assert.Equal(RunStatus.Failed, card.LatestRun.Status);
+        Assert.Equal(2, card.LatestRun.Attempt);
+        Assert.Equal("VerifyFailed", card.LatestRun.FailureReason);
+        Assert.Equal(1, card.LatestRun.VerifyExitCode);
+        Assert.Equal("0123456789abcdef0123456789abcdef01234567", card.LatestRun.CommitSha);
+        Assert.Equal("atrium/latest-run", card.LatestRun.BranchName);
+        Assert.Equal(0.75m, card.LatestRun.CostUsd);
+        Assert.Equal(startedAt.AddMinutes(25), card.LatestRun.EndedAt);
+        Assert.Equal("Test Agent", card.AgentName);
+        Assert.Equal("TA", card.AgentInitials);
+        Assert.Equal("#ffffff", card.AgentColor);
+
+        var withoutRun = snapshot.Tasks.Single(task => task.Title == "never-ran");
+        Assert.Null(withoutRun.LatestRun);
+        Assert.Null(withoutRun.AgentName);
+        Assert.Null(withoutRun.AgentInitials);
+        Assert.Null(withoutRun.AgentColor);
+    }
+
+    private DashboardService CreateService(IDbContextFactory<AtriumDbContext>? factory = null) => new(
+        factory ?? Database.CreateFactory(),
+        new OfflineOpenCodeClient(),
+        new SupervisorState(TimeProvider.System));
+
+    private async Task<TaskGraph> SeedGraphAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        return await TestData.SeedTaskGraphAsync(db);
     }
 
     private sealed class OfflineOpenCodeClient : IOpenCodeClient
@@ -49,5 +275,37 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>([]);
+    }
+
+    private sealed class ThrowingDbContextFactory(Exception exception) : IDbContextFactory<AtriumDbContext>
+    {
+        public AtriumDbContext CreateDbContext() => throw exception;
+
+        public Task<AtriumDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
+            Task.FromException<AtriumDbContext>(exception);
+    }
+
+    private sealed class SqlCapturingDbContextFactory(DbContextOptions<AtriumDbContext> options)
+        : IDbContextFactory<AtriumDbContext>
+    {
+        public AtriumDbContext CreateDbContext() => new(options);
+
+        public Task<AtriumDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(CreateDbContext());
+    }
+
+    private sealed class SqlCaptureInterceptor : DbCommandInterceptor
+    {
+        public List<string> Commands { get; } = [];
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            Commands.Add(command.CommandText);
+            return ValueTask.FromResult(result);
+        }
     }
 }
