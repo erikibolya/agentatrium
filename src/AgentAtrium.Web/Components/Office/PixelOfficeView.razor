@@ -1,0 +1,213 @@
+@using AgentAtrium.Web.Components.Office
+@using AgentAtrium.Web.Models
+@inject IJSRuntime JS
+
+<div class="flex h-full min-h-0 w-full bg-[#0a1220]" data-testid="pixel-office">
+    <div class="relative flex min-w-0 flex-1 flex-col">
+        <div class="relative min-h-0 flex-1 overflow-hidden">
+            <div id="pixel-office-canvas"
+                 data-testid="pixel-office-canvas"
+                 class="absolute inset-0 touch-none select-none"></div>
+
+            <div class="pointer-events-none absolute left-4 top-4 flex flex-col items-start gap-1.5">
+                <span class="border border-white/15 bg-[#0a1220]/85 px-2 py-1 font-mono text-[8px] font-semibold uppercase tracking-[0.18em] text-slate-300">
+                    Pixel office · preview
+                </span>
+                @if (Snapshot.IsDemo)
+                {
+                    <span class="border border-amber-300/40 bg-amber-300/15 px-2 py-1 font-mono text-[8px] font-semibold uppercase tracking-[0.14em] text-amber-100">
+                        Demo snapshot
+                    </span>
+                }
+            </div>
+        </div>
+
+        <div class="flex h-14 shrink-0 items-center gap-1.5 overflow-x-auto border-t border-white/10 bg-[#0a1220] px-3">
+            <a href="/"
+               class="shrink-0 border border-white/10 bg-white/[0.03] px-3 py-2 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-300 transition hover:border-white/25 hover:text-white"
+               data-office-action="back-to-board">Back to board</a>
+            <a href="/runs"
+               class="shrink-0 border border-white/10 bg-white/[0.03] px-3 py-2 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-300 transition hover:border-white/25 hover:text-white"
+               data-office-action="runs">Runs</a>
+
+            <span class="mx-1 h-5 w-px shrink-0 bg-white/10"></span>
+
+            <button type="button"
+                    data-office-action="fit"
+                    class="shrink-0 border border-white/10 bg-white/[0.03] px-3 py-2 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-300 transition hover:border-white/25 hover:text-white"
+                    @onclick="FitAsync">Fit</button>
+            <button type="button"
+                    data-office-action="zoom-out"
+                    aria-label="Zoom out"
+                    class="grid h-8 w-8 shrink-0 place-items-center border border-white/10 bg-white/[0.03] font-mono text-sm text-slate-300 transition hover:border-white/25 hover:text-white"
+                    @onclick="ZoomOutAsync">−</button>
+            <button type="button"
+                    data-office-action="zoom-in"
+                    aria-label="Zoom in"
+                    class="grid h-8 w-8 shrink-0 place-items-center border border-white/10 bg-white/[0.03] font-mono text-sm text-slate-300 transition hover:border-white/25 hover:text-white"
+                    @onclick="ZoomInAsync">+</button>
+
+            <span class="ml-auto hidden font-mono text-[8px] uppercase tracking-[0.08em] text-slate-600 sm:block">Wheel zoom · drag to pan</span>
+
+            <span data-testid="office-live"
+                  title="The page re-reads the dashboard every 3 seconds."
+                  class="ml-2 inline-flex shrink-0 items-center gap-1.5 border border-white/10 bg-white/[0.02] px-2 py-1.5 font-mono text-[8px] font-semibold uppercase tracking-[0.1em] @LiveTone">
+                <span class="h-1.5 w-1.5 rounded-full @LiveDot"></span>
+                @LiveLabel
+                <span class="text-slate-500">@OfficeDisplay.Timestamp(SnapshotAt)</span>
+            </span>
+        </div>
+    </div>
+
+    <div class="hidden w-[320px] shrink-0 lg:block xl:w-[344px]">
+        <OfficeSidebar Snapshot="Snapshot"
+                       SelectedAgentId="SelectedAgentId"
+                       OnSelectAgent="OnSelectAgent" />
+    </div>
+</div>
+
+@code {
+    private const string ElementId = "pixel-office-canvas";
+
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<PixelOfficeView>? _dotNetRef;
+    private DashboardSnapshot? _lastSnapshot;
+    private Guid? _lastSelectedAgentId;
+    private bool _initialized;
+    private bool _destroyed;
+
+    [Parameter, EditorRequired] public DashboardSnapshot Snapshot { get; set; } = default!;
+    [Parameter] public DateTimeOffset SnapshotAt { get; set; }
+    [Parameter] public Guid? SelectedAgentId { get; set; }
+    [Parameter] public EventCallback<Guid> OnSelectAgent { get; set; }
+
+    private string LiveTone => Snapshot.IsDemo ? "text-amber-200" : "text-lime-200";
+
+    private string LiveDot => Snapshot.IsDemo ? "bg-amber-300" : "bg-lime-300";
+
+    private string LiveLabel => Snapshot.IsDemo ? "Demo" : "Live";
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_destroyed)
+        {
+            return;
+        }
+
+        if (!_initialized)
+        {
+            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/office-pixel.js");
+            _dotNetRef ??= DotNetObjectReference.Create(this);
+            await _module.InvokeVoidAsync("init", ElementId, BuildState(), _dotNetRef);
+            _initialized = true;
+            _lastSnapshot = Snapshot;
+            _lastSelectedAgentId = SelectedAgentId;
+            return;
+        }
+
+        var snapshotChanged = !ReferenceEquals(_lastSnapshot, Snapshot);
+        var selectionChanged = _lastSelectedAgentId != SelectedAgentId;
+
+        if (snapshotChanged)
+        {
+            await _module!.InvokeVoidAsync("update", BuildState());
+            _lastSnapshot = Snapshot;
+            _lastSelectedAgentId = SelectedAgentId;
+        }
+        else if (selectionChanged)
+        {
+            await _module!.InvokeVoidAsync("setSelection", SelectedAgentId?.ToString() ?? string.Empty);
+            _lastSelectedAgentId = SelectedAgentId;
+        }
+    }
+
+    /// <summary>Click handler forwarded from the canvas through the DotNetObjectReference.</summary>
+    [JSInvokable]
+    public Task SelectAgentAsync(string agentId)
+    {
+        if (!Guid.TryParse(agentId, out var id) ||
+            Snapshot.Agents.All(agent => agent.Id != id))
+        {
+            return Task.CompletedTask;
+        }
+
+        return OnSelectAgent.InvokeAsync(id);
+    }
+
+    public Task FitAsync() => InvokeModuleAsync("fit");
+
+    public Task ZoomInAsync() => InvokeModuleAsync("zoomIn");
+
+    public Task ZoomOutAsync() => InvokeModuleAsync("zoomOut");
+
+    private object BuildState() => new
+    {
+        projectName = Snapshot.ProjectName,
+        selectedAgentId = SelectedAgentId?.ToString(),
+        agents = Snapshot.Agents.Select(agent => new
+        {
+            id = agent.Id.ToString(),
+            name = agent.Name,
+            role = agent.Role,
+            state = agent.State.ToString(),
+            task = agent.CurrentTask,
+            deskIndex = agent.DeskIndex,
+            color = agent.Color,
+            initials = agent.Initials
+        }).ToArray(),
+        snapshotAt = SnapshotAt.ToUniversalTime().ToString("O")
+    };
+
+    private async Task InvokeModuleAsync(string method)
+    {
+        if (!_initialized || _module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _module.InvokeVoidAsync(method);
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is already gone.
+        }
+        catch (ObjectDisposedException)
+        {
+            // A navigation disposed the module before the click reached it.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_destroyed)
+        {
+            return;
+        }
+
+        _destroyed = true;
+
+        if (_module is not null)
+        {
+            try
+            {
+                await _module.InvokeVoidAsync("destroy");
+                await _module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // The circuit is already gone.
+            }
+            catch (ObjectDisposedException)
+            {
+                // The module was already released.
+            }
+        }
+
+        _module = null;
+        _dotNetRef?.Dispose();
+        _dotNetRef = null;
+        _initialized = false;
+    }
+}

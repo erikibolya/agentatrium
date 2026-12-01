@@ -1,0 +1,159 @@
+@page "/office-preview"
+@using AgentAtrium.Web.Components.Office
+@using AgentAtrium.Web.Models
+@inject DashboardService Dashboard
+@inject ILogger<OfficePreview> Logger
+@implements IAsyncDisposable
+
+<PageTitle>AgentAtrium — Pixel office preview</PageTitle>
+
+@if (_loading)
+{
+    <div class="flex h-screen items-center justify-center bg-[#0a1220]">
+        <div class="text-center">
+            <div class="mx-auto grid h-10 w-10 animate-pulse place-items-center bg-lime-300 text-[10px] font-black text-[#08111b]">AA</div>
+            <p class="mt-4 font-mono text-[10px] uppercase tracking-[0.3em] text-slate-500">Opening the floor</p>
+        </div>
+    </div>
+}
+else if (_snapshot is null)
+{
+    <div class="flex h-screen items-center justify-center bg-[#0a1220] px-6">
+        <div class="max-w-md border border-white/10 bg-[#0b1523] p-6 text-center">
+            <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-300">No snapshot</p>
+            <h1 class="mt-3 text-xl font-semibold text-white">The office cannot open.</h1>
+            <p class="mt-2 text-sm leading-6 text-slate-400">@( _loadError ?? "Start PostgreSQL, then reload. The office renders only a real dashboard snapshot." )</p>
+            <a href="/" class="mt-4 inline-block border border-white/15 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.12em] text-slate-300">Back to board</a>
+        </div>
+    </div>
+}
+else
+{
+    <div class="h-screen w-full overflow-hidden">
+        <PixelOfficeView Snapshot="_snapshot"
+                         SnapshotAt="_snapshotAt"
+                         SelectedAgentId="_selectedAgentId"
+                         OnSelectAgent="SelectAgent" />
+    </div>
+}
+
+@code {
+    private readonly SemaphoreSlim _loadGate = new(1, 1);
+
+    private DashboardSnapshot? _snapshot;
+    private DateTimeOffset _snapshotAt = DateTimeOffset.UtcNow;
+    private Guid? _selectedAgentId;
+    private CancellationTokenSource? _cts;
+    private Task? _refreshTask;
+    private bool _loading = true;
+    private string? _loadError;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _cts = new CancellationTokenSource();
+        await LoadAsync(_cts.Token);
+        _loading = false;
+        _refreshTask = RefreshAsync(_cts.Token);
+    }
+
+    private void SelectAgent(Guid id) => _selectedAgentId = id;
+
+    /// <summary>
+    /// One snapshot read at a time. A tick that arrives while a read is still in flight is skipped
+    /// rather than queued, so a slow OpenCode probe cannot pile up work behind the timer.
+    /// </summary>
+    private async Task LoadAsync(CancellationToken cancellationToken)
+    {
+        if (!await _loadGate.WaitAsync(TimeSpan.Zero, cancellationToken))
+        {
+            return;
+        }
+
+        try
+        {
+            var snapshot = await Dashboard.GetSnapshotAsync(cancellationToken);
+            _snapshot = snapshot;
+            _snapshotAt = DateTimeOffset.UtcNow;
+            _selectedAgentId = PickSelection(snapshot, _selectedAgentId);
+            _loadError = null;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not read the office snapshot.");
+            _loadError = "Could not read the dashboard snapshot. The last good snapshot stays on screen.";
+        }
+        finally
+        {
+            _loadGate.Release();
+        }
+    }
+
+    private static Guid? PickSelection(DashboardSnapshot snapshot, Guid? current)
+    {
+        if (current is { } currentId && snapshot.Agents.Any(agent => agent.Id == currentId))
+        {
+            return currentId;
+        }
+
+        return snapshot.Agents.FirstOrDefault(agent => agent.State == AgentState.Working)?.Id
+            ?? snapshot.Agents.FirstOrDefault()?.Id;
+    }
+
+    private async Task RefreshAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                try
+                {
+                    await InvokeAsync(async () =>
+                    {
+                        await LoadAsync(cancellationToken);
+                        StateHasChanged();
+                    });
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The circuit ended between the timer tick and the render.
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page is being disposed.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+
+        if (_refreshTask is not null)
+        {
+            try
+            {
+                await _refreshTask;
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected when the page leaves.
+            }
+        }
+
+        _cts?.Dispose();
+        _cts = null;
+        _loadGate.Dispose();
+    }
+}
