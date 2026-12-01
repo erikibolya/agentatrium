@@ -5,8 +5,27 @@ namespace AgentAtrium.Infrastructure.Data;
 
 public static class AtriumSeeder
 {
-    public static async Task SeedAsync(AtriumDbContext db, CancellationToken cancellationToken = default)
+    /// <summary>Seeds the local development defaults, exactly as before seed options existed.</summary>
+    public static Task SeedAsync(AtriumDbContext db, CancellationToken cancellationToken = default) =>
+        SeedAsync(db, new AtriumSeedOptions(), cancellationToken);
+
+    /// <summary>
+    /// Seeds the demo project, roles, agents and tasks once. The first project in the database
+    /// wins: a deployment-specific seed never edits an existing installation.
+    /// </summary>
+    public static async Task SeedAsync(
+        AtriumDbContext db,
+        AtriumSeedOptions options,
+        CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(options);
+
+        options.Normalize();
+        options.Validate();
+        var modelOverride = options.ResolveModel();
+        var agentNameOverride = options.AgentName;
+
         if (await db.Projects.AnyAsync(cancellationToken))
         {
             return;
@@ -17,8 +36,8 @@ public static class AtriumSeeder
         var orchestrator = new Role
         {
             Name = "Orchestrator",
-            AgentName = "orchestrator",
-            Model = "anthropic/claude-sonnet-5-5",
+            AgentName = agentNameOverride ?? "orchestrator",
+            Model = modelOverride ?? "anthropic/claude-sonnet-5-5",
             SystemPrompt = "Decompose goals into small tasks. Delegate only. Never edit application code.",
             PermissionsJson = """{"edit":"deny","shell":"deny","subagent":"allow"}"""
         };
@@ -26,8 +45,8 @@ public static class AtriumSeeder
         var programmer = new Role
         {
             Name = "Programmer",
-            AgentName = "programmer",
-            Model = "anthropic/claude-sonnet-5-5",
+            AgentName = agentNameOverride ?? "programmer",
+            Model = modelOverride ?? "anthropic/claude-sonnet-5-5",
             SystemPrompt = "Implement one task in its worktree. Run the verify command. Never merge.",
             PermissionsJson = """{"edit":"allow","shell":"ask","subagent":"deny"}"""
         };
@@ -35,8 +54,8 @@ public static class AtriumSeeder
         var designer = new Role
         {
             Name = "Designer",
-            AgentName = "designer",
-            Model = "openai/gpt-5.4",
+            AgentName = agentNameOverride ?? "designer",
+            Model = modelOverride ?? "openai/gpt-5.4",
             SystemPrompt = "Produce interaction specs and visual direction. Prefer small, testable changes.",
             PermissionsJson = """{"edit":"allow","shell":"deny","subagent":"deny"}"""
         };
@@ -44,8 +63,8 @@ public static class AtriumSeeder
         var reviewer = new Role
         {
             Name = "Reviewer",
-            AgentName = "reviewer",
-            Model = "anthropic/claude-sonnet-5-5",
+            AgentName = agentNameOverride ?? "reviewer",
+            Model = modelOverride ?? "anthropic/claude-sonnet-5-5",
             SystemPrompt = "Review the diff against acceptance criteria. Approve or reject with evidence. Read only.",
             PermissionsJson = """{"edit":"deny","shell":"deny","subagent":"deny"}"""
         };
@@ -53,19 +72,19 @@ public static class AtriumSeeder
         var qa = new Role
         {
             Name = "QA",
-            AgentName = "qa",
-            Model = "openai/gpt-5.4-mini",
+            AgentName = agentNameOverride ?? "qa",
+            Model = modelOverride ?? "openai/gpt-5.4-mini",
             SystemPrompt = "Write and run tests. Reproduce failures before fixes. Report exact commands and output.",
             PermissionsJson = """{"edit":"allow","shell":"allow","subagent":"deny"}"""
         };
 
         var project = new Project
         {
-            Name = "AgentAtrium",
-            RepoPath = @"D:\dev\agentatrium",
-            DefaultBranch = "dev",
-            SetupCommand = "dotnet restore AgentAtrium.slnx",
-            VerifyCommand = "dotnet test AgentAtrium.slnx",
+            Name = options.ProjectName,
+            RepoPath = options.RepoPath,
+            DefaultBranch = options.DefaultBranch,
+            SetupCommand = string.IsNullOrEmpty(options.SetupCommand) ? null : options.SetupCommand,
+            VerifyCommand = options.VerifyCommand,
             BudgetUsd = 25m,
             CreatedAt = now.AddDays(-2)
         };
@@ -162,6 +181,27 @@ public static class AtriumSeeder
             StateChangedAt = now.AddMinutes(-60),
             CostToday = 0.00m
         };
+
+        db.Projects.Add(project);
+        db.ProjectLoops.Add(loop);
+        db.Roles.AddRange(orchestrator, programmer, designer, reviewer, qa);
+        db.Agents.AddRange(aria, milo, nova, iris, sol, lina);
+
+        if (!options.IncludeDemoData)
+        {
+            // A deployment seed is not a demo. Keep the team visible but idle, and never create
+            // demo tasks, runs, events or an approval that the supervisor could mistake for work.
+            foreach (var agent in new[] { aria, milo, nova, iris, sol, lina })
+            {
+                agent.State = AgentState.Idle;
+                agent.CurrentTask = null;
+                agent.StateChangedAt = now;
+                agent.CostToday = 0m;
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            return;
+        }
 
         var scaffold = new TaskItem
         {
@@ -364,10 +404,6 @@ public static class AtriumSeeder
             Summary = "README drafted."
         };
 
-        db.Projects.Add(project);
-        db.ProjectLoops.Add(loop);
-        db.Roles.AddRange(orchestrator, programmer, designer, reviewer, qa);
-        db.Agents.AddRange(aria, milo, nova, iris, sol, lina);
         db.TaskItems.AddRange(
             scaffold, database, openCodeStream, supervisorPlan, office, reviewGate, schemaReview, readme, tests, budgets);
         db.Runs.AddRange(miloRun, ariaRun, irisRun, scaffoldRun, databaseRun, readmeRun);

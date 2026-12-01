@@ -1,0 +1,258 @@
+# AgentAtrium preview deployment on Holly
+
+> **PREVIEW / LAN-VPN ONLY. NOT PRODUCTION.**
+>
+> This stack has **no application authentication**. It controls shell-capable agents: anyone who
+> can reach the route can start the supervisor. Keep the DNS name and Traefik route on the LAN/VPN
+> only, never public. The M5 auth boundary (users, roles, audit) must land before any public
+> exposure. The real Holly deployment is a **Komodo stack**; this compose file is a preview
+> template and rollback reference, not the long-lived operating configuration.
+
+## What this preview proves
+
+- AgentAtrium runs in a container against a **dedicated, isolated** OpenCode server in the same
+  compose project, using HTTP Basic auth (`OpenCode__Username` / `OpenCode__Password`).
+- PostgreSQL 17 runs beside it with a dedicated preview volume.
+- The app reaches Traefik on `websecure` with the `cloudflare` resolver and the existing
+  `traefik_network`. Traefik terminates TLS and forwards HTTP to the app; explicit forwarded-header
+  handling makes HTTPS redirection safe behind the proxy.
+- The app and OpenCode mount the same preview clone at `/workspace`, so session directories,
+  worktrees and commits line up.
+
+It does **not** prove production hardening. The image carries the .NET SDK so the seeded
+`dotnet test` verify command can run; production would use the ASP.NET runtime image and a
+separate, Docker-enabled verify runner.
+
+## Why OpenCode is isolated
+
+The shared `opencode` container on Holly mounts `/mnt/user`, the Docker socket and the shared
+OpenCode data. Letting autonomous preview agents run there would give them the whole host and the
+shared credentials. This stack therefore starts its **own** OpenCode service:
+
+- image `opencode-dev:2.1.4` (override with `${OPENCODE_IMAGE}`);
+- user `1000:1000`, `opencode serve --hostname 0.0.0.0 --port 4096`;
+- only the preview clone `/mnt/user/Development/repos/AgentAtrium-preview` mounted at `/workspace`;
+- no whole-`/mnt/user` mount, no Docker socket, no shared `opencode_internal` network and no shared
+  `service.json`;
+- a dedicated data volume for `/home/ubuntu/.local/share/opencode`;
+- the model auth file mounted **read-only** at
+  `/home/ubuntu/.local/share/opencode/auth.json` from
+  `/mnt/user/ProgramDataSSD/OpenCode/data/auth.json`.
+
+The shared OpenCode config directory is deliberately **not** mounted: it contains the shared
+server password. No `opencode-config/opencode.jsonc` is needed for the preview; the project's
+`AGENTS.md` inside the preview clone is enough project configuration. If the dedicated server ever
+needs provider settings, add a non-secret `opencode-config/opencode.jsonc` under this directory and
+mount that file only — never copy the shared config directory.
+
+The auth file is a secret. Do not print it, copy it into the repository or attach it to a report.
+
+Only the app joins `traefik_network`; the app, dedicated OpenCode and PostgreSQL share the private
+`agentatrium-preview` stack network.
+
+## Prerequisites on Holly
+
+- Docker and a **separate preview clone** at
+  `/mnt/user/Development/repos/AgentAtrium-preview`. Do not use the main checkout as the preview
+  project repository: every run creates worktrees and commits there.
+- The local `opencode-dev:2.1.4` image (or the image named by `OPENCODE_IMAGE`).
+- The model auth file at `/mnt/user/ProgramDataSSD/OpenCode/data/auth.json`, readable by uid 1000.
+- Existing `traefik_network` and the Traefik/cloudflare resolver.
+- The preview clone and both containers writable by uid/gid `1000:1000`. The OpenCode service is
+  fixed to that user; the app image defaults to it too.
+
+Check the non-secret facts (this never prints the auth file or a password):
+
+```bash
+stat -c '%U:%G %a' /mnt/user/ProgramDataSSD/OpenCode/data/auth.json   # uid 1000 must read it
+docker image inspect "${OPENCODE_IMAGE:-opencode-dev:2.1.4}" --format '{{.Id}}'
+docker network inspect traefik_network >/dev/null && echo "traefik network exists"
+```
+
+The `stat` output is metadata only; never print the auth file contents.
+
+## First deployment
+
+1. **Create or refresh the preview clone** on the host:
+
+   ```bash
+   cd /mnt/user/Development/repos
+   # First time: clone the same AgentAtrium repository into a dedicated directory.
+   git clone https://github.com/erikibolya/agentatrium.git AgentAtrium-preview
+   cd AgentAtrium-preview
+   git switch dev
+   git pull --ff-only
+   ```
+
+   Refresh the *preview* clone, not the main checkout. The stack builds from this clone's
+   `deploy/preview` directory.
+
+2. **Give the preview clone to uid/gid 1000** so both containers can create worktrees, edit files
+   and commit:
+
+   ```bash
+   chown -R 1000:1000 /mnt/user/Development/repos/AgentAtrium-preview
+   ```
+
+   If the clone must keep another owner, build the app with matching `APP_UID`/`APP_GID`, but the
+   dedicated OpenCode service still runs as `1000:1000`; the simplest preview is one shared
+   `1000:1000` owner.
+
+3. **Create the env file from the secret source.** Never commit it:
+
+   ```bash
+   cd deploy/preview
+   cp .env.example .env
+   # Edit .env:
+   #   OPENCODE_PASSWORD = a NEW random value for this dedicated server; do not reuse the shared
+   #                        OpenCode server's password
+   #   POSTGRES_PASSWORD = a new random value used only by this preview stack
+   chmod 600 .env
+   ```
+
+   Generate a password with `openssl rand -base64 32` (or the secret store). The same value is
+   injected into the dedicated OpenCode service and the app, so they agree; it never leaves this
+   stack.
+
+4. **Build the app image:**
+
+   ```bash
+   cd /mnt/user/Development/repos/AgentAtrium-preview/deploy/preview
+   docker compose build
+   ```
+
+   If the preview clone is owned by another uid/gid, add
+   `--build-arg APP_UID="$(stat -c %u ../../)" --build-arg APP_GID="$(stat -c %g ../../)"`.
+
+5. **Start the stack:**
+
+   ```bash
+   docker compose up -d
+   docker compose ps
+   docker compose logs --tail=50 opencode app
+   ```
+
+   On the first start the OpenCode data volume may be root-owned. If the `opencode` service logs a
+   permission error, initialize it once and start again:
+
+   ```bash
+   docker compose run --rm --user root --entrypoint sh opencode \
+     -c 'chown 1000:1000 /home/ubuntu/.local/share/opencode'
+   docker compose up -d
+   ```
+
+6. **Verify health and the proxy path** through Traefik over LAN/VPN:
+
+   ```bash
+   curl -fsS https://agent-atrium.ibolya.cz/api/health
+   ```
+
+   Expected JSON: `{"status":"ok","service":"agentatrium"}`. A redirect loop here usually means
+   forwarded headers were lost; check that Traefik sends `X-Forwarded-Proto` and that the app is
+   only reachable through the `traefik_network`. Do not publish the app port directly.
+
+7. **Check the OpenCode badge.** Open <https://agent-atrium.ibolya.cz> on the LAN/VPN. The header
+   must say **OpenCode live** (the detail tile says **Connected**). **OpenCode offline** means the
+   dedicated `opencode` service is not up, the base URL/stack network is wrong, or the Basic auth
+   password does not match. Check `docker compose logs opencode app`; never print the password or
+   the auth file.
+
+8. **Check the seeded project and paths.** The first start migrates and seeds exactly once:
+
+   | Setting | Value |
+   |---|---|
+   | Project | `AgentAtrium` |
+   | Repo path (container) | `/workspace` |
+   | Repo path (host) | `/mnt/user/Development/repos/AgentAtrium-preview` |
+   | Default branch | `dev` |
+   | Verify | `dotnet test AgentAtrium.slnx` |
+   | Agent name | `build` |
+   | Demo data | disabled |
+
+   **Agent name.** The dedicated server exposes only the built-in agents `build`, `general`,
+   `explore` and `plan`. The seeded role names (`programmer`, `reviewer`, `qa`, …) do not exist
+   there, and a run would fail at `SetAgentAsync`. `AgentAtrium__Seed__AgentName=build` therefore
+   points every seeded role at the built-in `build` agent. Remove the override (or set another
+   existing agent name) if the target server defines custom agents.
+
+   **Demo data.** `AgentAtrium__Seed__IncludeDemoData=false` seeds only the project, roles, agents
+   and the `Stopped` loop row. It creates no demo tasks, runs, run events or approval, and every
+   agent starts `Idle` with no current task and zero cost. This avoids the demo `Running` rows
+   looking like real work and a fake active run keeping the supervisor polling. The board and runs
+   pages are empty on purpose; there is no task-creation UI yet. To inspect the demo board, use a
+   fresh database with `IncludeDemoData=true` and never start the loop on it.
+
+   A non-empty database is never reseeded, so changing `AgentAtrium__Seed__*` later does not edit
+   the existing project. Change the project and roles deliberately instead.
+
+9. **Worktree root.** Runs create linked worktrees under the preview clone:
+
+   ```
+   /workspace/.atrium/worktrees/<task-id>                                    (container)
+   /mnt/user/Development/repos/AgentAtrium-preview/.atrium/worktrees/<task-id>  (host)
+   ```
+
+   The branch is `atrium/<task-id>`. Worktrees are retained after success and failure for review.
+   `.atrium/` is self-ignoring, so the main checkout stays clean. The app user must be able to
+   create and remove these directories, run `git worktree` and commit. The dedicated OpenCode user
+   is the same uid/gid, so agent edits and app commits do not fight over ownership.
+
+10. **First Start.** Open the board, check the loop panel, and press **Start**. With the clean
+    preview seed there are no tasks yet, so the loop starts, finds nothing claimable and stops with
+    `QueueEmpty` — that is the expected proof that the control surface and worker work. Do not use
+    the demo seed for a real Start: its `Running` tasks and demo run are fixtures, not safe work.
+    Once real tasks exist, the supervisor claims the highest-priority ready task, creates a
+    worktree, opens an OpenCode session in it, prompts, waits, verifies and records the run.
+
+    > **Verify limitation:** the seeded command is `dotnet test AgentAtrium.slnx`. The AgentAtrium
+    > test suite uses Testcontainers for its PostgreSQL integration tests, so the app container
+    > needs a Docker-enabled verify runner for the full suite. Without one, runs end `VerifyFailed`
+    > even though the agent's work may be correct. For a UI-only preview, set
+    > `AgentAtrium__Seed__VerifyCommand=dotnet build AgentAtrium.slnx` **before the first seed**
+    > (or edit the project row). Do not mount the host Docker socket into this unauthenticated
+    > preview app just to make tests pass.
+
+## Auth and secrets
+
+- `OPENCODE_PASSWORD` is generated for the dedicated preview server and shared only between its
+  `opencode` service and the app. Do not reuse the shared server's password.
+- The app reads it as `OpenCode__Password`. It is never in `appsettings.json`, the image or this
+  repository. `OpenCodeOptions.ToString()` masks it, and no startup log prints it.
+- Empty `OpenCode__Password` means "no Authorization header", which is what local unauthenticated
+  servers need.
+- `/mnt/user/ProgramDataSSD/OpenCode/data/auth.json` is mounted read-only. Never mount the shared
+  OpenCode config directory or copy the auth file into the repo.
+- There is no `service.json`, no Docker socket and no `/mnt/user` mount in this stack.
+
+## Rollback
+
+The preview is disposable, but the database and OpenCode data volumes are not:
+
+```bash
+cd /mnt/user/Development/repos/AgentAtrium-preview/deploy/preview
+
+# Stop and remove the app, dedicated opencode, database, networks. Keep named volumes.
+docker compose down
+
+# DESTRUCTIVE: also deletes the preview database, run history, approvals and OpenCode state.
+# Ask before running this outside a throwaway preview.
+# docker compose down -v
+```
+
+To roll back only the app image, rebuild `agentatrium-preview:local` from the previous commit and
+`docker compose up -d app`. The dedicated OpenCode image is independent of the app image.
+
+## Operating rules
+
+- **Komodo owns the real deployment.** Create/refresh the application stack in Komodo with the
+  same environment values (secrets from Komodo's secret store), not by hand-editing a live
+  compose file. This directory is the source of truth for the template.
+- Keep the dedicated OpenCode container dedicated. Do not attach it to the shared opencode network,
+  mount the shared config/data or the Docker socket, or point it at `/mnt/user`.
+- Do not expose the route publicly and do not remove the LAN/VPN boundary until M5 provides
+  authentication, authorization and an audit trail.
+- Do not put real passwords, tokens, auth files or `.env` files in git. The examples use
+  `change-me` only.
+- One worktree per run. Never point two supervisors at the same checkout.
+- Stop the loop before taking the stack down mid-run; a restart recovers expired leases through
+  the queue, but a clean stop is easier to reason about.

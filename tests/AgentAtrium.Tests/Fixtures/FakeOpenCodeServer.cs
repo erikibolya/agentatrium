@@ -43,7 +43,12 @@ public enum FakeOpenCodeMode
 }
 
 /// <summary>A request received by <see cref="FakeOpenCodeServer"/>.</summary>
-public sealed record FakeOpenCodeRequest(string Method, string Path, string? Body, DateTimeOffset ReceivedAt);
+public sealed record FakeOpenCodeRequest(
+    string Method,
+    string Path,
+    string? Body,
+    string? Authorization,
+    DateTimeOffset ReceivedAt);
 
 /// <summary>Snapshot of a fake OpenCode session.</summary>
 public sealed record FakeOpenCodeSession(
@@ -84,6 +89,7 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
     private int _promptFailureStatusCode = StatusCodes.Status502BadGateway;
     private int _messagePageSize = 100;
     private string? _promptFailureTag = "SkillLoadError";
+    private string? _requiredAuthorization;
 
     private static readonly string[] CreateSessionProperties =
     [
@@ -209,6 +215,19 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
     /// <summary>Status returned by the interrupt endpoint; 200 by default. Set 5xx to fail a cleanup.</summary>
     public int InterruptFailureStatusCode { get; set; } = StatusCodes.Status200OK;
 
+    /// <summary>
+    /// Requires HTTP Basic auth on every request with the given credentials. Returns 401 when
+    /// the header is missing or wrong, so tests can prove a client sends the configured secret.
+    /// </summary>
+    public void RequireBasicAuth(string username, string password)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        ArgumentException.ThrowIfNullOrEmpty(password);
+
+        var token = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}"));
+        _requiredAuthorization = "Basic " + token;
+    }
+
     /// <summary>Requests received so far, in arrival order.</summary>
     public IReadOnlyList<FakeOpenCodeRequest> Requests => _requests.ToArray();
 
@@ -293,6 +312,20 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
     private void MapEndpoints(WebApplication app)
     {
+        app.Use(async (context, next) =>
+        {
+            var expected = _requiredAuthorization;
+            if (expected is not null &&
+                !string.Equals(context.Request.Headers.Authorization, expected, StringComparison.Ordinal))
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                context.Response.Headers["WWW-Authenticate"] = "Basic realm=\"opencode\"";
+                return;
+            }
+
+            await next(context);
+        });
+
         app.MapGet(Route("/global/health"), GetLegacyHealth);
         app.MapGet(Route("/api/info"), GetInfo);
         app.MapPost(Route("/api/session"), CreateSessionAsync);
@@ -1014,6 +1047,7 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
             context.Request.Method,
             context.Request.Path + context.Request.QueryString,
             body,
+            context.Request.Headers.Authorization,
             DateTimeOffset.UtcNow));
     }
 

@@ -1,0 +1,39 @@
+# Build output and test artifacts
+**/bin/
+**/obj/
+**/TestResults/
+**/coverage/
+**/*.trx
+**/*.coverage
+**/*.coveragexml
+
+# Git metadata and agent worktrees
+.git/
+.gitignore
+.atrium/
+**/.atrium/
+
+# Node dependencies and generated bundles
+**/node_modules/
+web/dist/
+
+# Local configuration and secrets (the example files stay for documentation)
+.env
+**/.env
+**/.env.*
+!**/.env.example
+appsettings.Local.json
+**/appsettings.Local.json
+*.pfx
+*.pem
+
+# IDE and OS noise
+.vs/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Not needed to build or run the image
+docs/
+deploy/

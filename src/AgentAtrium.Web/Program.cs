@@ -2,6 +2,7 @@ using AgentAtrium.Infrastructure;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Api;
 using AgentAtrium.Web.Components;
+using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Web.Services;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -18,6 +19,10 @@ builder.Services.AddScoped<IRunQueryService>(services => services.GetRequiredSer
 builder.Services.AddScoped<LoopControlService>();
 
 var app = builder.Build();
+
+// Behind Traefik the TLS connection ends at the proxy and the app is reached over HTTP. Consume
+// the forwarded scheme before HSTS/https redirection so an HTTPS request is not redirected again.
+app.UseAtriumForwardedHeaders();
 
 if (!app.Environment.IsDevelopment())
 {
