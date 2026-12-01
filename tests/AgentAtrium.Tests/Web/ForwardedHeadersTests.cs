@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.HttpsPolicy;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -14,13 +13,15 @@ namespace AgentAtrium.Tests.Web;
 public sealed class ForwardedHeadersTests
 {
     [Fact]
-    public async Task ForwardedHttpsScheme_DoesNotRedirect_WhileDirectHttpDoes()
+    public async Task ProductionHttpsConfiguration_DirectHttpRedirectsTo443_AndForwardedHttpsPasses()
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
-        // UseHttpsRedirection needs a port when the app itself listens only on HTTP.
-        builder.Services.Configure<HttpsRedirectionOptions>(options => options.HttpsPort = 443);
+        builder.Configuration["ForwardedHeaders:KnownNetworks"] = AtriumForwardedHeaders.DefaultTraefikNetwork;
+
+        // Use the same production registration as Program.cs; do not inject a private test port.
+        builder.Services.AddAtriumHttpsRedirection();
 
         var app = builder.Build();
         app.UseAtriumForwardedHeaders();
@@ -45,6 +46,7 @@ public sealed class ForwardedHeadersTests
             using var direct = await client.GetAsync("probe");
             Assert.Equal(HttpStatusCode.TemporaryRedirect, direct.StatusCode);
             Assert.Equal("https", direct.Headers.Location?.Scheme);
+            Assert.Equal(443, direct.Headers.Location?.Port);
 
             using var forwardedRequest = new HttpRequestMessage(HttpMethod.Get, "probe");
             forwardedRequest.Headers.Add("X-Forwarded-Proto", "https");

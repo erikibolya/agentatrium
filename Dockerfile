@@ -30,9 +30,10 @@ RUN dotnet publish src/AgentAtrium.Web/AgentAtrium.Web.csproj \
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS runtime
 
-# The app runs as a non-root user. A bind mount of the repository must be writable by this
-# uid/gid. On Holly, either chown the mounted repo root to 1000:1000 or set APP_UID/APP_GID
-# (and compose `user:`) to the owner of /mnt/user/Development/repos. See deploy/preview/README.md.
+# The app runs as the SDK image's existing uid/gid 1000 (`ubuntu`). Do not create a duplicate
+# account: the base already owns uid 1000. A bind mount of the repository must be writable by
+# this uid/gid. On Holly, either chown the mounted repo to 1000:1000 or change these args and the
+# base user check below together. See deploy/preview/README.md.
 ARG APP_UID=1000
 ARG APP_GID=1000
 
@@ -45,29 +46,34 @@ RUN apt-get update \
         openssh-client \
         tini \
     && rm -rf /var/lib/apt/lists/* \
-    && if ! getent group "${APP_GID}" > /dev/null; then groupadd --gid "${APP_GID}" atrium; fi \
-    && useradd --uid "${APP_UID}" --gid "${APP_GID}" --create-home --shell /bin/bash --non-unique atrium
+    && if [ "$(id -u ubuntu)" != "${APP_UID}" ] || [ "$(id -g ubuntu)" != "${APP_GID}" ]; then \
+        echo "The SDK base image's ubuntu user is not ${APP_UID}:${APP_GID}; keep APP_UID/APP_GID at 1000:1000 or update the base user." >&2; \
+        exit 1; \
+    fi
 
 ENV DOTNET_RUNNING_IN_CONTAINER=true \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_NOLOGO=1 \
     ASPNETCORE_URLS=http://+:8080 \
     ASPNETCORE_ENVIRONMENT=Production \
-    HOME=/home/atrium
+    HOME=/home/ubuntu
 
 # Reuse the packages restored in the build stage so a verify command in a run worktree starts warm.
-COPY --from=build --chown=atrium:atrium /root/.nuget/packages /home/atrium/.nuget/packages
+COPY --from=build --chown=ubuntu:ubuntu /root/.nuget/packages /home/ubuntu/.nuget/packages
 
 WORKDIR /app
-COPY --from=build --chown=atrium:atrium /app/publish ./
+COPY --from=build --chown=ubuntu:ubuntu /app/publish ./
 
-USER atrium
+USER ubuntu
 EXPOSE 8080
 
 # DatabaseInitializer applies migrations on startup. Keep the start period so the first migration
 # can finish before health probes count; raise it only for a large existing database.
+# The healthcheck sends X-Forwarded-Proto from loopback so HTTPS redirection passes, and asserts
+# an exact 200: curl --fail alone accepts 3xx redirects.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD curl --fail --silent --show-error http://127.0.0.1:8080/api/health || exit 1
+    CMD curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+        -H 'X-Forwarded-Proto: https' http://127.0.0.1:8080/api/health | grep -q '^200$'
 
 # tini reaps zombie processes from `dotnet` / git children. Docker's `init: true` is an
 # equivalent alternative, but not both: this entrypoint already is the init process.

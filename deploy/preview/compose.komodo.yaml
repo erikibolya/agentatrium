@@ -1,0 +1,10 @@
+# Komodo live Stack override.
+#
+# The live stack deploys the prebuilt `agentatrium-preview:local` image. Building from source is
+# a separate, deliberate step so a Komodo deploy cannot silently rebuild with a half-updated
+# checkout. Keep this file next to compose.yaml in the Komodo stack directory.
+#
+# Requires Docker Compose 2.24+ for the `!reset` tag.
+services:
+  app:
+    build: !reset null

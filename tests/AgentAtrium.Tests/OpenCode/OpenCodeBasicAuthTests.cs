@@ -165,6 +165,40 @@ public sealed class OpenCodeBasicAuthTests
         Assert.All(server.Requests, request => Assert.Equal(ExpectedHeader, request.Authorization));
     }
 
+    [Theory]
+    [InlineData("wrong-secret")]
+    [InlineData("")]
+    public async Task Health_IsOffline_WhenBasicAuthIsRejected(string password)
+    {
+        await using var server = await FakeOpenCodeServer.StartAsync();
+        server.RequireBasicAuth(Username, Password);
+        using var provider = BuildProvider(server.BaseAddress.ToString(), password);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var health = await provider.GetRequiredService<IOpenCodeClient>().GetHealthAsync(timeout.Token);
+
+        Assert.False(health.IsOnline);
+        Assert.Contains("401", health.Message);
+    }
+
+    [Theory]
+    [InlineData("wrong-secret")]
+    [InlineData("")]
+    public async Task RunApi_FailsWithUnauthorized_WhenBasicAuthIsRejected(string password)
+    {
+        await using var server = await FakeOpenCodeServer.StartAsync();
+        server.RequireBasicAuth(Username, Password);
+        using var provider = BuildProvider(server.BaseAddress.ToString(), password);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var api = provider.GetRequiredService<IOpenCodeRunApi>();
+
+        var error = await Assert.ThrowsAsync<OpenCodeProtocolException>(
+            () => api.CreateSessionAsync(Path.GetTempPath(), "Rejected auth", timeout.Token));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, error.StatusCode);
+        Assert.Contains("HTTP 401", error.Message);
+    }
+
     [Fact]
     public async Task EventStreamClientAuthenticatesAgainstAServerThatRequiresBasicAuth()
     {

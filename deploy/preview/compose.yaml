@@ -32,9 +32,10 @@ services:
     environment:
       ASPNETCORE_URLS: http://+:8080
       ASPNETCORE_ENVIRONMENT: Production
-      # Program.cs also configures forwarded headers explicitly and trusts only this private
-      # stack network. Traefik terminates TLS and forwards HTTP to this container.
-      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+      # Program.cs configures forwarded headers explicitly: loopback and this Traefik network are
+      # trusted for X-Forwarded-For/Proto. Do not also set ASPNETCORE_FORWARDEDHEADERS_ENABLED;
+      # that would add a second, broader forwarded-headers middleware.
+      ForwardedHeaders__KnownNetworks: 172.28.0.0/16
 
       # Dedicated identity for commits made by the supervisor. Do not use the human's identity;
       # without these, the first run fails at `git commit` in the container.
@@ -103,11 +104,16 @@ services:
     user: "1000:1000"
     restart: unless-stopped
     working_dir: /workspace
+    # Verified on the Holly opencode-dev:2.1.4 image: Entrypoint=null, Cmd starts with
+    # ["opencode","serve",...], User=root, WorkingDir=/repos. Keep entrypoint empty so a future
+    # image with an inherited entrypoint cannot prepend another `opencode` to the command.
+    # Re-check these facts whenever the image tag changes.
+    entrypoint: []
     command: ["opencode", "serve", "--hostname", "0.0.0.0", "--port", "4096"]
     environment:
       HOME: /home/ubuntu
-      # Generated for this dedicated server only. Never reuse the shared opencode server's
-      # password, and never commit it.
+      # The 2.1.4 serve command reads this variable for HTTP Basic auth. Generated for this
+      # dedicated server only; never reuse the shared opencode server's password.
       OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?set OPENCODE_PASSWORD in deploy/preview/.env}
     volumes:
       # The only repository the preview agent can see. No whole-/mnt/user mount, no Docker socket.

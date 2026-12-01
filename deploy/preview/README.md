@@ -52,6 +52,36 @@ The auth file is a secret. Do not print it, copy it into the repository or attac
 Only the app joins `traefik_network`; the app, dedicated OpenCode and PostgreSQL share the private
 `agentatrium-preview` stack network.
 
+### Verified OpenCode image facts
+
+The Holly local `opencode-dev:2.1.4` image was checked before this template was written:
+
+| Fact | Value |
+|---|---|
+| Entrypoint | `null` |
+| Cmd | `["opencode", "serve", "--hostname", "0.0.0.0", "--port", "4096"]` |
+| User | `root` |
+| WorkingDir | `/repos` |
+
+Compose overrides the user to `1000:1000` and clears the entrypoint explicitly
+(`entrypoint: []`) while keeping the same command, so a future image that gains an entrypoint
+cannot produce `opencode opencode serve ...`. The service environment is `HOME=/home/ubuntu`,
+`OPENCODE_PASSWORD` is the 2.1.4 serve password variable, the data volume is
+`/home/ubuntu/.local/share/opencode`, and the model auth file is mounted read-only at
+`/home/ubuntu/.local/share/opencode/auth.json`. Re-check these facts when the image tag changes.
+
+## HTTPS and forwarded headers
+
+Traefik terminates TLS and reaches the app over HTTP. The app configures `HttpsPort = 443` and
+trusts `X-Forwarded-For` / `X-Forwarded-Proto` only from loopback and
+`ForwardedHeaders__KnownNetworks` (default and preview value: Holly's `172.28.0.0/16` Traefik
+network). A request through Traefik therefore stays HTTPS and is not redirected again; a direct
+HTTP request would redirect to `https://<host>:443`. The app publishes no host port, but other
+containers on the private stack network can still open an HTTP connection; they are outside the
+trusted ranges and cannot spoof the scheme. Do not add the stack network to
+`ForwardedHeaders__KnownNetworks`, and do not set `ASPNETCORE_FORWARDEDHEADERS_ENABLED` as well —
+the explicit middleware is the only forwarded-headers setup.
+
 ## Network allowlist
 
 The Traefik router also applies `agentatrium-preview-lan`, an `ipAllowList` middleware restricted
@@ -79,8 +109,9 @@ If a different identity is required for preview commits, set all four env vars t
 - The local `opencode-dev:2.1.4` image (or the image named by `OPENCODE_IMAGE`).
 - The model auth file at `/mnt/user/ProgramDataSSD/OpenCode/data/auth.json`, readable by uid 1000.
 - Existing `traefik_network` and the Traefik/cloudflare resolver.
-- The preview clone and both containers writable by uid/gid `1000:1000`. The OpenCode service is
-  fixed to that user; the app image defaults to it too.
+- The preview clone and the app/OpenCode containers writable by uid/gid `1000:1000`. The app image
+  uses the SDK base image's existing `ubuntu` user (uid/gid 1000); the OpenCode service is fixed to
+  the same user.
 
 Check the non-secret facts (this never prints the auth file or a password):
 
@@ -88,6 +119,8 @@ Check the non-secret facts (this never prints the auth file or a password):
 stat -c '%U:%G %a' /mnt/user/ProgramDataSSD/OpenCode/data/auth.json   # uid 1000 must read it
 docker image inspect "${OPENCODE_IMAGE:-opencode-dev:2.1.4}" --format '{{.Id}}'
 docker network inspect traefik_network >/dev/null && echo "traefik network exists"
+# The subnet must match ForwardedHeaders__KnownNetworks (172.28.0.0/16).
+docker network inspect traefik_network --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'
 ```
 
 The `stat` output is metadata only; never print the auth file contents.
@@ -115,9 +148,9 @@ The `stat` output is metadata only; never print the auth file contents.
    chown -R 1000:1000 /mnt/user/Development/repos/AgentAtrium-preview
    ```
 
-   If the clone must keep another owner, build the app with matching `APP_UID`/`APP_GID`, but the
-   dedicated OpenCode service still runs as `1000:1000`; the simplest preview is one shared
-   `1000:1000` owner.
+   The app image uses the SDK base image's existing `ubuntu` user (uid/gid 1000) and checks the
+   explicit `APP_UID`/`APP_GID` build args against it. Keep the preview clone at `1000:1000`; do
+   not change the build args away from that pair with this base image.
 
 3. **Create the env file from the secret source.** Never commit it:
 
@@ -142,8 +175,8 @@ The `stat` output is metadata only; never print the auth file contents.
    docker compose build
    ```
 
-   If the preview clone is owned by another uid/gid, add
-   `--build-arg APP_UID="$(stat -c %u ../../)" --build-arg APP_GID="$(stat -c %g ../../)"`.
+   If the preview clone is owned by another uid/gid, fix the ownership rather than the build args:
+   the SDK base image and the dedicated OpenCode service both use `1000:1000`.
 
 5. **Start the stack:**
 
@@ -170,11 +203,17 @@ The `stat` output is metadata only; never print the auth file contents.
 
    ```bash
    curl -fsS https://agent-atrium.ibolya.cz/api/health
+   # Exact 200 check inside the container; curl --fail alone accepts 3xx redirects.
+   docker compose exec app sh -c \
+     "curl -s -o /dev/null -w '%{http_code}' -H 'X-Forwarded-Proto: https' http://127.0.0.1:8080/api/health" \
+     | grep -qx 200
+   docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q app)"
    ```
 
-   Expected JSON: `{"status":"ok","service":"agentatrium"}`. A redirect loop here usually means
-   forwarded headers were lost; check that Traefik sends `X-Forwarded-Proto` and that the app is
-   only reachable through the `traefik_network`. Do not publish the app port directly.
+   Expected JSON: `{"status":"ok","service":"agentatrium"}` and health status `healthy`. A
+   redirect loop here usually means forwarded headers were lost; check that Traefik sends
+   `X-Forwarded-Proto` and that the app trusts the Traefik network. The app publishes no host
+   port; do not expose it directly.
 
 7. **Check the OpenCode badge.** Open <https://agent-atrium.ibolya.cz> on the LAN/VPN. The header
    must say **OpenCode live** (the detail tile says **Connected**). **OpenCode offline** means the
@@ -254,7 +293,7 @@ The `stat` output is metadata only; never print the auth file contents.
   servers need.
 - `/mnt/user/ProgramDataSSD/OpenCode/data/auth.json` is mounted read-only. Never mount the shared
   OpenCode config directory or copy the auth file into the repo.
-- There is no `service.json`, no Docker socket and no `/mnt/user` mount in this stack.
+- There is no `service.json`, no Docker socket and no whole-`/mnt/user` mount in this stack.
 
 ## Rollback
 
@@ -274,13 +313,21 @@ docker compose down
 To roll back only the app image, rebuild `agentatrium-preview:local` from the previous commit and
 `docker compose up -d app`. The dedicated OpenCode image is independent of the app image.
 
+## Komodo live stack
+
+The real deployment is a Komodo Stack with `files_on_host = true`. See
+[`komodo.md`](komodo.md) for the live stack directory, resource fields, image build/tag, the
+`compose.komodo.yaml` override without `build`, the auth-file mount, ownership, first start and
+health check. Do not hand-edit a live stack that Komodo manages.
+
 ## Operating rules
 
 - **Komodo owns the real deployment.** Create/refresh the application stack in Komodo with the
   same environment values (secrets from Komodo's secret store), not by hand-editing a live
-  compose file. This directory is the source of truth for the template.
+  compose file. This directory is the source of truth for the template; `komodo.md` is the live
+  runbook.
 - Keep the dedicated OpenCode container dedicated. Do not attach it to the shared opencode network,
-  mount the shared config/data or the Docker socket, or point it at `/mnt/user`.
+  mount the shared config/data or the Docker socket, or give it the whole `/mnt/user` root.
 - Do not expose the route publicly and do not remove the LAN/VPN boundary until M5 provides
   authentication, authorization and an audit trail.
 - Do not put real passwords, tokens, auth files or `.env` files in git. The examples use

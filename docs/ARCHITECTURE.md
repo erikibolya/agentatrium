@@ -229,7 +229,7 @@ A prompt like "keep going until the tasks are done" is not a loop. It cannot enf
 - OpenCode may require HTTP Basic auth. `OpenCode__Username` and `OpenCode__Password` configure all three HTTP clients (health, event stream, run API); an empty password sends no `Authorization` header. The password comes from the environment or a secret store, never from committed `appsettings`. `OpenCodeOptions.ToString()` masks it.
 - The preview deployment under `deploy/preview/` is deliberately unauthenticated and LAN/VPN-only. It is temporary: the M5 auth boundary must exist before the route is exposed publicly. It is not production-ready.
 - The preview runs its own isolated OpenCode service with only the preview clone mounted. It must not use the shared OpenCode container (which mounts `/mnt/user` and the Docker socket) or the shared OpenCode network/config. The model auth file is mounted read-only; the shared config directory contains the shared server password and stays out of the stack.
-- Forwarded headers (`X-Forwarded-For`, `X-Forwarded-Proto`) are trusted only from the private stack network. The app publishes no host port, so Traefik is the only reachable client; never expose the app directly or a client could spoof the scheme.
+- Forwarded headers (`X-Forwarded-For`, `X-Forwarded-Proto`) are trusted only from loopback and the configured Traefik network (`ForwardedHeaders:KnownNetworks`, Holly default `172.28.0.0/16`). The app publishes no host port, but other containers on the private stack network can still reach it; they are outside the trusted ranges and cannot spoof the scheme. `HttpsPort` is explicit (443) so direct HTTP redirects work behind the TLS-terminating proxy. Never expose the app directly.
 - Provider credentials live in OpenCode. The app never reads or displays them.
 - Run worktrees are isolated from the main checkout; the default root is self-ignoring so orchestration never dirties the project. A later milestone adds a container per run.
 - Verify commands run as the app user. Environment allow-listing filters variables only; it is not a filesystem or network sandbox. Background children are contained by the M2.7b process group/job, with the residual Windows assignment race and Unix self-daemonizing escape documented in `docs/TESTING.md`; a fully hostile command needs a container or cgroup per run.
@@ -249,7 +249,7 @@ and a dedicated, isolated OpenCode service (`opencode-dev:2.1.4`) in one compose
 authenticates to OpenCode with HTTP Basic auth. Only the app joins `traefik_network`; the app,
 OpenCode and PostgreSQL share the private stack network. Both app and OpenCode mount only the
 preview clone at `/workspace`, so worktree session directories match. The OpenCode service has no
-Docker socket, no `/mnt/user` mount and no shared config directory; only the model auth file is
+Docker socket, no whole-`/mnt/user` mount and no shared config directory; only the model auth file is
 mounted read-only. The Traefik router is restricted to private ranges by an IP allowlist as
 defense in depth, not application auth. The app uses a dedicated `AgentAtrium <agentatrium@local>`
 git identity for supervisor commits, and seeds the project as `AgentAtrium Preview` to keep it
@@ -264,7 +264,7 @@ so a full `dotnet test` verify needs a Docker-enabled runner later. The preview 
 smoke test, not a CI replacement. The route
 (`agent-atrium.ibolya.cz`, `websecure`, `cloudflare`, port 8080) is LAN/VPN-only and has no
 application auth. The real deployment is a Komodo stack; the compose file is a template and a
-rollback reference. See `deploy/preview/README.md`.
+rollback reference. See `deploy/preview/README.md` and `deploy/preview/komodo.md`.
 
 ## 8. What is intentionally missing
 
