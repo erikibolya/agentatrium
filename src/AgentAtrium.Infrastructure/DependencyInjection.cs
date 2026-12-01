@@ -29,6 +29,14 @@ public static class DependencyInjection
             client.Timeout = TimeSpan.FromSeconds(Math.Max(1, options.TimeoutSeconds));
         });
 
+        services.AddHttpClient<IOpenCodeEventStream, OpenCodeEventStreamClient>((sp, client) =>
+        {
+            var options = sp.GetRequiredService<IOptions<OpenCodeOptions>>().Value;
+            client.BaseAddress = new Uri(options.BaseUrl);
+            // The event stream is long-lived; only cancellation may end a request.
+            client.Timeout = Timeout.InfiniteTimeSpan;
+        });
+
         services.AddHostedService<DatabaseInitializer>();
         return services;
     }
