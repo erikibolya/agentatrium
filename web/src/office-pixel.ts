@@ -25,6 +25,7 @@ type OfficeState = {
   selectedAgentId?: string | null;
   agents: OfficeAgent[];
   snapshotAt?: string | null;
+  liveState?: string | null;
 };
 
 type DotNetLike = {
@@ -544,7 +545,30 @@ function drawWallSign(scene: Container, state: OfficeState): void {
   label(scene, name, x + width / 2, y + height / 2 + 2, 9, PALETTE.cream, "700", 0.5);
 
   const stamp = snapshotClock(state.snapshotAt);
-  label(scene, stamp ? `SYNC ${stamp}` : "FLOOR 01", x + width / 2, y + height + 12, 7, PALETTE.inkSoft, "600", 0.5);
+  const readState = state.liveState === "paused"
+    ? "PAUSED"
+    : state.liveState === "live"
+      ? "LIVE"
+      : state.liveState === "offline"
+        ? "OFFLINE"
+        : "NO READ";
+  const readColor = state.liveState === "paused"
+    ? PALETTE.amber
+    : state.liveState === "live"
+      ? PALETTE.lime
+      : state.liveState === "offline"
+        ? PALETTE.red
+        : PALETTE.slate;
+  label(
+    scene,
+    stamp ? `${readState} · ${stamp}` : readState,
+    x + width / 2,
+    y + height + 12,
+    7,
+    readColor,
+    "700",
+    0.5
+  );
 }
 
 function drawRoomRugs(scene: Container): void {

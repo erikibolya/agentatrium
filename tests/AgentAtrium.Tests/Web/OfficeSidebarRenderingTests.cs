@@ -18,14 +18,21 @@ public sealed class OfficeSidebarRenderingTests
     [Fact]
     public async Task RendersRealCountsAgentsProjectTaskAndSystemValues()
     {
-        var snapshot = OfficeTestSupport.CreateSnapshot(projectId: Guid.NewGuid());
-        await using var host = await OfficeSidebarHost.StartAsync(snapshot, snapshot.Agents[2].Id);
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+        await using var host = await OfficeSidebarHost.StartAsync(
+            snapshot,
+            snapshot.Agents[2].Id,
+            liveState: "live",
+            snapshotAt: OfficeTestSupport.Now);
         var html = host.Html;
 
         Assert.Contains("AGENT ATRIUM", html);
         Assert.Contains("OPERATIONS FLOOR", html);
         Assert.Contains("5 online", html);
         Assert.Contains("6 on floor", html);
+        Assert.Contains("data-live=\"live\"", html);
+        Assert.Contains("Live", html);
+        Assert.Contains(OfficeTestSupport.Now.ToLocalTime().ToString("HH:mm:ss"), html);
 
         AssertStat(html, "working", "2");
         AssertStat(html, "idle", "1");
@@ -56,7 +63,6 @@ public sealed class OfficeSidebarRenderingTests
         Assert.Contains("Wire the OpenCode event stream", html);
         Assert.Contains("Review the database schema", html);
         Assert.Contains("Draw the pixel office", html);
-        Assert.Contains("Scaffold the solution", html);
         Assert.Contains("Milo", html);
 
         Assert.Contains("OpenCode API reachable", html);
@@ -68,16 +74,61 @@ public sealed class OfficeSidebarRenderingTests
         Assert.Contains("data-supervisor-task", html);
         Assert.Contains("Wire the OpenCode event stream", html);
         Assert.Contains("data-testid=\"office-loop-panel\"", html);
-        Assert.DoesNotContain("Demo snapshot", html);
     }
 
     [Fact]
-    public async Task SelectedAgent_RendersTheHighlightOnItsRowOnly()
+    public async Task LatestRuns_UseThePersistedRunEvidenceAndLinkToTheRunPage()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+        var running = snapshot.Tasks.Single(task => task.Title == "Wire the OpenCode event stream");
+        var review = snapshot.Tasks.Single(task => task.Title == "Review the database schema");
+        var ready = snapshot.Tasks.Single(task => task.Title == "Draw the pixel office");
+
+        await using var host = await OfficeSidebarHost.StartAsync(
+            snapshot,
+            snapshot.Agents[0].Id,
+            liveState: "live",
+            snapshotAt: OfficeTestSupport.Now);
+        var html = host.Html;
+        var rendered = System.Net.WebUtility.HtmlDecode(html);
+
+        Assert.NotNull(running.LatestRun);
+        Assert.NotNull(review.LatestRun);
+        Assert.Null(ready.LatestRun);
+
+        var runningRun = running.LatestRun!;
+        var reviewRun = review.LatestRun!;
+
+        Assert.Contains($"href=\"/runs/{runningRun.Id}\"", html);
+        Assert.Contains($"data-run-id=\"{runningRun.Id}\"", html);
+        Assert.Contains("data-verify=\"verified\"", html);
+        Assert.Contains(">verified<", rendered);
+        Assert.Contains("#2 · Succeeded", rendered);
+        Assert.Contains("atrium/pixel-office · 0123456", rendered);
+
+        Assert.Contains($"href=\"/runs/{reviewRun.Id}\"", html);
+        Assert.Contains($"data-run-id=\"{reviewRun.Id}\"", html);
+        Assert.Contains("data-verify=\"failed\"", html);
+        Assert.Contains(">verify failed<", rendered);
+        Assert.Contains("#1 · Failed", rendered);
+        Assert.Contains("VerifyFailed", rendered);
+        Assert.Contains("atrium/review-schema", rendered);
+        Assert.Contains("No run yet", rendered);
+    }
+
+    [Fact]
+    public async Task SelectedAgent_RendersTheHighlightOnItsRowAndTheCallbackFires()
     {
         var snapshot = OfficeTestSupport.CreateSnapshot();
         var selected = snapshot.Agents[3];
+        Guid? callbackId = null;
 
-        await using var host = await OfficeSidebarHost.StartAsync(snapshot, selected.Id);
+        await using var host = await OfficeSidebarHost.StartAsync(
+            snapshot,
+            selected.Id,
+            liveState: "live",
+            snapshotAt: OfficeTestSupport.Now,
+            onSelectAgent: EventCallback.Factory.Create<Guid>(this, id => { callbackId = id; }));
         var html = host.Html;
 
         Assert.Contains($"data-agent-id=\"{selected.Id}\" data-selected=\"true\"", html);
@@ -87,10 +138,29 @@ public sealed class OfficeSidebarRenderingTests
         {
             Assert.Contains($"data-agent-id=\"{other.Id}\" data-selected=\"false\"", html);
         }
+
+        await host.Sidebar.Component.SelectAgentAsync(snapshot.Agents[4].Id);
+        Assert.Equal(snapshot.Agents[4].Id, callbackId);
     }
 
     [Fact]
-    public async Task EmptySnapshot_RendersExplicitEmptyStatesAndTheDemoBadge()
+    public async Task PausedReadState_NeverRendersTheSidebarAsLive()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+        await using var host = await OfficeSidebarHost.StartAsync(
+            snapshot,
+            snapshot.Agents[0].Id,
+            liveState: "paused",
+            snapshotAt: OfficeTestSupport.Now.AddMinutes(-1));
+        var html = host.Html;
+
+        Assert.Contains("data-live=\"paused\"", html);
+        Assert.Contains("Paused", html);
+        Assert.DoesNotContain("data-live=\"live\"", html);
+    }
+
+    [Fact]
+    public async Task EmptySnapshot_RendersExplicitEmptyStatesAndNoDemoFallback()
     {
         var snapshot = new DashboardSnapshot(
             null,
@@ -101,32 +171,41 @@ public sealed class OfficeSidebarRenderingTests
             [],
             new OpenCodeHealth(false, null, "OpenCode is not running."),
             0,
-            new SupervisorSnapshot(false, string.Empty, "idle", null, null),
-            true);
+            new SupervisorSnapshot(false, string.Empty, "idle", null, null));
 
-        await using var host = await OfficeSidebarHost.StartAsync(snapshot, selectedAgentId: null);
+        await using var host = await OfficeSidebarHost.StartAsync(
+            snapshot,
+            selectedAgentId: null,
+            liveState: "unknown",
+            snapshotAt: null);
         var html = host.Html;
 
-        Assert.Contains("Demo snapshot — no persisted project data", html);
         Assert.Contains("No agents on the floor.", html);
         Assert.Contains("No tasks recorded.", html);
-        Assert.Contains("Demo project — no persisted row.", html);
+        Assert.Contains("No persisted project.", html);
         Assert.Contains("OpenCode is not running.", html);
         Assert.Contains("0 active session(s)", html);
         Assert.Contains("data-supervisor-status>idle</dd>", html);
         Assert.Contains("data-supervisor-tick>—</dd>", html);
         Assert.Contains("data-supervisor-task title=\"None\">None</dd>", html);
+        Assert.Contains("data-live=\"unknown\"", html);
+        Assert.Contains("No snapshot", html);
         AssertStat(html, "working", "0");
         AssertStat(html, "idle", "0");
         AssertStat(html, "needs-you", "0");
         AssertStat(html, "done-tasks", "0");
+        Assert.DoesNotContain("Demo", html, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
     public async Task Sidebar_DoesNotRenderInventedMeetingLeaderboardOrChatSections()
     {
-        var snapshot = OfficeTestSupport.CreateSnapshot(projectId: Guid.NewGuid());
-        await using var host = await OfficeSidebarHost.StartAsync(snapshot, snapshot.Agents[0].Id);
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+        await using var host = await OfficeSidebarHost.StartAsync(
+            snapshot,
+            snapshot.Agents[0].Id,
+            liveState: "live",
+            snapshotAt: OfficeTestSupport.Now);
         var html = host.Html;
 
         Assert.DoesNotContain("Leaderboard", html, StringComparison.OrdinalIgnoreCase);
@@ -135,6 +214,7 @@ public sealed class OfficeSidebarRenderingTests
         Assert.DoesNotContain("Standup", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Activity feed", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Achievements", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Demo", html, StringComparison.OrdinalIgnoreCase);
     }
 
     private static void AssertStat(string html, string stat, string value)
@@ -166,7 +246,10 @@ public sealed class OfficeSidebarRenderingTests
 
         public static async Task<OfficeSidebarHost> StartAsync(
             DashboardSnapshot snapshot,
-            Guid? selectedAgentId)
+            Guid? selectedAgentId,
+            string liveState,
+            DateTimeOffset? snapshotAt,
+            EventCallback<Guid> onSelectAgent = default)
         {
             var services = new ServiceCollection();
             OfficeTestSupport.AddLoopServices(services);
@@ -176,7 +259,11 @@ public sealed class OfficeSidebarRenderingTests
             var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
             {
                 ["Snapshot"] = snapshot,
-                ["SelectedAgentId"] = selectedAgentId
+                ["ProjectId"] = snapshot.ProjectId,
+                ["SelectedAgentId"] = selectedAgentId,
+                ["LiveState"] = liveState,
+                ["SnapshotAt"] = snapshotAt,
+                ["OnSelectAgent"] = onSelectAgent
             });
 
             var sidebar = await renderer.RenderAsync<OfficeSidebar>(parameters);

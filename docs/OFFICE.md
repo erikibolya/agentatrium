@@ -1,102 +1,123 @@
-# Pixel office preview
+# Pixel office
 
-Status: **temporary standalone preview** at `/office-preview`. It is intentionally not wired into
-the Home board yet. The existing office mode (`Components/Dashboard/OfficeView.razor` and
-`web/src/office.ts`) is untouched so this work can land in parallel with the live-board work.
+Status: **integrated into Home** as the Office tab. `/office-preview` remains a standalone
+preview of the same component for layout work and for links that already point at it. There is
+only one office implementation.
 
-## What it is
+## Components
 
-A full-viewport, bright pixel-art operations floor drawn procedurally with PixiJS 8. The layout is
-16:9 and scales to the available canvas. The right sidebar and bottom toolbar are ordinary
-Blazor/Tailwind chrome; only the floor and the characters live in the canvas.
+- `Components/Pages/Home.razor` — owns the board/office mode, `IDashboardService` reads, the
+  `PeriodicTimer`, the last-good snapshot, `live|paused|unknown` read state and shared selection.
+  In office mode the board's project and run-detail sidebars are hidden and `PixelOfficeView`
+  fills the space under the app header.
+- `Components/Office/PixelOfficeView.razor` — canvas host, lifecycle bridge, bottom toolbar and
+  the office sidebar. Parameters: `Snapshot`, `SnapshotAt`, `LiveState`, `ProjectId`,
+  `SelectedAgentId`, `OnSelectAgent`, `OnBackToBoard`.
+- `Components/Office/OfficeSidebar.razor` — dark floor sidebar with the read-state badge, counts,
+  agents, project, latest tasks with persisted run evidence, system cards and `LoopPanel`.
+- `Components/Office/OfficeDisplay.cs` — labels and Tailwind tones shared by the sidebar.
+- `Components/Pages/OfficePreview.razor` — `/office-preview`, the same `PixelOfficeView` and the
+  same read contract: first-failure screen, empty database screen, paused last-good snapshot.
+- `web/src/office-pixel.ts` — the procedural scene, sprites, camera, input and JS payload.
+  Bundled by `npm run build:js` to `wwwroot/js/office-pixel.js`.
 
-- `Components/Pages/OfficePreview.razor` — `/office-preview`, loads `DashboardService`, refreshes
-  every 3 seconds, keeps the selected agent across refreshes, and cancels its timer on dispose.
-- `Components/Office/PixelOfficeView.razor` — canvas host, lifecycle bridge, toolbar and the
-  sidebar. Parameters: `Snapshot`, `SnapshotAt`, `SelectedAgentId`, `OnSelectAgent`.
-- `Components/Office/OfficeSidebar.razor` — the dark operations sidebar.
-- `Components/Office/OfficeDisplay.cs` — state/task labels and tones shared by the sidebar.
-- `web/src/office-pixel.ts` — the scene, sprites, camera, input and payload contract. It is bundled
-  by `npm run build:js:pixel` to `wwwroot/js/office-pixel.js`.
+The old `OfficeView.razor`, `web/src/office.ts`, `wwwroot/js/office.js` and
+`OfficeViewRenderingTests` are removed. There is no second canvas path.
 
-The JS module exports `init(elementId, state, dotNetRef)`, `update(state)`, `setSelection(id)`,
-`zoomIn()`, `zoomOut()`, `fit()` and `destroy()`. The payload is only `projectName`,
-`selectedAgentId`, `agents` (`id`, `name`, `role`, `state`, `task`, `deskIndex`, `color`,
-`initials`) and `snapshotAt`.
+## JS contract
 
-## Scene and layout
+The module exports `init(elementId, state, dotNetRef)`, `update(state)`, `setSelection(id)`,
+`zoomIn()`, `zoomOut()`, `fit()` and `destroy()`.
 
-- Tiled warm floor, a light top wall, three blue windows, a wall clock and a project plaque.
-- Lounge (top-left): bookshelf, sofa, coffee table, mug, rug and a plant.
-- Kitchen (top-centre): counter, sink, coffee machine, mugs, fridge, vending machine and plant.
-- Meeting room (top-right): whiteboard, long table, six chairs and a plant.
-- Two desk pods (four desks each, eight indexed desks) with wood tops, dark monitors, keyboards,
-  mugs, chairs, name tags and state chips. Two of the eight desks are empty in the seeded data.
-- A decorative row of empty desks along the bottom, plus plants and patterned rugs.
-- Agents are drawn from their real `deskIndex`. Working agents type with alternating arms,
-  Thinking agents float dots, WaitingForApproval and Error agents raise a hand, Done agents get a
-  green marker, and Idle agents have a steaming coffee. Selected agents get a lime ring, a marker
-  and a larger speech bubble with the persisted `CurrentTask`.
-- Click a desk to select its agent. Wheel zooms around the cursor, dragging pans, and Fit/resize
-  re-centres the whole floor. All drawing uses integer coordinates on a 4 px grid and
-  `antialias: false`; the scene is drawn with `Graphics` primitives and `Text`, not sprites.
+The state payload is only:
 
-## What is real
+- `projectName`
+- `selectedAgentId`
+- `liveState` (`live`, `paused`, `unknown` or the component's local `offline` after a
+  disconnected circuit)
+- `snapshotAt`
+- `agents`: `id`, `name`, `role`, `state`, `task`, `deskIndex`, `color`, `initials`
 
-Only `DashboardSnapshot` values are shown:
+No run history, fake activity or demo data enters the canvas. The HTML sidebar renders run
+evidence separately from `TaskCard.LatestRun`.
 
-- Project name, repository path, default branch, agent count and task counts.
-- Agent name, role, initials, colour, desk, state and `CurrentTask`.
-- Task title, status and assigned agent in Latest tasks.
-- OpenCode health, its message and active session count.
-- Supervisor in-memory status, worker last tick and the persisted active task title.
-- The existing `LoopPanel` with the real Start / Pause / Resume / Stop controls. It reads and writes
-  the persisted project-loop row; this preview does not add optimistic state.
+## Scene and behaviour
 
-Derived values (online count, the four stat tiles, task counts) are simple counts over those
-fields and are labelled as such.
+- Bright 16:9 floor on a 4 px grid with `antialias: false`.
+- Tiled floor, light wall with blue windows, wall clock and project sign. The sign also shows the
+  real read state (`LIVE`, `PAUSED`, `NO READ`) and snapshot time.
+- Lounge with bookshelf, sofa, coffee table, rug and plants.
+- Kitchen with counter, sink, coffee machine, fridge, vending machine and mugs.
+- Meeting room with whiteboard, table, chairs and plant. It is decoration; no invented meeting is
+  reported.
+- Two desk pods with eight indexed desks and a decorative empty desk row. Agents are placed by
+  `AgentCard.DeskIndex`.
+- State poses: Working types with animated hands, Thinking floats dots, WaitingForApproval and
+  Error raise a hand, Done gets a green check, Idle has coffee steam. Name plaques and state chips
+  sit on the desk apron so both pod rows stay readable.
+- Selected agents get a pulsing lime ring, a marker and a larger bubble with the persisted task
+  title. Clicking the canvas or the sidebar selects the same shared agent.
+- Wheel zoom, drag pan, Fit, +/− and resize are handled by the module. The canvas starts fitted.
 
-## What is deliberately not shown
+## Real data only
 
-There is no leaderboard, chat, meetings feed, standup, achievements, invented branch, fake
-activity item or fabricated run history. The reference dashboard has some of those; this page
-does not. The only activity list is **Latest tasks**, restricted to rows in the snapshot. When
-there are no agents or tasks the sidebar says so explicitly instead of filling the space.
+The office reads the same `DashboardSnapshot` as the board and shows:
 
-If `DashboardSnapshot.IsDemo` is true, the sidebar and the canvas overlay both show a **Demo
-snapshot** badge. The page never presents the demo fallback as persisted state.
+- project name, branch, path and task counts;
+- agent names, roles, initials, colours, desks, states and current tasks;
+- latest tasks with their newest persisted `TaskCard.LatestRun`: run status, attempt, verify badge
+  (`verified` / `verify failed` / `no verify`), branch, short commit, failure reason and a link to
+  `/runs/{id}`;
+- OpenCode health, message and active session count;
+- supervisor in-memory status, last tick and active task;
+- the real `LoopPanel` Start/Pause/Resume/Stop, queue depth and persisted loop state.
+
+There is no demo fallback. `IDashboardService` returns `null` for an empty database, throws for a
+failed read, and never substitutes rows. A task without a run says `No run yet`. Empty agents,
+tasks and project states are explicit. The sidebar has no leaderboard, meetings feed, chat,
+standup, achievements or invented activity.
+
+## Live and paused
+
+`Home` computes `LiveState` from the last read:
+
+- `live` after a successful read with a snapshot time;
+- `paused` when the last refresh failed; the last good snapshot stays on screen with the error
+  banner;
+- `unknown` before any successful read or for an empty database.
+
+The toolbar badge, sidebar badge and canvas wall sign all use that state. A paused board never
+claims Live. The component also updates the canvas when only `LiveState` changes, so a failed
+refresh reaches the scene without a new snapshot.
 
 ## Original art and licence
 
-AgentAtrium is MIT-licensed. The implementation here is original work: every shape, character,
-room, rug and piece of furniture is drawn procedurally with PixiJS `Graphics` in
-`web/src/office-pixel.ts`. The design takes only general layout and UX inspiration from the
-"My Virtual Office" dashboard screenshot (AGPL-3.0). No code, sprite sheets, images, fonts or
-other assets from that project were copied, and no Tailwind-style rounded card UI is drawn inside
-the canvas.
+AgentAtrium is MIT-licensed. Every shape, character, room, rug and piece of furniture is original
+procedural pixel art drawn with PixiJS `Graphics` in `web/src/office-pixel.ts`. The design takes
+only general layout and UX inspiration from the "My Virtual Office" dashboard screenshot
+(AGPL-3.0). No code, sprite sheets, images, fonts or other assets from that project were copied,
+and no Tailwind-style rounded card UI is drawn inside the canvas.
 
 ## Testing
 
-- `OfficeSidebarRenderingTests` — real counts, agent names/states, project/branch/task counts,
-  OpenCode and supervisor values, selected highlight, demo badge, empty states and the absence of
-  invented sections.
-- `PixelOfficeViewRenderingTests` — one `init` with the payload, `update` on a snapshot change,
-  `setSelection` on a selection-only change, zoom/fit forwarding, destroy-on-dispose and the
-  `[JSInvokable]` click callback through `OnSelectAgent`.
-- `OfficePreviewPageTests` — the `/office-preview` route, the real database snapshot path, the
-  sidebar and canvas rendering through `HtmlRenderer`, and the honest demo fallback.
+- `HomeLiveRenderingTests` — office full-bleed, board sidebars hidden, shared canvas selection,
+  paused state reaching the canvas and the office refresh preserving the board selection.
+- `PixelOfficeViewRenderingTests` — one init with the payload/live state, update on snapshot or
+  live-state changes, `setSelection`, JSInvokable click, zoom/Fit/back callback, destroy on dispose.
+- `OfficeSidebarRenderingTests` — real counts, agents, project, latest run evidence and links,
+  verify/failure states, selected highlight and callback, paused/empty states, no invented sections.
+- `OfficePreviewPageTests` — the preview route, real persisted snapshot and run evidence, empty
+  database, first read failure and paused last-good update.
 
-The JS bundle is built with `npm run build --prefix web`; it is not type-checked by a separate
-compiler because the repository has no TypeScript type-check dependency. CSS is regenerated in
-the same command.
+The JS bundle is built by esbuild; the repository has no separate TypeScript type-check
+dependency. CI verifies `wwwroot/app.css` and `wwwroot/js/office-pixel.js` exist after the build.
 
-## Follow-up integration work
+## Limitations and follow-up
 
-1. Wire `PixelOfficeView` into the Home "Office" mode and remove the temporary route once the
-   live-board contract is agreed.
-2. Use the M2.14 live/paused state instead of the page-local 3-second timer; keep the selection
-   and no-overlap rules.
-3. Show latest-run evidence (run status, exit code, verify result) from the run read model when
-   that contract is available, instead of only the task's current status.
-4. Decide mobile behaviour for the sidebar (collapsible drawer or a compact stat strip).
-5. Add visual regression coverage for the canvas once the office is part of the main board.
+- Eight interactive desk positions. Agents with higher `DeskIndex` values remain in the sidebar but
+  are not drawn on the floor.
+- The sidebar is hidden below the `lg` breakpoint; the canvas and toolbar remain.
+- The 16:9 scene is letterboxed on wider viewports.
+- Run evidence in the sidebar is a compact projection; the full timeline remains at `/runs/{id}`.
+- Later follow-up: a mobile sidebar drawer, overflow-desk representation, and visual regression
+  coverage for the canvas. The board and office already share one selection and one read policy.

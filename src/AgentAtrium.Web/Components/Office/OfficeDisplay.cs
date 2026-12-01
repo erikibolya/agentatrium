@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Web.Models;
 
 namespace AgentAtrium.Web.Components.Office;
 
@@ -64,6 +65,56 @@ public static class OfficeDisplay
         WorkItemStatus.Done => "bg-emerald-300",
         WorkItemStatus.Cancelled => "bg-slate-600",
         _ => "bg-slate-500"
+    };
+
+    // The verify badge reports the persisted verify exit code of the newest run. A missing exit
+    // code is "no verify", never an assumed pass.
+    public static string VerifyState(TaskRunEvidence? run) => run?.VerifyExitCode switch
+    {
+        null => "none",
+        0 => "verified",
+        _ => "failed"
+    };
+
+    public static string VerifyLabel(TaskRunEvidence? run) => VerifyState(run) switch
+    {
+        "verified" => "verified",
+        "failed" => "verify failed",
+        _ => "no verify"
+    };
+
+    public static string VerifyTone(TaskRunEvidence? run) => VerifyState(run) switch
+    {
+        "verified" => "border-emerald-300/30 bg-emerald-300/10 text-emerald-200",
+        "failed" => "border-red-300/30 bg-red-300/10 text-red-200",
+        _ => "border-white/10 bg-white/5 text-slate-400"
+    };
+
+    public static string ShortCommit(string? sha) =>
+        string.IsNullOrWhiteSpace(sha) ? Missing : sha[..Math.Min(7, sha.Length)];
+
+    public static string LiveLabel(string? state) => state switch
+    {
+        "live" => "Live",
+        "paused" => "Paused",
+        "offline" => "Canvas offline",
+        _ => "No snapshot"
+    };
+
+    public static string LiveDot(string? state) => state switch
+    {
+        "live" => "bg-lime-300",
+        "paused" => "bg-amber-300",
+        "offline" => "bg-red-300",
+        _ => "bg-slate-500"
+    };
+
+    public static string LiveChip(string? state) => state switch
+    {
+        "live" => "border-lime-300/25 bg-lime-300/[0.06] text-lime-200",
+        "paused" => "border-amber-300/30 bg-amber-300/10 text-amber-200",
+        "offline" => "border-red-300/30 bg-red-300/10 text-red-200",
+        _ => "border-white/10 bg-white/[0.03] text-slate-400"
     };
 
     public static string Timestamp(DateTimeOffset? value) => value is null

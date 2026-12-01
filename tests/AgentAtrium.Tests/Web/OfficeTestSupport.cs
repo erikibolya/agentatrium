@@ -5,15 +5,11 @@ using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
-using AgentAtrium.Web.Components.Dashboard;
 using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
-using Microsoft.AspNetCore.Components;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.JSInterop;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -45,8 +41,7 @@ internal static class OfficeTestSupport
     public static DashboardSnapshot CreateSnapshot(
         Guid? projectId = null,
         IReadOnlyList<AgentCard>? agents = null,
-        IReadOnlyList<TaskCard>? tasks = null,
-        bool isDemo = false)
+        IReadOnlyList<TaskCard>? tasks = null)
     {
         var effectiveAgents = agents ?? CreateAgents();
         var effectiveTasks = tasks ?? CreateTasks();
@@ -60,8 +55,7 @@ internal static class OfficeTestSupport
             effectiveTasks,
             new OpenCodeHealth(true, "1.4.2", "OpenCode API reachable"),
             3,
-            new SupervisorSnapshot(true, "worker-1", "running", Now.AddSeconds(-2), effectiveTasks.FirstOrDefault()?.Id),
-            isDemo);
+            new SupervisorSnapshot(true, "worker-1", "running", Now.AddSeconds(-2), effectiveTasks.FirstOrDefault()?.Id));
     }
 
     public static IReadOnlyList<AgentCard> CreateAgents() =>
@@ -80,19 +74,37 @@ internal static class OfficeTestSupport
             null, 5, Now.AddMinutes(-60), 0.00m)
     ];
 
-    public static IReadOnlyList<TaskCard> CreateTasks() =>
-    [
-        new(Guid.NewGuid(), "Wire the OpenCode event stream", "Programmer", WorkItemStatus.Running, 1,
-            "Milo", "MI", "#67e8f9", Now.AddMinutes(-12), "Consume session events.", Now.AddMinutes(-90)),
-        new(Guid.NewGuid(), "Review the database schema", "Reviewer", WorkItemStatus.Review, 2,
-            "Iris", "IR", "#fbbf24", Now.AddMinutes(-25), "Check the indexes.", Now.AddMinutes(-80)),
-        new(Guid.NewGuid(), "Draw the pixel office", "Designer", WorkItemStatus.Ready, 1,
-            "Nova", "NO", "#a78bfa", null, "Draw the floor.", Now.AddMinutes(-70)),
-        new(Guid.NewGuid(), "Scaffold the solution", "Programmer", WorkItemStatus.Done, 3,
-            "Milo", "MI", "#67e8f9", Now.AddHours(-2), "Create the shell.", Now.AddMinutes(-60)),
-        new(Guid.NewGuid(), "Draft the README", "Orchestrator", WorkItemStatus.Done, 3,
-            "Aria", "AR", "#b8f36b", Now.AddHours(-2.5), "Explain the product.", Now.AddMinutes(-50))
-    ];
+    public static IReadOnlyList<TaskCard> CreateTasks()
+    {
+        var running = new TaskCard(
+            Guid.NewGuid(), "Wire the OpenCode event stream", "Programmer", WorkItemStatus.Running, 1,
+            "Milo", "MI", "#67e8f9", Now.AddMinutes(-12), "Consume session events.", Now.AddMinutes(-90),
+            new TaskRunEvidence(
+                Guid.NewGuid(), RunStatus.Succeeded, 2, null, 0,
+                "0123456789abcdef0123456789abcdef01234567", "atrium/pixel-office",
+                0.84m, Now.AddMinutes(-12), Now.AddMinutes(-8)));
+        var review = new TaskCard(
+            Guid.NewGuid(), "Review the database schema", "Reviewer", WorkItemStatus.Review, 2,
+            "Iris", "IR", "#fbbf24", Now.AddMinutes(-25), "Check the indexes.", Now.AddMinutes(-80),
+            new TaskRunEvidence(
+                Guid.NewGuid(), RunStatus.Failed, 1, "VerifyFailed", 1,
+                null, "atrium/review-schema", 0.21m, Now.AddMinutes(-22), Now.AddMinutes(-18)));
+        var ready = new TaskCard(
+            Guid.NewGuid(), "Draw the pixel office", "Designer", WorkItemStatus.Ready, 1,
+            "Nova", "NO", "#a78bfa", null, "Draw the floor.", Now.AddMinutes(-70));
+        var doneWithRun = new TaskCard(
+            Guid.NewGuid(), "Scaffold the solution", "Programmer", WorkItemStatus.Done, 3,
+            "Milo", "MI", "#67e8f9", Now.AddHours(-2), "Create the shell.", Now.AddMinutes(-60),
+            new TaskRunEvidence(
+                Guid.NewGuid(), RunStatus.Succeeded, 1, null, 0,
+                "aaaabbbbccccddddeeeeffff0000111122223333", "atrium/scaffold",
+                0.12m, Now.AddHours(-2), Now.AddMinutes(-110)));
+        var doneWithoutRun = new TaskCard(
+            Guid.NewGuid(), "Draft the README", "Orchestrator", WorkItemStatus.Done, 3,
+            "Aria", "AR", "#b8f36b", Now.AddHours(-2.5), "Explain the product.", Now.AddMinutes(-50));
+
+        return [running, review, ready, doneWithRun, doneWithoutRun];
+    }
 
     public static string Serialize(object? value) => JsonSerializer.Serialize(value);
 
@@ -103,61 +115,8 @@ internal static class OfficeTestSupport
     {
         public AtriumDbContext CreateDbContext() =>
             throw new InvalidOperationException("This office component test has no database.");
+
+        public Task<AtriumDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("This office component test has no database.");
     }
 }
-
-/// <summary>Fake module loader used by the office component tests.</summary>
-internal sealed class RecordingJSRuntime : IJSRuntime
-{
-    public RecordingJSObjectReference Module { get; } = new();
-
-    public List<string> Imports { get; } = [];
-
-    public ValueTask<TValue> InvokeAsync<TValue>(
-        string identifier,
-        object?[]? args)
-        => InvokeAsync<TValue>(identifier, CancellationToken.None, args);
-
-    public ValueTask<TValue> InvokeAsync<TValue>(
-        string identifier,
-        CancellationToken cancellationToken,
-        object?[]? args)
-    {
-        if (identifier == "import")
-        {
-            Imports.Add(args?[0] as string ?? string.Empty);
-            return ValueTask.FromResult((TValue)(object)Module);
-        }
-
-        throw new InvalidOperationException($"Unexpected IJSRuntime call '{identifier}'.");
-    }
-}
-
-internal sealed class RecordingJSObjectReference : IJSObjectReference
-{
-    public List<RecordedJsCall> Calls { get; } = [];
-
-    public bool Disposed { get; private set; }
-
-    public ValueTask<TValue> InvokeAsync<TValue>(
-        string identifier,
-        object?[]? args)
-        => InvokeAsync<TValue>(identifier, CancellationToken.None, args);
-
-    public ValueTask<TValue> InvokeAsync<TValue>(
-        string identifier,
-        CancellationToken cancellationToken,
-        object?[]? args)
-    {
-        Calls.Add(new RecordedJsCall(identifier, args?.ToArray() ?? []));
-        return ValueTask.FromResult(default(TValue)!);
-    }
-
-    public ValueTask DisposeAsync()
-    {
-        Disposed = true;
-        return ValueTask.CompletedTask;
-    }
-}
-
-internal sealed record RecordedJsCall(string Identifier, object?[] Args);

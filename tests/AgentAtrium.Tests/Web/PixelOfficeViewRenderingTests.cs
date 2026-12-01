@@ -4,38 +4,42 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Web.Components.Office;
 using AgentAtrium.Web.Models;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.JSInterop;
 
 namespace AgentAtrium.Tests.Web;
 
 /// <summary>
-/// Drives the real <see cref="PixelOfficeView"/> lifecycle against a fake <see cref="IJSRuntime"/>.
-/// The assertions are about the payload, the call order and the disposal contract, which is all
-/// the component owns; the drawing itself lives in the browser module.
+/// Drives the real <see cref="PixelOfficeView"/> lifecycle against the shared fake JS runtime.
+/// The assertions cover the payload, the call order, the live/paused state and disposal; the
+/// drawing itself lives in the browser module.
 /// </summary>
 public sealed class PixelOfficeViewRenderingTests
 {
     [Fact]
-    public async Task FirstRender_InitializesOnceWithTheRealPayload()
+    public async Task FirstRender_InitializesOnceWithTheRealPayloadAndLiveState()
     {
         var snapshot = OfficeTestSupport.CreateSnapshot();
         var selected = snapshot.Agents[1].Id;
         var at = new DateTimeOffset(2026, 12, 1, 9, 31, 2, TimeSpan.Zero);
 
-        await using var host = await PixelOfficeHost.StartAsync(snapshot, at, selected);
+        await using var host = await PixelOfficeHost.StartAsync(snapshot, at, "live", selected);
         await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
 
-        Assert.Single(host.Js.Imports);
-        Assert.Equal("./js/office-pixel.js", host.Js.Imports[0]);
+        Assert.Contains(host.Js.RuntimeCalls, call =>
+            call.Identifier == "import" &&
+            call.Args is ["./js/office-pixel.js", ..]);
 
-        var init = Assert.Single(host.Js.Module.Calls, call => call.Identifier == "init");
-        Assert.Equal("pixel-office-canvas", init.Args[0]);
-        Assert.IsType<DotNetObjectReference<PixelOfficeView>>(init.Args[2]);
+        var init = Assert.Single(host.Js.Module.CallsFor("init"));
+        Assert.Equal("pixel-office-canvas", init.Args?[0]);
+        Assert.IsType<DotNetObjectReference<PixelOfficeView>>(init.Args?[2]);
 
-        var payload = OfficeTestSupport.Parse(init.Args[1]);
+        var payload = OfficeTestSupport.Parse(init.Args?[1]);
         Assert.Equal("AgentAtrium", payload.GetProperty("projectName").GetString());
         Assert.Equal(selected.ToString(), payload.GetProperty("selectedAgentId").GetString());
+        Assert.Equal("live", payload.GetProperty("liveState").GetString());
         Assert.Equal(at.ToUniversalTime().ToString("O"), payload.GetProperty("snapshotAt").GetString());
 
         var agents = payload.GetProperty("agents");
@@ -61,9 +65,41 @@ public sealed class PixelOfficeViewRenderingTests
         Assert.Contains("data-office-action=\"zoom-out\"", html);
         Assert.Contains("data-office-action=\"zoom-in\"", html);
         Assert.Contains("data-testid=\"office-live\"", html);
-        Assert.Contains("Pixel office · preview", html);
+        Assert.Contains("data-live=\"live\"", html);
+        Assert.Contains("Floor 01 · Operations", html);
+        Assert.DoesNotContain("Demo", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Chat", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Leaderboard", html, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task StaticRender_PassesTheLiveStateToTheOfficeSidebar()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+        var services = new ServiceCollection();
+        OfficeTestSupport.AddLoopServices(services);
+        services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
+
+        var html = await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = await renderer.RenderComponentAsync<PixelOfficeView>(
+                ParameterView.FromDictionary(new Dictionary<string, object?>
+                {
+                    ["Snapshot"] = snapshot,
+                    ["SnapshotAt"] = OfficeTestSupport.Now,
+                    ["LiveState"] = "paused",
+                    ["ProjectId"] = snapshot.ProjectId,
+                    ["SelectedAgentId"] = snapshot.Agents[0].Id
+                }));
+            return output.ToHtmlString();
+        });
+
+        Assert.Contains("data-live=\"paused\"", html);
+        Assert.Contains("Paused", html);
+        Assert.DoesNotContain("No snapshot", html);
     }
 
     [Fact]
@@ -73,15 +109,15 @@ public sealed class PixelOfficeViewRenderingTests
         var at = OfficeTestSupport.Now;
         var selected = snapshot.Agents[0].Id;
 
-        await using var host = await PixelOfficeHost.StartAsync(snapshot, at, selected);
+        await using var host = await PixelOfficeHost.StartAsync(snapshot, at, "live", selected);
         await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
 
-        await host.SetParametersAsync(snapshot, at, selected);
+        await host.SetParametersAsync(snapshot, at, "live", selected);
         await Task.Delay(100);
 
-        Assert.Single(host.Js.Module.Calls, call => call.Identifier == "init");
-        Assert.DoesNotContain(host.Js.Module.Calls, call => call.Identifier == "update");
-        Assert.DoesNotContain(host.Js.Module.Calls, call => call.Identifier == "setSelection");
+        Assert.Single(host.Js.Module.CallsFor("init"));
+        Assert.Empty(host.Js.Module.CallsFor("update"));
+        Assert.Empty(host.Js.Module.CallsFor("setSelection"));
     }
 
     [Fact]
@@ -91,7 +127,7 @@ public sealed class PixelOfficeViewRenderingTests
         var at = OfficeTestSupport.Now;
         var selected = snapshot.Agents[0].Id;
 
-        await using var host = await PixelOfficeHost.StartAsync(snapshot, at, selected);
+        await using var host = await PixelOfficeHost.StartAsync(snapshot, at, "live", selected);
         await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
 
         var changedAgents = snapshot.Agents
@@ -101,17 +137,39 @@ public sealed class PixelOfficeViewRenderingTests
             .ToArray();
         var changed = snapshot with { ProjectName = "AgentAtrium Two", Agents = changedAgents };
 
-        await host.SetParametersAsync(changed, at.AddSeconds(3), selected);
+        await host.SetParametersAsync(changed, at.AddSeconds(3), "live", selected);
         await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "update"));
 
-        Assert.Single(host.Js.Module.Calls, call => call.Identifier == "init");
-        var update = Assert.Single(host.Js.Module.Calls, call => call.Identifier == "update");
-        var payload = OfficeTestSupport.Parse(update.Args[0]);
+        Assert.Single(host.Js.Module.CallsFor("init"));
+        var update = Assert.Single(host.Js.Module.CallsFor("update"));
+        var payload = OfficeTestSupport.Parse(update.Args?[0]);
 
         Assert.Equal("AgentAtrium Two", payload.GetProperty("projectName").GetString());
         Assert.Equal("Done", payload.GetProperty("agents")[0].GetProperty("state").GetString());
         Assert.Equal("Ship the pixel office", payload.GetProperty("agents")[0].GetProperty("task").GetString());
-        Assert.DoesNotContain(host.Js.Module.Calls, call => call.Identifier == "setSelection");
+        Assert.Empty(host.Js.Module.CallsFor("setSelection"));
+    }
+
+    [Fact]
+    public async Task LiveStateChange_SendsUpdateEvenWhenTheSnapshotIsUnchanged()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+        var at = OfficeTestSupport.Now;
+        var selected = snapshot.Agents[0].Id;
+
+        await using var host = await PixelOfficeHost.StartAsync(snapshot, at, "live", selected);
+        await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
+
+        await host.SetParametersAsync(snapshot, at, "paused", selected);
+        await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "update"));
+
+        var update = Assert.Single(host.Js.Module.CallsFor("update"));
+        var payload = OfficeTestSupport.Parse(update.Args?[0]);
+        Assert.Equal("paused", payload.GetProperty("liveState").GetString());
+
+        Assert.Contains("data-live=\"paused\"", host.Html);
+        Assert.Contains("Paused", host.Html);
+        Assert.DoesNotContain("data-live=\"live\"", host.Html);
     }
 
     [Fact]
@@ -120,17 +178,17 @@ public sealed class PixelOfficeViewRenderingTests
         var snapshot = OfficeTestSupport.CreateSnapshot();
         var at = OfficeTestSupport.Now;
 
-        await using var host = await PixelOfficeHost.StartAsync(snapshot, at, snapshot.Agents[0].Id);
+        await using var host = await PixelOfficeHost.StartAsync(snapshot, at, "live", snapshot.Agents[0].Id);
         await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
 
         var next = snapshot.Agents[4].Id;
-        await host.SetParametersAsync(snapshot, at, next);
+        await host.SetParametersAsync(snapshot, at, "live", next);
         await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "setSelection"));
 
-        var call = Assert.Single(host.Js.Module.Calls, candidate => candidate.Identifier == "setSelection");
-        Assert.Equal(next.ToString(), call.Args[0]);
-        Assert.DoesNotContain(host.Js.Module.Calls, candidate => candidate.Identifier == "update");
-        Assert.Single(host.Js.Module.Calls, candidate => candidate.Identifier == "init");
+        var call = Assert.Single(host.Js.Module.CallsFor("setSelection"));
+        Assert.Equal(next.ToString(), call.Args?[0]);
+        Assert.Empty(host.Js.Module.CallsFor("update"));
+        Assert.Single(host.Js.Module.CallsFor("init"));
     }
 
     [Fact]
@@ -142,8 +200,9 @@ public sealed class PixelOfficeViewRenderingTests
         await using var host = await PixelOfficeHost.StartAsync(
             snapshot,
             OfficeTestSupport.Now,
+            "live",
             snapshot.Agents[0].Id,
-            EventCallback.Factory.Create<Guid>(this, id => selected = id));
+            onSelectAgent: EventCallback.Factory.Create<Guid>(this, id => { selected = id; }));
         await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
 
         var method = typeof(PixelOfficeView).GetMethod(
@@ -152,8 +211,8 @@ public sealed class PixelOfficeViewRenderingTests
         Assert.NotNull(method);
         Assert.NotNull(method!.GetCustomAttribute<JSInvokableAttribute>());
 
-        var init = Assert.Single(host.Js.Module.Calls, call => call.Identifier == "init");
-        var reference = Assert.IsType<DotNetObjectReference<PixelOfficeView>>(init.Args[2]);
+        var init = Assert.Single(host.Js.Module.CallsFor("init"));
+        var reference = Assert.IsType<DotNetObjectReference<PixelOfficeView>>(init.Args?[2]);
         var clicked = snapshot.Agents[3].Id;
 
         await reference.Value.SelectAgentAsync(clicked.ToString());
@@ -168,12 +227,32 @@ public sealed class PixelOfficeViewRenderingTests
     }
 
     [Fact]
+    public async Task BackToBoard_InvokesThePageCallback()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+        var called = false;
+
+        await using var host = await PixelOfficeHost.StartAsync(
+            snapshot,
+            OfficeTestSupport.Now,
+            "live",
+            snapshot.Agents[0].Id,
+            onBackToBoard: EventCallback.Factory.Create(this, () => { called = true; }));
+        await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
+
+        Assert.Contains("data-office-action=\"back-to-board\"", host.Html);
+        await host.View.Component.BackToBoardAsync();
+        Assert.True(called);
+    }
+
+    [Fact]
     public async Task ZoomAndFit_ForwardToTheModule_AndDisposeDestroysOnce()
     {
         var snapshot = OfficeTestSupport.CreateSnapshot();
         await using var host = await PixelOfficeHost.StartAsync(
             snapshot,
             OfficeTestSupport.Now,
+            "live",
             snapshot.Agents[0].Id);
         await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
 
@@ -189,7 +268,7 @@ public sealed class PixelOfficeViewRenderingTests
         await host.View.Component.DisposeAsync();
         await host.View.Component.DisposeAsync();
 
-        Assert.Single(host.Js.Module.Calls, call => call.Identifier == "destroy");
+        Assert.Single(host.Js.Module.CallsFor("destroy"));
         Assert.True(host.Js.Module.Disposed);
     }
 
@@ -198,14 +277,16 @@ public sealed class PixelOfficeViewRenderingTests
         private readonly ServiceProvider _provider;
         private readonly ComponentTestRenderer _renderer;
         private EventCallback<Guid> _onSelectAgent;
+        private EventCallback _onBackToBoard;
         private ParameterView _parameters;
 
         private PixelOfficeHost(
             ServiceProvider provider,
             ComponentTestRenderer renderer,
-            RecordingJSRuntime js,
+            FakeJSRuntime js,
             ParameterView parameters,
             EventCallback<Guid> onSelectAgent,
+            EventCallback onBackToBoard,
             RenderedComponent<PixelOfficeView> view)
         {
             _provider = provider;
@@ -213,10 +294,11 @@ public sealed class PixelOfficeViewRenderingTests
             Js = js;
             _parameters = parameters;
             _onSelectAgent = onSelectAgent;
+            _onBackToBoard = onBackToBoard;
             View = view;
         }
 
-        public RecordingJSRuntime Js { get; }
+        public FakeJSRuntime Js { get; }
 
         public RenderedComponent<PixelOfficeView> View { get; }
 
@@ -224,26 +306,42 @@ public sealed class PixelOfficeViewRenderingTests
 
         public static async Task<PixelOfficeHost> StartAsync(
             DashboardSnapshot snapshot,
-            DateTimeOffset snapshotAt,
+            DateTimeOffset? snapshotAt,
+            string liveState,
             Guid? selectedAgentId,
-            EventCallback<Guid> onSelectAgent = default)
+            EventCallback<Guid> onSelectAgent = default,
+            EventCallback onBackToBoard = default)
         {
             var services = new ServiceCollection();
             OfficeTestSupport.AddLoopServices(services);
-            var js = new RecordingJSRuntime();
+            var js = new FakeJSRuntime();
             services.AddSingleton<IJSRuntime>(js);
 
             var provider = services.BuildServiceProvider();
             var renderer = new ComponentTestRenderer(provider);
-            var parameters = BuildParameters(snapshot, snapshotAt, selectedAgentId, onSelectAgent);
+            var parameters = BuildParameters(
+                snapshot,
+                snapshotAt,
+                liveState,
+                selectedAgentId,
+                onSelectAgent,
+                onBackToBoard);
 
             var view = await renderer.RenderAsync<PixelOfficeView>(parameters);
-            return new PixelOfficeHost(provider, renderer, js, parameters, onSelectAgent, view);
+            return new PixelOfficeHost(
+                provider,
+                renderer,
+                js,
+                parameters,
+                onSelectAgent,
+                onBackToBoard,
+                view);
         }
 
         public async Task SetParametersAsync(
             DashboardSnapshot snapshot,
-            DateTimeOffset snapshotAt,
+            DateTimeOffset? snapshotAt,
+            string liveState,
             Guid? selectedAgentId)
         {
             Task nextRender = Task.CompletedTask;
@@ -253,8 +351,10 @@ public sealed class PixelOfficeViewRenderingTests
                 _parameters = BuildParameters(
                     snapshot,
                     snapshotAt,
+                    liveState,
                     selectedAgentId,
-                    _onSelectAgent);
+                    _onSelectAgent,
+                    _onBackToBoard);
 
                 nextRender = _renderer.NextRenderAsync();
                 await View.Component.SetParametersAsync(_parameters);
@@ -263,28 +363,29 @@ public sealed class PixelOfficeViewRenderingTests
             await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
         }
 
-        public async Task WaitForAsync(Func<IReadOnlyList<RecordedJsCall>, bool> condition)
+        public async Task WaitForAsync(Func<IReadOnlyList<JsCall>, bool> condition)
         {
-            var deadline = DateTime.UtcNow.AddSeconds(10);
-            while (!condition(Js.Module.Calls) && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(10);
-            }
-
-            Assert.True(condition(Js.Module.Calls), "The expected JS interop call did not arrive.");
+            await BoundedWait.UntilAsync(
+                () => condition(Js.Module.Calls),
+                "the expected JS interop call");
         }
 
         private static ParameterView BuildParameters(
             DashboardSnapshot snapshot,
-            DateTimeOffset snapshotAt,
+            DateTimeOffset? snapshotAt,
+            string liveState,
             Guid? selectedAgentId,
-            EventCallback<Guid> onSelectAgent) =>
+            EventCallback<Guid> onSelectAgent,
+            EventCallback onBackToBoard) =>
             ParameterView.FromDictionary(new Dictionary<string, object?>
             {
                 ["Snapshot"] = snapshot,
                 ["SnapshotAt"] = snapshotAt,
+                ["LiveState"] = liveState,
+                ["ProjectId"] = snapshot.ProjectId,
                 ["SelectedAgentId"] = selectedAgentId,
-                ["OnSelectAgent"] = onSelectAgent
+                ["OnSelectAgent"] = onSelectAgent,
+                ["OnBackToBoard"] = onBackToBoard
             });
 
         public async ValueTask DisposeAsync()

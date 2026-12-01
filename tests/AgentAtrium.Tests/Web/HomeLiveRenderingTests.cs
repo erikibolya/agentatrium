@@ -6,6 +6,7 @@ using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Components.Office;
 using AgentAtrium.Web.Components.Pages;
 using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
@@ -298,7 +299,19 @@ public sealed class HomeLiveRenderingTests
 
         await host.InvokeAsync(host.Page.ShowOffice);
         Assert.Contains("data-testid=\"office\"", host.Html);
+        Assert.DoesNotContain("data-testid=\"board-project-sidebar\"", host.Html);
+        Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", host.Html);
+        Assert.DoesNotContain("data-testid=\"task-run-panel\"", host.Html);
 
+        await BoundedWait.UntilAsync(
+            () => host.Js.Module.CallsFor("update").Any(call =>
+            {
+                var state = OfficeTestSupport.Parse(call.Args?[0]);
+                return state.GetProperty("projectName").GetString() == "Project B";
+            }),
+            "the refreshed office snapshot");
+
+        await host.InvokeAsync(host.Page.ShowBoard);
         await BoundedWait.UntilAsync(
             () => host.ContainsAsync("Second run summary."),
             "the refreshed run detail");
@@ -306,12 +319,133 @@ public sealed class HomeLiveRenderingTests
         var html = host.Html;
         var rendered = WebUtility.HtmlDecode(html);
 
-        Assert.Contains("data-testid=\"office\"", html);
+        Assert.Contains("data-testid=\"board\"", html);
+        Assert.Contains("data-testid=\"board-project-sidebar\"", html);
+        Assert.Contains("data-testid=\"board-detail-sidebar\"", html);
         Assert.Contains("data-testid=\"task-run-panel\"", html);
         Assert.Contains($"data-run-id=\"{RunIdB}\"", html);
         Assert.Contains("Second run summary.", rendered);
         Assert.Contains("Board task B", rendered);
         Assert.DoesNotContain("First run summary.", rendered);
+    }
+
+    [Fact]
+    public async Task Home_OfficeMode_RendersFullBleedOfficeAndHidesTheBoardSidebars()
+    {
+        var snapshot = BuildSnapshot(
+            "Office project",
+            "Office task",
+            [
+                Agent(AriaId, "Aria", AgentState.Working, "Plan the office"),
+                Agent(NovaId, "Nova", AgentState.Idle, "Nova idle task")
+            ],
+            latestRun: null);
+        var dashboard = new SequenceDashboardService(snapshot);
+
+        await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.Zero);
+
+        Assert.Contains("data-testid=\"board\"", host.Html);
+        Assert.Contains("data-testid=\"board-project-sidebar\"", host.Html);
+        Assert.Contains("data-testid=\"board-detail-sidebar\"", host.Html);
+
+        await host.InvokeAsync(host.Page.ShowOffice);
+        await BoundedWait.UntilAsync(
+            () => host.Js.Module.CallsFor("init").Count > 0,
+            "the office canvas init");
+
+        var officeHtml = host.Html;
+
+        Assert.Contains("data-testid=\"office\"", officeHtml);
+        Assert.Contains("data-testid=\"live-indicator\"", officeHtml);
+        Assert.Contains("data-live=\"live\"", officeHtml);
+        Assert.DoesNotContain("mx-auto max-w-[1700px]", officeHtml);
+        Assert.DoesNotContain("data-testid=\"board\"", officeHtml);
+        Assert.DoesNotContain("data-testid=\"board-project-sidebar\"", officeHtml);
+        Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", officeHtml);
+        Assert.DoesNotContain("Office task", officeHtml);
+        Assert.DoesNotContain("No run selected.", officeHtml);
+
+        var init = Assert.Single(host.Js.Module.CallsFor("init"));
+        var payload = OfficeTestSupport.Parse(init.Args?[1]);
+        Assert.Equal("Office project", payload.GetProperty("projectName").GetString());
+        Assert.Equal(AriaId.ToString(), payload.GetProperty("selectedAgentId").GetString());
+        Assert.Equal("live", payload.GetProperty("liveState").GetString());
+        Assert.Equal(2, payload.GetProperty("agents").GetArrayLength());
+        Assert.Single(host.Js.Module.CallsFor("init"));
+    }
+
+    [Fact]
+    public async Task Home_OfficeMode_CanvasClickSelectsTheSharedAgentAndTheBoardKeepsIt()
+    {
+        var snapshot = BuildSnapshot(
+            "Office project",
+            "Office task",
+            [
+                Agent(AriaId, "Aria", AgentState.Working, "Plan the office"),
+                Agent(NovaId, "Nova", AgentState.Idle, "Nova idle task")
+            ],
+            latestRun: null);
+        var dashboard = new SequenceDashboardService(snapshot);
+
+        await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.Zero);
+        await host.InvokeAsync(host.Page.ShowOffice);
+        await BoundedWait.UntilAsync(
+            () => host.Js.Module.CallsFor("init").Count > 0,
+            "the office canvas init");
+
+        var init = Assert.Single(host.Js.Module.CallsFor("init"));
+        var reference = Assert.IsType<DotNetObjectReference<PixelOfficeView>>(init.Args?[2]);
+        await host.InvokeAsync(() => reference.Value.SelectAgentAsync(NovaId.ToString()));
+
+        await host.InvokeAsync(host.Page.ShowBoard);
+
+        var rendered = WebUtility.HtmlDecode(host.Html);
+        Assert.Contains("data-testid=\"agent-run-panel\"", host.Html);
+        Assert.Contains("Nova", rendered);
+        Assert.Contains("Nova idle task", rendered);
+        Assert.DoesNotContain("Plan the office", rendered);
+    }
+
+    [Fact]
+    public async Task Home_OfficeMode_PausedRefreshReachesTheCanvasAndNeverClaimsLive()
+    {
+        var first = BuildSnapshot(
+            "Project A",
+            "Board task A",
+            [Agent(AriaId, "Aria", AgentState.Working, "Aria first task")],
+            latestRun: null);
+        var dashboard = new FailingRefreshDashboardService(first);
+
+        await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.FromMilliseconds(100));
+        await host.InvokeAsync(host.Page.ShowOffice);
+        await BoundedWait.UntilAsync(
+            () => host.Js.Module.CallsFor("init").Count > 0,
+            "the office canvas init");
+
+        await BoundedWait.UntilAsync(
+            () => host.Js.Module.CallsFor("update").Any(call =>
+            {
+                var state = OfficeTestSupport.Parse(call.Args?[0]);
+                return state.GetProperty("liveState").GetString() == "paused";
+            }),
+            "the paused office update");
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"office\"", html);
+        Assert.Contains("data-testid=\"live-error\"", html);
+        Assert.Contains("data-live=\"paused\"", html);
+        Assert.Contains("Postgres is unreachable", rendered);
+        Assert.DoesNotContain("data-live=\"live\"", html);
+        Assert.DoesNotContain("data-testid=\"board-project-sidebar\"", html);
+        Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", html);
+
+        var paused = host.Js.Module.CallsFor("update").Last();
+        var pausedState = OfficeTestSupport.Parse(paused.Args?[0]);
+        Assert.Equal("paused", pausedState.GetProperty("liveState").GetString());
+        Assert.Equal("Project A", pausedState.GetProperty("projectName").GetString());
+        Assert.Equal(1, pausedState.GetProperty("agents").GetArrayLength());
     }
 
     [Fact]
@@ -649,16 +783,20 @@ public sealed class HomeLiveRenderingTests
         private HomeHost(
             ServiceProvider provider,
             ComponentTestRenderer renderer,
+            FakeJSRuntime js,
             RenderedComponent<Home> home,
             ParameterView parameters)
         {
             _provider = provider;
             _renderer = renderer;
+            Js = js;
             _home = home;
             _parameters = parameters;
         }
 
         public Home Page => _home.Component;
+
+        public FakeJSRuntime Js { get; }
 
         public string Html => _renderer.GetHtml(_home.ComponentId);
 
@@ -671,7 +809,8 @@ public sealed class HomeLiveRenderingTests
             services.AddLogging();
             services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
             services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
-            services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
+            var js = new FakeJSRuntime();
+            services.AddSingleton<IJSRuntime>(js);
             services.AddSingleton(dashboard);
             services.AddSingleton(runQuery);
             AddBoardServices(services);
@@ -685,7 +824,7 @@ public sealed class HomeLiveRenderingTests
             });
 
             var home = await renderer.RenderAsync<Home>(parameters);
-            return new HomeHost(provider, renderer, home, parameters);
+            return new HomeHost(provider, renderer, js, home, parameters);
         }
 
         public Task<bool> ContainsAsync(string value) =>

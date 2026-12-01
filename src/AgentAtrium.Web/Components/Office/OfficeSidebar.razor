@@ -19,13 +19,13 @@
             </span>
             <span class="font-mono text-[9px] text-slate-500">@Snapshot.Agents.Count on floor</span>
         </div>
-        @if (Snapshot.IsDemo)
-        {
-            <p data-testid="office-demo-badge"
-               class="mt-2 border border-amber-300/30 bg-amber-300/10 px-2 py-1 font-mono text-[8px] font-semibold uppercase tracking-[0.14em] text-amber-200">
-                Demo snapshot — no persisted project data
-            </p>
-        }
+        <p data-testid="office-read-state"
+           data-live="@LiveState"
+           class="mt-2 inline-flex items-center gap-1.5 border px-2 py-1 font-mono text-[8px] font-semibold uppercase tracking-[0.12em] @OfficeDisplay.LiveChip(LiveState)">
+            <span class="h-1.5 w-1.5 rounded-full @OfficeDisplay.LiveDot(LiveState)"></span>
+            @OfficeDisplay.LiveLabel(LiveState)
+            <span class="text-slate-500">@ReadTime</span>
+        </p>
     </header>
 
     <div class="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
@@ -98,10 +98,10 @@
                     <span class="shrink-0 border border-lime-300/20 bg-lime-300/10 px-1.5 py-0.5 font-mono text-[8px] uppercase tracking-[0.1em] text-lime-200">@Snapshot.Branch</span>
                 </div>
                 <p class="mt-1 truncate font-mono text-[9px] text-slate-500" title="@Snapshot.ProjectPath" data-testid="office-project-path">@OfficeDisplay.ShortPath(Snapshot.ProjectPath)</p>
-                @if (Snapshot.ProjectId is null)
+                @if (ProjectId is null)
                 {
                     <p class="mt-2 border-t border-white/10 pt-2 text-[9px] leading-4 text-amber-200/80" data-empty="project">
-                        Demo project — no persisted row.
+                        No persisted project.
                     </p>
                 }
                 <div class="mt-3 grid grid-cols-3 gap-2 border-t border-white/10 pt-2">
@@ -138,15 +138,49 @@
                 <div class="mt-2 space-y-1.5">
                     @foreach (var task in LatestTasks)
                     {
-                        <div class="border border-white/10 bg-white/[0.02] px-2.5 py-2" data-task-id="@task.Id">
-                            <div class="flex items-start gap-2">
-                                <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full @OfficeDisplay.TaskStatusDot(task.Status)"></span>
-                                <p class="min-w-0 flex-1 truncate text-[10px] font-medium leading-4 text-slate-200" title="@task.Title">@task.Title</p>
-                            </div>
-                            <div class="mt-1 flex items-center justify-between gap-2 pl-3.5">
-                                <span class="truncate font-mono text-[8px] uppercase tracking-[0.08em] text-slate-500">@OfficeDisplay.TaskStatusLabel(task.Status)</span>
-                                <span class="truncate font-mono text-[8px] text-slate-600">@(task.AgentName ?? "Unassigned")</span>
-                            </div>
+                        var run = task.LatestRun;
+                        <div class="border border-white/10 bg-white/[0.02]" data-task-id="@task.Id">
+                            @if (run is not null)
+                            {
+                                <a href="@RunHref(run)"
+                                   data-testid="office-latest-run"
+                                   data-run-id="@run.Id"
+                                   data-verify="@OfficeDisplay.VerifyState(run)"
+                                   class="block px-2.5 py-2 transition hover:bg-white/[0.03]"
+                                   title="@RunTitle(task, run)">
+                                    <div class="flex items-start gap-2">
+                                        <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full @OfficeDisplay.TaskStatusDot(task.Status)"></span>
+                                        <p class="min-w-0 flex-1 truncate text-[10px] font-medium leading-4 text-slate-200" title="@task.Title">@task.Title</p>
+                                    </div>
+                                    <div class="mt-1.5 flex items-center justify-between gap-2 pl-3.5">
+                                        <span class="inline-flex shrink-0 items-center border px-1.5 py-0.5 font-mono text-[7px] font-semibold uppercase tracking-[0.08em] @OfficeDisplay.VerifyTone(run)">@OfficeDisplay.VerifyLabel(run)</span>
+                                        <span class="truncate font-mono text-[8px] text-slate-500">#@run.Attempt · @run.Status</span>
+                                    </div>
+                                    <p class="mt-1 truncate pl-3.5 font-mono text-[8px] text-slate-600" title="@RunLocationTitle(run)">
+                                        @RunDisplay.Text(run.BranchName) · @OfficeDisplay.ShortCommit(run.CommitSha)
+                                    </p>
+                                    @if (!string.IsNullOrWhiteSpace(run.FailureReason))
+                                    {
+                                        <p class="mt-1 break-words pl-3.5 text-[9px] leading-4 text-red-200/90">@run.FailureReason</p>
+                                    }
+                                    <p class="mt-1 pl-3.5 font-mono text-[7px] uppercase tracking-[0.08em] text-slate-600">
+                                        @(run.EndedAt is { } ended ? $"ended {OfficeDisplay.Timestamp(ended)}" : $"started {OfficeDisplay.Timestamp(run.StartedAt)}")
+                                    </p>
+                                </a>
+                            }
+                            else
+                            {
+                                <div class="px-2.5 py-2" data-testid="office-no-run">
+                                    <div class="flex items-start gap-2">
+                                        <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full @OfficeDisplay.TaskStatusDot(task.Status)"></span>
+                                        <p class="min-w-0 flex-1 truncate text-[10px] font-medium leading-4 text-slate-200" title="@task.Title">@task.Title</p>
+                                    </div>
+                                    <div class="mt-1 flex items-center justify-between gap-2 pl-3.5">
+                                        <span class="font-mono text-[8px] uppercase tracking-[0.08em] text-slate-500">@OfficeDisplay.TaskStatusLabel(task.Status)</span>
+                                        <span class="font-mono text-[8px] uppercase tracking-[0.08em] text-slate-600">No run yet</span>
+                                    </div>
+                                </div>
+                            }
                         </div>
                     }
                 </div>
@@ -197,7 +231,7 @@
         <section class="px-4 py-4" aria-labelledby="office-loop-heading">
             <h2 id="office-loop-heading" class="font-mono text-[9px] font-semibold uppercase tracking-[0.2em] text-slate-400">Supervisor loop</h2>
             <div data-testid="office-loop-panel">
-                <LoopPanel ProjectId="Snapshot.ProjectId" />
+                <LoopPanel ProjectId="ProjectId" />
             </div>
         </section>
     </div>
@@ -205,8 +239,17 @@
 
 @code {
     [Parameter, EditorRequired] public DashboardSnapshot Snapshot { get; set; } = default!;
+    [Parameter] public Guid? ProjectId { get; set; }
     [Parameter] public Guid? SelectedAgentId { get; set; }
     [Parameter] public EventCallback<Guid> OnSelectAgent { get; set; }
+
+    /// <summary>The board's read state: <c>live</c>, <c>paused</c> or <c>unknown</c>.</summary>
+    [Parameter] public string LiveState { get; set; } = "unknown";
+
+    /// <summary>When the board last read the snapshot; null when no read has succeeded.</summary>
+    [Parameter] public DateTimeOffset? SnapshotAt { get; set; }
+
+    private string ReadTime => OfficeDisplay.Timestamp(SnapshotAt);
 
     private int OnlineCount => Snapshot.Agents.Count(agent => agent.State != AgentState.Offline);
 
@@ -221,10 +264,18 @@
     private int ReadyTaskCount => Snapshot.Tasks.Count(task => task.Status == WorkItemStatus.Ready);
 
     private IReadOnlyList<TaskCard> LatestTasks => Snapshot.Tasks
-        .OrderByDescending(task => task.CreatedAt)
+        .OrderByDescending(task => task.LatestRun?.StartedAt ?? task.CreatedAt)
         .ThenBy(task => task.Id)
         .Take(4)
         .ToList();
+
+    private static string RunHref(TaskRunEvidence run) => $"/runs/{run.Id}";
+
+    private static string RunTitle(TaskCard task, TaskRunEvidence run) =>
+        $"{task.Title} · run {run.Id}";
+
+    private static string RunLocationTitle(TaskRunEvidence run) =>
+        $"branch {RunDisplay.Text(run.BranchName)} · commit {RunDisplay.Text(run.CommitSha)}";
 
     private string OpenCodeMessage => string.IsNullOrWhiteSpace(Snapshot.OpenCode.Message)
         ? "No message from the OpenCode API."
@@ -256,5 +307,6 @@
         ? "flex w-full items-center gap-2 border border-lime-300/40 bg-lime-300/[0.08] px-2 py-1.5 text-left transition"
         : "flex w-full items-center gap-2 border border-transparent px-2 py-1.5 text-left transition hover:border-white/10 hover:bg-white/[0.03]";
 
-    private Task SelectAgentAsync(Guid id) => OnSelectAgent.InvokeAsync(id);
+    /// <summary>Sidebar selection entry point; also used by the interaction tests.</summary>
+    public Task SelectAgentAsync(Guid id) => OnSelectAgent.InvokeAsync(id);
 }

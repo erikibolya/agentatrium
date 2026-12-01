@@ -4,7 +4,7 @@
 
 AgentAtrium is a .NET/Blazor control room for a team of AI agents. Each agent has a role, a project and a desk. The board shows what is queued, what is running and what needs a human. The office view is the same state, drawn as a pixel floor. Underneath, OpenCode provides the agent runtime, sessions and tools.
 
-> Status: the supervisor loop is real. It claims ready tasks from PostgreSQL, runs them in retained git worktrees through OpenCode, verifies the result and applies the lifecycle; before each claim it enforces the loop deadline, the project and daily budgets and the consecutive-failure streak, and it waits for a retry backoff instead of treating it as an empty queue. The board and office refresh live from the same persisted state. The reviewer gate is the next milestone.
+> Status: the supervisor loop is real. It claims ready tasks from PostgreSQL, runs them in retained git worktrees through OpenCode, verifies the result and applies the lifecycle; before each claim it enforces the loop deadline, the project and daily budgets and the consecutive-failure streak, and it waits for a retry backoff instead of treating it as an empty queue. The board and the full-bleed pixel office refresh live from the same persisted state; a failed read pauses both views and keeps the last good snapshot. Run evidence links to `/runs/{id}`. The reviewer gate is the next milestone.
 
 ## Why
 
@@ -44,11 +44,11 @@ dotnet tool restore
 dotnet run --project src/AgentAtrium.Web
 ```
 
-Open <http://localhost:5080>. The app applies migrations and seeds a demo team (ordinary persisted rows) on the first start. If PostgreSQL is unavailable, the board keeps the last good snapshot and shows it as paused with the read error; it never substitutes demo data. A reachable database without a project shows an empty state.
+Open <http://localhost:5080>. The app applies migrations and seeds a starter team (ordinary persisted rows) on the first start. If PostgreSQL is unavailable, the board keeps the last good snapshot and shows it as paused with the read error; it never substitutes demo data. A reachable database without a project shows an empty state.
 
 ### Web assets
 
-The generated CSS and JS are committed so a clean checkout runs without Node. Rebuild them after changing styles or the office canvas:
+The generated CSS and JS are committed so a clean checkout runs without Node. Rebuild them after changing styles or the office canvas (`web/src/office-pixel.ts`):
 
 ```bash
 npm ci --prefix web
@@ -73,7 +73,7 @@ Then point AgentAtrium at it:
 OpenCode__BaseUrl=http://127.0.0.1:4096 dotnet run --project src/AgentAtrium.Web
 ```
 
-The header shows `OpenCode live` when the health endpoint answers. The board and office re-read the persisted snapshot every three seconds and show the time of the last successful read; the run history at `/runs` lists every persisted run with its evidence. If the server requires HTTP Basic auth, set `OpenCode__Username` (default `opencode`) and `OpenCode__Password`. An empty password sends no `Authorization` header, so unauthenticated local servers keep working. Read the password from the environment or a secret file — never commit it to `appsettings.json`.
+The header shows `OpenCode live` when the health endpoint answers. The board and office re-read the persisted snapshot every three seconds and show the time of the last successful read; the office hides the board sidebars and gives the floor its own sidebar and toolbar. The run history at `/runs` lists every persisted run with its evidence. If the server requires HTTP Basic auth, set `OpenCode__Username` (default `opencode`) and `OpenCode__Password`. An empty password sends no `Authorization` header, so unauthenticated local servers keep working. Read the password from the environment or a secret file — never commit it to `appsettings.json`.
 
 ### Preview deployment
 
