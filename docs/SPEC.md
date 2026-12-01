@@ -79,7 +79,7 @@ Backlog -> Ready -> Running -> Review -> Done
 
 Rules:
 
-- A run cannot move a task directly to `Done`. Only a passing verification and review can.
+- A run cannot move a task directly to `Done`: the executor's only transition is `Running -> Review`. M2's temporary policy completes a verified run from `Review` to `Done` (`Supervisor:AutoCompleteReview`, default true); M3 replaces it with a reviewer gate.
 - A retry returns the task to `Ready` and records the attempt and feedback.
 - `Attempts >= MaxAttempts` forces `Blocked` and requires a human.
 - Every transition is persisted with a timestamp and an actor (supervisor, human, runner).
@@ -150,11 +150,16 @@ A task is done only when:
 5. Merge or deploy follows the project policy (human gate where required).
 
 The run executor owns exactly one task transition: after a verified commit it moves the task
-`Running -> Review` in the same lease-guarded transaction that marks the run `Succeeded`. M2.11
-owns the review verdict and every `Review -> Done/Ready/Blocked` and failure/retry transition.
-The task's worktree and branch are retained after the run, success or failure, until M3 removes
-the checkout after review/merge. The worktree is the review artifact; the executor never deletes
-it.
+`Running -> Review` in the same lease-guarded transaction that marks the run `Succeeded`. M2.11's
+`RunLifecycle` owns every transition after that: the temporary `Review -> Done` completion
+(`Supervisor:AutoCompleteReview`, default true for M2), the failure/retry/block transition, and the
+review verdicts that M3 adds in `Review`. A failure returns the task to `Ready` with
+`RetryBackoffSeconds` until `Attempts >= MaxAttempts`, then blocks with a mapped `TaskStopReason`
+(`HumanBlocked` for configuration failures). The lifecycle also updates the run's agent instance
+(`Idle` for a retry or a completed review, `Error` for a block) and adds the persisted run cost
+exactly once. The task's worktree and branch are retained after the run, success or failure, until
+M3 removes the checkout after review/merge. The worktree is the review artifact; the executor never
+deletes it.
 
 ## 9. OpenCode integration
 

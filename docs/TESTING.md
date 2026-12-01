@@ -459,7 +459,7 @@ The deadline tests use short (600 ms) deadlines and bounded outer tokens, so a r
 - Retention: success emits `worktree.retained` and leaves the worktree/branch in place with the commit; failure paths leave them for inspection. The executor has no removal or cleanup event; M3 prunes after review/merge.
 - Recovery race: a wrapper marks the active run `Failed`/`LeaseExpired` just before the executor's success update or before `Starting -> Running`; the conditional update matches zero rows, the executor returns the stored `LeaseExpired` outcome, interrupts the session once, emits no `run.succeeded`, and retains the worktree.
 - Queue recovery guard: when the latest run is Succeeded, `RecoverExpiredAsync` moves the expired task to Review, clears its lease and never requeues it. The unique active-run index makes a Succeeded latest run with an older active run unrepresentable; if manual data ever violates that, the success branch still never requeues and leaves reconciliation to an operator.
-- M2.11 contract: the executor owns the successful `Running -> Review` transition inside the lease-guarded transaction. M2.11/M2.12 own review verdicts, `Review -> Done/Ready/Blocked`, failure/retry transitions and agent state. The worktree remains for M3 review/merge.
+- M2.11 contract: the executor owns the successful `Running -> Review` transition inside the lease-guarded transaction. `RunLifecycle` consumes the outcome and owns review completion, failure/retry/blocking transitions and agent state; M2.12 wires the pair into the loop. The worktree remains for M3 review/merge.
 - Worktree retention: the executor never invokes `RemoveAsync`; `worktree.retained` is the success event. M3's pruner removes the checkout after review/merge.
 - Caller cancellation, heartbeat loss during the prompt and wait failure: all interrupt exactly once, keep the worktree, and record `session.interrupt`; a forced interrupt failure keeps the original `EmptyDiff` failure and records `succeeded = false`.
 - Event sink failure: every event write throws, yet the run still becomes `Succeeded`; the event timeline is empty and the run row is the primary evidence.
@@ -473,6 +473,22 @@ The deadline tests use short (600 ms) deadlines and bounded outer tokens, so a r
 - Every event row uses UUIDv7 and strictly increasing microsecond timestamps, so exact order assertions cannot flake on a same-millisecond clock.
 
 All tests use bounded cancellation tokens and short deadlines; none sleeps for a configured lease or run timeout.
+
+### Run lifecycle (M2.11)
+
+`RunLifecycleTests` uses the shared PostgreSQL collection, the real `DapperTaskQueue` and the real `RunEventStore`. Each test seeds the exact post-executor state (a terminal run, plus `Review` with the lease cleared on success), claims the task through the queue and applies a `RunOutcome`.
+
+- Success with `AutoCompleteReview` true: the task moves `Review -> Done` with `CompletedAt`, the agent becomes `Idle` with `CurrentTask = null`, `StateChangedAt` and `CostToday += Run.CostUsd`, and one `task.transitioned` event records from/to/actor/attempt/run id.
+- Success with the option false: the task stays `Review`, the agent is updated, and `review.pending` is emitted; a second application is a no-op and does not add the cost again.
+- Failure below the attempt budget: the task returns to `Ready` at `now + RetryBackoffSeconds` with the lease cleared, the agent becomes `Idle`, cost is added and the event says `Running -> Ready`.
+- Failure at the budget: the task is `Blocked` with the mapped `TaskStopReason` and `StopDetail`, the agent becomes `Error` and cost is added; the event carries the stop reason.
+- `ActiveRunExists`: `Ready` with backoff, no agent change and no cost.
+- `AgentMissing`/`ProjectMissing`/`PromptFailed`: `Blocked` with `HumanBlocked`, no agent change and no cost.
+- A stale claim whose task recovery already returned to `Ready` (`LeaseExpired`): no-op, no cost and no event. A `LeaseLost` run whose claim still owns the Running task follows the normal retry path.
+- Applying the same success twice: one transition event and one cost addition.
+- Outcomes with no task decision (`None`, `Unexpected`, a non-terminal run status): typed `NoOp`.
+- A missing run row: the task still completes, the agent update is skipped.
+- `PlanTransition`/`MapStopReason`: an illegal pair throws through `TaskStateMachine`, and every blocked failure reason maps to a documented `TaskStopReason`.
 
 ### Verify command contract
 
@@ -594,6 +610,11 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Run executor (resolution) | Project, agent or prompt fields are missing/invalid | Typed outcome, no run row, no session, no crash; blank verify is rejected before the run; over-limit session ids are rejected |
 | Run executor (committed work) | The agent commits its own changes | Empty working diff falls back to `DiffStatAgainstBaseAsync`; `CommitSha` is the branch tip; origin-only base works |
 | Run executor (retry) | A failed attempt is retried | Kept worktree is adopted; a branch-only state is recreated; a crash before path evidence is adopted; prompt carries previous feedback; events distinguish reused/recreated/created |
+| Run lifecycle (success) | Supervisor applies a successful run outcome | `Review -> Done` with `CompletedAt` under `AutoCompleteReview`; agent `Idle`/no current task/`StateChangedAt`/cost added once; `task.transitioned` from/to/actor; with the option false the task stays `Review`, the agent is updated and `review.pending` is emitted |
+| Run lifecycle (failure) | Supervisor applies a failed, timed-out, cancelled or run-less failure | Below the budget: `Ready` at `now + RetryBackoffSeconds`, lease cleared, agent `Idle`, cost added, event `Running -> Ready`; at the budget: `Blocked` with the mapped `TaskStopReason`/`StopDetail`, agent `Error`, event carries the stop reason; configuration failures block `HumanBlocked` without cost; `ActiveRunExists` requeues without touching an agent |
+| Run lifecycle (guards) | Recovery, a human or a new owner moved the task before the outcome was applied | The conditional task update or the queue lease/attempt guard fails first; the result is a typed `NoOp`, the agent is untouched, no cost is added and no event is fabricated |
+| Run lifecycle (idempotency) | The same outcome is applied twice | One transition (or one `review.pending` marker), one cost addition; the second call is a no-op |
+| Run lifecycle (mapping) | A failed run blocks | `PlanTransition` throws through `TaskStateMachine` for an illegal pair; every blocked failure reason maps to a documented `TaskStopReason` |
 | Verify command runner | Supervisor verify step | Runner returns exit code, streams, timeout and truncation; the executor runs the command line in the run worktree and persists the result |
 | Worktree isolation | Supervisor creates and retains a run worktree | `atrium/<task>` at `{WorktreeRoot}/<task>` from `origin/<default>` or the local default; the default `.atrium` root stays self-ignoring, so the main checkout remains clean; `CreateAsync` refuses an unrelated branch/path with git stderr; `EnsureWithResultAsync` finds registered worktrees (including an old root), prunes stale registrations, never adopts the main checkout or a foreign repository, adopts a checkout, recreates a kept branch or creates a new one and reports which happened; a linked project path compares common dirs; the worktree is retained after success for M3 review/merge |
 | Approval | Click approve | Run resumes; approval row is approved |

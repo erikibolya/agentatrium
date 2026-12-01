@@ -40,4 +40,13 @@ public sealed class SupervisorOptions
 
     /// <summary>Whether a task that produces an empty diff counts as a failure. Default true.</summary>
     public bool RequireNonEmptyDiff { get; set; } = true;
+
+    /// <summary>
+    /// Temporary M2 review policy: whether a successful, verified run moves its task from
+    /// <c>Review</c> to <c>Done</c> immediately. Default true, because M2 has no reviewer gate.
+    /// When false, the task stays in <c>Review</c> and a <c>review.pending</c> event is emitted
+    /// instead; the reviewer decision is M3. M3 either flips this option or replaces it with the
+    /// reviewer gate, so no schema column exists for it.
+    /// </summary>
+    public bool AutoCompleteReview { get; set; } = true;
 }

@@ -1,0 +1,810 @@
+using System.Text;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Runs;
+using AgentAtrium.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Supervisor;
+
+/// <summary>
+/// Applies one <see cref="RunOutcome"/> to the task and agent lifecycle after the executor has
+/// persisted the run.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The executor owns the run row and the successful <see cref="WorkItemStatus.Running"/> ->
+/// <see cref="WorkItemStatus.Review"/> transaction. This class owns everything after that:
+/// review completion (temporary M2 policy), failure retry/block, the agent's state and cost, and
+/// the transition evidence. It never changes the executor, the queue schema or the run row.
+/// </para>
+/// <para>
+/// Every durable decision is guarded first: a successful task completes only while it is still
+/// <see cref="WorkItemStatus.Review"/>, and a failed task is requeued or blocked only while the
+/// queue still owns the exact lease (<see cref="ITaskQueue.RequeueAsync"/> /
+/// <see cref="ITaskQueue.BlockAsync"/>). The agent is updated only after that guard matched, so
+/// applying the same outcome twice never double-adds cost or moves an agent that recovery already
+/// handled.
+/// </para>
+/// <para>
+/// The transition evidence is one best-effort <c>RunEvent</c> (<c>task.transitioned</c>, or
+/// <c>review.pending</c> while <see cref="SupervisorOptions.AutoCompleteReview"/> is disabled).
+/// M3 adds the dedicated transition table; until then the task row plus the run event are the
+/// evidence. <c>AutoCompleteReview</c> is temporary M2 policy: a verified run is the only gate.
+/// </para>
+/// <para>
+/// All database access uses <see cref="IDbContextFactory{TContext}"/> and short-lived contexts.
+/// The lifecycle is transient and holds no mutable state between calls.
+/// </para>
+/// </remarks>
+public sealed class RunLifecycle(
+    IDbContextFactory<AtriumDbContext> factory,
+    ITaskQueue queue,
+    IRunEventSink events,
+    IOptions<SupervisorOptions> options,
+    TimeProvider time,
+    ILogger<RunLifecycle> logger)
+{
+    /// <summary>Event emitted for every applied task transition.</summary>
+    public const string TransitionedEventType = "task.transitioned";
+
+    /// <summary>Event emitted when a successful run stays in Review because the temporary M2 auto-complete is disabled.</summary>
+    public const string ReviewPendingEventType = "review.pending";
+
+    /// <summary>The actor recorded in transition evidence.</summary>
+    public const string SupervisorActor = "supervisor";
+
+    /// <summary>Task stop details are capped like run feedback (4 KB).</summary>
+    internal const int StopDetailCapBytes = 4 * 1024;
+
+    /// <summary>
+    /// Applies <paramref name="outcome"/> to <paramref name="claim"/>'s task and the run's agent.
+    /// The returned result describes what was written; the method never throws for a stale claim
+    /// or a task that another writer already moved.
+    /// </summary>
+    public async Task<RunLifecycleResult> ApplyAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(outcome);
+        ArgumentNullException.ThrowIfNull(claim);
+
+        if (outcome.Succeeded)
+        {
+            return await ApplySuccessAsync(outcome, claim, cancellationToken);
+        }
+
+        if (outcome.Status is RunStatus.Failed or RunStatus.TimedOut or RunStatus.Cancelled)
+        {
+            return await ApplyFailureAsync(outcome, claim, cancellationToken);
+        }
+
+        if (outcome.Status is not null)
+        {
+            // Starting, Running and WaitingForApproval are not terminal decisions. A caller that
+            // applies a live outcome has a bug; do not invent a task change for it.
+            logger.LogWarning(
+                "Run outcome for task {TaskId} attempt {Attempt} has non-terminal status {Status}; nothing was applied.",
+                claim.TaskId,
+                claim.Attempt,
+                outcome.Status);
+
+            return NoOp(
+                $"Run status {outcome.Status} is not terminal; the task was not changed.",
+                outcome.RunId);
+        }
+
+        return outcome.FailureReason switch
+        {
+            RunFailureReason.ActiveRunExists => await ApplyActiveRunExistsAsync(claim, cancellationToken),
+            RunFailureReason.AgentMissing or
+                RunFailureReason.ProjectMissing or
+                RunFailureReason.PromptFailed => await ApplyFailureAsync(outcome, claim, cancellationToken),
+            RunFailureReason.LeaseLost or RunFailureReason.LeaseExpired =>
+                // A run-less lease failure is still a normal failure decision. The queue guard
+                // decides whether this claim may still move the task; recovery usually won.
+                await ApplyFailureAsync(outcome, claim, cancellationToken),
+            RunFailureReason.VerifyFailed =>
+                // The executor returns VerifyFailed without a run when Project.VerifyCommand is
+                // missing. Retrying is bounded by the attempt budget; a human fixes the setting.
+                await ApplyFailureAsync(outcome, claim, cancellationToken),
+            _ => NoOpWithLog(
+                claim,
+                outcome,
+                $"A run-less outcome with reason {outcome.FailureReason} has no task decision; the lease recovery owns the task.")
+        };
+    }
+
+    /// <summary>
+    /// Plans a task transition through the shared <see cref="TaskStateMachine"/>. An illegal pair
+    /// throws before anything is written, so the lifecycle can never invent a transition.
+    /// </summary>
+    public static WorkItemStatus PlanTransition(WorkItemStatus from, WorkItemStatus to) =>
+        TaskStateMachine.Transition(from, to);
+
+    private async Task<RunLifecycleResult> ApplySuccessAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        return options.Value.AutoCompleteReview
+            ? await CompleteReviewAsync(outcome, claim, cancellationToken)
+            : await LeaveReviewPendingAsync(outcome, claim, cancellationToken);
+    }
+
+    /// <summary>
+    /// Temporary M2 policy: a verified run is the review. The conditional Review -> Done update
+    /// and the agent cost update commit in one transaction, so a second application sees a
+    /// non-Review task and writes nothing.
+    /// </summary>
+    private async Task<RunLifecycleResult> CompleteReviewAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var from = WorkItemStatus.Review;
+        var to = PlanTransition(from, WorkItemStatus.Done);
+        var fromName = from.ToString();
+        var toName = to.ToString();
+        var detail = $"Run {outcome.RunId} succeeded; the task moved Review -> Done under the temporary M2 auto-complete policy.";
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "TaskItems"
+            SET "Status" = {toName},
+                "CompletedAt" = {now},
+                "StopReason" = NULL,
+                "StopDetail" = NULL
+            WHERE "Id" = {claim.TaskId}
+              AND "Status" = {fromName}
+            """,
+            cancellationToken);
+
+        if (taskRows != 1)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            var current = await ReadTaskStatusAsync(claim.TaskId, CancellationToken.None);
+
+            logger.LogInformation(
+                "Task {TaskId} was {Status} instead of Review when run {RunId} succeeded; the success was already applied or reviewed. No agent cost was added.",
+                claim.TaskId,
+                current?.ToString() ?? "missing",
+                outcome.RunId);
+
+            return NoOp(
+                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"}, not Review; the success was already applied or reviewed.",
+                outcome.RunId);
+        }
+
+        var run = outcome.RunId is { } completedRunId
+            ? await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == completedRunId, cancellationToken)
+            : null;
+        var agentRows = 0;
+
+        if (run is null)
+        {
+            logger.LogWarning(
+                "Run {RunId} for task {TaskId} no longer exists; the task moved Review -> Done but no agent cost was recorded.",
+                outcome.RunId,
+                claim.TaskId);
+        }
+        else
+        {
+            agentRows = await UpdateAgentAsync(
+                db,
+                run.AgentInstanceId,
+                AgentState.Idle,
+                run.CostUsd,
+                now,
+                cancellationToken);
+
+            if (agentRows != 1)
+            {
+                logger.LogWarning(
+                    "Agent {AgentId} for run {RunId} no longer exists; the task moved Review -> Done but no agent state or cost was recorded.",
+                    run.AgentInstanceId,
+                    outcome.RunId);
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+
+        var costAdded = agentRows == 1 && run is not null ? run.CostUsd : 0m;
+
+        logger.LogInformation(
+            "Run {RunId} for task {TaskId} completed the review; task is Done and agent cost added: {CostUsd}.",
+            outcome.RunId,
+            claim.TaskId,
+            costAdded);
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            TransitionedEventType,
+            new
+            {
+                taskId = claim.TaskId,
+                from = fromName,
+                to = toName,
+                actor = SupervisorActor,
+                reason = "Succeeded",
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                completedAt = now,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded,
+                commitSha = outcome.CommitSha
+            },
+            CancellationToken.None);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.Completed,
+            FromStatus = from,
+            ToStatus = to,
+            Detail = detail,
+            RunId = outcome.RunId,
+            AgentUpdated = agentRows == 1,
+            CostAddedUsd = costAdded
+        };
+    }
+
+    /// <summary>
+    /// Leaves a successful task in Review for the M3 reviewer gate. The durable marker is the
+    /// <c>review.pending</c> event for the run: a second application finds it and does not add the
+    /// cost again. A transaction-scoped advisory lock on the run serializes concurrent
+    /// applications while the marker is checked, the agent is updated and the event is written.
+    /// </summary>
+    private async Task<RunLifecycleResult> LeaveReviewPendingAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var review = WorkItemStatus.Review;
+        var reviewName = review.ToString();
+
+        if (outcome.RunId is not { } runId)
+        {
+            logger.LogWarning(
+                "Task {TaskId} attempt {Attempt} succeeded without a run id; the task stays in Review and no agent cost can be applied.",
+                claim.TaskId,
+                claim.Attempt);
+
+            return new RunLifecycleResult
+            {
+                Action = RunLifecycleAction.ReviewPending,
+                FromStatus = review,
+                ToStatus = review,
+                Detail = "A successful outcome without a run id cannot update the agent; the task stays in Review.",
+                AgentUpdated = false
+            };
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var current = await ReadTaskStatusAsync(db, claim.TaskId, cancellationToken);
+        if (current != review)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+
+            logger.LogInformation(
+                "Task {TaskId} is {Status} instead of Review when run {RunId} succeeded; the success was already applied or reviewed.",
+                claim.TaskId,
+                current?.ToString() ?? "missing",
+                runId);
+
+            return NoOp(
+                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"}, not Review; the success was already applied or reviewed.",
+                runId);
+        }
+
+        // Serialize concurrent applications of the same run. A row lock would block the event
+        // sink's INSERT (its foreign key takes a KEY SHARE lock on the run row) from a second
+        // connection, so use a transaction-scoped advisory lock keyed by the run id instead. The
+        // event marker below is written while this lock is held, so the second applier sees it
+        // after the first commits.
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtext({runId.ToString()}), 0)",
+            cancellationToken);
+
+        var alreadyApplied = await db.RunEvents
+            .AsNoTracking()
+            .AnyAsync(
+                row => row.RunId == runId && row.Type == ReviewPendingEventType,
+                cancellationToken);
+
+        if (alreadyApplied)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+
+            logger.LogInformation(
+                "Run {RunId} already emitted {EventType}; task {TaskId} was not changed again.",
+                runId,
+                ReviewPendingEventType,
+                claim.TaskId);
+
+            return NoOp(
+                $"{ReviewPendingEventType} was already emitted for run {runId}; the success was already applied.",
+                runId);
+        }
+
+        var run = await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == runId, cancellationToken);
+        var agentRows = 0;
+        var detail = $"Run {runId} succeeded; Supervisor:AutoCompleteReview is disabled, so the task stays in Review for the M3 reviewer gate.";
+
+        if (run is null)
+        {
+            logger.LogWarning(
+                "Run {RunId} for task {TaskId} no longer exists; the task stays in Review and no agent cost was recorded.",
+                runId,
+                claim.TaskId);
+        }
+        else
+        {
+            agentRows = await UpdateAgentAsync(
+                db,
+                run.AgentInstanceId,
+                AgentState.Idle,
+                run.CostUsd,
+                now,
+                CancellationToken.None);
+
+            if (agentRows != 1)
+            {
+                logger.LogWarning(
+                    "Agent {AgentId} for run {RunId} no longer exists; the task stays in Review but no agent state or cost was recorded.",
+                    run.AgentInstanceId,
+                    runId);
+            }
+        }
+
+        var costAdded = agentRows == 1 && run is not null ? run.CostUsd : 0m;
+
+        await EmitSafeAsync(
+            runId,
+            ReviewPendingEventType,
+            new
+            {
+                taskId = claim.TaskId,
+                status = reviewName,
+                actor = SupervisorActor,
+                reason = "review.pending",
+                detail,
+                attempt = claim.Attempt,
+                runId,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded,
+                commitSha = outcome.CommitSha,
+                summary = outcome.Summary
+            },
+            CancellationToken.None);
+
+        await transaction.CommitAsync(CancellationToken.None);
+
+        logger.LogInformation(
+            "Run {RunId} for task {TaskId} is waiting for review; agent cost added: {CostUsd}.",
+            runId,
+            claim.TaskId,
+            costAdded);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.ReviewPending,
+            FromStatus = review,
+            ToStatus = review,
+            Detail = detail,
+            RunId = runId,
+            AgentUpdated = agentRows == 1,
+            CostAddedUsd = costAdded
+        };
+    }
+
+    /// <summary>
+    /// Applies a failed, timed-out, cancelled or run-less failure. Configuration failures
+    /// (<see cref="RunFailureReason.AgentMissing"/>, <see cref="RunFailureReason.ProjectMissing"/>,
+    /// <see cref="RunFailureReason.PromptFailed"/>) always block: retrying cannot fix missing
+    /// configuration. Every other failure retries until the attempt budget is exhausted, then
+    /// blocks with the mapped <see cref="TaskStopReason"/>.
+    /// </summary>
+    private async Task<RunLifecycleResult> ApplyFailureAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var run = await LoadRunAsync(outcome.RunId, cancellationToken);
+        var configurationFailure = IsConfigurationFailure(outcome.FailureReason);
+        var exhausted = claim.Attempt >= claim.Task.MaxAttempts;
+        var block = configurationFailure || exhausted;
+        var detail = BuildFailureDetail(outcome, claim, configurationFailure, block);
+
+        if (block)
+        {
+            var stopReason = configurationFailure
+                ? TaskStopReason.HumanBlocked
+                : MapStopReason(outcome.FailureReason, outcome.Status);
+            var from = WorkItemStatus.Running;
+            var to = PlanTransition(from, WorkItemStatus.Blocked);
+
+            var applied = await queue.BlockAsync(claim, stopReason, detail, cancellationToken);
+            if (!applied)
+            {
+                return await GuardRejected(outcome, claim, "block");
+            }
+
+            var agent = await UpdateAgentForFailureAsync(run, AgentState.Error, now, CancellationToken.None);
+
+            await EmitSafeAsync(
+                outcome.RunId,
+                TransitionedEventType,
+                new
+                {
+                    taskId = claim.TaskId,
+                    from = from.ToString(),
+                    to = to.ToString(),
+                    actor = SupervisorActor,
+                    reason = FailureReasonName(outcome),
+                    stopReason = stopReason.ToString(),
+                    detail,
+                    attempt = claim.Attempt,
+                    runId = outcome.RunId,
+                    agentId = run?.AgentInstanceId,
+                    costUsd = agent.CostAddedUsd
+                },
+                CancellationToken.None);
+
+            logger.LogWarning(
+                "Task {TaskId} is blocked with {StopReason} after attempt {Attempt} of {MaxAttempts}: {Detail}",
+                claim.TaskId,
+                stopReason,
+                claim.Attempt,
+                claim.Task.MaxAttempts,
+                detail);
+
+            return new RunLifecycleResult
+            {
+                Action = RunLifecycleAction.Blocked,
+                FromStatus = from,
+                ToStatus = to,
+                StopReason = stopReason,
+                Detail = detail,
+                RunId = outcome.RunId,
+                AgentUpdated = agent.Updated,
+                CostAddedUsd = agent.CostAddedUsd
+            };
+        }
+
+        var retryFrom = WorkItemStatus.Running;
+        var retryTo = PlanTransition(retryFrom, WorkItemStatus.Ready);
+        var availableAt = now + TimeSpan.FromSeconds(options.Value.RetryBackoffSeconds);
+
+        var requeued = await queue.RequeueAsync(claim, availableAt, cancellationToken);
+        if (!requeued)
+        {
+            return await GuardRejected(outcome, claim, "requeue");
+        }
+
+        var retryAgent = await UpdateAgentForFailureAsync(run, AgentState.Idle, now, CancellationToken.None);
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            TransitionedEventType,
+            new
+            {
+                taskId = claim.TaskId,
+                from = retryFrom.ToString(),
+                to = retryTo.ToString(),
+                actor = SupervisorActor,
+                reason = FailureReasonName(outcome),
+                stopReason = (string?)null,
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                availableAt,
+                agentId = run?.AgentInstanceId,
+                costUsd = retryAgent.CostAddedUsd
+            },
+            CancellationToken.None);
+
+        logger.LogWarning(
+            "Task {TaskId} attempt {Attempt} failed with {Reason}; requeued until {AvailableAt}: {Detail}",
+            claim.TaskId,
+            claim.Attempt,
+            outcome.FailureReason,
+            availableAt,
+            detail);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.Retried,
+            FromStatus = retryFrom,
+            ToStatus = retryTo,
+            Detail = detail,
+            RunId = outcome.RunId,
+            AgentUpdated = retryAgent.Updated,
+            CostAddedUsd = retryAgent.CostAddedUsd
+        };
+    }
+
+    /// <summary>
+    /// <see cref="RunFailureReason.ActiveRunExists"/> is not a task failure: another run owns the
+    /// task. Return it to the queue with a backoff and never touch an agent (there is no run and
+    /// no cost). An exhausted attempt budget is left for lease recovery to block as
+    /// <see cref="TaskStopReason.MaxAttempts"/>; this method never blocks.
+    /// </summary>
+    private async Task<RunLifecycleResult> ApplyActiveRunExistsAsync(
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+
+        if (claim.Attempt >= claim.Task.MaxAttempts)
+        {
+            logger.LogWarning(
+                "Task {TaskId} attempt {Attempt} hit an active run and has no attempts left; leaving it to lease recovery instead of blocking it here.",
+                claim.TaskId,
+                claim.Attempt);
+
+            return NoOp(
+                "ActiveRunExists with an exhausted attempt budget; the task is left for lease recovery, which blocks it as MaxAttempts.",
+                null);
+        }
+
+        var availableAt = now + TimeSpan.FromSeconds(options.Value.RetryBackoffSeconds);
+        var requeued = await queue.RequeueAsync(claim, availableAt, cancellationToken);
+
+        if (!requeued)
+        {
+            logger.LogWarning(
+                "Task {TaskId} attempt {Attempt} hit an active run, but the queue no longer owns the claim; nothing was changed.",
+                claim.TaskId,
+                claim.Attempt);
+
+            return NoOp(
+                "ActiveRunExists, but the queue no longer owns the claim; nothing was changed.",
+                null);
+        }
+
+        logger.LogWarning(
+            "Task {TaskId} attempt {Attempt} hit an active run; requeued until {AvailableAt} without touching an agent.",
+            claim.TaskId,
+            claim.Attempt,
+            availableAt);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.Retried,
+            FromStatus = WorkItemStatus.Running,
+            ToStatus = WorkItemStatus.Ready,
+            Detail = $"ActiveRunExists on attempt {claim.Attempt}; requeued until {availableAt:O}.",
+            AgentUpdated = false,
+            CostAddedUsd = 0m
+        };
+    }
+
+    private async Task<RunLifecycleResult> GuardRejected(
+        RunOutcome outcome,
+        TaskClaim claim,
+        string operation)
+    {
+        logger.LogWarning(
+            "The queue did not {Operation} task {TaskId} attempt {Attempt} for run {RunId}: the lease owner or attempt changed, so recovery or another writer already moved the task. No agent state or cost was changed.",
+            operation,
+            claim.TaskId,
+            claim.Attempt,
+            outcome.RunId);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.NoOp,
+            Detail = $"The queue no longer owns task {claim.TaskId} attempt {claim.Attempt}; {operation} was rejected and no agent cost was added.",
+            RunId = outcome.RunId
+        };
+    }
+
+    private async Task<AgentUpdate> UpdateAgentForFailureAsync(
+        Run? run,
+        AgentState state,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (run is null)
+        {
+            return new AgentUpdate(false, 0m);
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var rows = await UpdateAgentAsync(db, run.AgentInstanceId, state, run.CostUsd, now, cancellationToken);
+
+        if (rows != 1)
+        {
+            logger.LogWarning(
+                "Agent {AgentId} for run {RunId} no longer exists; agent state and cost were not updated.",
+                run.AgentInstanceId,
+                run.Id);
+        }
+
+        return new AgentUpdate(rows == 1, rows == 1 ? run.CostUsd : 0m);
+    }
+
+    private static Task<int> UpdateAgentAsync(
+        AtriumDbContext db,
+        Guid agentId,
+        AgentState state,
+        decimal cost,
+        DateTimeOffset now,
+        CancellationToken cancellationToken) =>
+        db.Agents
+            .Where(agent => agent.Id == agentId)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(agent => agent.State, state)
+                    .SetProperty(agent => agent.CurrentTask, (string?)null)
+                    .SetProperty(agent => agent.StateChangedAt, now)
+                    .SetProperty(agent => agent.CostToday, agent => agent.CostToday + cost),
+                cancellationToken);
+
+    private async Task<Run?> LoadRunAsync(Guid? runId, CancellationToken cancellationToken)
+    {
+        if (runId is not { } id)
+        {
+            return null;
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        return await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == id, cancellationToken);
+    }
+
+    private async Task<WorkItemStatus?> ReadTaskStatusAsync(Guid taskId, CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        return await ReadTaskStatusAsync(db, taskId, cancellationToken);
+    }
+
+    private static Task<WorkItemStatus?> ReadTaskStatusAsync(
+        AtriumDbContext db,
+        Guid taskId,
+        CancellationToken cancellationToken) =>
+        db.TaskItems
+            .AsNoTracking()
+            .Where(task => task.Id == taskId)
+            .Select(task => (WorkItemStatus?)task.Status)
+            .SingleOrDefaultAsync(cancellationToken);
+
+    private async Task EmitSafeAsync(
+        Guid? runId,
+        string type,
+        object payload,
+        CancellationToken cancellationToken)
+    {
+        if (runId is not { } id)
+        {
+            // There is no run row to attach evidence to. The boundary is logged by the caller.
+            return;
+        }
+
+        try
+        {
+            await events.EmitAsync(id, type, payload, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Run event {EventType} for run {RunId} could not be persisted; the task and agent rows remain the primary evidence.",
+                type,
+                id);
+        }
+    }
+
+    private static bool IsConfigurationFailure(RunFailureReason reason) =>
+        reason is RunFailureReason.AgentMissing
+            or RunFailureReason.ProjectMissing
+            or RunFailureReason.PromptFailed;
+
+    private static string FailureReasonName(RunOutcome outcome) =>
+        outcome.FailureReason == RunFailureReason.None && outcome.Status == RunStatus.Cancelled
+            ? RunStatus.Cancelled.ToString()
+            : outcome.FailureReason.ToString();
+
+    /// <summary>
+    /// Maps the run's failure reason to the task's stop reason. Reasons without a dedicated
+    /// <see cref="TaskStopReason"/> (Unexpected, LeaseLost, LeaseExpired, SupersededByMigration)
+    /// only block when the attempt budget is exhausted, so MaxAttempts is the truthful stop
+    /// reason; the run's own FailureReason keeps the precise cause. A cancelled run with no
+    /// failure reason blocks as Cancelled.
+    /// </summary>
+    public static TaskStopReason MapStopReason(RunFailureReason reason, RunStatus? status) =>
+        reason switch
+        {
+            RunFailureReason.VerifyFailed => TaskStopReason.VerifyFailed,
+            RunFailureReason.Timeout => TaskStopReason.Timeout,
+            RunFailureReason.WorktreeFailed => TaskStopReason.WorktreeFailed,
+            RunFailureReason.OpenCodeFailed => TaskStopReason.OpenCodeFailed,
+            RunFailureReason.EmptyDiff => TaskStopReason.EmptyDiff,
+            RunFailureReason.SessionDirectory => TaskStopReason.SessionDirectory,
+            RunFailureReason.AgentMissing or
+                RunFailureReason.ProjectMissing or
+                RunFailureReason.PromptFailed => TaskStopReason.HumanBlocked,
+            _ => status == RunStatus.Cancelled && reason == RunFailureReason.None
+                ? TaskStopReason.Cancelled
+                : TaskStopReason.MaxAttempts
+        };
+
+    private static string BuildFailureDetail(
+        RunOutcome outcome,
+        TaskClaim claim,
+        bool configurationFailure,
+        bool block)
+    {
+        var status = outcome.Status?.ToString() ?? "NotStarted";
+        var reason = FailureReasonName(outcome);
+        var detail = configurationFailure
+            ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} could not start ({reason}); the task is blocked until the configuration is fixed."
+            : block
+                ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and needs a human."
+                : $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is returned to the queue.";
+
+        if (!string.IsNullOrWhiteSpace(outcome.Feedback))
+        {
+            detail = detail + " " + outcome.Feedback.Trim();
+        }
+
+        return CapText(detail, StopDetailCapBytes);
+    }
+
+    private RunLifecycleResult NoOpWithLog(TaskClaim claim, RunOutcome outcome, string detail)
+    {
+        logger.LogWarning(
+            "Run outcome for task {TaskId} attempt {Attempt} has status {Status} and reason {Reason}; nothing was applied. {Detail}",
+            claim.TaskId,
+            claim.Attempt,
+            outcome.Status?.ToString() ?? "none",
+            outcome.FailureReason,
+            detail);
+
+        return NoOp(detail, outcome.RunId);
+    }
+
+    private static RunLifecycleResult NoOp(string detail, Guid? runId) => new()
+    {
+        Action = RunLifecycleAction.NoOp,
+        Detail = detail,
+        RunId = runId
+    };
+
+    internal static string CapText(string? value, int maxBytes)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var bytes = Encoding.UTF8.GetBytes(value);
+        if (bytes.Length <= maxBytes)
+        {
+            return value;
+        }
+
+        var marker = $"\n…[truncated: {bytes.Length} bytes]";
+        var budget = Math.Max(0, maxBytes - Encoding.UTF8.GetByteCount(marker));
+        var length = Math.Min(budget, bytes.Length);
+        while (length > 0 && (bytes[length] & 0xC0) == 0x80)
+        {
+            length--;
+        }
+
+        return Encoding.UTF8.GetString(bytes, 0, length) + marker;
+    }
+
+    private sealed record AgentUpdate(bool Updated, decimal CostAddedUsd);
+}

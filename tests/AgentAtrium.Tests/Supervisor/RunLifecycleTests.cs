@@ -1,0 +1,622 @@
+using System.Text.Json;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Runs;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Tests.Supervisor;
+
+/// <summary>
+/// M2.11 lifecycle tests: a real PostgreSQL collection, the real <see cref="DapperTaskQueue"/> and
+/// the real <see cref="RunEventStore"/>. Each test seeds the exact durable state the executor
+/// leaves behind — a terminal run plus (on success) a task in Review with its lease cleared — and
+/// then applies the outcome.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    private static readonly DateTimeOffset Clock = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
+    private const int BackoffSeconds = 30;
+    private const decimal SeedCost = 0.05m;
+
+    private ITaskQueue Queue => new DapperTaskQueue(Database.CreateFactory());
+
+    [Fact]
+    public async Task Apply_SuccessWithAutoComplete_MovesReviewToDoneAndUpdatesTheAgent()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistSucceededRunAsync(graph, claim, cost: 0.25m);
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.Completed, result.Action);
+        Assert.Equal(WorkItemStatus.Review, result.FromStatus);
+        Assert.Equal(WorkItemStatus.Done, result.ToStatus);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.25m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, task.Status);
+        Assert.Equal(Clock, task.CompletedAt);
+        Assert.Null(task.StopReason);
+        Assert.Null(task.StopDetail);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(Clock, agent.StateChangedAt);
+        Assert.Equal(SeedCost + 0.25m, agent.CostToday);
+
+        var transition = Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == RunLifecycle.TransitionedEventType);
+        using var payload = JsonDocument.Parse(transition.PayloadJson);
+        Assert.Equal("Review", payload.RootElement.GetProperty("from").GetString());
+        Assert.Equal("Done", payload.RootElement.GetProperty("to").GetString());
+        Assert.Equal(RunLifecycle.SupervisorActor, payload.RootElement.GetProperty("actor").GetString());
+        Assert.Equal("Succeeded", payload.RootElement.GetProperty("reason").GetString());
+        Assert.Equal(claim.Attempt, payload.RootElement.GetProperty("attempt").GetInt32());
+        Assert.Equal(run.Id, payload.RootElement.GetProperty("runId").GetGuid());
+    }
+
+    [Fact]
+    public async Task Apply_SuccessWithAutoCompleteDisabled_LeavesReviewAndEmitsReviewPending()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistSucceededRunAsync(graph, claim, cost: 0.25m);
+        var lifecycle = CreateLifecycle(autoCompleteReview: false);
+
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.ReviewPending, result.Action);
+        Assert.Equal(WorkItemStatus.Review, result.FromStatus);
+        Assert.Equal(WorkItemStatus.Review, result.ToStatus);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.25m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+        Assert.Null(task.CompletedAt);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(Clock, agent.StateChangedAt);
+        Assert.Equal(SeedCost + 0.25m, agent.CostToday);
+
+        var events = await ReadEventsAsync(run.Id);
+        var pending = Assert.Single(events, row => row.Type == RunLifecycle.ReviewPendingEventType);
+        Assert.DoesNotContain(events, row => row.Type == RunLifecycle.TransitionedEventType);
+
+        using var payload = JsonDocument.Parse(pending.PayloadJson);
+        Assert.Equal("Review", payload.RootElement.GetProperty("status").GetString());
+        Assert.Equal(RunLifecycle.SupervisorActor, payload.RootElement.GetProperty("actor").GetString());
+        Assert.Equal(claim.Attempt, payload.RootElement.GetProperty("attempt").GetInt32());
+        Assert.Equal(run.Id, payload.RootElement.GetProperty("runId").GetGuid());
+    }
+
+    [Fact]
+    public async Task Apply_FailureBelowMaxAttempts_RequeuesWithBackoffAndUpdatesTheAgent()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistFailedRunAsync(
+            graph,
+            claim,
+            RunStatus.Failed,
+            RunFailureReason.VerifyFailed,
+            cost: 0.4m,
+            feedback: "the verify command exited 1");
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.Retried, result.Action);
+        Assert.Equal(WorkItemStatus.Running, result.FromStatus);
+        Assert.Equal(WorkItemStatus.Ready, result.ToStatus);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.4m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(Clock.AddSeconds(BackoffSeconds), task.AvailableAt);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+        Assert.Equal(claim.Attempt, task.Attempts);
+        Assert.Null(task.StopReason);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(Clock, agent.StateChangedAt);
+        Assert.Equal(SeedCost + 0.4m, agent.CostToday);
+
+        var transition = Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == RunLifecycle.TransitionedEventType);
+        using var payload = JsonDocument.Parse(transition.PayloadJson);
+        Assert.Equal("Running", payload.RootElement.GetProperty("from").GetString());
+        Assert.Equal("Ready", payload.RootElement.GetProperty("to").GetString());
+        Assert.Equal("VerifyFailed", payload.RootElement.GetProperty("reason").GetString());
+        Assert.Equal(Clock.AddSeconds(BackoffSeconds), payload.RootElement.GetProperty("availableAt").GetDateTimeOffset());
+
+        // A second application must not touch the task or the agent again: the queue guard fails
+        // because the task is no longer Running under this claim.
+        var second = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.NoOp, second.Action);
+        Assert.False(second.AgentUpdated);
+        Assert.Equal(0m, second.CostAddedUsd);
+        Assert.Equal(SeedCost + 0.4m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
+        Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == RunLifecycle.TransitionedEventType);
+    }
+
+    [Fact]
+    public async Task Apply_FailureAtMaxAttempts_BlocksWithTheMappedReasonAndSetsAgentError()
+    {
+        var graph = await SeedGraphAsync(maxAttempts: 1);
+        var claim = await ClaimAsync(graph);
+        Assert.Equal(1, claim.Attempt);
+
+        var run = await PersistFailedRunAsync(
+            graph,
+            claim,
+            RunStatus.Failed,
+            RunFailureReason.VerifyFailed,
+            cost: 0.4m,
+            feedback: "the verify command exited 1");
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.Blocked, result.Action);
+        Assert.Equal(TaskStopReason.VerifyFailed, result.StopReason);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.4m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.VerifyFailed, task.StopReason);
+        Assert.Contains("verify command exited 1", task.StopDetail, StringComparison.Ordinal);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Error, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(Clock, agent.StateChangedAt);
+        Assert.Equal(SeedCost + 0.4m, agent.CostToday);
+
+        var transition = Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == RunLifecycle.TransitionedEventType);
+        using var payload = JsonDocument.Parse(transition.PayloadJson);
+        Assert.Equal("Running", payload.RootElement.GetProperty("from").GetString());
+        Assert.Equal("Blocked", payload.RootElement.GetProperty("to").GetString());
+        Assert.Equal("VerifyFailed", payload.RootElement.GetProperty("reason").GetString());
+        Assert.Equal("VerifyFailed", payload.RootElement.GetProperty("stopReason").GetString());
+    }
+
+    [Fact]
+    public async Task Apply_ActiveRunExists_RequeuesWithoutTouchingTheAgent()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var outcome = RunOutcome.NotStarted(
+            RunFailureReason.ActiveRunExists,
+            "Another run is already active for this task.");
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Retried, result.Action);
+        Assert.False(result.AgentUpdated);
+        Assert.Equal(0m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(Clock.AddSeconds(BackoffSeconds), task.AvailableAt);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+        Assert.Null(task.StopReason);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Working, agent.State);
+        Assert.Equal(graph.Task.Title, agent.CurrentTask);
+        Assert.Equal(Clock.AddMinutes(-10), agent.StateChangedAt);
+        Assert.Equal(SeedCost, agent.CostToday);
+
+        Assert.Empty(await ReadAllEventsAsync());
+    }
+
+    [Theory]
+    [InlineData(RunFailureReason.AgentMissing)]
+    [InlineData(RunFailureReason.ProjectMissing)]
+    [InlineData(RunFailureReason.PromptFailed)]
+    public async Task Apply_ConfigurationFailures_BlockAsHumanBlockedWithoutCost(RunFailureReason reason)
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var outcome = RunOutcome.NotStarted(reason, $"configuration failure: {reason}");
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Blocked, result.Action);
+        Assert.Equal(TaskStopReason.HumanBlocked, result.StopReason);
+        Assert.False(result.AgentUpdated);
+        Assert.Equal(0m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.HumanBlocked, task.StopReason);
+        Assert.Contains($"configuration failure: {reason}", task.StopDetail, StringComparison.Ordinal);
+        Assert.Null(task.LeaseOwner);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Working, agent.State);
+        Assert.Equal(graph.Task.Title, agent.CurrentTask);
+        Assert.Equal(Clock.AddMinutes(-10), agent.StateChangedAt);
+        Assert.Equal(SeedCost, agent.CostToday);
+
+        Assert.Empty(await ReadAllEventsAsync());
+    }
+
+    [Fact]
+    public async Task Apply_LeaseExpiredAfterRecovery_IsANoOpAndDoesNotAddCost()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistFailedRunAsync(
+            graph,
+            claim,
+            RunStatus.Failed,
+            RunFailureReason.LeaseExpired,
+            cost: 0.4m,
+            feedback: "the supervisor lease expired before the run finished");
+        await SimulateRecoveryAsync(graph.Task.Id);
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.NoOp, result.Action);
+        Assert.False(result.AgentUpdated);
+        Assert.Equal(0m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.StopReason);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Working, agent.State);
+        Assert.Equal(SeedCost, agent.CostToday);
+        Assert.Empty(await ReadAllEventsAsync());
+    }
+
+    [Fact]
+    public async Task Apply_LeaseLostWhileTheClaimStillOwnsTheTask_RetriesNormally()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistFailedRunAsync(
+            graph,
+            claim,
+            RunStatus.Failed,
+            RunFailureReason.LeaseLost,
+            cost: 0.2m,
+            feedback: "the heartbeat could not renew the lease");
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.Retried, result.Action);
+        Assert.True(result.AgentUpdated);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(Clock.AddSeconds(BackoffSeconds), task.AvailableAt);
+        Assert.Null(task.LeaseOwner);
+
+        Assert.Equal(SeedCost + 0.2m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
+    }
+
+    [Fact]
+    public async Task Apply_SameSuccessTwice_DoesNotDuplicateTheTransitionOrCost()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistSucceededRunAsync(graph, claim, cost: 0.25m);
+        var lifecycle = CreateLifecycle();
+        var outcome = RunOutcome.FromRun(run);
+
+        var first = await lifecycle.ApplyAsync(outcome, claim);
+        var second = await lifecycle.ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Completed, first.Action);
+        Assert.Equal(RunLifecycleAction.NoOp, second.Action);
+        Assert.False(second.AgentUpdated);
+        Assert.Equal(0m, second.CostAddedUsd);
+        Assert.Equal(SeedCost + 0.25m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
+        Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == RunLifecycle.TransitionedEventType);
+    }
+
+    [Fact]
+    public async Task Apply_SameReviewPendingSuccessTwice_DoesNotDuplicateTheCost()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistSucceededRunAsync(graph, claim, cost: 0.25m);
+        var lifecycle = CreateLifecycle(autoCompleteReview: false);
+        var outcome = RunOutcome.FromRun(run);
+
+        var first = await lifecycle.ApplyAsync(outcome, claim);
+        var second = await lifecycle.ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.ReviewPending, first.Action);
+        Assert.Equal(RunLifecycleAction.NoOp, second.Action);
+        Assert.False(second.AgentUpdated);
+        Assert.Equal(0m, second.CostAddedUsd);
+        Assert.Equal(SeedCost + 0.25m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
+        Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == RunLifecycle.ReviewPendingEventType);
+        Assert.Equal(WorkItemStatus.Review, (await ReadTaskAsync(graph.Task.Id)).Status);
+    }
+
+    [Fact]
+    public async Task Apply_SuccessWithoutAPersistedRun_CompletesTheTaskWithoutAgentCost()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await PersistSucceededRunAsync(graph, claim, cost: 0.25m);
+
+        var outcome = new RunOutcome
+        {
+            RunId = Guid.NewGuid(),
+            Status = RunStatus.Succeeded
+        };
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Completed, result.Action);
+        Assert.False(result.AgentUpdated);
+        Assert.Equal(0m, result.CostAddedUsd);
+        Assert.Equal(WorkItemStatus.Done, (await ReadTaskAsync(graph.Task.Id)).Status);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Working, agent.State);
+        Assert.Equal(SeedCost, agent.CostToday);
+        Assert.Empty(await ReadAllEventsAsync());
+    }
+
+    [Fact]
+    public async Task Apply_OutcomesWithoutATaskDecision_AreTypedNoOps()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var lifecycle = CreateLifecycle();
+
+        var outcomes = new[]
+        {
+            RunOutcome.NotStarted(RunFailureReason.None, "nothing happened"),
+            RunOutcome.NotStarted(RunFailureReason.Unexpected, "duplicate attempt"),
+            new RunOutcome { Status = RunStatus.Running }
+        };
+
+        foreach (var outcome in outcomes)
+        {
+            var result = await lifecycle.ApplyAsync(outcome, claim);
+            Assert.Equal(RunLifecycleAction.NoOp, result.Action);
+            Assert.False(result.AgentUpdated);
+            Assert.Equal(0m, result.CostAddedUsd);
+        }
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Running, task.Status);
+        Assert.Equal("lifecycle-worker", task.LeaseOwner);
+        Assert.Equal(claim.Attempt, task.Attempts);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Working, agent.State);
+        Assert.Equal(SeedCost, agent.CostToday);
+        Assert.Empty(await ReadAllEventsAsync());
+    }
+
+    [Fact]
+    public void PlanTransition_IllegalPair_ThrowsThroughTheTaskStateMachine()
+    {
+        Assert.Throws<InvalidOperationException>(
+            () => RunLifecycle.PlanTransition(WorkItemStatus.Done, WorkItemStatus.Ready));
+        Assert.Throws<InvalidOperationException>(
+            () => RunLifecycle.PlanTransition(WorkItemStatus.Blocked, WorkItemStatus.Done));
+
+        Assert.Equal(
+            WorkItemStatus.Done,
+            RunLifecycle.PlanTransition(WorkItemStatus.Review, WorkItemStatus.Done));
+        Assert.Equal(
+            WorkItemStatus.Ready,
+            RunLifecycle.PlanTransition(WorkItemStatus.Running, WorkItemStatus.Ready));
+        Assert.Equal(
+            WorkItemStatus.Blocked,
+            RunLifecycle.PlanTransition(WorkItemStatus.Running, WorkItemStatus.Blocked));
+    }
+
+    [Fact]
+    public void MapStopReason_CoversEveryBlockedFailureReason()
+    {
+        Assert.Equal(TaskStopReason.VerifyFailed, RunLifecycle.MapStopReason(RunFailureReason.VerifyFailed, RunStatus.Failed));
+        Assert.Equal(TaskStopReason.Timeout, RunLifecycle.MapStopReason(RunFailureReason.Timeout, RunStatus.TimedOut));
+        Assert.Equal(TaskStopReason.WorktreeFailed, RunLifecycle.MapStopReason(RunFailureReason.WorktreeFailed, RunStatus.Failed));
+        Assert.Equal(TaskStopReason.OpenCodeFailed, RunLifecycle.MapStopReason(RunFailureReason.OpenCodeFailed, RunStatus.Failed));
+        Assert.Equal(TaskStopReason.EmptyDiff, RunLifecycle.MapStopReason(RunFailureReason.EmptyDiff, RunStatus.Failed));
+        Assert.Equal(TaskStopReason.SessionDirectory, RunLifecycle.MapStopReason(RunFailureReason.SessionDirectory, RunStatus.Failed));
+        Assert.Equal(TaskStopReason.HumanBlocked, RunLifecycle.MapStopReason(RunFailureReason.AgentMissing, null));
+        Assert.Equal(TaskStopReason.MaxAttempts, RunLifecycle.MapStopReason(RunFailureReason.Unexpected, RunStatus.Failed));
+        Assert.Equal(TaskStopReason.MaxAttempts, RunLifecycle.MapStopReason(RunFailureReason.LeaseLost, RunStatus.Failed));
+        Assert.Equal(TaskStopReason.Cancelled, RunLifecycle.MapStopReason(RunFailureReason.None, RunStatus.Cancelled));
+    }
+
+    private RunLifecycle CreateLifecycle(bool autoCompleteReview = true)
+    {
+        var clock = new ManualTimeProvider(Clock);
+        var factory = Database.CreateFactory();
+
+        return new RunLifecycle(
+            factory,
+            Queue,
+            new RunEventStore(factory, clock),
+            Options.Create(new SupervisorOptions
+            {
+                AutoCompleteReview = autoCompleteReview,
+                RetryBackoffSeconds = BackoffSeconds
+            }),
+            clock,
+            NullLogger<RunLifecycle>.Instance);
+    }
+
+    private async Task<TaskGraph> SeedGraphAsync(int maxAttempts = 3, int attempts = 0)
+    {
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+
+        graph.Task.MaxAttempts = maxAttempts;
+        graph.Task.Attempts = attempts;
+
+        // The pre-run state the lifecycle must replace: the agent is visibly working and already
+        // carries some of today's cost.
+        graph.Agent.State = AgentState.Working;
+        graph.Agent.CurrentTask = graph.Task.Title;
+        graph.Agent.StateChangedAt = Clock.AddMinutes(-10);
+        graph.Agent.CostToday = SeedCost;
+
+        await db.SaveChangesAsync();
+        return graph;
+    }
+
+    private async Task<TaskClaim> ClaimAsync(TaskGraph graph)
+    {
+        var claim = await Queue.TryClaimAsync(
+            graph.Project.Id,
+            "lifecycle-worker",
+            TimeSpan.FromMinutes(10));
+
+        Assert.NotNull(claim);
+        return claim;
+    }
+
+    /// <summary>Reproduces the executor's lease-guarded success state without starting a run.</summary>
+    private async Task<Run> PersistSucceededRunAsync(TaskGraph graph, TaskClaim claim, decimal cost)
+    {
+        await using var db = Database.CreateDbContext();
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            OpenCodeSessionId = $"ses_{Guid.NewGuid():N}",
+            Status = RunStatus.Succeeded,
+            Attempt = claim.Attempt,
+            WorktreePath = "/tmp/agentatrium-tests/worktree",
+            BranchName = $"atrium/{graph.Task.Id:N}",
+            CommitSha = new string('a', 40),
+            Summary = "the fake agent completed the task",
+            StartedAt = Clock,
+            EndedAt = Clock.AddMinutes(5),
+            CostUsd = cost
+        };
+
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+
+        var review = WorkItemStatus.Review.ToString();
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "TaskItems"
+            SET "Status" = {review},
+                "LeaseOwner" = NULL,
+                "LeaseUntil" = NULL
+            WHERE "Id" = {graph.Task.Id}
+              AND "Status" = 'Running'
+              AND "Attempts" = {claim.Attempt}
+            """);
+
+        Assert.Equal(1, rows);
+        return run;
+    }
+
+    /// <summary>Reproduces a terminal failed run; the task keeps its claim for the lifecycle.</summary>
+    private async Task<Run> PersistFailedRunAsync(
+        TaskGraph graph,
+        TaskClaim claim,
+        RunStatus status,
+        RunFailureReason reason,
+        decimal cost,
+        string feedback)
+    {
+        await using var db = Database.CreateDbContext();
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            OpenCodeSessionId = $"ses_{Guid.NewGuid():N}",
+            Status = status,
+            Attempt = claim.Attempt,
+            WorktreePath = "/tmp/agentatrium-tests/worktree",
+            BranchName = $"atrium/{graph.Task.Id:N}",
+            FailureReason = reason.ToString(),
+            Feedback = feedback,
+            StartedAt = Clock,
+            EndedAt = Clock.AddMinutes(1),
+            CostUsd = cost
+        };
+
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+        return run;
+    }
+
+    /// <summary>Simulates <c>RecoverExpiredAsync</c> moving the task before the lifecycle applies.</summary>
+    private async Task SimulateRecoveryAsync(Guid taskId)
+    {
+        await using var db = Database.CreateDbContext();
+
+        await db.TaskItems
+            .Where(task => task.Id == taskId)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(task => task.Status, WorkItemStatus.Ready)
+                .SetProperty(task => task.LeaseOwner, (string?)null)
+                .SetProperty(task => task.LeaseUntil, (DateTimeOffset?)null)
+                .SetProperty(task => task.StartedAt, (DateTimeOffset?)null));
+    }
+
+    private async Task<TaskItem> ReadTaskAsync(Guid taskId)
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.TaskItems.AsNoTracking().SingleAsync(task => task.Id == taskId);
+    }
+
+    private async Task<AgentInstance> ReadAgentAsync(Guid agentId)
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.Agents.AsNoTracking().SingleAsync(agent => agent.Id == agentId);
+    }
+
+    private async Task<List<RunEvent>> ReadEventsAsync(Guid runId)
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.RunEvents
+            .AsNoTracking()
+            .Where(row => row.RunId == runId)
+            .OrderBy(row => row.CreatedAt)
+            .ThenBy(row => row.Id)
+            .ToListAsync();
+    }
+
+    private async Task<List<RunEvent>> ReadAllEventsAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.RunEvents.AsNoTracking().ToListAsync();
+    }
+}

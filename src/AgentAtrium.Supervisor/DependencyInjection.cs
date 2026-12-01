@@ -41,6 +41,9 @@ public static class DependencyInjection
             .Validate(
                 options => options.MaxConsecutiveFailures > 0,
                 "Supervisor:MaxConsecutiveFailures must be positive.")
+            // Supervisor:AutoCompleteReview is a boolean with no invalid value; the binder
+            // supplies the documented default (true) when the key is absent. M3 flips it or
+            // replaces it with the reviewer gate.
             .ValidateOnStart();
 
         services.TryAddSingleton(TimeProvider.System);
@@ -54,6 +57,10 @@ public static class DependencyInjection
         // transient registration lets M2.11 resolve one per claimed task without sharing a
         // DbContext or a lease heartbeat.
         services.AddTransient<RunExecutor>();
+
+        // The lifecycle applies one RunOutcome to the task and agent after the executor has
+        // persisted the run. It is transient for the same reason.
+        services.AddTransient<RunLifecycle>();
 
         // Register the concrete worker once so tests can resolve it; the hosted-service
         // registration points at the same instance.
