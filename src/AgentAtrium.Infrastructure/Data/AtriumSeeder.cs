@@ -70,6 +70,17 @@ public static class AtriumSeeder
             CreatedAt = now.AddDays(-2)
         };
 
+        // A fresh database is migrated before it is seeded, so the backfill in M2QueueAndRuns has
+        // no projects to work on. Seed the loop row explicitly to keep one loop per project on
+        // both paths: migrated existing database and fresh seed.
+        var loop = new ProjectLoop
+        {
+            Project = project,
+            Status = LoopStatus.Stopped,
+            UpdatedAt = now.AddDays(-2),
+            UpdatedBy = ProjectLoopActors.Migration
+        };
+
         var aria = new AgentInstance
         {
             Project = project,
@@ -354,6 +365,7 @@ public static class AtriumSeeder
         };
 
         db.Projects.Add(project);
+        db.ProjectLoops.Add(loop);
         db.Roles.AddRange(orchestrator, programmer, designer, reviewer, qa);
         db.Agents.AddRange(aria, milo, nova, iris, sol, lina);
         db.TaskItems.AddRange(

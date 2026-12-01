@@ -9,6 +9,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<Role> Roles => Set<Role>();
     public DbSet<AgentInstance> Agents => Set<AgentInstance>();
     public DbSet<TaskItem> TaskItems => Set<TaskItem>();
+    public DbSet<ProjectLoop> ProjectLoops => Set<ProjectLoop>();
     public DbSet<Run> Runs => Set<Run>();
     public DbSet<RunEvent> RunEvents => Set<RunEvent>();
     public DbSet<Approval> Approvals => Set<Approval>();
@@ -23,7 +24,9 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.DefaultBranch).HasMaxLength(120).IsRequired();
             entity.Property(x => x.SetupCommand).HasMaxLength(2048);
             entity.Property(x => x.VerifyCommand).HasMaxLength(2048);
+            entity.Property(x => x.WorktreeRoot).HasMaxLength(1024);
             entity.Property(x => x.BudgetUsd).HasPrecision(18, 2);
+            entity.Property(x => x.DailyBudgetUsd).HasPrecision(18, 2);
             entity.HasIndex(x => x.Name).IsUnique();
         });
 
@@ -69,6 +72,9 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.AcceptanceCriteria).IsRequired();
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
             entity.Property(x => x.Priority).HasDefaultValue(3);
+            entity.Property(x => x.AvailableAt).IsRequired().HasDefaultValueSql("now()");
+            entity.Property(x => x.LeaseOwner).HasMaxLength(200);
+            entity.Property(x => x.StopReason).HasConversion<string>().HasMaxLength(64);
             entity.HasIndex(x => new { x.ProjectId, x.Status, x.Priority });
 
             entity.HasOne(x => x.Project)
@@ -82,11 +88,35 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .OnDelete(DeleteBehavior.SetNull);
         });
 
+        modelBuilder.Entity<ProjectLoop>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.StopReason).HasConversion<string>().HasMaxLength(64);
+            entity.Property(x => x.StopDetail).HasMaxLength(1000);
+            entity.Property(x => x.UpdatedAt).IsRequired();
+            entity.Property(x => x.UpdatedBy).HasMaxLength(32).IsRequired();
+            entity.HasIndex(x => x.ProjectId).IsUnique();
+
+            entity.HasOne(x => x.Project)
+                .WithOne(x => x.Loop)
+                .HasForeignKey<ProjectLoop>(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<Run>(entity =>
         {
             entity.HasKey(x => x.Id);
             entity.Property(x => x.OpenCodeSessionId).HasMaxLength(200);
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.Attempt).HasDefaultValue(1);
+            entity.Property(x => x.WorktreePath).HasMaxLength(1024);
+            entity.Property(x => x.BranchName).HasMaxLength(255);
+            entity.Property(x => x.CommitSha).HasMaxLength(64);
+            entity.Property(x => x.UsageJson).HasColumnType("jsonb");
+            entity.Property(x => x.DiffStat).HasMaxLength(4000);
+            entity.Property(x => x.VerifyCommand).HasMaxLength(2048);
+            entity.Property(x => x.FailureReason).HasMaxLength(120);
             entity.Property(x => x.CostUsd).HasPrecision(18, 4);
             entity.Property(x => x.Summary);
             entity.HasIndex(x => new { x.TaskId, x.StartedAt });

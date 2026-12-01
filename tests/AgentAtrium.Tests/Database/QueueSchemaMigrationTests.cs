@@ -1,0 +1,305 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Npgsql;
+
+namespace AgentAtrium.Tests.Database;
+
+[Collection(DatabaseCollection.Name)]
+public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    private static readonly (string Table, string Column)[] AddedColumns =
+    [
+        ("TaskItems", "LeaseOwner"),
+        ("TaskItems", "LeaseUntil"),
+        ("TaskItems", "AvailableAt"),
+        ("TaskItems", "StopReason"),
+        ("TaskItems", "StopDetail"),
+        ("Runs", "Attempt"),
+        ("Runs", "WorktreePath"),
+        ("Runs", "BranchName"),
+        ("Runs", "CommitSha"),
+        ("Runs", "PromptText"),
+        ("Runs", "UsageJson"),
+        ("Runs", "DiffStat"),
+        ("Runs", "VerifyCommand"),
+        ("Runs", "VerifyExitCode"),
+        ("Runs", "VerifyStdout"),
+        ("Runs", "VerifyStderr"),
+        ("Runs", "VerifyDurationMs"),
+        ("Runs", "FailureReason"),
+        ("Runs", "Feedback"),
+        ("Projects", "WorktreeRoot"),
+        ("Projects", "DailyBudgetUsd")
+    ];
+
+    [Fact]
+    public async Task MigrateAsync_OnAnEmptyDatabase_AppliesAllMigrationsWithoutPending()
+    {
+        await using var temp = await TemporaryDatabase.CreateAsync(Fixture.ConnectionString);
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await db.Database.MigrateAsync();
+
+            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+            var applied = await db.Database.GetAppliedMigrationsAsync();
+            Assert.Contains(applied, migration => migration.EndsWith("_Initial", StringComparison.Ordinal));
+            Assert.Contains(applied, migration => migration.EndsWith("_M2QueueAndRuns", StringComparison.Ordinal));
+        }
+
+        Assert.True(await SchemaCatalog.TableExistsAsync(temp.ConnectionString, "ProjectLoops"));
+    }
+
+    [Fact]
+    public async Task MigratedColumns_KeepTheirDatabaseDefaults()
+    {
+        Assert.Contains(
+            "now()",
+            await SchemaCatalog.ColumnDefaultAsync(Fixture.ConnectionString, "TaskItems", "AvailableAt"));
+        Assert.Equal(
+            "1",
+            await SchemaCatalog.ColumnDefaultAsync(Fixture.ConnectionString, "Runs", "Attempt"));
+    }
+
+    [Fact]
+    public async Task Migration_OnTheInitialSchemaWithRows_PreservesDataAndBackfillsOneLoopPerProject()
+    {
+        await using var temp = await TemporaryDatabase.CreateAsync(Fixture.ConnectionString);
+
+        var projectIds = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        var roleId = Guid.NewGuid();
+        var agentIds = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        var taskIds = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        var runIds = new[] { Guid.NewGuid(), Guid.NewGuid() };
+
+        await using (var db = temp.CreateDbContext())
+        {
+            var initial = db.Database.GetMigrations()
+                .Single(migration => migration.EndsWith("_Initial", StringComparison.Ordinal));
+            await db.GetService<IMigrator>().MigrateAsync(initial);
+
+            await using var connection = new NpgsqlConnection(temp.ConnectionString);
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand(InitialSchemaSeedSql, connection);
+            command.Parameters.AddWithValue("p1", projectIds[0]);
+            command.Parameters.AddWithValue("p2", projectIds[1]);
+            command.Parameters.AddWithValue("role", roleId);
+            command.Parameters.AddWithValue("a1", agentIds[0]);
+            command.Parameters.AddWithValue("a2", agentIds[1]);
+            command.Parameters.AddWithValue("t1", taskIds[0]);
+            command.Parameters.AddWithValue("t2", taskIds[1]);
+            command.Parameters.AddWithValue("r1", runIds[0]);
+            command.Parameters.AddWithValue("r2", runIds[1]);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await db.Database.MigrateAsync();
+        }
+
+        await using var verify = temp.CreateDbContext();
+
+        var loops = await verify.ProjectLoops.ToListAsync();
+        Assert.Equal(projectIds.Length, loops.Count);
+        Assert.Equal(
+            projectIds.OrderBy(id => id),
+            loops.Select(loop => loop.ProjectId).OrderBy(id => id));
+        Assert.All(loops, loop =>
+        {
+            Assert.Equal(LoopStatus.Stopped, loop.Status);
+            Assert.Null(loop.StopReason);
+            Assert.Null(loop.StopDetail);
+            Assert.Null(loop.StartedAt);
+            Assert.Null(loop.DeadlineAt);
+            Assert.Null(loop.LastHeartbeatAt);
+            Assert.Equal(ProjectLoopActors.Migration, loop.UpdatedBy);
+            Assert.True(loop.UpdatedAt > DateTimeOffset.UtcNow.AddMinutes(-5));
+        });
+
+        var projects = await verify.Projects.ToListAsync();
+        Assert.Equal(projectIds.Length, projects.Count);
+        Assert.All(projects, project =>
+        {
+            Assert.Null(project.WorktreeRoot);
+            Assert.Null(project.DailyBudgetUsd);
+        });
+        Assert.Equal(25m, projects.Single(project => project.Id == projectIds[0]).BudgetUsd);
+        Assert.Equal(10m, projects.Single(project => project.Id == projectIds[1]).BudgetUsd);
+
+        var tasks = await verify.TaskItems.ToListAsync();
+        Assert.Equal(taskIds.Length, tasks.Count);
+
+        var firstTask = tasks.Single(task => task.Id == taskIds[0]);
+        Assert.Equal(WorkItemStatus.Running, firstTask.Status);
+        Assert.Equal(1, firstTask.Attempts);
+        Assert.True(firstTask.AvailableAt > DateTimeOffset.UtcNow.AddMinutes(-5));
+        Assert.Null(firstTask.LeaseOwner);
+        Assert.Null(firstTask.LeaseUntil);
+        Assert.Null(firstTask.StopReason);
+        Assert.Null(firstTask.StopDetail);
+
+        var secondTask = tasks.Single(task => task.Id == taskIds[1]);
+        Assert.Equal(WorkItemStatus.Done, secondTask.Status);
+        Assert.Equal(2, secondTask.Attempts);
+        Assert.True(secondTask.AvailableAt > DateTimeOffset.UtcNow.AddMinutes(-5));
+
+        var runs = await verify.Runs.ToListAsync();
+        Assert.Equal(runIds.Length, runs.Count);
+        Assert.All(runs, run => Assert.Equal(1, run.Attempt));
+
+        var firstRun = runs.Single(run => run.Id == runIds[0]);
+        Assert.Equal(RunStatus.Running, firstRun.Status);
+        Assert.Equal("ses_old_one", firstRun.OpenCodeSessionId);
+        Assert.Equal(0.25m, firstRun.CostUsd);
+        Assert.Equal(1200, firstRun.Tokens);
+        Assert.Equal("old run one", firstRun.Summary);
+        Assert.Null(firstRun.WorktreePath);
+        Assert.Null(firstRun.BranchName);
+        Assert.Null(firstRun.CommitSha);
+        Assert.Null(firstRun.PromptText);
+        Assert.Null(firstRun.UsageJson);
+        Assert.Null(firstRun.DiffStat);
+        Assert.Null(firstRun.VerifyCommand);
+        Assert.Null(firstRun.VerifyExitCode);
+        Assert.Null(firstRun.VerifyStdout);
+        Assert.Null(firstRun.VerifyStderr);
+        Assert.Null(firstRun.VerifyDurationMs);
+        Assert.Null(firstRun.FailureReason);
+        Assert.Null(firstRun.Feedback);
+
+        var secondRun = runs.Single(run => run.Id == runIds[1]);
+        Assert.Equal(RunStatus.Succeeded, secondRun.Status);
+        Assert.Equal("old run two", secondRun.Summary);
+        Assert.NotNull(secondRun.EndedAt);
+    }
+
+    [Fact]
+    public async Task Migration_OnTheRealDemoSeed_PreservesRowsAndCreatesOneLoopPerProject()
+    {
+        await using var temp = await TemporaryDatabase.CreateAsync(Fixture.ConnectionString);
+
+        int projectCount;
+        int taskCount;
+        int runCount;
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await db.Database.MigrateAsync();
+            await AtriumSeeder.SeedAsync(db);
+
+            projectCount = await db.Projects.CountAsync();
+            taskCount = await db.TaskItems.CountAsync();
+            runCount = await db.Runs.CountAsync();
+            Assert.True(projectCount > 0);
+            Assert.True(runCount > 0);
+
+            // Turn the current database into an existing installation: apply Down to the Initial
+            // schema, keeping the seeded rows, then let the test apply M2 again.
+            var initial = db.Database.GetMigrations()
+                .Single(migration => migration.EndsWith("_Initial", StringComparison.Ordinal));
+            await db.GetService<IMigrator>().MigrateAsync(initial);
+        }
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await db.Database.MigrateAsync();
+            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+        }
+
+        await using var verify = temp.CreateDbContext();
+
+        Assert.Equal(projectCount, await verify.Projects.CountAsync());
+        Assert.Equal(taskCount, await verify.TaskItems.CountAsync());
+        Assert.Equal(runCount, await verify.Runs.CountAsync());
+
+        var loops = await verify.ProjectLoops.ToListAsync();
+        Assert.Equal(projectCount, loops.Count);
+        Assert.Equal(
+            (await verify.Projects.Select(project => project.Id).ToListAsync()).OrderBy(id => id),
+            loops.Select(loop => loop.ProjectId).OrderBy(id => id));
+        Assert.All(loops, loop =>
+        {
+            Assert.Equal(LoopStatus.Stopped, loop.Status);
+            Assert.Equal(ProjectLoopActors.Migration, loop.UpdatedBy);
+        });
+
+        Assert.All(
+            await verify.TaskItems.ToListAsync(),
+            task => Assert.True(task.AvailableAt > DateTimeOffset.UtcNow.AddMinutes(-5)));
+        Assert.All(
+            await verify.Runs.ToListAsync(),
+            run => Assert.Equal(1, run.Attempt));
+    }
+
+    [Fact]
+    public async Task DownMigration_RemovesTheAddedTableColumnsAndIndexes()
+    {
+        await using var temp = await TemporaryDatabase.CreateAsync(Fixture.ConnectionString);
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await db.Database.MigrateAsync();
+            db.Projects.Add(TestData.NewProject("down-probe"));
+            await db.SaveChangesAsync();
+
+            var initial = db.Database.GetMigrations()
+                .Single(migration => migration.EndsWith("_Initial", StringComparison.Ordinal));
+            await db.GetService<IMigrator>().MigrateAsync(initial);
+        }
+
+        var connectionString = temp.ConnectionString;
+
+        Assert.False(await SchemaCatalog.TableExistsAsync(connectionString, "ProjectLoops"));
+
+        foreach (var (table, column) in AddedColumns)
+        {
+            Assert.False(
+                await SchemaCatalog.ColumnExistsAsync(connectionString, table, column),
+                $"{table}.{column} still exists after Down.");
+        }
+
+        var taskIndexes = await SchemaCatalog.IndexesAsync(connectionString, "TaskItems");
+        Assert.DoesNotContain("ix_tasks_claim", taskIndexes.Keys);
+        Assert.DoesNotContain("ix_tasks_lease", taskIndexes.Keys);
+
+        var runIndexes = await SchemaCatalog.IndexesAsync(connectionString, "Runs");
+        Assert.DoesNotContain("ux_runs_active_task", runIndexes.Keys);
+        Assert.DoesNotContain("ux_runs_task_attempt", runIndexes.Keys);
+        Assert.DoesNotContain("ix_runs_active", runIndexes.Keys);
+
+        // Down must remove only the M2 delta: the Initial schema and its rows stay.
+        Assert.True(await SchemaCatalog.TableExistsAsync(connectionString, "Projects"));
+        Assert.True(await SchemaCatalog.ColumnExistsAsync(connectionString, "Projects", "BudgetUsd"));
+        Assert.Equal(1, await SchemaCatalog.CountAsync(connectionString, "\"Projects\""));
+    }
+
+    /// <summary>
+    /// The Initial migration's tables and required columns exactly. The current EF model cannot
+    /// insert these rows because it already knows the M2 columns, so this test seeds the old
+    /// shape with raw SQL, the way an existing installation has it.
+    /// </summary>
+    private const string InitialSchemaSeedSql = """
+        INSERT INTO "Projects" ("Id", "Name", "RepoPath", "DefaultBranch", "BudgetUsd", "CreatedAt")
+        VALUES (@p1, 'migration-project-one', '/tmp/migration', 'dev', 25.00, now()),
+               (@p2, 'migration-project-two', '/tmp/migration', 'dev', 10.00, now());
+
+        INSERT INTO "Roles" ("Id", "Name", "AgentName", "Model", "SystemPrompt", "PermissionsJson")
+        VALUES (@role, 'MigrationRole', 'migration-role', NULL, 'test', '{}');
+
+        INSERT INTO "Agents" ("Id", "ProjectId", "RoleId", "DisplayName", "Initials", "Color", "DeskIndex", "State", "CurrentTask", "StateChangedAt", "CostToday")
+        VALUES (@a1, @p1, @role, 'Migration One', 'M1', '#111111', 0, 'Idle', NULL, NULL, 0),
+               (@a2, @p2, @role, 'Migration Two', 'M2', '#222222', 0, 'Idle', NULL, NULL, 0);
+
+        INSERT INTO "TaskItems" ("Id", "ProjectId", "RoleId", "Title", "Description", "AcceptanceCriteria", "Status", "Priority", "Attempts", "MaxAttempts", "CreatedAt", "StartedAt", "CompletedAt")
+        VALUES (@t1, @p1, @role, 'Old task one', 'old', 'old', 'Running', 2, 1, 3, now() - interval '1 hour', now() - interval '50 minutes', NULL),
+               (@t2, @p2, @role, 'Old task two', 'old', 'old', 'Done', 3, 2, 5, now() - interval '2 hours', now() - interval '100 minutes', now() - interval '90 minutes');
+
+        INSERT INTO "Runs" ("Id", "TaskId", "AgentInstanceId", "OpenCodeSessionId", "Status", "StartedAt", "EndedAt", "CostUsd", "Tokens", "Summary")
+        VALUES (@r1, @t1, @a1, 'ses_old_one', 'Running', now() - interval '10 minutes', NULL, 0.25, 1200, 'old run one'),
+               (@r2, @t2, @a2, 'ses_old_two', 'Succeeded', now() - interval '2 hours', now() - interval '90 minutes', 0.50, 2400, 'old run two');
+        """;
+}

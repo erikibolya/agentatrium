@@ -22,7 +22,8 @@
 ┌─────────────────────────────┐
 │  PostgreSQL 17              │
 │  projects, roles, agents    │
-│  tasks, runs, events        │
+│  loops, tasks, leases       │
+│  runs, evidence, events     │
 │  approvals, budgets         │
 └─────────────────────────────┘
 ```
@@ -53,12 +54,12 @@ The read path never mutates agent state.
 
 ### 3.2 Supervisor write (M2)
 
-1. `SupervisorWorker` claims a ready task with `FOR UPDATE SKIP LOCKED`.
+1. `SupervisorWorker` claims a ready task with `FOR UPDATE SKIP LOCKED` and writes `LeaseOwner`/`LeaseUntil`.
 2. It creates a git worktree and an OpenCode session.
-3. It persists a `Run` and streams `RunEvent` rows.
-4. It verifies the worktree and asks a reviewer session for a verdict.
+3. It persists a `Run` (attempt, worktree, branch, prompt) and streams `RunEvent` rows.
+4. It verifies the worktree and asks a reviewer session for a verdict; the output and exit code are stored on the run.
 5. It advances the task through the state machine.
-6. It releases the lease or records the stop reason.
+6. It releases the lease and records the task or project stop reason.
 
 ### 3.3 Event projection
 
@@ -77,6 +78,16 @@ OpenCode events are normalized into a small vocabulary:
 | stream disconnected | `Offline` until resync |
 
 Unknown events are stored raw and ignored by the projection. This keeps a new OpenCode release from breaking the dashboard.
+
+### 3.4 Queue, loop and run evidence
+
+The supervisor's durable state is ordinary tables, not process memory:
+
+- `TaskItems` owns the queue. `AvailableAt` gates eligibility, `LeaseOwner`/`LeaseUntil` make a claim recoverable after a crash, and `StopReason`/`StopDetail` explain why a task left the queue. The partial indexes `ix_tasks_claim` and `ix_tasks_lease` are created by raw SQL in the M2 migration; they are intentionally not duplicated in the EF model.
+- `Runs` is one attempt. `Attempt` is unique per task, `WorktreePath`/`BranchName`/`CommitSha` point at the checkout, `PromptText` records what the agent was asked, `UsageJson` stores the provider usage payload, and the `Verify*` columns plus `FailureReason`/`Feedback` are the evidence for the next decision.
+- `ProjectLoops` is one row per project. `Status`, `StopReason`, `DeadlineAt`, `UpdatedAt`/`UpdatedBy` and `LastHeartbeatAt` are the outer loop's own state; a restart reads this row before doing anything else. Migration `M2QueueAndRuns` backfills one `Stopped` row per existing project, and `ProjectLoopStore.GetOrCreateAsync` creates it idempotently for later projects.
+- Raw indexes, kept out of the EF model by design, enforce the queue invariants: at most one active run per task (`ux_runs_active_task`), unique attempt numbers within a task (`ux_runs_task_attempt`), and the active-run lookup (`ix_runs_active`).
+- `RunEvents.Id` is a UUIDv7, so event ids sort by creation time without a sequence round trip.
 
 ## 4. Key decisions
 
