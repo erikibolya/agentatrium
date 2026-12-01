@@ -94,6 +94,13 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | An expired lease with no attempts left blocks the task | `TaskQueueTests.RecoverExpired_BlocksTheTaskWhenAttemptsAreExhausted` | ✅ |
 | Demo Running rows without a lease are untouched by recovery | `TaskQueueTests.RecoverExpired_LeavesDemoRunningTasksWithoutALeaseUntouched` | ✅ |
 | Lease recovery is scoped to the project | `TaskQueueTests.RecoverExpired_IsScopedToTheRequestedProject` | ✅ |
+| Startup lease recovery reclaims an expired lease before the first claim and the next tick runs the new attempt | `SupervisorRecoveryTests.ExecuteAsync_OnStartup_RecoversBeforeTheFirstClaimAndTheNextTickClaimsIt` | ✅ |
+| Periodic lease recovery runs at the interval, not before, and does not spin | `SupervisorRecoveryTests.ExecuteAsync_RecoversOnTheIntervalAndNotBefore` | ✅ |
+| A Stopped loop still recovers on the interval and never claims the recovered task | `SupervisorRecoveryTests.ExecuteAsync_WhenTheLoopIsStopped_StillRecoversOnTheIntervalButNeverClaims` | ✅ |
+| Recovery reclaims only the expired lease and writes the failed run, expired approval and `run.failed` event | `SupervisorRecoveryTests.RecoverAsync_ReclaimsOnlyTheExpiredLeaseAndWritesTheRunEvidence` | ✅ |
+| A live lease and an unleased Running row are never taken, and a recovery pass with no expired lease is a no-op | `SupervisorRecoveryTests.RecoverAsync_WithNoExpiredLease_IsANoOp` | ✅ |
+| Recovery without a project is a no-op and records a zero count | `SupervisorRecoveryTests.RecoverAsync_WithoutAProject_IsANoOp` | ✅ |
+| A throwing recovery keeps the worker alive and retries on the next interval | `SupervisorRecoveryTests.ExecuteAsync_WhenRecoveryThrows_KeepsTheWorkerAliveAndRetries` | ✅ |
 | Board lists tasks by ascending priority, then `CreatedAt` | `BoardOrderingTests.Sort_OrdersByPriorityThenCreatedAtAndIgnoresStartedAt` | ✅ |
 | Dashboard read model exposes the board order for persisted tasks | `DashboardServiceTests.GetSnapshot_OrdersTheBoardByAscendingPriorityThenOldestFirst` | ✅ |
 | Task queue is registered in infrastructure DI | `DependencyInjectionTests.AddAtriumInfrastructure_RegistersTheTaskQueue` | ✅ |
@@ -162,7 +169,7 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | A signal wait times out on the injected clock and honours cancellation | `SupervisorSignalTests.Wait_WithoutASignal_TimesOutWhenTheClockAdvances` / `Wait_IsCancelledByTheCaller` | ✅ |
 | A supervisor event reaches every subscriber even when one throws | `SupervisorEventsTests.NotifyChanged_InvokesEverySubscriberEvenWhenOneThrows` | ✅ |
 | A throwing tick records `error` and the worker keeps polling | `SupervisorWorkerTests.ExecuteAsync_WhenATickThrows_RecordsErrorAndKeepsPolling` | ✅ |
-| Supervisor DI binds every option and registers the loop, signal, events, worker, queue source, queue, executor and lifecycle | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerQueueSourceAndPipelineSeams` / `AddAtriumSupervisor_BindsEveryOptionFromConfiguration` / `AddAtriumSupervisor_WithoutConfiguration_UsesTheDocumentedDefaults` | ✅ |
+| Supervisor DI binds every option and registers the loop, recovery, signal, events, worker, queue source, queue, executor and lifecycle | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerQueueSourceAndPipelineSeams` / `AddAtriumSupervisor_BindsEveryOptionFromConfiguration` / `AddAtriumSupervisor_WithoutConfiguration_UsesTheDocumentedDefaults` | ✅ |
 | A pre-registered `IWorkSource`/`IRunExecutor` wins over the production registration | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_WithPreRegisteredSeams_KeepsTheTestOverrides` | ✅ |
 | The M2 exit path drains five ready tasks with the real queue, worktree, OpenCode adapter, verify runner, executor and lifecycle | `SupervisorPipelineTests.ExecuteOnce_WithFiveReadyTasks_DrainsThemToDoneAndStopsQueueEmpty` | ✅ |
 | A failing task is retried and then blocked through the real loop, which keeps draining and stops only when nothing is claimable | `SupervisorPipelineTests.ExecuteOnce_WhenTheRunFails_AppliesTheLifecycleAndTheLoopKeepsDraining` | ✅ |
@@ -226,6 +233,7 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Loop panel renders Start only for Stopped and shows the persisted stop reason | `LoopPanelRenderingTests.StoppedLoop_RendersStartOnlyAndThePersistedStopReason` | ✅ |
 | Loop panel renders the budget, deadline and repeated-failure stop labels and details | `LoopPanelRenderingTests.StoppedLoop_RendersEverySupervisorStopGateReason` | ✅ |
 | Loop panel renders Pause/Stop, queue depth, active task and a live worker for Running | `LoopPanelRenderingTests.RunningLoop_RendersPauseAndStopWithQueueActiveTaskAndLiveWorker` | ✅ |
+| Loop panel renders the last lease recovery count/time and the latest recovery error | `LoopPanelRenderingTests.RunningLoop_RendersTheLastLeaseRecoveryCountAndTime` / `RunningLoop_RendersAFailedLeaseRecoveryWithoutInventingHealth` | ✅ |
 | Loop panel renders Resume/Stop and the pause reason for Paused | `LoopPanelRenderingTests.PausedLoop_RendersResumeAndStopAndThePauseReason` | ✅ |
 | Starting from the panel persists and renders the re-read Running state | `LoopPanelRenderingTests.StartAction_PersistsAndRendersTheReReadRunningState` | ✅ |
 | An invalid panel action renders the typed message and keeps the current state | `LoopPanelRenderingTests.InvalidAction_RendersTheTypedMessageAndKeepsTheCurrentState` | ✅ |
@@ -475,13 +483,15 @@ into the HTML. It does not start Kestrel.
 
 Supervisor tests must use these fixtures rather than a real OpenCode server or the main checkout.
 
-`tests/AgentAtrium.Tests/Supervisor/SupervisorTestDoubles.cs` adds three doubles for the loop:
+`tests/AgentAtrium.Tests/Supervisor/SupervisorTestDoubles.cs` adds the supervisor doubles:
 `ManualTimeProvider` (a `TimeProvider` whose `UtcNow` the test sets and whose timers only fire when
-the test advances the clock, with `WaitForTimerAsync` for the worker's `Task.Run` startup),
-`RecordingWorkSource` (records each call and returns a fixed `WorkItem`, or nothing) and
-`GatedWorkSource` (publishes each call so the test can prove the worker reached the source, then
-complete or fail it). Loop and worker tests drive ticks directly, so no test sleeps or waits for a
-real timer.
+the test advances the clock, with `WaitForTimerAsync` for the worker's `Task.Run` startup and
+`WaitForTimersAsync(2)` for the poll and recovery timers), `RecordingWorkSource` (records each call
+and returns a fixed `WorkItem`, or nothing), `GatedWorkSource` (publishes each call so the test can
+prove the worker reached the source, then complete or fail it), the recording executor/lifecycle
+pairs, and `CountingTaskQueue` (delegates to the real queue while counting recovery attempts and
+failing a scripted number of them). Loop and worker tests drive ticks directly, so no test sleeps or
+waits for a real timer.
 
 ### OpenCode run API contract
 
@@ -666,7 +676,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Task state machine | Supervisor transition | Persisted status + timestamp |
 | Queue schema | Migrate an existing database | Rows preserved; attempts renumbered and `TaskItems.Attempts` reconciled; superseded approvals expired; one loop per project; indexes in `pg_indexes` |
 | Queue indexes | Two active runs for one task | Second active run is rejected; duplicate attempt is rejected; claim/lease indexes exist |
-| Task queue | Supervisor claims work | Priority order (1 first, `CreatedAt` tie-break), attempt increment, lease owner/until, stale owner or attempt rejected, release/requeue/block, exhausted attempt blocks, expired lease recovered with orphan run failed and pending approvals expired, deterministic `SKIP LOCKED`, demo Running rows without a lease untouched |
+| Task queue | Supervisor claims work | Priority order (1 first, `CreatedAt` tie-break), attempt increment, lease owner/until, stale owner or attempt rejected, release/requeue/block, exhausted attempt blocks, expired lease recovered with orphan run failed (with a `run.failed` event) and pending approvals expired, deterministic `SKIP LOCKED`, demo Running rows without a lease untouched |
 | Board order | Open the board | Cards ordered by ascending priority (1 first), then `CreatedAt`; a queued task with no `StartedAt` keeps its queue position |
 | Run evidence | Supervisor records a run | Non-null attempt, worktree, branch, commit, prompt, usage JSON, diff, verify output/exit/duration, failure reason and feedback round-trip from Postgres |
 | Project loop row | Supervisor starts a project | One row per project; enums stored as names; status and actor survive a reload |
@@ -679,7 +689,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Seed configuration | Preview first start | `AgentAtrium:Seed` overrides project name/path/branch/setup/verify, the model and agent name for every role, and can suppress demo tasks/runs/events; defaults unchanged when absent; invalid model or blank agent name rejected clearly before any database call; a seeded project is untouched on rerun |
 | Preview deployment | Build and start `deploy/preview` on Holly | Manual runbook `deploy/preview/komodo.md`; image builds with the SDK and exact-200 healthcheck; dedicated isolated OpenCode badge is live over Basic auth; `/api/health` answers through Traefik; private-range IP allowlist; dedicated git identity; project `AgentAtrium Preview`; worktrees under the preview clone |
 | Forwarded headers | Open the preview through Traefik | Direct HTTP redirects to `https://<host>:443`; `X-Forwarded-Proto: https` is honored and not redirected; only loopback and `ForwardedHeaders__KnownNetworks` (`172.28.0.0/16`) are trusted; the app publishes no host port |
-| Supervisor loop | Start a project loop | Paused or stopped loops stay idle without asking for work; the real queue work source claims one ready task and hands over the exact claim; a mismatched project or a claim-less item is ignored; a claim runs the executor and then the lifecycle and carries both results; an empty queue stops the loop with `QueueEmpty`, detail and the supervisor actor; the worker ticks on the poll interval, immediately bursts on `RanTask` until empty/NoWork/Stopped (bounded and yielding), reports worker id and the active task while the pipeline runs, records `error` on a failed tick and marks itself stopped on cancellation |
+| Supervisor loop | Start a project loop | Paused or stopped loops stay idle without asking for work; the real queue work source claims one ready task and hands over the exact claim; a mismatched project or a claim-less item is ignored; a claim runs the executor and then the lifecycle and carries both results; an empty queue stops the loop with `QueueEmpty`, detail and the supervisor actor; the worker ticks on the poll interval, immediately bursts on `RanTask` until empty/NoWork/Stopped (bounded and yielding), reports worker id and the active task while the pipeline runs, records `error` on a failed tick and marks itself stopped on cancellation; expired leases are recovered on startup before the first claim and on the independent recovery interval even while the loop is Stopped, without claiming or stealing a live lease, and a failed recovery keeps the worker retrying |
 | Supervisor pipeline (M2 exit) | Start a loop with five ready tasks on a toy repo | Five tasks reach `Done`; five `Succeeded` runs carry verify evidence, commit, branch and retained worktree; five branches stay; the agent cost is added once per run; the loop stops `QueueEmpty`; a failed task retries and blocks through the same loop without stopping earlier |
 | Task prompt | Supervisor starts a run | Exact attempt 1 and retry prompts; 4 KB feedback tail; constraints present |
 | Command process containment | A verify command times out, is cancelled or exits after starting a background child | Unix shell is a session/process-group leader (`setsid`); Windows job holds the tree; timeout, cancellation and (default) normal completion kill the group/job, so the child's late marker never appears; opt-out keeps the child; the no-`setsid` fallback is documented and tested |

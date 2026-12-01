@@ -7,11 +7,11 @@ namespace AgentAtrium.Supervisor;
 public static class DependencyInjection
 {
     /// <summary>
-    /// Registers the supervisor loop, its options, the in-memory state and the background worker.
-    /// The work source is the real <see cref="QueueWorkSource"/> over the durable PostgreSQL
-    /// queue; a test or a host-only setup may replace it with <see cref="EmptyWorkSource"/> by
-    /// registering <see cref="IWorkSource"/> before this method (the registration uses
-    /// <c>TryAdd</c>).
+    /// Registers the supervisor loop, lease recovery, its options, the in-memory state and the
+    /// background worker. The work source is the real <see cref="QueueWorkSource"/> over the durable
+    /// PostgreSQL queue; a test or a host-only setup may replace it with
+    /// <see cref="EmptyWorkSource"/> by registering <see cref="IWorkSource"/> before this method
+    /// (the registration uses <c>TryAdd</c>).
     /// </summary>
     public static IServiceCollection AddAtriumSupervisor(
         this IServiceCollection services,
@@ -25,6 +25,9 @@ public static class DependencyInjection
             .Validate(
                 options => options.PollIntervalSeconds > 0,
                 "Supervisor:PollIntervalSeconds must be positive.")
+            .Validate(
+                options => options.RecoveryIntervalSeconds > 0,
+                "Supervisor:RecoveryIntervalSeconds must be positive.")
             .Validate(
                 options => options.LeaseSeconds > 0,
                 "Supervisor:LeaseSeconds must be positive.")
@@ -53,6 +56,7 @@ public static class DependencyInjection
         services.AddSingleton<SupervisorState>();
         services.AddSingleton<SupervisorSignal>();
         services.AddSingleton<SupervisorEvents>();
+        services.AddSingleton<SupervisorRecovery>();
         services.AddSingleton<SupervisorLoop>();
 
         // The executor borrows every dependency per call and keeps no state between runs. The loop

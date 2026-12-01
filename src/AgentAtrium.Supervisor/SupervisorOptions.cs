@@ -9,7 +9,8 @@ namespace AgentAtrium.Supervisor;
 /// and <see cref="RequireNonEmptyDiff"/>; the lifecycle uses <see cref="RetryBackoffSeconds"/> and
 /// <see cref="AutoCompleteReview"/>. The supervisor loop uses <see cref="MaxLoopHours"/> through
 /// the durable deadline set by Start and <see cref="MaxConsecutiveFailures"/> for its repeated
-/// failure gate.
+/// failure gate. The worker uses <see cref="PollIntervalSeconds"/> for its loop tick and
+/// <see cref="RecoveryIntervalSeconds"/> for expired-lease recovery.
 /// </remarks>
 public sealed class SupervisorOptions
 {
@@ -20,6 +21,12 @@ public sealed class SupervisorOptions
 
     /// <summary>How long the worker waits between ticks. Default 2 seconds.</summary>
     public int PollIntervalSeconds { get; set; } = 2;
+
+    /// <summary>
+    /// How often the worker reclaims expired task leases, independent of whether the project loop
+    /// is Running, Paused or Stopped. Default 60 seconds.
+    /// </summary>
+    public int RecoveryIntervalSeconds { get; set; } = 60;
 
     /// <summary>How long a claimed task stays leased to this worker. Default 300 seconds.</summary>
     public int LeaseSeconds { get; set; } = 300;

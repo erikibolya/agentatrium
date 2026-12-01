@@ -15,9 +15,11 @@ internal sealed class ManualTimeProvider : TimeProvider
 {
     private readonly object _gate = new();
     private readonly List<ManualTimer> _timers = [];
+    private readonly List<(int Count, TaskCompletionSource Completion)> _timerWaiters = [];
     private readonly TaskCompletionSource _timerCreated =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private DateTimeOffset _utcNow;
+    private int _timerCount;
 
     public ManualTimeProvider(DateTimeOffset utcNow) => _utcNow = utcNow;
 
@@ -27,6 +29,26 @@ internal sealed class ManualTimeProvider : TimeProvider
     /// advancing the clock; otherwise the timer would be armed after the advance.
     /// </summary>
     public Task WaitForTimerAsync() => _timerCreated.Task;
+
+    /// <summary>
+    /// Completes when at least <paramref name="count"/> timers have been created. The worker arms
+    /// one poll timer and one recovery timer; tests that advance the clock must wait for both so the
+    /// recovery timer's due time is computed from the clock value the test expects.
+    /// </summary>
+    public Task WaitForTimersAsync(int count)
+    {
+        lock (_gate)
+        {
+            if (_timerCount >= count)
+            {
+                return Task.CompletedTask;
+            }
+
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _timerWaiters.Add((count, completion));
+            return completion.Task;
+        }
+    }
 
     public DateTimeOffset UtcNow
     {
@@ -65,8 +87,22 @@ internal sealed class ManualTimeProvider : TimeProvider
         {
             var timer = new ManualTimer(this, callback, state, dueTime, period);
             _timers.Add(timer);
+            _timerCount++;
             _timerCreated.TrySetResult();
+            CompleteTimerWaiters();
             return timer;
+        }
+    }
+
+    private void CompleteTimerWaiters()
+    {
+        for (var index = _timerWaiters.Count - 1; index >= 0; index--)
+        {
+            if (_timerWaiters[index].Count <= _timerCount)
+            {
+                _timerWaiters[index].Completion.TrySetResult();
+                _timerWaiters.RemoveAt(index);
+            }
         }
     }
 
@@ -396,4 +432,99 @@ internal static class TestClaim
         attempt,
         owner,
         DateTimeOffset.UtcNow.AddMinutes(10));
+}
+
+/// <summary>
+/// Queue decorator that counts recovery attempts and can fail a scripted number of them before
+/// delegating. Every other operation goes straight to the real queue, so a worker test keeps the
+/// real PostgreSQL claim and recovery transactions.
+/// </summary>
+internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
+{
+    private readonly object _gate = new();
+    private int _recoveryCalls;
+    private int _failuresRemaining;
+
+    /// <summary>Number of <see cref="RecoverExpiredAsync"/> attempts, including failed ones.</summary>
+    public int RecoveryCalls => Volatile.Read(ref _recoveryCalls);
+
+    /// <summary>When positive, that many recovery attempts throw before reaching the real queue.</summary>
+    public int FailuresRemaining
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _failuresRemaining;
+            }
+        }
+
+        set
+        {
+            lock (_gate)
+            {
+                _failuresRemaining = value;
+            }
+        }
+    }
+
+    public Task<TaskClaim?> TryClaimAsync(
+        Guid projectId,
+        string owner,
+        TimeSpan lease,
+        CancellationToken cancellationToken = default) =>
+        inner.TryClaimAsync(projectId, owner, lease, cancellationToken);
+
+    public Task<bool> RenewAsync(
+        TaskClaim claim,
+        DateTimeOffset until,
+        CancellationToken cancellationToken = default) =>
+        inner.RenewAsync(claim, until, cancellationToken);
+
+    public Task<bool> ReleaseAsync(
+        TaskClaim claim,
+        CancellationToken cancellationToken = default) =>
+        inner.ReleaseAsync(claim, cancellationToken);
+
+    public Task<bool> RequeueAsync(
+        TaskClaim claim,
+        DateTimeOffset availableAt,
+        CancellationToken cancellationToken = default) =>
+        inner.RequeueAsync(claim, availableAt, cancellationToken);
+
+    public Task<bool> BlockAsync(
+        TaskClaim claim,
+        TaskStopReason reason,
+        string detail,
+        CancellationToken cancellationToken = default) =>
+        inner.BlockAsync(claim, reason, detail, cancellationToken);
+
+    public Task<int> CountReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        inner.CountReadyAsync(projectId, cancellationToken);
+
+    public Task<DateTimeOffset?> GetNextReadyAtAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        inner.GetNextReadyAtAsync(projectId, cancellationToken);
+
+    public Task<int> RecoverExpiredAsync(
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref _recoveryCalls);
+
+        lock (_gate)
+        {
+            if (_failuresRemaining > 0)
+            {
+                _failuresRemaining--;
+                throw new InvalidOperationException("The lease recovery failed on purpose.");
+            }
+        }
+
+        return inner.RecoverExpiredAsync(projectId, now, cancellationToken);
+    }
 }

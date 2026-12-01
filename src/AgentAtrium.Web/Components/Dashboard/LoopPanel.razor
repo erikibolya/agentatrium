@@ -41,6 +41,16 @@
                 <dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Active task</dt>
                 <dd class="truncate text-slate-200" title="@ActiveTaskLabel">@ActiveTaskLabel</dd>
             </div>
+            <div class="col-span-2">
+                <dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Lease recovery</dt>
+                <dd class="text-slate-200" data-testid="loop-recovery">@RecoveryLabel</dd>
+                @if (_status.Worker.LastRecoveryError is { } recoveryError)
+                {
+                    <p title="@recoveryError" class="mt-0.5 truncate text-[10px] leading-4 text-amber-200">
+                        Last attempt failed: @recoveryError
+                    </p>
+                }
+            </div>
         </dl>
 
         @if (_status.StopReason is { } stopReason)
@@ -125,6 +135,28 @@
         : "Supervisor worker is not running";
 
     private string LastTick => _status?.Worker.LastTick?.ToLocalTime().ToString("HH:mm:ss") ?? "—";
+
+    private string RecoveryLabel
+    {
+        get
+        {
+            var worker = _status?.Worker;
+            if (worker?.LastRecoveryAt is not { } at)
+            {
+                return "not run yet";
+            }
+
+            var when = at.ToLocalTime().ToString("HH:mm:ss");
+            if (!string.IsNullOrWhiteSpace(worker.LastRecoveryError))
+            {
+                return worker.LastRecoveredCount is { } count
+                    ? $"{count} recovered · failed {when}"
+                    : $"failed {when}";
+            }
+
+            return $"{worker.LastRecoveredCount ?? 0} recovered · {when}";
+        }
+    }
 
     private string UpdatedAt => _status?.UpdatedAt.ToLocalTime().ToString("HH:mm:ss") ?? "—";
 

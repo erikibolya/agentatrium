@@ -11,14 +11,24 @@ namespace AgentAtrium.Supervisor;
 /// a tick is a real loop decision.
 /// </summary>
 /// <remarks>
+/// <para>
 /// A tick that ran a task is followed immediately by another tick, so a queue with several ready
 /// tasks drains without waiting a poll interval per task. The burst is bounded by
 /// <see cref="MaxTicksPerWake"/> and yields between ticks: the queue claim is finite, but a broken
 /// or fake work source that keeps reporting work must not spin the host. The periodic timer and
 /// the control signal stay armed across the burst, so their normal behaviour resumes afterwards.
+/// </para>
+/// <para>
+/// Lease recovery is independent of the loop. It runs once before the first claim and then on the
+/// <see cref="SupervisorOptions.RecoveryIntervalSeconds"/> timer, even while the durable loop is
+/// Paused or Stopped, so an expired lease from a crashed worker is reclaimed without a human
+/// restarting the loop. Its failure is isolated from the tick path: the worker logs it, reports it
+/// in <see cref="SupervisorState"/> and retries on the next interval.
+/// </para>
 /// </remarks>
 public sealed class SupervisorWorker(
     SupervisorLoop loop,
+    SupervisorRecovery recovery,
     SupervisorState state,
     SupervisorSignal signal,
     SupervisorEvents events,
@@ -37,25 +47,36 @@ public sealed class SupervisorWorker(
         var workerId = options.Value.WorkerId;
         state.MarkAlive(workerId);
         logger.LogInformation(
-            "Supervisor {WorkerId} started; polling every {PollIntervalSeconds}s and waking on control signals.",
+            "Supervisor {WorkerId} started; polling every {PollIntervalSeconds}s, recovering leases every {RecoveryIntervalSeconds}s and waking on control signals.",
             workerId,
-            options.Value.PollIntervalSeconds);
+            options.Value.PollIntervalSeconds,
+            options.Value.RecoveryIntervalSeconds);
 
+        // Validation rejects a non-positive value, but a direct Options.Create (tests, host-only
+        // wiring) can bypass it. A PeriodicTimer needs a positive period, so clamp the same way
+        // the poll interval already is.
         var pollInterval = TimeSpan.FromSeconds(Math.Max(1, options.Value.PollIntervalSeconds));
-
-        // The periodic timer stays armed across signal wake-ups. Re-arming a one-shot timeout after
-        // every tick would let a manual clock advance between the tick and the next wait, which
-        // makes the worker miss a poll for a whole interval.
-        using var timer = new PeriodicTimer(pollInterval, time);
-        var pollTask = timer.WaitForNextTickAsync(stoppingToken).AsTask();
+        var recoveryInterval = TimeSpan.FromSeconds(Math.Max(1, options.Value.RecoveryIntervalSeconds));
 
         try
         {
+            // Startup recovery happens before the first claim. A transient database failure is
+            // logged and left to the periodic recovery timer instead of failing host startup.
+            await RunRecoveryAsync(stoppingToken);
+
+            // Both periodic timers stay armed across signal wake-ups. Re-arming a one-shot
+            // timeout after every tick would let a manual clock advance between the tick and the
+            // next wait, which makes the worker miss a poll for a whole interval.
+            using var timer = new PeriodicTimer(pollInterval, time);
+            using var recoveryTimer = new PeriodicTimer(recoveryInterval, time);
+            var pollTask = timer.WaitForNextTickAsync(stoppingToken).AsTask();
+            var recoveryTask = recoveryTimer.WaitForNextTickAsync(stoppingToken).AsTask();
+
             while (!stoppingToken.IsCancellationRequested)
             {
                 using var wakeCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 var wakeTask = signal.WaitAsync(wakeCts.Token);
-                var completed = await Task.WhenAny(pollTask, wakeTask);
+                var completed = await Task.WhenAny(pollTask, recoveryTask, wakeTask);
 
                 if (completed == pollTask)
                 {
@@ -65,37 +86,30 @@ public sealed class SupervisorWorker(
                     await SupervisorSignal.ObserveCancellationAsync(wakeTask);
                     await pollTask;
                     pollTask = timer.WaitForNextTickAsync(stoppingToken).AsTask();
+                    await RunTickBurstAsync(stoppingToken);
+                }
+                else if (completed == recoveryTask)
+                {
+                    // Lease recovery does not depend on the loop status. The signal waiter is
+                    // released exactly as on a poll, and the recovery timer is re-armed before the
+                    // attempt so a slow database call does not shorten the next interval.
+                    wakeCts.Cancel();
+                    await SupervisorSignal.ObserveCancellationAsync(wakeTask);
+                    await recoveryTask;
+                    recoveryTask = recoveryTimer.WaitForNextTickAsync(stoppingToken).AsTask();
+                    await RunRecoveryAsync(stoppingToken);
                 }
                 else
                 {
-                    // A control action woke us; the poll timer remains armed for the next interval.
+                    // A control action woke us; both timers remain armed for the next interval.
                     await wakeTask;
-                }
-
-                try
-                {
-                    await TickBurstAsync(stoppingToken);
-                }
-                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-                {
-                    // Normal shutdown in the middle of a tick.
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    // A transient database or work-source failure must not kill the host. The next
-                    // poll retries; the stop gates on that tick still turn a persistent failure
-                    // condition into a durable project-loop stop.
-                    logger.LogError(ex, "Supervisor tick failed; retrying on the next poll or signal.");
-                    state.Tick();
-                    state.SetStatus("error");
-                    events.NotifyChanged();
+                    await RunTickBurstAsync(stoppingToken);
                 }
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            // Normal shutdown while waiting for the next tick.
+            // Normal shutdown while waiting for the next tick or recovery.
         }
         finally
         {
@@ -132,6 +146,52 @@ public sealed class SupervisorWorker(
                 "Supervisor {WorkerId} ran {MaxTicksPerWake} consecutive tasks; waiting for the next poll or signal before claiming again.",
                 options.Value.WorkerId,
                 MaxTicksPerWake);
+        }
+    }
+
+    /// <summary>
+    /// Runs one tick burst and converts a transient failure into an error report. Cancellation is
+    /// the shutdown path and ends <see cref="ExecuteAsync"/>; any other exception is logged and
+    /// retried on the next poll or signal so a database outage cannot kill the host.
+    /// </summary>
+    private async Task RunTickBurstAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await TickBurstAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Supervisor tick failed; retrying on the next poll or signal.");
+            state.Tick();
+            state.SetStatus("error");
+            events.NotifyChanged();
+        }
+    }
+
+    /// <summary>
+    /// Runs one lease-recovery attempt. A queue or database failure has already been logged and
+    /// recorded by <see cref="SupervisorRecovery"/>; the worker stays alive and retries on the next
+    /// recovery interval. Cancellation is the shutdown path.
+    /// </summary>
+    private async Task RunRecoveryAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await recovery.RecoverAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            logger.LogWarning(
+                "Supervisor lease recovery failed; the worker stays alive and retries on the next recovery interval.");
         }
     }
 

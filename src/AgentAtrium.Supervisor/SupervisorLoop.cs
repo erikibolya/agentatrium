@@ -409,19 +409,11 @@ public sealed class SupervisorLoop(
     }
 
     /// <summary>
-    /// The supervisor runs the project the dashboard shows: the oldest project. Until a project
-    /// selector exists, additional projects are not scheduled.
+    /// The supervisor runs the project the dashboard shows: the oldest project. The selection is
+    /// shared with <see cref="SupervisorRecovery"/> so both act on the same project.
     /// </summary>
-    private async Task<Guid?> FindProjectIdAsync(CancellationToken cancellationToken)
-    {
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        return await db.Projects
-            .AsNoTracking()
-            .OrderBy(p => p.CreatedAt)
-            .ThenBy(p => p.Id)
-            .Select(p => (Guid?)p.Id)
-            .FirstOrDefaultAsync(cancellationToken);
-    }
+    private Task<Guid?> FindProjectIdAsync(CancellationToken cancellationToken) =>
+        SupervisorProjectSelector.FindProjectIdAsync(factory, cancellationToken);
 
     /// <summary>
     /// Whether any run of <paramref name="projectId"/> is still active. This only distinguishes
