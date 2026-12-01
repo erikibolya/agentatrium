@@ -1,6 +1,6 @@
 using System.Net;
 
-namespace AgentAtrium.Infrastructure.OpenCode;
+namespace AgentAtrium.Core.OpenCode;
 
 /// <summary>
 /// A non-retryable failure of the OpenCode event stream, for example an invalid

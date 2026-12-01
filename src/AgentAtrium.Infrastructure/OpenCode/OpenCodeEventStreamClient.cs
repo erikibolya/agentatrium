@@ -22,7 +22,6 @@ public sealed class OpenCodeEventStreamClient(
     ILogger<OpenCodeEventStreamClient> logger) : IOpenCodeEventStream
 {
     private const int EventChannelCapacity = 1024;
-    private const string DefaultEventPath = "/event";
 
     public IAsyncEnumerable<OpenCodeEvent> ReadAsync(CancellationToken cancellationToken = default)
         => ReadCoreAsync(cancellationToken);
@@ -39,6 +38,7 @@ public sealed class OpenCodeEventStreamClient(
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var producer = ProduceAsync(channel.Writer, linked.Token);
+        var completedNaturally = false;
 
         try
         {
@@ -46,12 +46,17 @@ public sealed class OpenCodeEventStreamClient(
             {
                 yield return item;
             }
+
+            completedNaturally = true;
         }
         finally
         {
             linked.Cancel();
             var failure = await producer.ConfigureAwait(false);
-            if (failure is not null && !cancellationToken.IsCancellationRequested)
+
+            // A failure the caller never observed because it stopped early (break or dispose)
+            // must not escape from DisposeAsync and mask the caller's own exception.
+            if (completedNaturally && failure is not null && !cancellationToken.IsCancellationRequested)
             {
                 ExceptionDispatchInfo.Throw(failure);
             }
@@ -92,10 +97,10 @@ public sealed class OpenCodeEventStreamClient(
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var connected = false;
+            var attempt = new StreamAttempt();
             try
             {
-                await StreamOnceAsync(writer, () => connected = true, cancellationToken).ConfigureAwait(false);
+                await StreamOnceAsync(writer, attempt, cancellationToken).ConfigureAwait(false);
                 logger.LogInformation("OpenCode event stream closed by the server; reconnecting");
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -110,13 +115,12 @@ public sealed class OpenCodeEventStreamClient(
             {
                 logger.LogWarning(exception, "OpenCode event stream connection failed; retrying");
             }
-            finally
+
+            // Only a connection that delivered events counts as healthy. A server that accepts
+            // and immediately closes must not reset the ladder or it reconnects in a storm.
+            if (attempt.EventsReceived > 0)
             {
-                if (connected)
-                {
-                    // A successful connection (and a clean close) always restarts the backoff ladder.
-                    reconnectDelay = baseDelay;
-                }
+                reconnectDelay = baseDelay;
             }
 
             var delay = WithJitter(reconnectDelay, maxDelay);
@@ -125,7 +129,7 @@ public sealed class OpenCodeEventStreamClient(
                 delay.TotalMilliseconds);
             await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
 
-            if (!connected)
+            if (attempt.EventsReceived == 0)
             {
                 var next = TimeSpan.FromMilliseconds(reconnectDelay.TotalMilliseconds * 2);
                 reconnectDelay = next < maxDelay ? next : maxDelay;
@@ -135,14 +139,12 @@ public sealed class OpenCodeEventStreamClient(
 
     private async Task StreamOnceAsync(
         ChannelWriter<OpenCodeEvent> writer,
-        Action onConnected,
+        StreamAttempt attempt,
         CancellationToken cancellationToken)
     {
-        var eventPath = string.IsNullOrWhiteSpace(options.Value.EventPath)
-            ? DefaultEventPath
-            : options.Value.EventPath;
+        var eventUri = ResolveEventUri();
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, eventPath);
+        using var request = new HttpRequestMessage(HttpMethod.Get, eventUri);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
         using var response = await http
@@ -152,11 +154,11 @@ public sealed class OpenCodeEventStreamClient(
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
         {
             logger.LogError(
-                "OpenCode event stream request to {EventPath} was rejected with HTTP {StatusCode}; not retrying",
-                eventPath,
+                "OpenCode event stream request to {EventUri} was rejected with HTTP {StatusCode}; not retrying",
+                eventUri,
                 (int)response.StatusCode);
             throw new OpenCodeEventStreamException(
-                $"OpenCode event stream request to '{eventPath}' was rejected with HTTP {(int)response.StatusCode} ({response.ReasonPhrase}). " +
+                $"OpenCode event stream request to '{eventUri}' was rejected with HTTP {(int)response.StatusCode} ({response.ReasonPhrase}). " +
                 "Check the OpenCode base URL and server configuration.",
                 response.StatusCode);
         }
@@ -165,7 +167,7 @@ public sealed class OpenCodeEventStreamClient(
             response.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests)
         {
             throw new HttpRequestException(
-                $"OpenCode event stream request to '{eventPath}' failed with HTTP {(int)response.StatusCode} ({response.ReasonPhrase}).",
+                $"OpenCode event stream request to '{eventUri}' failed with HTTP {(int)response.StatusCode} ({response.ReasonPhrase}).",
                 inner: null,
                 response.StatusCode);
         }
@@ -173,15 +175,13 @@ public sealed class OpenCodeEventStreamClient(
         if (!response.IsSuccessStatusCode)
         {
             logger.LogError(
-                "OpenCode event stream request to {EventPath} returned unexpected HTTP {StatusCode}; not retrying",
-                eventPath,
+                "OpenCode event stream request to {EventUri} returned unexpected HTTP {StatusCode}; not retrying",
+                eventUri,
                 (int)response.StatusCode);
             throw new OpenCodeEventStreamException(
-                $"OpenCode event stream request to '{eventPath}' returned unexpected HTTP {(int)response.StatusCode} ({response.ReasonPhrase}).",
+                $"OpenCode event stream request to '{eventUri}' returned unexpected HTTP {(int)response.StatusCode} ({response.ReasonPhrase}).",
                 response.StatusCode);
         }
-
-        onConnected();
 
         await using var stream = await response.Content
             .ReadAsStreamAsync(cancellationToken)
@@ -193,12 +193,33 @@ public sealed class OpenCodeEventStreamClient(
             bufferSize: 8192,
             leaveOpen: true);
 
-        await ReadMessagesAsync(reader, writer, cancellationToken).ConfigureAwait(false);
+        await ReadMessagesAsync(reader, writer, attempt, cancellationToken).ConfigureAwait(false);
+    }
+
+    private Uri ResolveEventUri()
+    {
+        var baseAddress = http.BaseAddress
+            ?? throw new InvalidOperationException(
+                "The OpenCode event stream requires an HttpClient with a BaseAddress.");
+
+        var eventPath = string.IsNullOrWhiteSpace(options.Value.EventPath)
+            ? OpenCodeOptions.DefaultEventPath
+            : options.Value.EventPath;
+
+        if (Uri.TryCreate(eventPath, UriKind.Absolute, out var absoluteUri))
+        {
+            return absoluteUri;
+        }
+
+        // Keep a base path such as http://host/opencode/ when resolving /event.
+        var normalizedBase = new Uri(baseAddress.AbsoluteUri.TrimEnd('/') + "/", UriKind.Absolute);
+        return new Uri(normalizedBase, eventPath.TrimStart('/'));
     }
 
     private static async Task ReadMessagesAsync(
         StreamReader reader,
         ChannelWriter<OpenCodeEvent> writer,
+        StreamAttempt attempt,
         CancellationToken cancellationToken)
     {
         var data = new StringBuilder();
@@ -216,13 +237,15 @@ public sealed class OpenCodeEventStreamClient(
 
             if (line.Length == 0)
             {
-                if (hasData || eventType is not null)
+                // An event field without data is not a dispatched message.
+                if (hasData)
                 {
                     var message = new OpenCodeEvent(
                         string.IsNullOrEmpty(eventType) ? "message" : eventType,
                         data.ToString(),
                         DateTimeOffset.UtcNow);
                     await writer.WriteAsync(message, cancellationToken).ConfigureAwait(false);
+                    attempt.EventsReceived++;
                 }
 
                 data.Clear();
@@ -285,8 +308,13 @@ public sealed class OpenCodeEventStreamClient(
 
     private static TimeSpan WithJitter(TimeSpan delay, TimeSpan maxDelay)
     {
-        var multiplier = 0.5 + Random.Shared.NextDouble();
-        var jittered = Math.Max(1, delay.TotalMilliseconds * multiplier);
-        return TimeSpan.FromMilliseconds(Math.Min(jittered, maxDelay.TotalMilliseconds));
+        var jitter = delay.TotalMilliseconds * 0.25 * Random.Shared.NextDouble();
+        var jittered = Math.Min(delay.TotalMilliseconds + jitter, maxDelay.TotalMilliseconds);
+        return TimeSpan.FromMilliseconds(Math.Max(1, jittered));
+    }
+
+    private sealed class StreamAttempt
+    {
+        public int EventsReceived { get; set; }
     }
 }
