@@ -164,12 +164,33 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Fake OpenCode prompt rejects an unknown top-level property | `FakeOpenCodeServerTests.Prompt_RejectsUnknownProperty` | ✅ |
 | Fake OpenCode model rejects an unknown top-level property | `FakeOpenCodeServerTests.Model_RejectsUnknownProperty` | ✅ |
 | Fake OpenCode interrupt reports running vs idle semantics | `FakeOpenCodeServerTests.Interrupt_ReturnsTrueWhileRunningAndFalseWhenIdle` | ✅ |
-| Fake OpenCode edit mode writes into the session directory | `FakeOpenCodeServerTests.SucceedWithEdit_WritesFileIntoSessionDirectory` | ✅ |
-| Fake OpenCode wrong-directory mode is detectable | `FakeOpenCodeServerTests.WrongDirectory_IsDetectable` | ✅ |
-| Fake OpenCode hang mode honours cancellation | `FakeOpenCodeServerTests.Hang_WaitHonoursCancellation` | ✅ |
-| Fake OpenCode failure mode uses 502 SkillLoadError and 503 wait | `FakeOpenCodeServerTests.Fail_IsObservable` | ✅ |
-| Fake OpenCode permission mode uses the published permission endpoint | `FakeOpenCodeServerTests.PermissionAsked_WaitReturnsNoContentAndPermissionEndpoint` | ✅ |
-| Fake OpenCode messages honour order, limit and cursor | `FakeOpenCodeServerTests.Messages_HonourOrderLimitAndCursor` | ✅ |
+| Worktree creation uses the task branch, root and base commit | `GitWorktreeServiceTests.Create_UsesTaskBranchAndDefaultWorktreeRoot` | ✅ |
+| The default worktree root is self-ignoring and keeps the main checkout clean | `GitWorktreeServiceTests.Create_DefaultRoot_IsSelfIgnoringAndKeepsTheMainCheckoutClean` | ✅ |
+| An existing `.atrium/.gitignore` is preserved, not overwritten | `GitWorktreeServiceTests.Create_DefaultRoot_DoesNotOverwriteAnExistingIgnoreFile` | ✅ |
+| An existing worktree path fails typed and keeps git stderr | `GitWorktreeServiceTests.Create_WhenTheWorktreeAlreadyExists_FailsTypedWithGitStderr` | ✅ |
+| An existing branch fails typed and keeps git stderr | `GitWorktreeServiceTests.Create_WhenTheBranchAlreadyExists_FailsTypedWithGitStderr` | ✅ |
+| A pre-existing empty directory is rejected instead of reused | `GitWorktreeServiceTests.Create_WhenThePathIsAnEmptyDirectory_RejectsInsteadOfReusingIt` | ✅ |
+| A file at the worktree path is rejected typed and left intact | `GitWorktreeServiceTests.Create_WhenAFileOccupiesTheWorktreePath_FailsTyped` | ✅ |
+| Dirty detection follows `git status --porcelain` | `GitWorktreeServiceTests.IsDirty_TracksWorkingTreeChanges` | ✅ |
+| Commit all returns the sha, leaves a clean tree and reports nothing to commit | `GitWorktreeServiceTests.CommitAll_StagesEverythingReturnsShaAndLeavesCleanStatus` | ✅ |
+| Commit all accepts a 64-character SHA-256 object id | `GitWorktreeServiceTests.CommitAll_WithASha256Repository_Returns64CharacterSha` | ✅ |
+| Diff stat stages and includes untracked files | `GitWorktreeServiceTests.DiffStat_StagesUntrackedFilesAndReportsThem` | ✅ |
+| Diff stat includes already staged files | `GitWorktreeServiceTests.DiffStat_IncludesStagedChanges` | ✅ |
+| Diff stat is intentionally empty after a commit | `GitWorktreeServiceTests.DiffStat_IsEmptyAfterCommit` | ✅ |
+| A retry reuses the kept worktree and branch instead of creating a duplicate | `GitWorktreeServiceTests.Retry_ReusesTheKeptWorktreeAndBranch` | ✅ |
+| Removing a worktree deletes it and keeps the branch tip | `GitWorktreeServiceTests.Remove_DeletesTheWorktreeAndKeepsTheBranchTip` | ✅ |
+| Dirty removal is refused without force and succeeds with it | `GitWorktreeServiceTests.Remove_RefusesADirtyWorktreeWithoutForceAndRemovesItWithForce` | ✅ |
+| A locked worktree reports CommandFailed with git's lock error, not DirtyWorktree | `GitWorktreeServiceTests.Remove_LockedWorktreeReportsCommandFailedWithGitStderr` | ✅ |
+| An invalid repository path fails typed | `GitWorktreeServiceTests.Create_WithAnInvalidRepositoryPath_FailsTyped` | ✅ |
+| Git stderr stays English under a non-English ambient locale | `GitWorktreeServiceTests.Create_WithAnInvalidRepositoryPath_UsesEnglishStderrUnderADifferentLocale` | ✅ |
+| An invalid worktree root path fails typed | `GitWorktreeServiceTests.Create_WithAnInvalidWorktreeRootPath_FailsTyped` | ✅ |
+| A worktree root inside `.git` fails typed | `GitWorktreeServiceTests.Create_WithAWorktreeRootInsideDotGit_FailsTyped` | ✅ |
+| A relative worktree root resolves under the repository | `GitWorktreeServiceTests.Create_WithARelativeWorktreeRoot_ResolvesUnderTheRepository` | ✅ |
+| A worktree root with spaces works and removes cross-platform | `GitWorktreeServiceTests.Create_WithSpacesInTheWorktreeRoot_WorksAndRemoves` | ✅ |
+| The base ref prefers `origin/<DefaultBranch>` when it exists | `GitWorktreeServiceTests.Create_PrefersTheOriginDefaultBranchWhenItExists` | ✅ |
+| A missing base ref fails typed | `GitWorktreeServiceTests.Create_WithAMissingBaseRef_FailsTyped` | ✅ |
+| Operations on a missing worktree handle fail typed | `GitWorktreeServiceTests.Operations_WithAHandleForAMissingWorktree_FailTyped` | ✅ |
+| Infrastructure registration exposes the worktree service | `DependencyInjectionTests.AddAtriumInfrastructure_RegistersWorktreeService` | ✅ |
 | Fake OpenCode rejects `order` combined with `cursor` | `FakeOpenCodeServerTests.Messages_RejectOrderCombinedWithCursor` | ✅ |
 | Fake OpenCode health uses `/api/info`; `/global/health` is not published | `FakeOpenCodeServerTests.Health_UsesApiInfoAndGlobalHealthIsNotPublished` | ✅ |
 | Fake OpenCode active sessions use only running entries | `FakeOpenCodeServerTests.ActiveSessions_UsePublishedMapShape` | ✅ |
@@ -251,7 +272,8 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 
 `tests/AgentAtrium.Tests/Fixtures/` holds the deterministic fixtures for the M2 supervisor:
 
-- `ToyRepoFixture` creates a disposable git repository on `dev` with local identity and signing config, one initial commit, and `verify.sh`/`verify.cmd` scripts that exit 0 only when `verified.marker` exists. Use `RunGit`, `WriteFile`, `Commit`, `RunVerify` or `VerifyCommandLine`. The optional constructor argument names the temp directory; pass a name with spaces to exercise shell quoting.
+- `ToyRepoFixture` creates a disposable SHA-1 git repository on `dev` with local identity and signing config, one initial commit, and `verify.sh`/`verify.cmd` scripts that exit 0 only when `verified.marker` exists. Git runs under `LC_ALL=C`/`LANG=C`. Use `RunGit`, `WriteFile`, `Commit`, `RunVerify` or `VerifyCommandLine`. The optional constructor argument names the temp directory; pass a name with spaces to exercise shell quoting.
+- `GitWorktreeServiceTests` exercise the real git binary against `ToyRepoFixture`; no fake git layer. They cover branch/path/base creation, self-ignoring default roots, duplicate refusal, dirty detection, commit shas, the staged diff basis, retry reuse, removal and lock handling, typed root failures, locale stability and paths with spaces.
 - `FakeOpenCodeServer` runs Kestrel on a random loopback port and records every request. It serves the published v2 envelopes (`{ data: ... }`) for info, session create/get, agent, model, prompt, wait, messages, stats, diff, interrupt, active sessions and the session permission list. Request bodies are strict with the published `additionalProperties:false` rule: unknown top-level properties are rejected, create requires `location.directory`, agent rejects a `model`, prompt requires `text`, and model requires `Model.Ref`. It also rejects `order` combined with `cursor`. Modes: `Succeed`, `SucceedWithEdit`, `Fail` (502 SkillLoadError on prompt, 503 on wait), `Hang`, `WrongDirectory` and `PermissionAsked`. `MessagePageSize` exercises cursor following, `PromptStatusCode` selects 202/204, `PromptFailureStatusCode` selects 500/502, `PromptFailureTag` selects SkillLoadError vs a proxy 502, `WaitFailureBodyDelayMs` stalls a 503 body for timeout tests, `ReturnMalformedJson` exercises protocol errors, `InfoEndpointAvailable` and `HealthEndpointAvailable` exercise the health fallback, and `basePath` exercises BaseAddress prefixes. Use `CreateClient()` and `FindSession(id)` for assertions.
 
 Supervisor tests must use these fixtures rather than a real OpenCode server or the main checkout.
@@ -376,5 +398,6 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Supervisor loop skeleton | Start a project loop with an empty queue | Paused or stopped loops stay idle without asking for work; work is scoped to the project and a mismatch is ignored; an empty queue stops the loop with `QueueEmpty`, detail and the supervisor actor; the worker ticks on the poll interval, reports worker id and active task, records `error` on a failed tick and marks itself stopped on cancellation |
 | Task prompt | Supervisor starts a run | Exact attempt 1 and retry prompts; 4 KB feedback tail; constraints present |
 | Verify command runner | Supervisor verify step (planned; runner only today) | Runner returns exit code, streams, timeout and truncation; supervisor wiring is not covered yet |
+| Worktree isolation | Supervisor creates a run worktree | `atrium/<task>` at `{WorktreeRoot}/<task>` from `origin/<default>` or the local default; the default `.atrium` root stays self-ignoring, so the main checkout remains clean; duplicate branch/path refused with git stderr; the staged diff includes untracked and staged files before commit; dirty removal is blocked without force; lock errors keep git stderr; the branch tip survives removal; a retry reuses the kept worktree |
 | Approval | Click approve | Run resumes; approval row is approved |
 | Budget guard | Exhaust a task budget | Run stops; task blocked with reason |

@@ -1,8 +1,10 @@
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Infrastructure.Processes;
 using Microsoft.EntityFrameworkCore;
@@ -33,9 +35,10 @@ public static class DependencyInjection
         // manual clock in tests.
         services.TryAddSingleton(TimeProvider.System);
 
-        // Stateless: the store and queue only borrow the singleton context factory per call.
+        // Stateless: the store, queue and worktree service only borrow the singleton context factory per call.
         services.AddSingleton<ProjectLoopStore>();
         services.AddSingleton<ITaskQueue, DapperTaskQueue>();
+        services.AddSingleton<IWorktreeService, GitWorktreeService>();
 
         services.Configure<OpenCodeOptions>(configuration.GetSection("OpenCode"));
         services.AddHttpClient<IOpenCodeClient, OpenCodeClient>((sp, client) =>
