@@ -57,6 +57,8 @@ npm run build --prefix web
 
 For live development, run the app and `npm run dev --prefix web` in two terminals.
 
+The generated CSS is committed for convenience. Tailwind's `oklab()` output can differ by host at the last digit, so CI builds the assets as a smoke test instead of diffing them across platforms. Run `npm run build --prefix web` before committing style changes.
+
 ### Connect OpenCode
 
 Start an OpenCode server for the project you want to observe:
