@@ -78,7 +78,7 @@ public static class AtriumSeeder
             Project = project,
             Status = LoopStatus.Stopped,
             UpdatedAt = now.AddDays(-2),
-            UpdatedBy = ProjectLoopActors.Migration
+            UpdatedBy = ProjectLoopActors.Seed
         };
 
         var aria = new AgentInstance

@@ -42,6 +42,7 @@ public static class ProjectLoopActors
     public const string Human = "human";
     public const string Supervisor = "supervisor";
     public const string Migration = "migration";
+    public const string Seed = "seed";
 }
 
 public sealed class Role

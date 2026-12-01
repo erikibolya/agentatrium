@@ -209,6 +209,8 @@ The M2 schema adds the lease columns and the queue indexes:
 
 `AvailableAt` defaults to `now()` and `Runs.Attempt` defaults to `1`; existing rows are backfilled by the migration. Enums are stored as their names. `ProjectLoops` has exactly one row per project: the migration inserts a `Stopped` row for every existing project, the demo seed creates it for a fresh database, and `ProjectLoopStore.GetOrCreateAsync` creates it for projects added later.
 
+The M2 migration is upgrade-safe for legacy data. Before creating the unique indexes it renumbers every run per task (`StartedAt`, then `Id`), so `Attempt` becomes 1, 2, 3… within each task. If a legacy task has more than one active run, the newest (`StartedAt DESC`, then `Id DESC`) stays active; older active runs are marked `Failed` with `EndedAt = now()`, `FailureReason = 'SupersededByMigration'` and a summary that keeps their previous summary. Rows are never deleted by the repair.
+
 ## 11. UI
 
 ### Board (default)

@@ -182,6 +182,50 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                 column: "ProjectId",
                 unique: true);
 
+            // Legacy databases predate the queue invariants. Repair that data before the unique
+            // indexes exist, without deleting anything:
+            // - every run gets a stable attempt number per task, oldest first;
+            // - if a task somehow has more than one active run, the newest (StartedAt, then Id)
+            //   stays active and the older ones are closed as Failed. Starting, Running and
+            //   WaitingForApproval all allow the Failed state in RunStateMachine.
+            migrationBuilder.Sql(
+                """
+                WITH ranked AS (
+                    SELECT "Id",
+                           row_number() OVER (PARTITION BY "TaskId" ORDER BY "StartedAt", "Id") AS rn
+                    FROM "Runs"
+                )
+                UPDATE "Runs" AS r
+                SET "Attempt" = ranked.rn::int
+                FROM ranked
+                WHERE r."Id" = ranked."Id";
+                """);
+
+            migrationBuilder.Sql(
+                """
+                WITH ranked AS (
+                    SELECT "Id",
+                           row_number() OVER (
+                               PARTITION BY "TaskId"
+                               ORDER BY "StartedAt" DESC, "Id" DESC
+                           ) AS rn
+                    FROM "Runs"
+                    WHERE "Status" IN ('Starting', 'Running', 'WaitingForApproval')
+                )
+                UPDATE "Runs" AS r
+                SET "Status" = 'Failed',
+                    "EndedAt" = now(),
+                    "FailureReason" = 'SupersededByMigration',
+                    "Summary" = CASE
+                        WHEN r."Summary" IS NULL OR r."Summary" = '' THEN
+                            'Superseded by the M2 migration: a newer active run already exists for this task.'
+                        ELSE
+                            r."Summary" || E'\n\nSuperseded by the M2 migration: a newer active run already exists for this task.'
+                    END
+                FROM ranked
+                WHERE r."Id" = ranked."Id" AND ranked.rn > 1;
+                """);
+
             // These indexes are deliberately not part of the EF model, so they are created and
             // dropped here by hand. The claim index matches the queue order in the spec; the
             // lease index serves lease expiry scans. The active-run indexes enforce one live run

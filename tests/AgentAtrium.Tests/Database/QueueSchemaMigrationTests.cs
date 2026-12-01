@@ -1,3 +1,4 @@
+using System.Text;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -178,6 +179,108 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task Migration_RenumbersAttemptsWhenATaskAlreadyHasMultipleRuns()
+    {
+        await using var temp = await TemporaryDatabase.CreateAsync(Fixture.ConnectionString);
+
+        var projectId = Guid.NewGuid();
+        var roleId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var taskId = Guid.NewGuid();
+        var olderRunId = Guid.NewGuid();
+        var newerRunId = Guid.NewGuid();
+        var startedAt = DateTimeOffset.UtcNow.AddHours(-2);
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await MigrateToInitialAsync(db);
+        }
+
+        await SeedInitialSchemaTaskAsync(
+            temp.ConnectionString,
+            projectId,
+            roleId,
+            agentId,
+            taskId,
+            [
+                (olderRunId, "Succeeded", startedAt),
+                (newerRunId, "Succeeded", startedAt.AddMinutes(5))
+            ]);
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await db.Database.MigrateAsync();
+        }
+
+        await using var verify = temp.CreateDbContext();
+        var runs = await verify.Runs.OrderBy(run => run.StartedAt).ToListAsync();
+
+        Assert.Equal(new[] { olderRunId, newerRunId }, runs.Select(run => run.Id));
+        Assert.Equal(new[] { 1, 2 }, runs.Select(run => run.Attempt));
+
+        var indexes = await SchemaCatalog.IndexesAsync(temp.ConnectionString, "Runs");
+        Assert.Contains("ux_runs_task_attempt", indexes.Keys);
+    }
+
+    [Fact]
+    public async Task Migration_ClosesOlderActiveRunsBeforeCreatingTheUniqueIndex()
+    {
+        await using var temp = await TemporaryDatabase.CreateAsync(Fixture.ConnectionString);
+
+        var projectId = Guid.NewGuid();
+        var roleId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var taskId = Guid.NewGuid();
+        var olderRunId = Guid.NewGuid();
+        var newerRunId = Guid.NewGuid();
+        var startedAt = DateTimeOffset.UtcNow.AddHours(-2);
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await MigrateToInitialAsync(db);
+        }
+
+        await SeedInitialSchemaTaskAsync(
+            temp.ConnectionString,
+            projectId,
+            roleId,
+            agentId,
+            taskId,
+            [
+                (olderRunId, "Running", startedAt),
+                (newerRunId, "WaitingForApproval", startedAt.AddMinutes(5))
+            ]);
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await db.Database.MigrateAsync();
+        }
+
+        await using var verify = temp.CreateDbContext();
+        var runs = await verify.Runs.OrderBy(run => run.StartedAt).ToListAsync();
+
+        // Both runs survive; the migration closes the older one instead of deleting it.
+        Assert.Equal(2, runs.Count);
+        Assert.Equal(new[] { 1, 2 }, runs.Select(run => run.Attempt));
+
+        var older = runs[0];
+        Assert.Equal(RunStatus.Failed, older.Status);
+        Assert.NotNull(older.EndedAt);
+        Assert.Equal("SupersededByMigration", older.FailureReason);
+        Assert.Contains("old run 0", older.Summary);
+        Assert.Contains("Superseded by the M2 migration", older.Summary);
+
+        var newer = runs[1];
+        Assert.Equal(RunStatus.WaitingForApproval, newer.Status);
+        Assert.Null(newer.EndedAt);
+        Assert.Null(newer.FailureReason);
+        Assert.Equal("old run 1", newer.Summary);
+
+        var indexes = await SchemaCatalog.IndexesAsync(temp.ConnectionString, "Runs");
+        Assert.Contains("ux_runs_active_task", indexes.Keys);
+    }
+
+    [Fact]
     public async Task Migration_OnTheRealDemoSeed_PreservesRowsAndCreatesOneLoopPerProject()
     {
         await using var temp = await TemporaryDatabase.CreateAsync(Fixture.ConnectionString);
@@ -275,6 +378,72 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
         Assert.True(await SchemaCatalog.TableExistsAsync(connectionString, "Projects"));
         Assert.True(await SchemaCatalog.ColumnExistsAsync(connectionString, "Projects", "BudgetUsd"));
         Assert.Equal(1, await SchemaCatalog.CountAsync(connectionString, "\"Projects\""));
+    }
+
+    private static async Task MigrateToInitialAsync(AtriumDbContext db)
+    {
+        var initial = db.Database.GetMigrations()
+            .Single(migration => migration.EndsWith("_Initial", StringComparison.Ordinal));
+        await db.GetService<IMigrator>().MigrateAsync(initial);
+    }
+
+    /// <summary>
+    /// Inserts one project, role, agent instance, task and its runs using only the columns the
+    /// Initial migration created. The current EF model cannot insert these rows because it
+    /// already knows the M2 columns.
+    /// </summary>
+    private static async Task SeedInitialSchemaTaskAsync(
+        string connectionString,
+        Guid projectId,
+        Guid roleId,
+        Guid agentId,
+        Guid taskId,
+        IReadOnlyList<(Guid Id, string Status, DateTimeOffset StartedAt)> runs)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand { Connection = connection };
+
+        var sql = new StringBuilder(
+            """
+            INSERT INTO "Projects" ("Id", "Name", "RepoPath", "DefaultBranch", "BudgetUsd", "CreatedAt")
+            VALUES (@projectId, @projectName, '/tmp/migration', 'dev', 25.00, now());
+
+            INSERT INTO "Roles" ("Id", "Name", "AgentName", "Model", "SystemPrompt", "PermissionsJson")
+            VALUES (@roleId, @roleName, 'migration-role', NULL, 'test', '{}');
+
+            INSERT INTO "Agents" ("Id", "ProjectId", "RoleId", "DisplayName", "Initials", "Color", "DeskIndex", "State", "CurrentTask", "StateChangedAt", "CostToday")
+            VALUES (@agentId, @projectId, @roleId, 'Migration Agent', 'MA', '#111111', 0, 'Idle', NULL, NULL, 0);
+
+            INSERT INTO "TaskItems" ("Id", "ProjectId", "RoleId", "Title", "Description", "AcceptanceCriteria", "Status", "Priority", "Attempts", "MaxAttempts", "CreatedAt", "StartedAt", "CompletedAt")
+            VALUES (@taskId, @projectId, @roleId, 'Migration task', 'old', 'old', 'Running', 2, 1, 3, now() - interval '1 hour', now() - interval '50 minutes', NULL);
+            """);
+        sql.AppendLine();
+
+        command.Parameters.AddWithValue("projectId", projectId);
+        command.Parameters.AddWithValue("projectName", $"migration-project-{projectId:N}");
+        command.Parameters.AddWithValue("roleId", roleId);
+        command.Parameters.AddWithValue("roleName", $"migration-role-{roleId:N}");
+        command.Parameters.AddWithValue("agentId", agentId);
+        command.Parameters.AddWithValue("taskId", taskId);
+
+        for (var index = 0; index < runs.Count; index++)
+        {
+            sql.AppendLine(
+                $"""
+                INSERT INTO "Runs" ("Id", "TaskId", "AgentInstanceId", "OpenCodeSessionId", "Status", "StartedAt", "EndedAt", "CostUsd", "Tokens", "Summary")
+                VALUES (@runId{index}, @taskId, @agentId, @session{index}, @runStatus{index}, @runStarted{index}, NULL, 0.10, 100, @runSummary{index});
+                """);
+
+            command.Parameters.AddWithValue($"runId{index}", runs[index].Id);
+            command.Parameters.AddWithValue($"session{index}", $"ses_old_{index}");
+            command.Parameters.AddWithValue($"runStatus{index}", runs[index].Status);
+            command.Parameters.AddWithValue($"runStarted{index}", runs[index].StartedAt);
+            command.Parameters.AddWithValue($"runSummary{index}", $"old run {index}");
+        }
+
+        command.CommandText = sql.ToString();
+        await command.ExecuteNonQueryAsync();
     }
 
     /// <summary>

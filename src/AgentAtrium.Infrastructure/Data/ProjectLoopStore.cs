@@ -14,6 +14,16 @@ namespace AgentAtrium.Infrastructure.Data;
 /// </remarks>
 public sealed class ProjectLoopStore(IDbContextFactory<AtriumDbContext> factory)
 {
+    /// <summary>
+    /// Returns the loop row for <paramref name="projectId"/>, inserting a Stopped row first when
+    /// none exists.
+    /// </summary>
+    /// <returns>
+    /// A <b>detached</b> entity. The context that read it is disposed before this method returns,
+    /// so mutating the result and expecting an automatic save loses the change. A caller that
+    /// wants to update the loop must attach the entity to its own context, or load and update the
+    /// row there. Loop transitions and their persistence belong to M2.12.
+    /// </returns>
     public async Task<ProjectLoop> GetOrCreateAsync(
         Guid projectId,
         CancellationToken cancellationToken = default)

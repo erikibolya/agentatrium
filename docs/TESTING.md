@@ -58,6 +58,8 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Migrations are applied on fixture initialization | `PostgresHarnessTests.Fixture_AppliesInitialMigration` | ✅ |
 | M2 migration applies to an empty database and leaves no pending migrations | `QueueSchemaMigrationTests.MigrateAsync_OnAnEmptyDatabase_AppliesAllMigrationsWithoutPending` | ✅ |
 | M2 migration preserves Initial rows and backfills one project loop per project | `QueueSchemaMigrationTests.Migration_OnTheInitialSchemaWithRows_PreservesDataAndBackfillsOneLoopPerProject` | ✅ |
+| M2 migration renumbers attempts when a task already has multiple runs | `QueueSchemaMigrationTests.Migration_RenumbersAttemptsWhenATaskAlreadyHasMultipleRuns` | ✅ |
+| M2 migration closes older active runs before creating the unique index | `QueueSchemaMigrationTests.Migration_ClosesOlderActiveRunsBeforeCreatingTheUniqueIndex` | ✅ |
 | M2 migration upgrades the real demo seed without losing rows | `QueueSchemaMigrationTests.Migration_OnTheRealDemoSeed_PreservesRowsAndCreatesOneLoopPerProject` | ✅ |
 | Migrated columns keep their database defaults | `QueueSchemaMigrationTests.MigratedColumns_KeepTheirDatabaseDefaults` | ✅ |
 | Down migration removes the M2 table, columns and raw indexes | `QueueSchemaMigrationTests.DownMigration_RemovesTheAddedTableColumnsAndIndexes` | ✅ |
@@ -70,6 +72,8 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Project loop store leaves an existing loop untouched | `ProjectLoopStoreTests.GetOrCreate_ReturnsAnExistingLoopWithoutOverwritingIt` | ✅ |
 | A fresh seed creates one loop per project | `ProjectLoopStoreTests.Seed_CreatesOneLoopPerSeededProject` | ✅ |
 | New run events use UUIDv7 ids | `RunEventIdTests.NewRunEvent_UsesAUuidVersion7Id` | ✅ |
+| Run evidence fields round-trip non-null through Postgres | `RunEvidenceTests.RunEvidenceFields_RoundTripThroughPostgres` | ✅ |
+| Infrastructure registration exposes the project loop store | `DependencyInjectionTests.AddAtriumInfrastructure_RegistersProjectLoopStore` | ✅ |
 | Reset removes an inserted project | `DatabaseResetTests.ResetAsync_RemovesInsertedProject` | ✅ |
 | Reset empties every table in the EF model | `DatabaseResetTests.ResetAsync_EmptiesEveryTableInTheModel` | ✅ |
 | Same collection shares one fixture, container and database, sequentially | `SharedCollectionTestsA` / `SharedCollectionTestsB` | ✅ |
@@ -186,7 +190,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Task state machine | Supervisor transition | Persisted status + timestamp |
 | Queue schema | Migrate an existing database | Rows preserved; `AvailableAt`/`Attempt` defaults; one loop per project; indexes in `pg_indexes` |
 | Queue indexes | Two active runs for one task | Second active run is rejected; duplicate attempt is rejected; claim/lease indexes exist |
-| Run evidence | Supervisor records a run | Attempt, worktree, prompt, usage and verify output persist on the run |
+| Run evidence | Supervisor records a run | Non-null attempt, worktree, branch, commit, prompt, usage JSON, diff, verify output/exit/duration, failure reason and feedback round-trip from Postgres |
 | Project loop row | Supervisor starts a project | One row per project; enums stored as names; status and actor survive a reload |
 | Board card | Click card | Agent detail panel shows the matching agent |
 | Office canvas | Open office view | Canvas mounts, agents match the board |

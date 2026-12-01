@@ -149,6 +149,6 @@ public sealed class ProjectLoopStoreTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(project.Id, loop.ProjectId);
         Assert.Equal(LoopStatus.Stopped, loop.Status);
         Assert.Null(loop.StopReason);
-        Assert.Equal(ProjectLoopActors.Migration, loop.UpdatedBy);
+        Assert.Equal("seed", loop.UpdatedBy);
     }
 }

@@ -23,6 +23,9 @@ public static class DependencyInjection
             options.UseNpgsql(connectionString, npgsql =>
                 npgsql.EnableRetryOnFailure(3, TimeSpan.FromSeconds(2), null)));
 
+        // Stateless: it only borrows the singleton context factory per call.
+        services.AddSingleton<ProjectLoopStore>();
+
         services.Configure<OpenCodeOptions>(configuration.GetSection("OpenCode"));
         services.AddHttpClient<IOpenCodeClient, OpenCodeClient>((sp, client) =>
         {
