@@ -64,7 +64,7 @@ public sealed class SupervisorLoop(
         }
 
         // GetOrCreate also repairs a project that has no loop row: the insert is Stopped, so a
-        // fresh project is idle until a human starts its loop (M2.12 owns start and pause).
+        // fresh project is idle until a human starts its loop.
         var loop = await loops.GetOrCreateAsync(projectId.Value, cancellationToken);
         if (loop.Status is LoopStatus.Paused or LoopStatus.Stopped)
         {
@@ -77,7 +77,7 @@ public sealed class SupervisorLoop(
 
         var workerId = options.Value.WorkerId;
 
-        // M2.12 adds the budget, wall-clock and repeated-failure gates here, before any work is
+        // M2.12b adds the budget, wall-clock and repeated-failure gates here, before any work is
         // claimed; they read ProjectLoop.DeadlineAt and the project/task budgets.
         //
         // The work source is consulted even when a run is active: the durable invariant is at most
