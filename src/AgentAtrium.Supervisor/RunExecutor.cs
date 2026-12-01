@@ -55,7 +55,7 @@ public sealed class RunExecutor(
     IRunEventSink events,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
-    ILogger<RunExecutor> logger)
+    ILogger<RunExecutor> logger) : IRunExecutor
 {
     internal const int FeedbackCapBytes = 4 * 1024;
     internal const int VerifyStreamCapBytes = 64 * 1024;

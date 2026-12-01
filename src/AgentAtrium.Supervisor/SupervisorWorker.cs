@@ -10,6 +10,13 @@ namespace AgentAtrium.Supervisor;
 /// and projects each outcome into <see cref="SupervisorState"/>. There is no heartbeat-only path;
 /// a tick is a real loop decision.
 /// </summary>
+/// <remarks>
+/// A tick that ran a task is followed immediately by another tick, so a queue with several ready
+/// tasks drains without waiting a poll interval per task. The burst is bounded by
+/// <see cref="MaxTicksPerWake"/> and yields between ticks: the queue claim is finite, but a broken
+/// or fake work source that keeps reporting work must not spin the host. The periodic timer and
+/// the control signal stay armed across the burst, so their normal behaviour resumes afterwards.
+/// </remarks>
 public sealed class SupervisorWorker(
     SupervisorLoop loop,
     SupervisorState state,
@@ -19,6 +26,12 @@ public sealed class SupervisorWorker(
     TimeProvider time,
     ILogger<SupervisorWorker> logger) : BackgroundService
 {
+    /// <summary>
+    /// Maximum consecutive ticks after one poll or signal. Each tick claims at most one finite
+    /// queue item; the bound is a safety net against a work source that never reports empty.
+    /// </summary>
+    public const int MaxTicksPerWake = 32;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var workerId = options.Value.WorkerId;
@@ -61,7 +74,7 @@ public sealed class SupervisorWorker(
 
                 try
                 {
-                    await TickAsync(stoppingToken);
+                    await TickBurstAsync(stoppingToken);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
@@ -92,6 +105,36 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
+    /// Ticks until the loop stops producing <see cref="LoopOutcomeKind.RanTask"/> ticks, with the
+    /// burst bound. The first tick always runs; only a RanTask result queues another one.
+    /// </summary>
+    private async Task TickBurstAsync(CancellationToken stoppingToken)
+    {
+        var outcome = await TickAsync(stoppingToken);
+
+        for (var tick = 1; tick < MaxTicksPerWake; tick++)
+        {
+            if (outcome.Kind != LoopOutcomeKind.RanTask || stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            // Yield so a long burst cannot monopolize the thread and control signals still get a
+            // chance to be observed by the host.
+            await Task.Yield();
+            outcome = await TickAsync(stoppingToken);
+        }
+
+        if (outcome.Kind == LoopOutcomeKind.RanTask)
+        {
+            logger.LogInformation(
+                "Supervisor {WorkerId} ran {MaxTicksPerWake} consecutive tasks; waiting for the next poll or signal before claiming again.",
+                options.Value.WorkerId,
+                MaxTicksPerWake);
+        }
+    }
+
+    /// <summary>
     /// Runs exactly one loop tick and updates <see cref="SupervisorState"/>. Public so tests can
     /// drive a tick without sleeping and a future admin action can request one.
     /// </summary>
@@ -102,7 +145,9 @@ public sealed class SupervisorWorker(
 
         var outcome = await loop.ExecuteOnceAsync(cancellationToken);
 
-        state.SetStatus(StatusFor(outcome), outcome.Work?.TaskId);
+        // The loop clears the active task when the pipeline returns. A tick that ran a task is
+        // reported as running, but no task is executing between ticks.
+        state.SetStatus(StatusFor(outcome));
         events.NotifyChanged();
         return outcome;
     }

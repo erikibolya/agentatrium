@@ -1,5 +1,14 @@
+using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Processes;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Runs;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Infrastructure.OpenCode;
+using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Supervisor;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -15,7 +24,7 @@ public sealed class SupervisorDependencyInjectionTests
         "Host=localhost;Database=test;Username=test;Password=test";
 
     [Fact]
-    public void AddAtriumSupervisor_RegistersOptionsLoopWorkerAndTheEmptyWorkSource()
+    public void AddAtriumSupervisor_RegistersOptionsLoopWorkerQueueSourceAndPipelineSeams()
     {
         var configuration = BuildConfiguration(new Dictionary<string, string?>
         {
@@ -25,12 +34,14 @@ public sealed class SupervisorDependencyInjectionTests
         using var provider = BuildProvider(configuration);
 
         Assert.Same(TimeProvider.System, provider.GetRequiredService<TimeProvider>());
-        Assert.IsType<EmptyWorkSource>(provider.GetRequiredService<IWorkSource>());
+        Assert.IsType<QueueWorkSource>(provider.GetRequiredService<IWorkSource>());
         Assert.NotNull(provider.GetRequiredService<SupervisorLoop>());
         Assert.NotNull(provider.GetRequiredService<RunExecutor>());
+        Assert.IsType<RunExecutor>(provider.GetRequiredService<IRunExecutor>());
         Assert.NotSame(provider.GetRequiredService<RunExecutor>(), provider.GetRequiredService<RunExecutor>());
 
         Assert.NotNull(provider.GetRequiredService<RunLifecycle>());
+        Assert.IsType<RunLifecycle>(provider.GetRequiredService<IRunLifecycle>());
         Assert.NotSame(provider.GetRequiredService<RunLifecycle>(), provider.GetRequiredService<RunLifecycle>());
 
         var state = provider.GetRequiredService<SupervisorState>();
@@ -44,6 +55,27 @@ public sealed class SupervisorDependencyInjectionTests
 
         var worker = provider.GetRequiredService<SupervisorWorker>();
         Assert.Contains(provider.GetServices<IHostedService>(), service => ReferenceEquals(service, worker));
+    }
+
+    [Fact]
+    public void AddAtriumSupervisor_WithPreRegisteredSeams_KeepsTheTestOverrides()
+    {
+        var configuration = BuildConfiguration(new Dictionary<string, string?>
+        {
+            ["Supervisor:WorkerId"] = "test-worker"
+        });
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IWorkSource, EmptyWorkSource>();
+        services.AddTransient<IRunExecutor, RecordingRunExecutor>();
+        services.AddAtriumInfrastructure(configuration);
+        services.AddAtriumSupervisor(configuration);
+
+        using var provider = services.BuildServiceProvider();
+
+        Assert.IsType<EmptyWorkSource>(provider.GetRequiredService<IWorkSource>());
+        Assert.IsType<RecordingRunExecutor>(provider.GetRequiredService<IRunExecutor>());
     }
 
     [Fact]
@@ -131,6 +163,18 @@ public sealed class SupervisorDependencyInjectionTests
         builder.Services.AddDbContextFactory<AtriumDbContext>(options =>
             options.UseNpgsql(ConnectionString));
         builder.Services.AddSingleton<ProjectLoopStore>();
+        // The validation failure must happen before any queue or run call; these registrations
+        // only let DI construct the real work source, executor and lifecycle.
+        builder.Services.AddSingleton<ITaskQueue>(provider => new DapperTaskQueue(
+            provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>()));
+        builder.Services.AddSingleton<IWorktreeService, GitWorktreeService>();
+        builder.Services.AddSingleton<ICommandRunner, ProcessCommandRunner>();
+        builder.Services.AddSingleton<IRunEventSink>(provider => new RunEventStore(
+            provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
+            TimeProvider.System));
+        builder.Services.AddSingleton<IOpenCodeRunApi>(_ => new OpenCodeRunApi(
+            new HttpClient(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<OpenCodeRunApi>.Instance));
         builder.Services.AddAtriumSupervisor(builder.Configuration);
 
         using var host = builder.Build();

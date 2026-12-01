@@ -34,7 +34,7 @@
 |---|---|---|
 | `AgentAtrium.Core` | Domain entities, enums, state machines, OpenCode contracts | Reference infrastructure or ASP.NET |
 | `AgentAtrium.Infrastructure` | EF Core `DbContext`, migrations, seed, OpenCode HTTP client, git worktree service, database initializer | Contain UI or supervisor loop policy |
-| `AgentAtrium.Supervisor` | Supervisor state, deterministic loop skeleton and background worker; later the claim/run/verify pipeline | Contain Razor components |
+| `AgentAtrium.Supervisor` | Supervisor state, deterministic loop, queue work source, run executor, run lifecycle and background worker | Contain Razor components |
 | `AgentAtrium.Web` | Blazor Server UI, dashboard read model, DI composition, HTTP endpoints | Bypass the domain state machines |
 | `web/` | Tailwind input and PixiJS office | Contain business rules |
 
@@ -60,16 +60,19 @@ One tick:
 
 1. Resolve the project the dashboard shows (the oldest project, tie-broken by id; a project selector is still missing) and load its `ProjectLoops` row through `ProjectLoopStore.GetOrCreateAsync`. A project without a row gets a `Stopped` one first.
 2. If the row is `Paused` or `Stopped`, return `Idle` without touching the queue. The human owns those states.
-3. Ask `IWorkSource.TryGetNextAsync(projectId, workerId)`. M2.4 registers `EmptyWorkSource`, which returns nothing; M2.5 replaces it with the Postgres `FOR UPDATE SKIP LOCKED` claim. The project is part of the contract: a source must only return that project's tasks, and the loop rejects an item whose `ProjectId` differs (it logs, claims nothing and stops nothing).
-4. Work returned: return `RanTask(work)`. M2.10 provides the run executor that turns one claim into worktree → session → prompt → wait → diff → verify → commit → `Running -> Review`; the worktree is retained for review/merge. M2.11 provides `RunLifecycle`, which consumes the executor's outcome and owns review completion, retry, blocking and agent state. M2.12 wires both into this tick; the loop still only reports the decision.
+3. Ask `IWorkSource.TryGetNextAsync(projectId, workerId)`. The production registration is `QueueWorkSource`, which claims one eligible task through the PostgreSQL `FOR UPDATE SKIP LOCKED` queue and returns the exact `TaskClaim` (owner, attempt, lease). `EmptyWorkSource` remains for tests and host-only DI setups and is replaceable through a pre-registered `IWorkSource`. The project is part of the contract: a source must only return that project's tasks, and the loop rejects an item whose `ProjectId` differs (it logs, claims nothing and stops nothing). An item without a claim is also rejected: the executor and lifecycle must run against the durable attempt the queue granted.
+4. A claim runs the pipeline in order: `IRunExecutor.ExecuteAsync(claim)` (worktree → session → prompt → wait → diff → verify → commit → `Running -> Review`; the worktree is retained for review/merge) and then `IRunLifecycle.ApplyAsync(outcome, claim)` (temporary M2 `Review -> Done`, retry with backoff, block, agent state and cost). `LoopOutcome.RanTask` carries the work item, the executor outcome and the lifecycle result. While the pipeline runs, `SupervisorState` reports the task as the active task and `running`; the id is cleared when the tick returns.
 5. No work but an active run (`Starting`, `Running`, `WaitingForApproval`): return `NoWork` and poll again.
 6. No work and no active run: `ProjectLoopStore.TryStopAsync` writes `Stopped`, `QueueEmpty`, the detail and the supervisor actor in one conditional UPDATE (`WHERE "Status" = 'Running'`), then the tick returns `Stopped(QueueEmpty)`.
+7. The worker follows a `RanTask` tick with another tick immediately, up to `SupervisorWorker.MaxTicksPerWake` (32) consecutive ticks per poll or signal, yielding between ticks. The queue claim is finite, but the bound keeps a broken work source from spinning the host. The poll timer and the control signal stay armed across the burst.
 
 The work source is consulted before the active-run check on purpose. Concurrency is limited per task by the unique active-run index (`ux_runs_active_task`), not per project, so a project may write several tasks at once; the active-run check only chooses between `NoWork` and a stop when nothing is claimable. It is not a claim gate.
 
-`LoopOutcome` is one of `Idle`, `RanTask`, `NoWork`, `Stopped(reason, detail)`. Stopping is idempotent: a human transition committed first is never overwritten, because the supervisor only updates a row that is still `Running`. A race returns `Idle` instead.
+`LoopOutcome` is one of `Idle`, `RanTask(work, outcome, lifecycle)`, `NoWork`, `Stopped(reason, detail)`. Stopping is idempotent: a human transition committed first is never overwritten, because the supervisor only updates a row that is still `Running`. A race returns `Idle` instead.
 
-All supervisor time comes from `TimeProvider`, so tests drive the loop with a manual clock. Budget, wall-clock, retry and repeated-failure gates are reserved for M2.12b; the `SupervisorOptions` values for them are already bound and validated.
+All supervisor time comes from `TimeProvider`, so tests drive the loop with a manual clock. Budget, wall-clock and repeated-failure gates are reserved for M2.12b; the `SupervisorOptions` values for them are already bound and validated.
+
+M2.12b limitation: a task returned to `Ready` with a retry backoff (`AvailableAt` in the future) is not claimable, so a queue that contains only such tasks looks empty and the loop stops with `QueueEmpty`. Until the stop-condition work lands, the loop must be started again after the backoff for that task to run.
 
 ### 3.3 Event projection
 
@@ -131,7 +134,7 @@ The board controls the loop through one scoped `LoopControlService`, which owns 
 The HTTP surface mirrors the service: `GET /api/loop/{projectId}` and `POST /api/loop/{projectId}/start|pause|resume|stop`, with 404 for an unknown project and 409 for an invalid or conflicting transition. M2 has no authentication; these endpoints and the board are a local/LAN control surface until the M5 auth boundary.
 ### 3.7 Run executor (M2.10)
 
-`RunExecutor.ExecuteAsync(TaskClaim)` owns exactly one attempt. It is transient, uses `IDbContextFactory` and keeps no mutable state between calls. It returns a `RunOutcome` (run id, terminal status, failure reason, feedback, summary, commit, worktree and branch). It never changes an agent instance or reviews/merges. Its only task transition is the successful `Running -> Review` inside the lease-guarded success transaction; M2.11 consumes the outcome and owns review, failure, retry, blocking and agent state.
+`RunExecutor.ExecuteAsync(TaskClaim)` owns exactly one attempt. It is registered transient, uses `IDbContextFactory` and keeps no mutable state between calls; the singleton loop holds the instance it was given and reuses it across claims. It returns a `RunOutcome` (run id, terminal status, failure reason, feedback, summary, commit, worktree and branch). It never changes an agent instance or reviews/merges. Its only task transition is the successful `Running -> Review` inside the lease-guarded success transaction; M2.11 consumes the outcome and owns review, failure, retry, blocking and agent state.
 
 1. **Resolve** the project, task, role and agent. The agent is the first `AgentInstance` of the task's project and role ordered by `DeskIndex`, then id; explicit task-to-agent assignment is a follow-up. A missing project or agent, a blank title, description or acceptance criterion, a blank `Role.AgentName`, an invalid `Role.Model` or a blank `Project.VerifyCommand` returns a typed outcome without a run row (the run requires `AgentInstanceId`, and M2 never reports success without verification). The selection rule is deliberately documented so M2.11 can replace it without changing the run contract.
 2. **Insert** the run as `Starting` with one `INSERT ... SELECT` from `TaskItems`: it matches `Status = Running`, the exact `Attempts`/`LeaseOwner` and `LeaseUntil > now`. A stale claim after Review/Ready or a lost lease creates no run and returns `LeaseLost`, so it cannot adopt a worktree. The unique active-run index (`ux_runs_active_task`) is translated to `RunFailureReason.ActiveRunExists` and nothing else is started; a duplicate attempt is an inconsistent durable state and returns `Unexpected` without a run. Other PostgreSQL data violations are also returned without a run, while a connection/store outage still escapes. `ActiveRunExists` is not a terminal task failure: M2.11 should release/requeue or back off, not block the task. `run.started` is emitted before the first external call.
@@ -152,7 +155,7 @@ Known M2.10 limitations: `Role.Model` and `Role.AgentName` are validated before 
 
 ### 3.8 Run lifecycle (M2.11)
 
-`RunLifecycle.ApplyAsync(RunOutcome, TaskClaim)` consumes the executor's value and owns every later task and agent decision. It is transient, uses `IDbContextFactory` and keeps no mutable state, and it never writes the run row or changes the queue schema. `AddAtriumSupervisor` registers it next to `RunExecutor`.
+`RunLifecycle.ApplyAsync(RunOutcome, TaskClaim)` consumes the executor's value and owns every later task and agent decision. It is registered transient, uses `IDbContextFactory` and keeps no mutable state, and it never writes the run row or changes the queue schema. `AddAtriumSupervisor` registers it next to `RunExecutor`; the loop runs the pair in order for each claim.
 
 - **Success.** The executor already moved the task `Running -> Review` and cleared the lease. With `Supervisor:AutoCompleteReview` (default true, temporary M2 policy) the lifecycle conditionally updates `WHERE "Id" = @id AND "Status" = 'Review'` to `Done`, sets `CompletedAt`, clears the stop fields and, in the same transaction, loads the run's `AgentInstanceId` and sets the agent `Idle`, `CurrentTask = null`, `StateChangedAt = now`, `CostToday += Run.CostUsd`. A successful transaction emits `task.transitioned` (from `Review` to `Done`, actor `supervisor`) and reports `Completed`. When the option is false the task stays `Review`: the agent is updated once, guarded by a durable `review.pending` event marker (the best marker available until M3 adds the transition table), and `review.pending` is emitted instead of `task.transitioned`.
 - **Failure** (`Failed`, `TimedOut`, `Cancelled`, and a run-less `LeaseLost`/`LeaseExpired`). A configuration failure (`AgentMissing`, `ProjectMissing`, `PromptFailed`) always blocks with `HumanBlocked`, because retrying cannot fix missing configuration. Otherwise `claim.Attempt >= task.MaxAttempts` blocks with the mapped `TaskStopReason` (`VerifyFailed`, `Timeout`, `WorktreeFailed`, `OpenCodeFailed`, `EmptyDiff`, `SessionDirectory`, otherwise `MaxAttempts`; a cancelled run without a reason is `Cancelled`); a younger attempt is requeued to `Ready` at `now + RetryBackoffSeconds`. The queue's lease/attempt guard decides first: a stale claim is a logged no-op with no agent change. On a successful requeue/block the agent becomes `Idle` (retry) or `Error` (blocked), clears `CurrentTask`, records `StateChangedAt` and adds the persisted `Run.CostUsd`; `task.transitioned` carries from/to/actor/reason/stop reason/detail.
@@ -227,7 +230,7 @@ Holly (later): a Komodo stack with the web image, PostgreSQL and a mounted OpenC
 
 - Authentication and multi-user roles.
 - A separate worker process.
-- Wiring `RunLifecycle` and the run executor into the supervisor loop tick (M2.12); the executor and lifecycle exist but the loop does not claim and run tasks yet.
+- Budget, wall-clock and repeated-failure stop gates (M2.12b). The loop currently stops only when no task is claimable and no run is active; a task in retry backoff therefore looks like an empty queue.
 - The reviewer gate, approvals and the durable task-transition table (M3).
 - The live OpenCode event pump and permission approvals.
 - Budget enforcement.

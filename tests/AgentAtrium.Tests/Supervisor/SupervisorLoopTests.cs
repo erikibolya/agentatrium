@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
@@ -86,17 +87,50 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
-    public async Task ExecuteOnce_WithARunningLoopAndWork_ReturnsRanTaskWithoutStopping()
+    public async Task ExecuteOnce_WithARunningLoopAndWork_RunsTheExecutorThenTheLifecycle()
     {
         var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
-        var work = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title);
+        var claim = TestClaim.For(graph.Task);
+        var work = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title, claim);
         var source = new RecordingWorkSource { Next = work };
+        var trace = new List<string>();
+        var runOutcome = new RunOutcome { RunId = Guid.NewGuid(), Status = RunStatus.Succeeded };
+        var lifecycleResult = new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.Completed,
+            FromStatus = WorkItemStatus.Review,
+            ToStatus = WorkItemStatus.Done
+        };
+        var executor = new RecordingRunExecutor
+        {
+            Handler = (_, _) =>
+            {
+                trace.Add("execute");
+                return Task.FromResult(runOutcome);
+            }
+        };
+        var lifecycle = new RecordingRunLifecycle
+        {
+            Handler = (outcome, receivedClaim, _) =>
+            {
+                trace.Add("lifecycle");
+                Assert.Same(runOutcome, outcome);
+                Assert.Same(claim, receivedClaim);
+                return Task.FromResult(lifecycleResult);
+            }
+        };
 
-        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now), executor, lifecycle)
+            .ExecuteOnceAsync();
 
         Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
         Assert.Equal(work, outcome.Work);
+        Assert.Same(runOutcome, outcome.RunOutcome);
+        Assert.Same(lifecycleResult, outcome.LifecycleResult);
         Assert.Null(outcome.StopReason);
+        Assert.Equal(["execute", "lifecycle"], trace);
+        Assert.Same(claim, Assert.Single(executor.Claims));
+        Assert.Same(claim, Assert.Single(lifecycle.Calls).Claim);
         Assert.Equal(1, source.Calls);
 
         await using var db = Database.CreateDbContext();
@@ -104,6 +138,85 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(LoopStatus.Running, row.Status);
         Assert.Null(row.StopReason);
         Assert.Equal(ProjectLoopActors.Human, row.UpdatedBy);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithWorkButNoClaim_LogsAndReturnsIdleWithoutExecuting()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title)
+        };
+        var executor = new RecordingRunExecutor();
+        var lifecycle = new RecordingRunLifecycle();
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now), executor, lifecycle)
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Idle, outcome.Kind);
+        Assert.Empty(executor.Claims);
+        Assert.Empty(lifecycle.Calls);
+        Assert.Equal(1, source.Calls);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+        Assert.Null(row.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WhileTheExecutorRuns_ReportsTheActiveTaskAndClearsItAfter()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
+        var claim = TestClaim.For(graph.Task);
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title, claim)
+        };
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        SupervisorSnapshot? during = null;
+        SupervisorSnapshot? duringLifecycle = null;
+        var executor = new RecordingRunExecutor
+        {
+            Handler = (_, _) =>
+            {
+                during = state.Snapshot();
+                return Task.FromResult(new RunOutcome
+                {
+                    RunId = Guid.NewGuid(),
+                    Status = RunStatus.Succeeded
+                });
+            }
+        };
+        var lifecycle = new RecordingRunLifecycle
+        {
+            Handler = (_, _, _) =>
+            {
+                duringLifecycle = state.Snapshot();
+                return Task.FromResult(new RunLifecycleResult
+                {
+                    Action = RunLifecycleAction.Completed,
+                    FromStatus = WorkItemStatus.Review,
+                    ToStatus = WorkItemStatus.Done
+                });
+            }
+        };
+
+        var outcome = await CreateLoop(source, time, executor, lifecycle, state).ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.NotNull(during);
+        Assert.Equal("running", during!.Status);
+        Assert.Equal(graph.Task.Id, during.ActiveTaskId);
+        Assert.NotNull(duringLifecycle);
+        Assert.Equal("running", duringLifecycle!.Status);
+        Assert.Equal(graph.Task.Id, duringLifecycle.ActiveTaskId);
+
+        var after = state.Snapshot();
+        Assert.Equal("idle", after.Status);
+        Assert.Null(after.ActiveTaskId);
     }
 
     [Theory]
@@ -154,7 +267,8 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
             await db.SaveChangesAsync();
         }
 
-        var work = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title);
+        var claim = TestClaim.For(graph.Task);
+        var work = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title, claim);
         var source = new RecordingWorkSource { Next = work };
 
         var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
@@ -256,13 +370,21 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(LoopStatus.Stopped, row.Status);
     }
 
-    private SupervisorLoop CreateLoop(IWorkSource source, TimeProvider time)
+    private SupervisorLoop CreateLoop(
+        IWorkSource source,
+        TimeProvider time,
+        RecordingRunExecutor? executor = null,
+        RecordingRunLifecycle? lifecycle = null,
+        SupervisorState? state = null)
     {
         var factory = Database.CreateFactory();
         return new SupervisorLoop(
             factory,
             new ProjectLoopStore(factory, time),
             source,
+            executor ?? new RecordingRunExecutor(),
+            lifecycle ?? new RecordingRunLifecycle(),
+            state ?? new SupervisorState(time),
             Options.Create(new SupervisorOptions { WorkerId = WorkerId }),
             time,
             NullLogger<SupervisorLoop>.Instance);

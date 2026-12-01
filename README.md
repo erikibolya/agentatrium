@@ -4,7 +4,7 @@
 
 AgentAtrium is a .NET/Blazor control room for a team of AI agents. Each agent has a role, a project and a desk. The board shows what is queued, what is running and what needs a human. The office view is the same state, drawn as a pixel floor. Underneath, OpenCode provides the agent runtime, sessions and tools.
 
-> Status: walking skeleton. The board, the seeded team, the database and the office canvas work. The autonomous supervisor loop is the next milestone.
+> Status: the supervisor loop is real. It claims ready tasks from PostgreSQL, runs them in retained git worktrees through OpenCode, verifies the result and applies the lifecycle; the board, seeded team and office canvas observe the same state. Budget enforcement and the reviewer gate are the next milestones.
 
 ## Why
 
@@ -82,7 +82,7 @@ src/
   AgentAtrium.Web/             Blazor Server, components, dashboard
   AgentAtrium.Core/            domain entities, state machines, contracts
   AgentAtrium.Infrastructure/  EF Core, migrations, seed, OpenCode client
-  AgentAtrium.Supervisor/      deterministic loop skeleton, state and background worker
+  AgentAtrium.Supervisor/      deterministic loop, queue claim, run executor/lifecycle and worker
 tests/
   AgentAtrium.Tests/           state machine and supervisor tests
 web/                           Tailwind input + PixiJS office
@@ -96,7 +96,7 @@ docs/
 
 - **M0 — skeleton** (done): solution, Blazor shell, Postgres, seed, board, office canvas, CI.
 - **M1 — live observer**: OpenCode session discovery, event stream, real tool calls, reconnect.
-- **M2 — supervisor**: queue claim, worktree per task, run, verify, retry, stop conditions.
+- **M2 — supervisor** (in progress): queue claim, worktree per task, run, verify, retry; budget and repeated-failure stop gates remain.
 - **M3 — review gate**: read-only reviewer, structured verdict, human approval for merge.
 - **M4 — budgets and safety**: per-task/project/day caps, sandbox, kill switch.
 - **M5 — operations**: runs replay, notifications, auth, Docker/Holly deployment.
