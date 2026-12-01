@@ -37,4 +37,5 @@ public sealed record TaskCard(
     string? AgentInitials,
     string? AgentColor,
     DateTimeOffset? StartedAt,
-    string? Description);
+    string? Description,
+    DateTimeOffset CreatedAt);

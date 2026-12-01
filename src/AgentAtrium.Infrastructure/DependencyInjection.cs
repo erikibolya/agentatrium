@@ -1,6 +1,8 @@
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Infrastructure.Processes;
 using Microsoft.EntityFrameworkCore;
@@ -26,8 +28,9 @@ public static class DependencyInjection
             options.UseNpgsql(connectionString, npgsql =>
                 npgsql.EnableRetryOnFailure(3, TimeSpan.FromSeconds(2), null)));
 
-        // Stateless: it only borrows the singleton context factory per call.
+        // Stateless: both only borrow the singleton context factory per call.
         services.AddSingleton<ProjectLoopStore>();
+        services.AddSingleton<ITaskQueue, DapperTaskQueue>();
 
         services.Configure<OpenCodeOptions>(configuration.GetSection("OpenCode"));
         services.AddHttpClient<IOpenCodeClient, OpenCodeClient>((sp, client) =>

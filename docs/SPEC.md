@@ -193,16 +193,36 @@ Queue claim (Postgres):
 
 ```sql
 UPDATE "TaskItems"
-SET "Status" = 'Running', "LeaseOwner" = @worker, "LeaseUntil" = now() + interval '10 minutes'
+SET "Status" = 'Running',
+    "Attempts" = "Attempts" + 1,
+    "LeaseOwner" = @worker,
+    "LeaseUntil" = @leaseUntil,
+    "StartedAt" = @now
 WHERE "Id" = (
   SELECT "Id" FROM "TaskItems"
-  WHERE "Status" = 'Ready' AND "AvailableAt" <= now()
-  ORDER BY "Priority" DESC, "CreatedAt"
+  WHERE "ProjectId" = @projectId
+    AND "Status" = 'Ready'
+    AND "AvailableAt" <= @now
+    AND "Attempts" < "MaxAttempts"
+  ORDER BY "Priority" ASC, "CreatedAt" ASC
   FOR UPDATE SKIP LOCKED
   LIMIT 1
 )
 RETURNING *;
 ```
+
+`DapperTaskQueue.TryClaimAsync` runs that statement in a transaction and returns a `TaskClaim` with the task, its incremented attempt and the lease. Priority 1 is the highest; equal priorities go to the oldest `CreatedAt`. The project id is part of the query so the claim can use `ix_tasks_claim`, whose leading column is `ProjectId`.
+
+After the claim every mutation is guarded by `"LeaseOwner" = @owner AND "Attempts" = @attempt`:
+
+- `RenewAsync` moves `LeaseUntil` forward.
+- `ReleaseAsync` returns the task to `Ready` and clears the lease and `StartedAt`.
+- `RequeueAsync` returns it to `Ready` with a future `AvailableAt` (the retry backoff) and clears the lease and `StartedAt`.
+- `BlockAsync` writes `Status = 'Blocked'`, `StopReason` and `StopDetail` and clears the lease.
+
+A superseded owner or an older claim of the same task matches no row and changes nothing; the methods return `false`. `ReleaseAsync` and `RequeueAsync` block with `TaskStopReason.MaxAttempts` when the claim already used the last attempt, because a `Ready` row at the attempt limit could never be claimed again. `CountReadyAsync` counts only `Ready` rows whose `AvailableAt` has passed and whose attempts are not exhausted.
+
+`RecoverExpiredAsync` takes the expired leases in one transaction with `FOR UPDATE SKIP LOCKED`, only for tasks that are still `Running` and have `LeaseOwner IS NOT NULL` and `LeaseUntil < now`. For each recovered task it marks the orphan non-terminal run `Failed` with `FailureReason = 'LeaseExpired'`, expires that run's pending approvals (`Status = 'Expired'`, `DecidedAt = now`), then requeues the task with `RecoveryBackoff` (30 seconds) or blocks it with `TaskStopReason.MaxAttempts` when `Attempts >= MaxAttempts`. Rows without a lease, such as the demo seed's `Running` tasks, are never touched.
 
 The M2 schema adds the lease columns and the queue indexes:
 
@@ -223,6 +243,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 ### Board (default)
 
 - Columns: Ready, Working, Review, Done.
+- Order: ascending priority (1 is highest), then `CreatedAt`; `StartedAt` does not affect the order, so a released or recovered task returns to its queue position.
 - Card: title, role, priority, agent avatar, elapsed time.
 - Click a card: select the agent in the detail panel.
 - Detail panel: state, current task, reasoning summary, tool calls, cost, approval card.

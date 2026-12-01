@@ -1,0 +1,496 @@
+using System.Data.Common;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
+using Dapper;
+using Microsoft.EntityFrameworkCore;
+
+namespace AgentAtrium.Infrastructure.Data.Queue;
+
+/// <summary>
+/// PostgreSQL implementation of <see cref="ITaskQueue"/>.
+/// </summary>
+/// <remarks>
+/// Claims are one statement inside a transaction:
+/// <c>UPDATE ... WHERE "Id" = (SELECT ... FOR UPDATE SKIP LOCKED) RETURNING *</c>. The subquery is
+/// scoped to the project and matches the partial index <c>ix_tasks_claim</c>
+/// (<c>"ProjectId", "Priority", "CreatedAt", "AvailableAt"</c> where the task is Ready), so two
+/// claimants never receive the same row. Every mutation after the claim is guarded by
+/// <c>"LeaseOwner" = @owner</c>: a stale owner changes nothing.
+/// </remarks>
+public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) : ITaskQueue
+{
+    /// <summary>
+    /// Delay before a task whose lease expired becomes claimable again. A fixed delay keeps the
+    /// retry deterministic; the run itself carries the failure evidence.
+    /// </summary>
+    public static readonly TimeSpan RecoveryBackoff = TimeSpan.FromSeconds(30);
+
+    private const int MaxOwnerLength = 200;
+
+    private const string ClaimSql = """
+        UPDATE "TaskItems"
+        SET "Status" = 'Running',
+            "Attempts" = "Attempts" + 1,
+            "LeaseOwner" = @owner,
+            "LeaseUntil" = @leaseUntil,
+            "StartedAt" = @now
+        WHERE "Id" = (
+            SELECT "Id"
+            FROM "TaskItems"
+            WHERE "ProjectId" = @projectId
+              AND "Status" = 'Ready'
+              AND "AvailableAt" <= @now
+              AND "Attempts" < "MaxAttempts"
+            ORDER BY "Priority" ASC, "CreatedAt" ASC
+            FOR UPDATE SKIP LOCKED
+            LIMIT 1
+        )
+        RETURNING *;
+        """;
+
+    private const string RenewSql = """
+        UPDATE "TaskItems"
+        SET "LeaseUntil" = @leaseUntil
+        WHERE "Id" = @taskId
+          AND "LeaseOwner" = @owner
+          AND "Attempts" = @attempt
+          AND "Status" = 'Running';
+        """;
+
+    private const string ReleaseSql = """
+        UPDATE "TaskItems"
+        SET "Status" = 'Ready',
+            "LeaseOwner" = NULL,
+            "LeaseUntil" = NULL,
+            "StartedAt" = NULL
+        WHERE "Id" = @taskId
+          AND "LeaseOwner" = @owner
+          AND "Attempts" = @attempt
+          AND "Status" = 'Running';
+        """;
+
+    private const string RequeueSql = """
+        UPDATE "TaskItems"
+        SET "Status" = 'Ready',
+            "LeaseOwner" = NULL,
+            "LeaseUntil" = NULL,
+            "StartedAt" = NULL,
+            "AvailableAt" = @availableAt
+        WHERE "Id" = @taskId
+          AND "LeaseOwner" = @owner
+          AND "Attempts" = @attempt
+          AND "Status" = 'Running';
+        """;
+
+    private const string BlockSql = """
+        UPDATE "TaskItems"
+        SET "Status" = 'Blocked',
+            "LeaseOwner" = NULL,
+            "LeaseUntil" = NULL,
+            "StopReason" = @reason,
+            "StopDetail" = @detail
+        WHERE "Id" = @taskId
+          AND "LeaseOwner" = @owner
+          AND "Attempts" = @attempt
+          AND "Status" = 'Running';
+        """;
+
+    private const string CountReadySql = """
+        SELECT COUNT(*)::int
+        FROM "TaskItems"
+        WHERE "ProjectId" = @projectId
+          AND "Status" = 'Ready'
+          AND "AvailableAt" <= @now
+          AND "Attempts" < "MaxAttempts";
+        """;
+
+    private const string SelectExpiredSql = """
+        SELECT "Id", "Attempts", "MaxAttempts"
+        FROM "TaskItems"
+        WHERE "ProjectId" = @projectId
+          AND "Status" = 'Running'
+          AND "LeaseOwner" IS NOT NULL
+          AND "LeaseUntil" IS NOT NULL
+          AND "LeaseUntil" < @now
+        ORDER BY "LeaseUntil" ASC, "Priority" ASC, "CreatedAt" ASC
+        FOR UPDATE SKIP LOCKED;
+        """;
+
+    private const string FailOrphanRunsSql = """
+        UPDATE "Runs"
+        SET "Status" = 'Failed',
+            "EndedAt" = @now,
+            "FailureReason" = 'LeaseExpired',
+            "Summary" = CASE
+                WHEN "Summary" IS NULL OR "Summary" = '' THEN @summary
+                ELSE "Summary" || E'\n\n' || @summary
+            END
+        WHERE "TaskId" = @taskId
+          AND "Status" IN ('Starting', 'Running', 'WaitingForApproval')
+        RETURNING "Id";
+        """;
+
+    private const string ExpirePendingApprovalsSql = """
+        UPDATE "Approvals"
+        SET "Status" = 'Expired',
+            "DecidedAt" = @now
+        WHERE "RunId" = @runId
+          AND "Status" = 'Pending';
+        """;
+
+    private const string RequeueExpiredSql = """
+        UPDATE "TaskItems"
+        SET "Status" = 'Ready',
+            "LeaseOwner" = NULL,
+            "LeaseUntil" = NULL,
+            "StartedAt" = NULL,
+            "AvailableAt" = @availableAt
+        WHERE "Id" = @taskId
+          AND "Status" = 'Running';
+        """;
+
+    private const string BlockExpiredSql = """
+        UPDATE "TaskItems"
+        SET "Status" = 'Blocked',
+            "LeaseOwner" = NULL,
+            "LeaseUntil" = NULL,
+            "StopReason" = @reason,
+            "StopDetail" = @detail
+        WHERE "Id" = @taskId
+          AND "Status" = 'Running';
+        """;
+
+    /// <inheritdoc />
+    public async Task<TaskClaim?> TryClaimAsync(
+        Guid projectId,
+        string owner,
+        TimeSpan lease,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        if (owner.Length > MaxOwnerLength)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(owner),
+                owner,
+                $"The lease owner must be at most {MaxOwnerLength} characters.");
+        }
+
+        if (lease <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(lease), lease, "The lease must be positive.");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var leaseUntil = now + lease;
+
+        return await InTransactionAsync(
+            async (connection, transaction) =>
+            {
+                var row = await connection.QuerySingleOrDefaultAsync<ClaimRow>(
+                    new CommandDefinition(
+                        ClaimSql,
+                        new { projectId, owner, now, leaseUntil },
+                        transaction,
+                        cancellationToken: cancellationToken));
+
+                if (row is null)
+                {
+                    return null;
+                }
+
+                // The database truncates timestamptz to microseconds. Return the stored value so
+                // the caller renews and compares exactly what Postgres holds.
+                return new TaskClaim(
+                    row.ToTaskItem(),
+                    row.Attempts,
+                    row.LeaseOwner,
+                    AsUtc(row.LeaseUntil));
+            },
+            cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> RenewAsync(
+        TaskClaim claim,
+        DateTimeOffset until,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+
+        var rows = await ExecuteAsync(
+            RenewSql,
+            new
+            {
+                taskId = claim.TaskId,
+                owner = claim.LeaseOwner,
+                attempt = claim.Attempt,
+                leaseUntil = until
+            },
+            cancellationToken);
+
+        return rows == 1;
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> ReleaseAsync(
+        TaskClaim claim,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+
+        if (claim.Attempt >= claim.Task.MaxAttempts)
+        {
+            return await BlockAsync(
+                claim,
+                TaskStopReason.MaxAttempts,
+                ExhaustedDetail(claim),
+                cancellationToken);
+        }
+
+        var rows = await ExecuteAsync(
+            ReleaseSql,
+            new { taskId = claim.TaskId, owner = claim.LeaseOwner, attempt = claim.Attempt },
+            cancellationToken);
+
+        return rows == 1;
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> RequeueAsync(
+        TaskClaim claim,
+        DateTimeOffset availableAt,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+
+        if (claim.Attempt >= claim.Task.MaxAttempts)
+        {
+            return await BlockAsync(
+                claim,
+                TaskStopReason.MaxAttempts,
+                ExhaustedDetail(claim),
+                cancellationToken);
+        }
+
+        var rows = await ExecuteAsync(
+            RequeueSql,
+            new
+            {
+                taskId = claim.TaskId,
+                owner = claim.LeaseOwner,
+                attempt = claim.Attempt,
+                availableAt
+            },
+            cancellationToken);
+
+        return rows == 1;
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> BlockAsync(
+        TaskClaim claim,
+        TaskStopReason reason,
+        string detail,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+
+        var rows = await ExecuteAsync(
+            BlockSql,
+            new
+            {
+                taskId = claim.TaskId,
+                owner = claim.LeaseOwner,
+                attempt = claim.Attempt,
+                reason = reason.ToString(),
+                detail
+            },
+            cancellationToken);
+
+        return rows == 1;
+    }
+
+    /// <inheritdoc />
+    public async Task<int> CountReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Database.GetDbConnection().ExecuteScalarAsync<int>(
+            new CommandDefinition(
+                CountReadySql,
+                new { projectId, now = DateTimeOffset.UtcNow },
+                cancellationToken: cancellationToken));
+    }
+
+    /// <inheritdoc />
+    public Task<int> RecoverExpiredAsync(
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        return InTransactionAsync(
+            async (connection, transaction) =>
+            {
+                var expired = (await connection.QueryAsync<ExpiredRow>(
+                    new CommandDefinition(
+                        SelectExpiredSql,
+                        new { projectId, now },
+                        transaction,
+                        cancellationToken: cancellationToken))).ToList();
+
+                foreach (var task in expired)
+                {
+                    var failedRunIds = (await connection.QueryAsync<Guid>(
+                        new CommandDefinition(
+                            FailOrphanRunsSql,
+                            new
+                            {
+                                taskId = task.Id,
+                                now,
+                                summary = "The supervisor lease expired before the run finished; the task was recovered."
+                            },
+                            transaction,
+                            cancellationToken: cancellationToken))).ToList();
+
+                    if (failedRunIds.Count > 0)
+                    {
+                        foreach (var runId in failedRunIds)
+                        {
+                            await connection.ExecuteAsync(
+                                new CommandDefinition(
+                                    ExpirePendingApprovalsSql,
+                                    new { runId, now },
+                                    transaction,
+                                    cancellationToken: cancellationToken));
+                        }
+                    }
+
+                    if (task.Attempts >= task.MaxAttempts)
+                    {
+                        await connection.ExecuteAsync(
+                            new CommandDefinition(
+                                BlockExpiredSql,
+                                new
+                                {
+                                    taskId = task.Id,
+                                    reason = TaskStopReason.MaxAttempts.ToString(),
+                                    detail = $"The lease expired after {task.Attempts} of {task.MaxAttempts} attempts."
+                                },
+                                transaction,
+                                cancellationToken: cancellationToken));
+                    }
+                    else
+                    {
+                        await connection.ExecuteAsync(
+                            new CommandDefinition(
+                                RequeueExpiredSql,
+                                new { taskId = task.Id, availableAt = now + RecoveryBackoff },
+                                transaction,
+                                cancellationToken: cancellationToken));
+                    }
+                }
+
+                return expired.Count;
+            },
+            cancellationToken);
+    }
+
+    private async Task<int> ExecuteAsync(
+        string sql,
+        object parameters,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Database.GetDbConnection().ExecuteAsync(
+            new CommandDefinition(sql, parameters, cancellationToken: cancellationToken));
+    }
+
+    private async Task<T> InTransactionAsync<T>(
+        Func<DbConnection, DbTransaction, Task<T>> body,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        await db.Database.OpenConnectionAsync(cancellationToken);
+
+        var connection = db.Database.GetDbConnection();
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        var result = await body(connection, transaction);
+        await transaction.CommitAsync(cancellationToken);
+
+        return result;
+    }
+
+    private static DateTimeOffset AsUtc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => new DateTimeOffset(value),
+        DateTimeKind.Local => new DateTimeOffset(value.ToUniversalTime()),
+        _ => new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Utc))
+    };
+
+    private static DateTimeOffset? AsUtc(DateTime? value) =>
+        value is { } present ? AsUtc(present) : null;
+
+    private static string ExhaustedDetail(TaskClaim claim) =>
+        $"The attempt budget is exhausted after {claim.Attempt} of {claim.Task.MaxAttempts} attempts; the task was blocked instead of returned to the queue.";
+
+    /// <summary>
+    /// The columns the queue needs from <c>RETURNING *</c>. Dapper ignores the rest. Timestamps
+    /// stay <see cref="DateTime"/> because Npgsql reads <c>timestamp with time zone</c> that way;
+    /// <see cref="AsUtc(DateTime)"/> restores the offset.
+    /// </summary>
+    private sealed class ClaimRow
+    {
+        public Guid Id { get; set; }
+        public Guid ProjectId { get; set; }
+        public Guid? RoleId { get; set; }
+        public string Title { get; set; } = string.Empty;
+        public string Description { get; set; } = string.Empty;
+        public string AcceptanceCriteria { get; set; } = string.Empty;
+        public string Status { get; set; } = string.Empty;
+        public int Priority { get; set; }
+        public int Attempts { get; set; }
+        public int MaxAttempts { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public DateTime AvailableAt { get; set; }
+        public DateTime? StartedAt { get; set; }
+        public DateTime? CompletedAt { get; set; }
+        public string LeaseOwner { get; set; } = string.Empty;
+        public DateTime LeaseUntil { get; set; }
+        public string? StopReason { get; set; }
+        public string? StopDetail { get; set; }
+
+        public TaskItem ToTaskItem() => new()
+        {
+            Id = Id,
+            ProjectId = ProjectId,
+            RoleId = RoleId,
+            Title = Title,
+            Description = Description,
+            AcceptanceCriteria = AcceptanceCriteria,
+            Status = Enum.Parse<WorkItemStatus>(Status),
+            Priority = Priority,
+            Attempts = Attempts,
+            MaxAttempts = MaxAttempts,
+            CreatedAt = AsUtc(CreatedAt),
+            AvailableAt = AsUtc(AvailableAt),
+            StartedAt = AsUtc(StartedAt),
+            CompletedAt = AsUtc(CompletedAt),
+            LeaseOwner = LeaseOwner,
+            LeaseUntil = AsUtc(LeaseUntil),
+            StopReason = StopReason is null ? null : Enum.Parse<TaskStopReason>(StopReason),
+            StopDetail = StopDetail
+        };
+    }
+
+    private sealed class ExpiredRow
+    {
+        public Guid Id { get; set; }
+        public int Attempts { get; set; }
+        public int MaxAttempts { get; set; }
+    }
+}

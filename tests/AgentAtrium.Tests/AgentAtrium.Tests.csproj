@@ -30,6 +30,9 @@
     <ProjectReference Include="..\..\src\AgentAtrium.Core\AgentAtrium.Core.csproj" />
     <ProjectReference Include="..\..\src\AgentAtrium.Infrastructure\AgentAtrium.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\AgentAtrium.Supervisor\AgentAtrium.Supervisor.csproj" />
+    <!-- The board read-model tests exercise AgentAtrium.Web.Models.BoardOrdering and the
+         DashboardService ordering; Web owns that read model, so the test project references it. -->
+    <ProjectReference Include="..\..\src\AgentAtrium.Web\AgentAtrium.Web.csproj" />
   </ItemGroup>
 
 </Project>
