@@ -116,6 +116,25 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
         FOR UPDATE SKIP LOCKED;
         """;
 
+    private const string SelectLatestRunStatusSql = """
+        SELECT "Status"
+        FROM "Runs"
+        WHERE "TaskId" = @taskId
+        ORDER BY "Attempt" DESC, "StartedAt" DESC, "Id" DESC
+        LIMIT 1;
+        """;
+
+    private const string TaskSucceededToReviewSql = """
+        UPDATE "TaskItems"
+        SET "Status" = 'Review',
+            "LeaseOwner" = NULL,
+            "LeaseUntil" = NULL,
+            "StopReason" = NULL,
+            "StopDetail" = NULL
+        WHERE "Id" = @taskId
+          AND "Status" = 'Running';
+        """;
+
     private const string FailOrphanRunsSql = """
         UPDATE "Runs"
         SET "Status" = 'Failed',
@@ -343,6 +362,39 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
 
                 foreach (var task in expired)
                 {
+                    var latestRunStatus = await connection.ExecuteScalarAsync<string?>(
+                        new CommandDefinition(
+                            SelectLatestRunStatusSql,
+                            new { taskId = task.Id },
+                            transaction,
+                            cancellationToken: cancellationToken));
+
+                    if (string.Equals(
+                        latestRunStatus,
+                        RunStatus.Succeeded.ToString(),
+                        StringComparison.Ordinal))
+                    {
+                        // A run finished successfully just before its executor could commit the
+                        // task transition. Success wins over expiry: move the task to Review and
+                        // never requeue a task whose latest run succeeded.
+                        if (!TaskStateMachine.CanTransition(
+                                WorkItemStatus.Running,
+                                WorkItemStatus.Review))
+                        {
+                            throw new InvalidOperationException(
+                                "Running cannot transition to Review.");
+                        }
+
+                        await connection.ExecuteAsync(
+                            new CommandDefinition(
+                                TaskSucceededToReviewSql,
+                                new { taskId = task.Id },
+                                transaction,
+                                cancellationToken: cancellationToken));
+
+                        continue;
+                    }
+
                     var failedRunIds = (await connection.QueryAsync<Guid>(
                         new CommandDefinition(
                             FailOrphanRunsSql,

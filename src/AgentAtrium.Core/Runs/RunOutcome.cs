@@ -4,8 +4,9 @@ namespace AgentAtrium.Core.Runs;
 
 /// <summary>
 /// Result of one <c>RunExecutor.ExecuteAsync</c> attempt. It is a value, not a live entity: the
-/// executor has already persisted the run status and evidence. Task transition, retry, review and
-/// agent-state updates belong to M2.11 and later.
+/// executor has already persisted the run status and evidence. On success the lease-guarded
+/// transaction also moved the task to <see cref="WorkItemStatus.Review"/>; retry, review,
+/// failure/blocking and agent-state updates belong to M2.11 and later.
 /// </summary>
 public sealed record RunOutcome
 {

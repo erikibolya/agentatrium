@@ -52,6 +52,17 @@ public interface IWorktreeService
         TaskItem task,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Same as <see cref="EnsureAsync"/> but also reports whether the checkout was created,
+    /// adopted as-is, or recreated from a kept branch. The executor uses this to emit accurate
+    /// <c>worktree.created</c>, <c>worktree.reused</c> and <c>worktree.recreated</c> events.
+    /// </summary>
+    /// <exception cref="WorktreeException">The repository, base ref, branch or path is unusable.</exception>
+    Task<WorktreeEnsureResult> EnsureWithResultAsync(
+        Project project,
+        TaskItem task,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Returns <c>true</c> when <c>git status --porcelain</c> reports any change.</summary>
     /// <exception cref="WorktreeException">The worktree is missing or git failed.</exception>
     Task<bool> IsDirtyAsync(

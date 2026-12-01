@@ -22,8 +22,10 @@ namespace AgentAtrium.Supervisor;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The executor owns the run and its evidence only. It never moves the task, never changes an
-/// agent instance and never reviews or merges; those decisions belong to M2.11 and later.
+/// The executor owns the run and its evidence. Its only task transition is the successful
+/// <see cref="WorkItemStatus.Running"/> -> <see cref="WorkItemStatus.Review"/> update inside the
+/// lease-guarded success transaction. It never changes an agent instance and never reviews or
+/// merges; failure, retry and review decisions belong to M2.11 and later.
 /// </para>
 /// <para>
 /// Checkpoints are persisted before the next external call: the run row first, then the resolved
@@ -449,17 +451,27 @@ public sealed class RunExecutor(
                 $"The lease heartbeat failed before the run was marked succeeded: {heartbeat.Failure.Message}");
         }
 
-        // Terminal-before-cleanup: the Succeeded row is persisted atomically before the worktree
-        // is touched. A recovery writer that already failed the run wins; then no cleanup runs.
-        var terminal = await TrySetSucceededAsync(execution, commitSha, CancellationToken.None);
+        // Terminal-before-cleanup, lease-guarded: the Succeeded run row and the task's
+        // Running -> Review transition commit together, and only while this exact claim still
+        // holds a live lease. If either side lost the race, no success is written and the stored
+        // outcome (or LeaseLost) wins; cleanup never runs for a rolled-back success.
+        var terminal = await TrySetSucceededAsync(
+            claim,
+            execution,
+            commitSha,
+            CancellationToken.None);
+
         if (!terminal.Changed)
         {
             logger.LogWarning(
-                "Run {RunId} was no longer active when it tried to succeed; keeping the stored {Status} outcome and the worktree.",
+                "Run {RunId} lost the success CAS to the stored {Status} outcome; the worktree stays.",
                 execution.RunId,
                 terminal.Run.Status);
 
-            return RunOutcome.FromRun(terminal.Run);
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The task lease or claim changed before the success transaction committed.");
         }
 
         await EmitSafeAsync(
@@ -477,16 +489,48 @@ public sealed class RunExecutor(
             },
             CancellationToken.None);
 
-        // Cleanup is strictly after the terminal write and can never change the outcome. It uses
-        // its own token (CancellationToken.None) so a lost lease cannot abort a clean tree.
-        var cleanupFailure = await RemoveWorktreeAsync(execution.RunId, handle);
-        if (cleanupFailure is not null)
+        // Cleanup is strictly after the committed Succeeded+Review transaction. Re-check that
+        // this run still owns the checkout: a recovery requeue and a new run may have adopted the
+        // deterministic path. If not, keep it and record why. A heartbeat lost after the terminal
+        // write also makes cleanup conservative.
+        var cleanup = await EvaluateCleanupOwnershipAsync(claim, execution.RunId);
+        var skipReason = heartbeat.LeaseLost
+            ? "the lease heartbeat was lost after success was committed"
+            : heartbeat.Failure is not null
+                ? "the lease heartbeat failed after success was committed"
+                : cleanup.Reason;
+
+        if (!cleanup.CanCleanup || skipReason is not null)
         {
-            logger.LogWarning(
-                "Worktree {WorktreePath} for run {RunId} could not be removed: {Failure}",
-                handle.Path,
+            await EmitSafeAsync(
                 execution.RunId,
-                cleanupFailure);
+                "worktree.cleanup_skipped",
+                new
+                {
+                    path = handle.Path,
+                    branch = handle.Branch,
+                    reason = skipReason
+                },
+                CancellationToken.None);
+
+            logger.LogWarning(
+                "Skipping worktree cleanup for run {RunId}: {Reason}",
+                execution.RunId,
+                skipReason);
+        }
+        else
+        {
+            // Cleanup uses its own token (CancellationToken.None) so a lost lease or caller
+            // cancellation cannot abort a clean tree. It can never change the Succeeded outcome.
+            var cleanupFailure = await RemoveWorktreeAsync(execution.RunId, handle);
+            if (cleanupFailure is not null)
+            {
+                logger.LogWarning(
+                    "Worktree {WorktreePath} for run {RunId} could not be removed: {Failure}",
+                    handle.Path,
+                    execution.RunId,
+                    cleanupFailure);
+            }
         }
 
         logger.LogInformation(
@@ -670,11 +714,10 @@ public sealed class RunExecutor(
             },
             CancellationToken.None);
 
-        var existed = Directory.Exists(handle.Path);
-
+        WorktreeEnsureResult ensured;
         try
         {
-            handle = await worktrees.EnsureAsync(project, task, cancellationToken);
+            ensured = await worktrees.EnsureWithResultAsync(project, task, cancellationToken);
         }
         catch (WorktreeException ex)
         {
@@ -686,6 +729,8 @@ public sealed class RunExecutor(
                     DescribeWorktreeFailure(ex)));
         }
 
+        handle = ensured.Handle;
+
         await UpdateRunAsync(
             run.Id,
             row =>
@@ -695,9 +740,17 @@ public sealed class RunExecutor(
             },
             CancellationToken.None);
 
+        var eventType = ensured.Kind switch
+        {
+            WorktreeEnsureKind.Created => "worktree.created",
+            WorktreeEnsureKind.Adopted => "worktree.reused",
+            WorktreeEnsureKind.Recreated => "worktree.recreated",
+            _ => throw new ArgumentOutOfRangeException(nameof(ensured))
+        };
+
         await EmitSafeAsync(
             run.Id,
-            existed ? "worktree.reused" : "worktree.created",
+            eventType,
             new { path = handle.Path, branch = handle.Branch, baseRef = handle.BaseRef },
             cancellationToken);
 
@@ -762,11 +815,23 @@ public sealed class RunExecutor(
         // interrupt attempt, recorded as a session.interrupt event.
         execution.Session = new SessionInterruptState(created.Id);
 
+        if (created.Id.Length > 200)
+        {
+            // Never truncate the id: later calls need the exact value. Treat a contract-breaking
+            // id as an OpenCode failure and interrupt the session once.
+            return new SessionResult(
+                created,
+                await FailAsync(
+                    execution,
+                    RunFailureReason.OpenCodeFailed,
+                    $"OpenCode returned a session id of {created.Id.Length} characters; the Run.OpenCodeSessionId column allows 200."));
+        }
+
         // Persist the id before anything else: create has no idempotency key, so a blind retry
-        // would create a second session. The column is 200 characters.
+        // would create a second session.
         await UpdateRunAsync(
             run.Id,
-            row => row.OpenCodeSessionId = CapIdentifier(created.Id, 200),
+            row => row.OpenCodeSessionId = created.Id,
             CancellationToken.None);
 
         await EmitSafeAsync(
@@ -861,6 +926,11 @@ public sealed class RunExecutor(
 
         if (failure is not null)
         {
+            // The agent may still be running when the wait call fails. Stop it and collect the
+            // partial transcript, stats, diff and working-tree evidence before the terminal write.
+            await InterruptOnceAsync(execution);
+            await CollectPartialEvidenceAsync(execution.RunId, sessionId, handle);
+
             return await FailAsync(execution,
                 RunFailureReason.OpenCodeFailed,
                 $"OpenCode stopped responding while the run was active: {failure.Message}");
@@ -1326,30 +1396,75 @@ public sealed class RunExecutor(
     }
 
     private async Task<TerminalUpdate> TrySetSucceededAsync(
+        TaskClaim claim,
         ExecutionState execution,
         string commitSha,
         CancellationToken cancellationToken)
     {
-        if (!RunStateMachine.CanTransition(RunStatus.Running, RunStatus.Succeeded))
-        {
-            throw new InvalidOperationException("Running cannot transition to Succeeded.");
-        }
-
+        var review = TaskStateMachine.Transition(
+            WorkItemStatus.Running,
+            WorkItemStatus.Review).ToString();
+        var runningTask = WorkItemStatus.Running.ToString();
+        var succeededRun = RunStateMachine.Transition(
+            RunStatus.Running,
+            RunStatus.Succeeded).ToString();
         var endedAt = time.GetUtcNow();
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var affected = await db.Runs
-            .Where(row => row.Id == execution.RunId && row.Status == RunStatus.Running)
-            .ExecuteUpdateAsync(
-                setters => setters
-                    .SetProperty(row => row.Status, RunStatus.Succeeded)
-                    .SetProperty(row => row.EndedAt, endedAt)
-                    .SetProperty(row => row.CommitSha, commitSha),
-                cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        // Lock order matches queue recovery (task first, then run) to avoid a deadlock between
+        // an expiry recovery and the success transaction. The task update is rolled back if the
+        // run update below does not match.
+        var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "TaskItems"
+            SET "Status" = {review},
+                "LeaseOwner" = NULL,
+                "LeaseUntil" = NULL,
+                "StopReason" = NULL,
+                "StopDetail" = NULL
+            WHERE "Id" = {claim.TaskId}
+              AND "Status" = {runningTask}
+              AND "LeaseOwner" = {claim.LeaseOwner}
+              AND "Attempts" = {claim.Attempt}
+              AND "LeaseUntil" > {endedAt}
+            """,
+            cancellationToken);
+
+        if (taskRows != 1)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            return new TerminalUpdate(
+                false,
+                await LoadRunAsync(execution.RunId, CancellationToken.None));
+        }
+
+        var runRows = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "Runs"
+            SET "Status" = {succeededRun},
+                "EndedAt" = {endedAt},
+                "CommitSha" = {commitSha},
+                "FailureReason" = NULL
+            WHERE "Id" = {execution.RunId}
+              AND "Status" = 'Running'
+            """,
+            cancellationToken);
+
+        if (runRows != 1)
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            return new TerminalUpdate(
+                false,
+                await LoadRunAsync(execution.RunId, CancellationToken.None));
+        }
+
+        await transaction.CommitAsync(cancellationToken);
 
         return new TerminalUpdate(
-            affected == 1,
-            await db.Runs.AsNoTracking().SingleAsync(row => row.Id == execution.RunId, cancellationToken));
+            true,
+            await LoadRunAsync(execution.RunId, CancellationToken.None));
     }
 
     private static void ValidateFailureTransition(RunStatus from)
@@ -1357,6 +1472,62 @@ public sealed class RunExecutor(
         if (!RunStateMachine.CanTransition(from, RunStatus.Failed))
         {
             throw new InvalidOperationException($"{from} cannot transition to Failed.");
+        }
+    }
+
+    private async Task<CleanupDecision> EvaluateCleanupOwnershipAsync(
+        TaskClaim claim,
+        Guid runId)
+    {
+        try
+        {
+            await using var db = await factory.CreateDbContextAsync(CancellationToken.None);
+
+            var task = await db.TaskItems
+                .AsNoTracking()
+                .Where(row => row.Id == claim.TaskId)
+                .Select(row => new { row.Status, row.Attempts })
+                .SingleOrDefaultAsync(CancellationToken.None);
+
+            if (task is null)
+            {
+                return new CleanupDecision(false, "task no longer exists");
+            }
+
+            if (task.Status != WorkItemStatus.Review)
+            {
+                return new CleanupDecision(false, $"task is {task.Status}, not Review");
+            }
+
+            var latestRunId = await db.Runs
+                .AsNoTracking()
+                .Where(row => row.TaskId == claim.TaskId)
+                .OrderByDescending(row => row.Attempt)
+                .Select(row => (Guid?)row.Id)
+                .FirstOrDefaultAsync(CancellationToken.None);
+
+            if (latestRunId != runId)
+            {
+                return new CleanupDecision(false, "a newer run exists for the task");
+            }
+
+            if (task.Attempts != claim.Attempt)
+            {
+                return new CleanupDecision(false, "the task attempt changed");
+            }
+
+            return new CleanupDecision(true, null);
+        }
+        catch (Exception ex)
+        {
+            // The Succeeded+Review transaction already committed. A failed ownership check must
+            // never turn success into failure; it only makes cleanup conservative.
+            logger.LogWarning(
+                ex,
+                "Cleanup ownership for run {RunId} could not be verified; keeping the worktree.",
+                runId);
+
+            return new CleanupDecision(false, "ownership could not be verified");
         }
     }
 
@@ -1596,6 +1767,8 @@ public sealed class RunExecutor(
     private sealed record WorktreeResult(WorktreeHandle? Handle, RunOutcome? Outcome);
 
     private sealed record TerminalUpdate(bool Changed, Run Run);
+
+    private sealed record CleanupDecision(bool CanCleanup, string? Reason);
 
     private sealed class ExecutionState(Guid runId)
     {

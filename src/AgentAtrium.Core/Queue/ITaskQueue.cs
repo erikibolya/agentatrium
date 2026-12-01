@@ -76,7 +76,10 @@ public interface ITaskQueue
     /// one (for example demo seed data) are untouched. The orphaned active run is marked
     /// <see cref="RunStatus.Failed"/>, its pending approvals are expired, and the task is requeued
     /// with a backoff, or blocked with <see cref="TaskStopReason.MaxAttempts"/> when it has no
-    /// attempts left.
+    /// attempts left. When the latest run for the task is already
+    /// <see cref="RunStatus.Succeeded"/>, the task is moved
+    /// <see cref="WorkItemStatus.Running"/> -> <see cref="WorkItemStatus.Review"/> and is never
+    /// requeued: a successful run is the stronger fact.
     /// </summary>
     /// <returns>The number of expired leases recovered.</returns>
     Task<int> RecoverExpiredAsync(
