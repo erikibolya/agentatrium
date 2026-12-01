@@ -10,9 +10,10 @@ public sealed class Project
 
     /// <summary>
     /// Full shell command line the supervisor runs in the task worktree. It is evaluated by the
-    /// host shell and is host-specific: use <c>call "verify.cmd"</c> on Windows and
-    /// <c>/bin/sh './verify.sh'</c> on Unix. Exit code 0 verifies the run. It is a command line,
-    /// not a bare script path.
+    /// host shell and is host-specific. It must not include a shell prefix: use
+    /// <c>call "verify.cmd"</c> on Windows and <c>'./verify.sh'</c> on Unix; the runner adds
+    /// <c>cmd.exe /d /c</c> or <c>/bin/sh -c</c> itself. Exit code 0 verifies the run. It is a
+    /// command line, not a bare script path.
     /// </summary>
     public string? VerifyCommand { get; set; }
     public string? WorktreeRoot { get; set; }

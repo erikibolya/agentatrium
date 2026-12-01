@@ -79,6 +79,20 @@ public sealed class ToyRepoFixtureTests
     }
 
     [Fact]
+    public void VerifyCommandLine_IsShellCommandWithoutAShellPrefix()
+    {
+        using var repo = new ToyRepoFixture();
+
+        var expected = OperatingSystem.IsWindows()
+            ? $"call \"{repo.VerifyCommand}\""
+            : $"'{repo.VerifyCommand}'";
+
+        Assert.Equal(expected, repo.VerifyCommandLine);
+        Assert.DoesNotContain("cmd.exe", repo.VerifyCommandLine);
+        Assert.DoesNotContain("/bin/sh", repo.VerifyCommandLine);
+    }
+
+    [Fact]
     public async Task VerifyCommandLine_RunsThroughProcessCommandRunner()
     {
         using var repo = new ToyRepoFixture();

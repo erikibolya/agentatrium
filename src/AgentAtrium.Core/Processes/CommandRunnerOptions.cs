@@ -19,7 +19,17 @@ public sealed class CommandRunnerOptions
         "TMP",
         "USERPROFILE",
         "HOMEDRIVE",
-        "HOMEPATH"
+        "HOMEPATH",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "ProgramData",
+        "ProgramFiles",
+        "CommonProgramFiles",
+        "SystemDrive",
+        "PSModulePath",
+        "DOTNET_ROOT",
+        "DOTNET_CLI_HOME",
+        "NUGET_PACKAGES"
     ]);
 
     private static readonly IReadOnlyList<string> UnixEnvironmentAllowList = Array.AsReadOnly(
@@ -29,7 +39,10 @@ public sealed class CommandRunnerOptions
         "TMPDIR",
         "LANG",
         "LC_ALL",
-        "TZ"
+        "TZ",
+        "DOTNET_ROOT",
+        "DOTNET_CLI_HOME",
+        "NUGET_PACKAGES"
     ]);
 
     /// <summary>
@@ -55,8 +68,8 @@ public sealed class CommandRunnerOptions
     public Encoding OutputEncoding { get; set; } = Encoding.UTF8;
 
     /// <summary>
-    /// Maximum time to wait for the output pipes to close after the shell exits (or after a
-    /// timeout/cancellation kill). Defaults to five seconds. The reader is cancelled and the
+    /// Total time budget for waiting for the output pipes to close after the shell exits (or after
+    /// a timeout/cancellation kill). Defaults to five seconds. The reader is cancelled and the
     /// streams are closed when this bound expires, so a lingering child cannot block the run.
     /// </summary>
     public TimeSpan OutputDrainTimeout { get; set; } = TimeSpan.FromSeconds(5);

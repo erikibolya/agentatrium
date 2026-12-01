@@ -129,10 +129,10 @@ public sealed class ProcessCommandRunner : ICommandRunner
             using var outputCancellation = new CancellationTokenSource();
             var stdoutStream = process.StandardOutput.BaseStream;
             var stderrStream = process.StandardError.BaseStream;
-            var stdoutTask = ReadCappedAsync(
-                stdoutStream, _options.OutputCapBytes, _options.OutputEncoding, outputCancellation.Token);
-            var stderrTask = ReadCappedAsync(
-                stderrStream, _options.OutputCapBytes, _options.OutputEncoding, outputCancellation.Token);
+            var stdoutCapture = new OutputCapture(_options.OutputCapBytes, _options.OutputEncoding);
+            var stderrCapture = new OutputCapture(_options.OutputCapBytes, _options.OutputEncoding);
+            var stdoutTask = FillCaptureAsync(stdoutStream, stdoutCapture, outputCancellation.Token);
+            var stderrTask = FillCaptureAsync(stderrStream, stderrCapture, outputCancellation.Token);
 
             var timedOut = false;
             var cancelled = false;
@@ -161,11 +161,19 @@ public sealed class ProcessCommandRunner : ICommandRunner
                 stderrTask,
                 stdoutStream,
                 stderrStream,
+                stdoutCapture,
+                stderrCapture,
                 outputCancellation,
-                _options.OutputDrainTimeout).ConfigureAwait(false);
+                _options.OutputDrainTimeout,
+                cancellationToken).ConfigureAwait(false);
 
-            if (cancelled)
+            if (cancelled || cancellationToken.IsCancellationRequested)
             {
+                if (started && !process.HasExited)
+                {
+                    await KillProcessTreeAsync(process).ConfigureAwait(false);
+                }
+
                 throw new OperationCanceledException("The command run was cancelled.", cancellationToken);
             }
 
@@ -257,53 +265,75 @@ public sealed class ProcessCommandRunner : ICommandRunner
     }
 
     private static async Task<(CapturedOutput Stdout, CapturedOutput Stderr)> DrainOutputAsync(
-        Task<CapturedOutput> stdoutTask,
-        Task<CapturedOutput> stderrTask,
+        Task stdoutTask,
+        Task stderrTask,
         Stream stdoutStream,
         Stream stderrStream,
+        OutputCapture stdoutCapture,
+        OutputCapture stderrCapture,
         CancellationTokenSource outputCancellation,
-        TimeSpan drainTimeout)
+        TimeSpan drainTimeout,
+        CancellationToken cancellationToken)
     {
+        var stopwatch = Stopwatch.StartNew();
+        var completed = false;
+
         try
         {
-            await Task.WhenAll(stdoutTask, stderrTask).WaitAsync(drainTimeout).ConfigureAwait(false);
+            await Task.WhenAll(stdoutTask, stderrTask)
+                .WaitAsync(drainTimeout, cancellationToken)
+                .ConfigureAwait(false);
+            completed = true;
         }
         catch (TimeoutException)
         {
-            // A descendant kept the inherited pipes open after the shell exited. Cancel and close
-            // our read side, then use the same bound below so the run cannot hang indefinitely.
+            // The total drain budget expired while a descendant held the inherited pipes.
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The caller cancelled while we were draining. Return the partial capture, then let
+            // RunAsync kill anything still running and throw the documented cancellation.
+        }
+
+        if (!completed)
+        {
             outputCancellation.Cancel();
             CloseQuietly(stdoutStream);
             CloseQuietly(stderrStream);
+
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                // Spend only what is left of the single drain budget, not a fresh timeout per task.
+                var remaining = drainTimeout - stopwatch.Elapsed;
+                if (remaining > TimeSpan.Zero)
+                {
+                    try
+                    {
+                        await Task.WhenAll(stdoutTask, stderrTask)
+                            .WaitAsync(remaining, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                        // Keep the partial capture below.
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        // Keep the partial capture below; RunAsync throws the cancellation.
+                    }
+                }
+            }
         }
 
-        return (
-            await AwaitOutputAsync(stdoutTask, drainTimeout).ConfigureAwait(false),
-            await AwaitOutputAsync(stderrTask, drainTimeout).ConfigureAwait(false));
+        return (stdoutCapture.Snapshot(), stderrCapture.Snapshot());
     }
 
-    private static async Task<CapturedOutput> AwaitOutputAsync(Task<CapturedOutput> task, TimeSpan drainTimeout)
-    {
-        try
-        {
-            return await task.WaitAsync(drainTimeout).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            // Last resort: the reader is still stuck on a pipe we could not close.
-            return new CapturedOutput(string.Empty, false);
-        }
-    }
-
-    private static async Task<CapturedOutput> ReadCappedAsync(
+    private static async Task FillCaptureAsync(
         Stream stream,
-        int cap,
-        Encoding encoding,
+        OutputCapture capture,
         CancellationToken cancellationToken)
     {
         var buffer = new byte[16 * 1024];
-        using var captured = new MemoryStream(Math.Min(cap, 64 * 1024));
-        var truncated = false;
 
         while (true)
         {
@@ -322,19 +352,8 @@ public sealed class ProcessCommandRunner : ICommandRunner
                 break;
             }
 
-            var remaining = cap - (int)captured.Length;
-            if (remaining > 0)
-            {
-                captured.Write(buffer, 0, Math.Min(remaining, read));
-            }
-
-            if (read > remaining)
-            {
-                truncated = true;
-            }
+            capture.Append(buffer.AsSpan(0, read));
         }
-
-        return new CapturedOutput(encoding.GetString(captured.GetBuffer(), 0, (int)captured.Length), truncated);
     }
 
     private static void CloseQuietly(Stream stream)
@@ -396,6 +415,52 @@ public sealed class ProcessCommandRunner : ICommandRunner
                 nameof(timeout),
                 timeout,
                 "The timeout must be positive, at most int.MaxValue milliseconds, or Timeout.InfiniteTimeSpan.");
+        }
+    }
+
+    private sealed class OutputCapture
+    {
+        private readonly MemoryStream _buffer;
+        private readonly Encoding _encoding;
+        private readonly int _cap;
+        private readonly object _gate = new();
+        private bool _truncated;
+
+        public OutputCapture(int cap, Encoding encoding)
+        {
+            _cap = cap;
+            _encoding = encoding;
+            _buffer = new MemoryStream(Math.Min(cap, 64 * 1024));
+        }
+
+        public void Append(ReadOnlySpan<byte> bytes)
+        {
+            lock (_gate)
+            {
+                var remaining = _cap - (int)_buffer.Length;
+                if (remaining <= 0)
+                {
+                    _truncated |= bytes.Length > 0;
+                    return;
+                }
+
+                if (bytes.Length > remaining)
+                {
+                    _truncated = true;
+                }
+
+                _buffer.Write(bytes[..Math.Min(remaining, bytes.Length)]);
+            }
+        }
+
+        public CapturedOutput Snapshot()
+        {
+            lock (_gate)
+            {
+                return new CapturedOutput(
+                    _encoding.GetString(_buffer.GetBuffer(), 0, (int)_buffer.Length),
+                    _truncated);
+            }
         }
     }
 

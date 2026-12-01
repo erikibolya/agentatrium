@@ -8,7 +8,7 @@ namespace AgentAtrium.Core.Processes;
 /// <param name="Stdout">Captured standard output, possibly capped and marked as truncated.</param>
 /// <param name="Stderr">Captured standard error, possibly capped and marked as truncated.</param>
 /// <param name="Duration">Wall-clock time from process start to the end of output capture.</param>
-/// <param name="TimedOut">True when the timeout expired and the process tree was killed.</param>
+/// <param name="TimedOut">True when the timeout expired; the process tree was killed on a best-effort basis.</param>
 /// <param name="Truncated">True when either stream exceeded the output cap.</param>
 public sealed record CommandResult(
     int ExitCode,

@@ -31,11 +31,18 @@ public sealed class ProcessCommandRunnerTests
         {
             Assert.Contains("SystemRoot", options.InheritedEnvironmentVariables);
             Assert.Contains("COMSPEC", options.InheritedEnvironmentVariables);
+            Assert.Contains("APPDATA", options.InheritedEnvironmentVariables);
+            Assert.Contains("LOCALAPPDATA", options.InheritedEnvironmentVariables);
+            Assert.Contains("ProgramFiles", options.InheritedEnvironmentVariables);
+            Assert.Contains("DOTNET_ROOT", options.InheritedEnvironmentVariables);
+            Assert.Contains("NUGET_PACKAGES", options.InheritedEnvironmentVariables);
         }
         else
         {
             Assert.Contains("HOME", options.InheritedEnvironmentVariables);
             Assert.Contains("LANG", options.InheritedEnvironmentVariables);
+            Assert.Contains("DOTNET_ROOT", options.InheritedEnvironmentVariables);
+            Assert.Contains("NUGET_PACKAGES", options.InheritedEnvironmentVariables);
         }
     }
 
@@ -54,6 +61,16 @@ public sealed class ProcessCommandRunnerTests
         Assert.False(result.TimedOut);
         Assert.False(result.Truncated);
         Assert.True(result.Duration > TimeSpan.Zero);
+    }
+
+    [Fact]
+    public async Task RunAsync_InvalidTimeoutValue_ThrowsArgumentOutOfRangeException()
+    {
+        using var directory = new TemporaryDirectory();
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => _runner.RunAsync(
+                "echo hi", directory.Path, TimeSpan.Zero, environment: null, CancellationToken.None));
     }
 
     [Fact]
@@ -107,7 +124,7 @@ public sealed class ProcessCommandRunnerTests
     }
 
     [Fact]
-    public async Task RunAsync_ChildHoldingPipes_ReturnsWithinBoundedDrainTimeout()
+    public async Task RunAsync_ChildHoldingPipes_ReturnsPartialOutputWithinBoundedDrainTimeout()
     {
         using var directory = new TemporaryDirectory();
         var runner = new ProcessCommandRunner(new CommandRunnerOptions
@@ -115,8 +132,8 @@ public sealed class ProcessCommandRunnerTests
             OutputDrainTimeout = TimeSpan.FromMilliseconds(500)
         });
         var command = OperatingSystem.IsWindows()
-            ? "start \"\" /b cmd /c \"ping -n 6 127.0.0.1 >nul\" & exit /b 0"
-            : "sleep 5 &";
+            ? "start \"\" /b cmd /c \"echo partial-output & ping -n 6 127.0.0.1 >nul\" & exit /b 0"
+            : "(echo partial-output; sleep 5) &";
 
         var stopwatch = Stopwatch.StartNew();
         var result = await runner.RunAsync(
@@ -125,7 +142,39 @@ public sealed class ProcessCommandRunnerTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.False(result.TimedOut);
-        Assert.InRange(stopwatch.Elapsed.TotalMilliseconds, 400, 3000);
+        Assert.Contains("partial-output", result.Stdout);
+        Assert.InRange(stopwatch.Elapsed.TotalMilliseconds, 300, 1200);
+    }
+
+    [Fact]
+    public async Task RunAsync_CancellationDuringPostExitDrain_ThrowsWithoutHanging()
+    {
+        using var directory = new TemporaryDirectory();
+        var runner = new ProcessCommandRunner(new CommandRunnerOptions
+        {
+            OutputDrainTimeout = TimeSpan.FromSeconds(5)
+        });
+        var command = OperatingSystem.IsWindows()
+            ? "start \"\" /b cmd /c \"ping -n 6 127.0.0.1 >nul\" & echo shell-exited>shell-exited.txt & exit /b 0"
+            : "sleep 5 & echo shell-exited > shell-exited.txt";
+        var shellExitedPath = Path.Combine(directory.Path, "shell-exited.txt");
+        using var cancellation = new CancellationTokenSource();
+
+        var runTask = runner.RunAsync(
+            command, directory.Path, DefaultTimeout, environment: null, cancellation.Token);
+
+        var shellExited = await WaitForFileAsync(shellExitedPath, TimeSpan.FromSeconds(5));
+        Assert.True(shellExited, "The shell did not exit before cancellation, so the drain path was not exercised.");
+
+        // The shell is gone; a background child still holds the pipes open.
+        await Task.Delay(100);
+        var stopwatch = Stopwatch.StartNew();
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
+
+        stopwatch.Stop();
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3), $"Cancellation during drain took {stopwatch.Elapsed}.");
     }
 
     [Fact]
@@ -212,6 +261,55 @@ public sealed class ProcessCommandRunnerTests
         {
             Environment.SetEnvironmentVariable(variable, previous);
         }
+    }
+
+    [Fact]
+    public async Task RunAsync_DotnetCommands_WorkWithDefaultEnvironment()
+    {
+        using var directory = new TemporaryDirectory();
+
+        var version = await _runner.RunAsync(
+            "dotnet --version", directory.Path, DefaultTimeout, environment: null, CancellationToken.None);
+
+        Assert.True(version.Succeeded, version.ToString());
+        Assert.Matches(@"^\d+\.\d+\.\d+", version.Stdout.Trim());
+
+        var locals = await _runner.RunAsync(
+            "dotnet nuget locals global-packages --list",
+            directory.Path,
+            DefaultTimeout,
+            environment: null,
+            CancellationToken.None);
+
+        Assert.True(locals.Succeeded, locals.ToString());
+        Assert.Contains("global-packages:", locals.Stdout);
+    }
+
+    [Fact]
+    public async Task RunAsync_MinimalDotnetBuild_WorksWithDefaultEnvironment()
+    {
+        using var directory = new TemporaryDirectory();
+        File.WriteAllText(
+            Path.Combine(directory.Path, "app.csproj"),
+            """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <OutputType>Exe</OutputType>
+                <Nullable>enable</Nullable>
+              </PropertyGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(directory.Path, "Program.cs"), "System.Console.WriteLine(\"atrium\");\n");
+
+        var result = await _runner.RunAsync(
+            "dotnet build --nologo -v:q",
+            directory.Path,
+            TimeSpan.FromMinutes(2),
+            environment: null,
+            CancellationToken.None);
+
+        Assert.True(result.Succeeded, result.ToString());
     }
 
     [Fact]

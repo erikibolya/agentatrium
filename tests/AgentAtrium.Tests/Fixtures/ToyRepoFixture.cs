@@ -74,12 +74,13 @@ public sealed class ToyRepoFixture : IDisposable
 
     /// <summary>
     /// Full shell command line that runs <see cref="VerifyCommand"/> and is directly usable as
-    /// <c>ICommandRunner.RunAsync</c>'s command line. This mirrors the project contract:
-    /// <c>Project.VerifyCommand</c> is a command line, not a bare script path.
+    /// <c>ICommandRunner.RunAsync</c>'s command line. The command line has no shell prefix; the
+    /// runner adds <c>cmd.exe /d /c</c> or <c>/bin/sh -c</c> itself. This mirrors the project
+    /// contract: <c>Project.VerifyCommand</c> is a command line, not a bare script path.
     /// </summary>
     public string VerifyCommandLine => OperatingSystem.IsWindows()
         ? $"call \"{VerifyCommand}\""
-        : "/bin/sh " + QuoteForPosixShell(VerifyCommand);
+        : QuoteForPosixShell(VerifyCommand);
 
     /// <summary>Runs git in the repository and returns its exit code and output without throwing on failure.</summary>
     public CommandResult RunGit(params string[] arguments)
