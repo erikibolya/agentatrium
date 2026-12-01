@@ -68,7 +68,7 @@
         <OfficeSidebar Snapshot="Snapshot"
                        ProjectId="ProjectId"
                        SelectedAgentId="SelectedAgentId"
-                       LiveState="@LiveState"
+                       LiveState="@EffectiveLiveState"
                        SnapshotAt="SnapshotAt"
                        OnSelectAgent="OnSelectAgent" />
     </div>
@@ -107,7 +107,7 @@
 
     private string EffectiveLiveState => _disconnected
         ? "offline"
-        : LiveState is "live" or "paused"
+        : LiveState is "live" or "paused" or "offline"
             ? LiveState
             : "unknown";
 

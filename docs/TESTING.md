@@ -192,6 +192,7 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | A database failure throws instead of returning demo data | `DashboardServiceTests.GetSnapshot_WhenTheDatabaseIsUnreachable_ThrowsInsteadOfReturningDemoData` | ✅ |
 | A cancelled dashboard read propagates the cancellation | `DashboardServiceTests.GetSnapshot_WhenTheReadIsCancelled_PropagatesTheCancellation` | ✅ |
 | Board card renders verified, verify failed, no verify and no-run states with the failure reason | `TaskCardViewRenderingTests.VerifiedRun_RendersTheVerifiedBadgeRunMetaAndBranch` / `FailedVerify_RendersTheFailedBadgeExitCodeAndPersistedFailureReason` / `RunWithoutVerifyEvidence_RendersNoVerifyInsteadOfAPass` / `TaskWithoutARun_RendersNoRunAndNoFabricatedEvidence` | ✅ |
+| Board task priority renders the numeric value, not the Razor expression text | `TaskCardViewRenderingTests.Priority_RendersTheNumericValueNotTheRazorExpressionText` | ✅ |
 | Home renders persisted run evidence and none of the removed role scripts or disabled controls | `HomeLiveRenderingTests.Home_RendersThePersistedRunEvidenceAndNotTheRemovedFakeScript` | ✅ |
 | Selecting a task renders its persisted run detail and event timeline in the sidebar | `HomeLiveRenderingTests.Home_SelectedTask_RendersThePersistedRunDetailAndEventTimeline` | ✅ |
 | A selected task without a run shows the empty state and reads no run | `HomeLiveRenderingTests.Home_SelectedTaskWithoutARun_ShowsTheEmptyStateAndReadsNoRun` | ✅ |
@@ -209,6 +210,7 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | A live-state change updates the canvas even when the snapshot is unchanged | `PixelOfficeViewRenderingTests.LiveStateChange_SendsUpdateEvenWhenTheSnapshotIsUnchanged` | ✅ |
 | Selection-only changes use `setSelection`, and a canvas click calls the JSInvokable callback | `PixelOfficeViewRenderingTests.SelectionOnlyChange_SendsSetSelectionInsteadOfARedraw` / `CanvasClick_CallsOnSelectAgentThroughTheJsInvokable` | ✅ |
 | Zoom, Fit and Back to board forward correctly; dispose destroys and releases the canvas once | `PixelOfficeViewRenderingTests.ZoomAndFit_ForwardToTheModule_AndDisposeDestroysOnce` / `BackToBoard_InvokesThePageCallback` | ✅ |
+| The toolbar and sidebar share the effective live state; a disconnected update shows offline; dispose during init releases one canvas | `PixelOfficeViewRenderingTests.StaticRender_PassesTheLiveStateToTheOfficeSidebar` / `DisconnectedUpdate_MarksTheCanvasOfflineAndStopsFurtherInterop` / `DisposeDuringInit_DestroysTheCanvasAfterInitReturns` | ✅ |
 | Office sidebar renders real counts, agents, project, OpenCode, supervisor and loop rows | `OfficeSidebarRenderingTests.RendersRealCountsAgentsProjectTaskAndSystemValues` | ✅ |
 | Office sidebar latest tasks show persisted run evidence, verify badges, failure, branch/commit and run links | `OfficeSidebarRenderingTests.LatestRuns_UseThePersistedRunEvidenceAndLinkToTheRunPage` | ✅ |
 | Office sidebar selection highlights the row and invokes the shared selection callback | `OfficeSidebarRenderingTests.SelectedAgent_RendersTheHighlightOnItsRowAndTheCallbackFires` | ✅ |

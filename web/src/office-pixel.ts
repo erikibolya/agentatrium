@@ -70,6 +70,18 @@ const DESIGN_WIDTH = 1280;
 const DESIGN_HEIGHT = 720;
 const PIXEL = 4;
 const DESK_COUNT = 8;
+const DESK_WIDTH = 196;
+const DESK_HEIGHT = 80;
+const DESK_POSITIONS = [
+  { x: 72, y: 376 },
+  { x: 320, y: 376 },
+  { x: 72, y: 504 },
+  { x: 320, y: 504 },
+  { x: 704, y: 376 },
+  { x: 952, y: 376 },
+  { x: 704, y: 504 },
+  { x: 952, y: 504 }
+];
 
 const PALETTE = {
   ink: "#2b2622",
@@ -459,6 +471,7 @@ function buildScene(current: Session): void {
   drawPlants(scene);
   drawDesks(scene, current);
   drawEmptyRow(scene);
+  drawAgentBubbles(scene, current);
   drawWallSign(scene, current.state);
   drawClockHands(scene, current.state);
 
@@ -798,19 +811,8 @@ function drawPottedPlant(scene: Container, x: number, y: number, scale: number):
 }
 
 function drawDesks(scene: Container, current: Session): void {
-  const positions = [
-    { x: 72, y: 376 },
-    { x: 320, y: 376 },
-    { x: 72, y: 504 },
-    { x: 320, y: 504 },
-    { x: 704, y: 376 },
-    { x: 952, y: 376 },
-    { x: 704, y: 504 },
-    { x: 952, y: 504 }
-  ];
-
   for (let index = 0; index < DESK_COUNT; index += 1) {
-    const position = positions[index];
+    const position = DESK_POSITIONS[index];
     const agent = current.state.agents.find((candidate) => candidate.deskIndex === index);
     const selected = agent !== undefined && agent.id === current.state.selectedAgentId;
     drawDesk(scene, current, position.x, position.y, agent, selected);
@@ -825,15 +827,15 @@ function drawDesk(
   agent: OfficeAgent | undefined,
   selected: boolean
 ): void {
-  const width = 196;
-  const height = 80;
+  const width = DESK_WIDTH;
+  const height = DESK_HEIGHT;
   const stateColor = agent ? stateColorFor(agent.state) : PALETTE.offline;
 
   // Rug shadow under the work cell.
   rect(scene, x + 4, y + height + 28, width - 8, 10, PALETTE.ink, 0.08);
 
   if (agent) {
-    drawCharacter(scene, current, x, y, width, agent, selected);
+    drawCharacter(scene, current, x, y, agent);
   }
 
   // Desk shadow and surface.
@@ -984,14 +986,11 @@ function drawCharacter(
   current: Session,
   x: number,
   y: number,
-  width: number,
-  agent: OfficeAgent,
-  selected: boolean
+  agent: OfficeAgent
 ): void {
   const centerX = x + 62;
   const skin = skinFor(agent.id);
   const hair = hairFor(agent.name);
-  const stateColor = stateColorFor(agent.state);
   const offline = agent.state === "Offline";
 
   // Chair back.
@@ -1044,8 +1043,29 @@ function drawCharacter(
       hand.y = Math.floor(seconds * 3) % 2 === 0 ? 0 : -4;
     });
   }
+}
 
-  drawAgentBubble(scene, current, x, y, width, agent, stateColor, selected);
+function drawAgentBubbles(scene: Container, current: Session): void {
+  for (let index = 0; index < DESK_COUNT; index += 1) {
+    const agent = current.state.agents.find((candidate) => candidate.deskIndex === index);
+    if (!agent) {
+      continue;
+    }
+
+    const position = DESK_POSITIONS[index];
+    const selected = agent.id === current.state.selectedAgentId;
+    drawAgentBubble(
+      scene,
+      current,
+      position.x,
+      position.y,
+      DESK_WIDTH,
+      DESK_HEIGHT,
+      agent,
+      stateColorFor(agent.state),
+      selected
+    );
+  }
 }
 
 function drawAgentBubble(
@@ -1054,6 +1074,7 @@ function drawAgentBubble(
   x: number,
   y: number,
   width: number,
+  deskHeight: number,
   agent: OfficeAgent,
   accent: string,
   selected: boolean
@@ -1061,8 +1082,18 @@ function drawAgentBubble(
   const task = agent.task?.trim() ?? "";
   const bubbleWidth = selected ? 280 : 156;
   const bubbleHeight = selected ? 64 : 30;
-  const bubbleX = x + width / 2 - bubbleWidth / 2;
-  const bubbleY = selected ? y - 140 : y - 104;
+  const secondRow = y >= 500;
+  const bubbleBelowDesk = secondRow;
+  const bubbleX = clamp(
+    x + width / 2 - bubbleWidth / 2,
+    12,
+    DESIGN_WIDTH - bubbleWidth - 12
+  );
+  const bubbleY = bubbleBelowDesk
+    ? y + deskHeight + 16
+    : selected
+      ? y - 140
+      : y - 104;
   const tone =
     agent.state === "WaitingForApproval"
       ? PALETTE.amber
@@ -1095,9 +1126,18 @@ function drawAgentBubble(
   rect(scene, bubbleX, bubbleY, 4, bubbleHeight, tone, 0.9);
   rect(scene, bubbleX + bubbleWidth - 4, bubbleY, 4, bubbleHeight, tone, 0.9);
   rect(scene, bubbleX, bubbleY + bubbleHeight - 4, bubbleWidth, 4, tone, 0.9);
-  rect(scene, bubbleX + bubbleWidth / 2 - 8, bubbleY + bubbleHeight, 16, 4, PALETTE.white);
-  rect(scene, bubbleX + bubbleWidth / 2 - 4, bubbleY + bubbleHeight + 4, 8, 4, PALETTE.white);
-  rect(scene, bubbleX + bubbleWidth / 2 - 4, bubbleY + bubbleHeight + 8, 4, 4, PALETTE.white);
+
+  if (bubbleBelowDesk) {
+    // The tail points up to the second-row desk; the bubble sits under the desk apron and
+    // visually belongs to that row instead of covering the first-row plaques.
+    rect(scene, bubbleX + bubbleWidth / 2 - 8, bubbleY - 4, 16, 4, PALETTE.white);
+    rect(scene, bubbleX + bubbleWidth / 2 - 4, bubbleY - 8, 8, 4, PALETTE.white);
+    rect(scene, bubbleX + bubbleWidth / 2 - 4, bubbleY - 12, 4, 4, PALETTE.white);
+  } else {
+    rect(scene, bubbleX + bubbleWidth / 2 - 8, bubbleY + bubbleHeight, 16, 4, PALETTE.white);
+    rect(scene, bubbleX + bubbleWidth / 2 - 4, bubbleY + bubbleHeight + 4, 8, 4, PALETTE.white);
+    rect(scene, bubbleX + bubbleWidth / 2 - 4, bubbleY + bubbleHeight + 8, 4, 4, PALETTE.white);
+  }
 
   if (selected) {
     label(
@@ -1253,10 +1293,6 @@ function stateLabel(state: OfficeAgentState): string {
     default:
       return "Offline";
   }
-}
-
-function drawClockBaseWithoutHands(scene: Container, x: number, y: number): void {
-  drawClockBase(scene, x, y);
 }
 
 function rect(

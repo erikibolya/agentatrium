@@ -117,7 +117,7 @@ dependency. CI verifies `wwwroot/app.css` and `wwwroot/js/office-pixel.js` exist
 - Eight interactive desk positions. Agents with higher `DeskIndex` values remain in the sidebar but
   are not drawn on the floor.
 - The sidebar is hidden below the `lg` breakpoint; the canvas and toolbar remain.
-- The 16:9 scene is letterboxed on wider viewports.
+- The 16:9 scene is pillarboxed on wider viewports (height-constrained with side margins); taller/narrower viewports letterbox it vertically.
 - Run evidence in the sidebar is a compact projection; the full timeline remains at `/runs/{id}`.
 - Later follow-up: a mobile sidebar drawer, overflow-desk representation, and visual regression
   coverage for the canvas. The board and office already share one selection and one read policy.

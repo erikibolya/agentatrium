@@ -38,6 +38,7 @@ public sealed class OfficeSidebarRenderingTests
         AssertStat(html, "idle", "1");
         AssertStat(html, "needs-you", "1");
         AssertStat(html, "done-tasks", "2");
+        Assert.Contains(">Done tasks<", html);
 
         foreach (var agent in snapshot.Agents)
         {
