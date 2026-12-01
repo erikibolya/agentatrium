@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace AgentAtrium.Tests.Database;
 
@@ -22,30 +23,41 @@ public sealed class DatabaseResetTests(PostgresFixture fixture) : DatabaseTestBa
     }
 
     [Fact]
-    public async Task ResetAsync_EmptiesEveryAgentAtriumTable()
+    public async Task ResetAsync_EmptiesEveryTableInTheModel()
     {
         await Database.SeedAsync();
 
+        IReadOnlyList<DatabaseSchema.MappedTable> tables;
         await using (var seeded = Database.CreateDbContext())
         {
+            tables = DatabaseSchema.MappedTables(seeded.Model);
+            Assert.NotEmpty(tables);
             Assert.NotEmpty(await seeded.Projects.ToListAsync());
-            Assert.NotEmpty(await seeded.Roles.ToListAsync());
-            Assert.NotEmpty(await seeded.Agents.ToListAsync());
-            Assert.NotEmpty(await seeded.TaskItems.ToListAsync());
-            Assert.NotEmpty(await seeded.Runs.ToListAsync());
-            Assert.NotEmpty(await seeded.RunEvents.ToListAsync());
-            Assert.NotEmpty(await seeded.Approvals.ToListAsync());
+
+            var resetSql = DatabaseSchema.BuildResetSql(seeded.Model);
+            foreach (var table in tables)
+            {
+                Assert.Contains(DatabaseSchema.QuoteTable(table), resetSql);
+            }
         }
 
         await Database.ResetAsync();
 
         await using var verify = Database.CreateDbContext();
-        Assert.Equal(0, await verify.Projects.CountAsync());
-        Assert.Equal(0, await verify.Roles.CountAsync());
-        Assert.Equal(0, await verify.Agents.CountAsync());
-        Assert.Equal(0, await verify.TaskItems.CountAsync());
-        Assert.Equal(0, await verify.Runs.CountAsync());
-        Assert.Equal(0, await verify.RunEvents.CountAsync());
-        Assert.Equal(0, await verify.Approvals.CountAsync());
+        await using var connection = new NpgsqlConnection(Database.ConnectionString);
+        await connection.OpenAsync();
+
+        foreach (var table in tables)
+        {
+            Assert.Equal(0, await CountRowsAsync(connection, table));
+        }
+    }
+
+    private static async Task<long> CountRowsAsync(NpgsqlConnection connection, DatabaseSchema.MappedTable table)
+    {
+        await using var command = new NpgsqlCommand(
+            $"SELECT COUNT(*) FROM {DatabaseSchema.QuoteTable(table)}",
+            connection);
+        return (long)(await command.ExecuteScalarAsync())!;
     }
 }

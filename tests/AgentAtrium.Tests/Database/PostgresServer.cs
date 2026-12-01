@@ -4,6 +4,15 @@ using Testcontainers.PostgreSql;
 namespace AgentAtrium.Tests.Database;
 
 /// <summary>
+/// A fully initialized PostgreSQL server. The container and the values derived from it are
+/// published together, so a caller can never observe a container without its connection data.
+/// </summary>
+internal sealed record PostgresServerHandle(
+    PostgreSqlContainer Container,
+    string ContainerId,
+    string AdminConnectionString);
+
+/// <summary>
 /// Owns the single PostgreSQL 17 container for the whole test assembly.
 /// </summary>
 /// <remarks>
@@ -12,13 +21,22 @@ namespace AgentAtrium.Tests.Database;
 /// container start. Each fixture gets its own database, so two collections can run in parallel
 /// without truncating each other's tables.
 ///
+/// A <see cref="Lazy{T}"/> task starts the container exactly once. The result is a single
+/// immutable <see cref="PostgresServerHandle"/>; there is no window where the container is visible
+/// before its connection string or container id are available.
+///
 /// The container is disposed once when the test host exits. Testcontainers' Ryuk reaper is the
 /// backstop when the host is killed before the exit handler runs.
 /// </remarks>
 internal static class PostgresServer
 {
-    private static readonly SemaphoreSlim Gate = new(1, 1);
-    private static volatile PostgreSqlContainer? _container;
+    private static readonly TimeSpan StartupTimeout = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan DisposeTimeout = TimeSpan.FromSeconds(10);
+
+    private static readonly Lazy<Task<PostgresServerHandle>> Start = new(
+        StartContainerAsync,
+        LazyThreadSafetyMode.ExecutionAndPublication);
+
     private static int _startCount;
 
     static PostgresServer()
@@ -29,20 +47,17 @@ internal static class PostgresServer
     /// <summary>Number of times the PostgreSQL container has been started in this assembly. Must stay 1.</summary>
     public static int StartCount => Volatile.Read(ref _startCount);
 
-    /// <summary>The container's Docker id, handy for asserting that fixtures share one server.</summary>
-    public static string ContainerId { get; private set; } = string.Empty;
+    public static Task<PostgresServerHandle> GetAsync(CancellationToken cancellationToken = default) =>
+        Start.Value.WaitAsync(cancellationToken);
 
-    /// <summary>Connection string for the container's default database, used for CREATE/DROP DATABASE.</summary>
-    public static string AdminConnectionString { get; private set; } = string.Empty;
-
-    public static async Task<string> CreateDatabaseAsync(CancellationToken cancellationToken = default)
+    public static async Task<string> CreateDatabaseAsync(
+        PostgresServerHandle server,
+        CancellationToken cancellationToken = default)
     {
-        _ = await GetContainerAsync(cancellationToken);
-
         // The name is generated here, never taken from test input, so quoting it is safe.
         var databaseName = $"atrium_test_{Guid.NewGuid():N}";
 
-        await using var connection = new NpgsqlConnection(AdminConnectionString);
+        await using var connection = new NpgsqlConnection(server.AdminConnectionString);
         await connection.OpenAsync(cancellationToken);
         await using var command = connection.CreateCommand();
         command.CommandText = $"CREATE DATABASE \"{databaseName}\"";
@@ -51,57 +66,68 @@ internal static class PostgresServer
         return databaseName;
     }
 
-    private static async Task<PostgreSqlContainer> GetContainerAsync(CancellationToken cancellationToken)
+    private static async Task<PostgresServerHandle> StartContainerAsync()
     {
-        if (_container is { } running)
-        {
-            return running;
-        }
+        var container = new PostgreSqlBuilder("postgres:17")
+            .WithDatabase("atrium")
+            .WithUsername("atrium")
+            .WithPassword("atrium")
+            .Build();
 
-        await Gate.WaitAsync(cancellationToken);
+        using var timeout = new CancellationTokenSource(StartupTimeout);
         try
         {
-            if (_container is null)
-            {
-                var container = new PostgreSqlBuilder("postgres:17")
-                    .WithDatabase("atrium")
-                    .WithUsername("atrium")
-                    .WithPassword("atrium")
-                    .Build();
-
-                await container.StartAsync(cancellationToken);
-
-                _container = container;
-                ContainerId = container.Id;
-                AdminConnectionString = container.GetConnectionString();
-                Interlocked.Increment(ref _startCount);
-            }
-
-            return _container;
+            // Bound both the provider's wait strategy and a Docker daemon that stops responding.
+            await container.StartAsync(timeout.Token)
+                .WaitAsync(StartupTimeout + DisposeTimeout, CancellationToken.None);
         }
-        finally
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
-            Gate.Release();
+            await DisposeContainerAsync(container);
+            throw new TimeoutException(
+                $"The PostgreSQL test container did not start within {StartupTimeout.TotalMinutes:0} minutes.");
         }
+        catch (TimeoutException)
+        {
+            await DisposeContainerAsync(container);
+            throw new TimeoutException(
+                $"The PostgreSQL test container did not start within {StartupTimeout.TotalMinutes:0} minutes.");
+        }
+
+        Interlocked.Increment(ref _startCount);
+        return new PostgresServerHandle(container, container.Id, container.GetConnectionString());
     }
 
     private static async Task DisposeAsync()
     {
-        await Gate.WaitAsync();
+        if (!Start.IsValueCreated)
+        {
+            return;
+        }
+
+        PostgresServerHandle server;
         try
         {
-            if (_container is null)
-            {
-                return;
-            }
-
-            var container = _container;
-            _container = null;
-            await container.DisposeAsync();
+            server = await Start.Value;
         }
-        finally
+        catch (Exception)
         {
-            Gate.Release();
+            // The start task already cleaned up after itself.
+            return;
+        }
+
+        await DisposeContainerAsync(server.Container);
+    }
+
+    private static async Task DisposeContainerAsync(PostgreSqlContainer container)
+    {
+        try
+        {
+            await container.DisposeAsync().AsTask().WaitAsync(DisposeTimeout);
+        }
+        catch (Exception)
+        {
+            // Ryuk removes the container when the process is gone even if this timed out.
         }
     }
 
@@ -109,7 +135,7 @@ internal static class PostgresServer
     {
         try
         {
-            Task.Run(DisposeAsync).Wait(TimeSpan.FromSeconds(10));
+            Task.Run(DisposeAsync).Wait(DisposeTimeout + TimeSpan.FromSeconds(5));
         }
         catch (Exception)
         {

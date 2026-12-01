@@ -10,12 +10,8 @@ namespace AgentAtrium.Tests.Database;
 /// </summary>
 public sealed class PostgresFixture : IAsyncLifetime
 {
-    private const string ResetSql = """
-        TRUNCATE TABLE "Projects", "Roles", "Agents", "TaskItems", "Runs", "RunEvents", "Approvals"
-        RESTART IDENTITY CASCADE;
-        """;
-
     private DbContextOptions<AtriumDbContext>? _options;
+    private string _adminConnectionString = string.Empty;
 
     /// <summary>Connection string for this collection's database.</summary>
     public string ConnectionString { get; private set; } = string.Empty;
@@ -24,16 +20,19 @@ public sealed class PostgresFixture : IAsyncLifetime
     public string DatabaseName { get; private set; } = string.Empty;
 
     /// <summary>Docker id of the shared container; equal for every fixture in the assembly.</summary>
-    public string ContainerId => PostgresServer.ContainerId;
+    public string ContainerId { get; private set; } = string.Empty;
 
     public async Task InitializeAsync()
     {
         // One database per xUnit collection on one container per assembly. Tests inside a
         // collection run sequentially, so they can share a database; a parallel collection
         // gets its own database and cannot truncate rows under another collection's tests.
-        DatabaseName = await PostgresServer.CreateDatabaseAsync();
+        var server = await PostgresServer.GetAsync();
+        DatabaseName = await PostgresServer.CreateDatabaseAsync(server);
 
-        ConnectionString = new NpgsqlConnectionStringBuilder(PostgresServer.AdminConnectionString)
+        ContainerId = server.ContainerId;
+        _adminConnectionString = server.AdminConnectionString;
+        ConnectionString = new NpgsqlConnectionStringBuilder(server.AdminConnectionString)
         {
             Database = DatabaseName
         }.ConnectionString;
@@ -67,14 +66,17 @@ public sealed class PostgresFixture : IAsyncLifetime
     }
 
     /// <summary>
-    /// Empties every AgentAtrium table without tearing down the schema. Truncate is much faster
-    /// than recreating the database; tests in one collection run sequentially so the shared
-    /// database is safe. Each test resets, which also makes every test class start clean.
+    /// Empties every table mapped by <see cref="AtriumDbContext"/> without tearing down the schema.
+    /// The table list comes from the EF model, so migrations that add tables are covered without
+    /// editing this harness. Truncate is much faster than recreating the database; tests in one
+    /// collection run sequentially so the shared database is safe. Each test resets, which also
+    /// makes every test class start clean.
     /// </summary>
     public async Task ResetAsync(CancellationToken cancellationToken = default)
     {
         await using var db = CreateDbContext();
-        await db.Database.ExecuteSqlRawAsync(ResetSql, cancellationToken);
+        var sql = DatabaseSchema.BuildResetSql(db.Model);
+        await db.Database.ExecuteSqlRawAsync(sql, cancellationToken);
     }
 
     public async Task DisposeAsync()
@@ -86,7 +88,7 @@ public sealed class PostgresFixture : IAsyncLifetime
 
         try
         {
-            await using var connection = new NpgsqlConnection(PostgresServer.AdminConnectionString);
+            await using var connection = new NpgsqlConnection(_adminConnectionString);
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
             command.CommandText = $"DROP DATABASE IF EXISTS \"{DatabaseName}\" WITH (FORCE)";

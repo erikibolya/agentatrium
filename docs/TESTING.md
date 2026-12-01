@@ -20,10 +20,10 @@
 
 Integration tests use `PostgresFixture` in `tests/AgentAtrium.Tests/Database/`:
 
-- one `postgres:17` container per test assembly, started once and disposed once;
+- one `postgres:17` container per test assembly, started once with a bounded startup timeout and disposed once;
 - one database per xUnit collection on that container, so a parallel collection cannot truncate another collection's rows;
-- `Database.MigrateAsync()` runs before the first test;
-- `ResetAsync()` truncates `Projects`, `Roles`, `Agents`, `TaskItems`, `Runs`, `RunEvents` and `Approvals` with `RESTART IDENTITY CASCADE` before every test.
+- `PostgresFixture.InitializeAsync` applies migrations with `db.Database.MigrateAsync()` before the first test;
+- `ResetAsync()` builds `TRUNCATE ... RESTART IDENTITY CASCADE` from every table mapped by `AtriumDbContext` (no hard-coded list) and runs it before every test.
 
 Database tests require Docker. There is no skip path: when Docker is not running the tests fail and the run is blocked rather than silently green.
 
@@ -50,11 +50,14 @@ public sealed class QueueClaimTests(PostgresFixture fixture) : DatabaseTestBase(
 |---|---|---|
 | Postgres fixture queries an empty database | `PostgresHarnessTests.Fixture_QueriesEmptyProjectsTable` | ✅ |
 | Postgres fixture creates contexts from a factory | `PostgresHarnessTests.Fixture_CreatesContextsFromFactory` | ✅ |
+| Postgres fixture runs PostgreSQL 17 | `PostgresHarnessTests.Fixture_RunsPostgres17` | ✅ |
+| Concurrent fixtures share one container and get distinct databases | `PostgresHarnessTests.ConcurrentFixtures_GetDistinctDatabasesOnOneContainer` | ✅ |
+| Concurrent lookups on a cold server return one initialized handle | `PostgresServerColdStartTests.ConcurrentLookups_ReturnOneFullyInitializedHandle` | ✅ |
 | Migrations are applied on fixture initialization | `PostgresHarnessTests.Fixture_AppliesInitialMigration` | ✅ |
 | Reset removes an inserted project | `DatabaseResetTests.ResetAsync_RemovesInsertedProject` | ✅ |
-| Reset empties every AgentAtrium table | `DatabaseResetTests.ResetAsync_EmptiesEveryAgentAtriumTable` | ✅ |
+| Reset empties every table in the EF model | `DatabaseResetTests.ResetAsync_EmptiesEveryTableInTheModel` | ✅ |
 | Same collection shares one fixture, container and database, sequentially | `SharedCollectionTestsA` / `SharedCollectionTestsB` | ✅ |
-| A parallel collection gets its own database and cannot truncate another | `ParallelDatabaseCollectionTests.ParallelCollection_OwnsItsDatabaseAndDoesNotTruncateAnother` | ✅ |
+| Sibling fixture instances get distinct databases on one container | `SiblingFixtureIsolationTests.SiblingFixtures_GetDistinctDatabasesOnOneContainer` | ✅ |
 | Task lifecycle allows valid transitions | `TaskStateMachineTests.CanTransition_AllowsExpectedTransitions` | ✅ |
 | Task lifecycle rejects invalid transitions | `TaskStateMachineTests.CanTransition_RejectsInvalidTransitions` | ✅ |
 | Invalid task transition throws with context | `TaskStateMachineTests.Transition_ThrowsForInvalidTransition` | ✅ |
@@ -137,9 +140,9 @@ The integration tests start their own `postgres:17` container through Testcontai
 3. `docker pull postgres:17` (warm the Testcontainers image)
 4. `dotnet test -c Release` (includes the Postgres integration tests; Docker is available on `ubuntu-latest`)
 5. `npm ci` + `npm run build` in `web/`
-6. asset smoke check
+6. asset existence check
 
-The generated CSS and JS are committed so a clean checkout runs without Node. The asset check keeps them in sync.
+The generated CSS and JS are committed so a clean checkout runs without Node. CI only verifies that the built files exist and are non-empty; it does not diff them against the committed files.
 
 ## 6. Feature → test inventory
 

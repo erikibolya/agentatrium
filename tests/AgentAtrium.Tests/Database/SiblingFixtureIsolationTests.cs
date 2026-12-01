@@ -3,15 +3,16 @@ using Microsoft.EntityFrameworkCore;
 namespace AgentAtrium.Tests.Database;
 
 /// <summary>
-/// Runs in a collection of its own, so xUnit may schedule it in parallel with
-/// <see cref="DatabaseCollection"/>. It proves that a separate collection gets its own database on
-/// the assembly-wide container and that truncating one database leaves the other intact.
+/// Runs in a separate xUnit collection, but deliberately does not synchronize with
+/// <see cref="DatabaseCollection"/>. It models a sibling collection by creating a second fixture
+/// and proves the harness contract: fixtures share one container and each gets a private database.
+/// It does not assert that xUnit scheduled the two collections at the same moment.
 /// </summary>
 [Collection(ParallelDatabaseCollection.Name)]
-public sealed class ParallelDatabaseCollectionTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+public sealed class SiblingFixtureIsolationTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     [Fact]
-    public async Task ParallelCollection_OwnsItsDatabaseAndDoesNotTruncateAnother()
+    public async Task SiblingFixtures_GetDistinctDatabasesOnOneContainer()
     {
         Assert.Equal(1, PostgresServer.StartCount);
 
@@ -21,13 +22,12 @@ public sealed class ParallelDatabaseCollectionTests(PostgresFixture fixture) : D
             await db.SaveChangesAsync();
         }
 
-        // A second fixture models a sibling collection. It must reuse the container but receive
-        // its own database, so neither collection's reset can touch the other's rows.
         var sibling = new PostgresFixture();
-        await sibling.InitializeAsync();
 
         try
         {
+            await sibling.InitializeAsync();
+
             Assert.Equal(Fixture.ContainerId, sibling.ContainerId);
             Assert.NotEqual(Fixture.DatabaseName, sibling.DatabaseName);
             Assert.Equal(1, PostgresServer.StartCount);

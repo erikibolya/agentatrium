@@ -28,7 +28,7 @@ The office is a view over that state, not a simulation. If an agent is waiting f
 | Data | PostgreSQL 17, EF Core 10, Dapper for queue claims |
 | Agent runtime | OpenCode HTTP API + server-sent events |
 | Supervisor | `BackgroundService` + Postgres-backed queue |
-| Tests | xUnit, Testcontainers (planned) |
+| Tests | xUnit, Testcontainers |
 | CI | GitHub Actions |
 
 ## Quick start
