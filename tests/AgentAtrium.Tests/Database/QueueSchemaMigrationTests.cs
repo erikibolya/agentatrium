@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -207,6 +208,8 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
                 (newerRunId, "Succeeded", startedAt.AddMinutes(5))
             ]);
 
+        Assert.Equal(1, await ReadTaskAttemptsAsync(temp.ConnectionString, taskId));
+
         await using (var db = temp.CreateDbContext())
         {
             await db.Database.MigrateAsync();
@@ -217,6 +220,11 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
 
         Assert.Equal(new[] { olderRunId, newerRunId }, runs.Select(run => run.Id));
         Assert.Equal(new[] { 1, 2 }, runs.Select(run => run.Attempt));
+
+        // TaskItems.Attempts must be lifted to the highest run attempt, so Attempts + 1 is 3
+        // and cannot collide with the unique (TaskId, Attempt) index.
+        var task = await verify.TaskItems.SingleAsync(item => item.Id == taskId);
+        Assert.Equal(2, task.Attempts);
 
         var indexes = await SchemaCatalog.IndexesAsync(temp.ConnectionString, "Runs");
         Assert.Contains("ux_runs_task_attempt", indexes.Keys);
@@ -251,6 +259,31 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
                 (newerRunId, "WaitingForApproval", startedAt.AddMinutes(5))
             ]);
 
+        var olderApprovalId = Guid.NewGuid();
+        var activeApprovalId = Guid.NewGuid();
+        var runEventId = Guid.NewGuid();
+
+        await using (var connection = new NpgsqlConnection(temp.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand(
+                """
+                INSERT INTO "Approvals" ("Id", "RunId", "Kind", "PayloadJson", "Status", "CreatedAt", "DecidedAt")
+                VALUES (@olderApprovalId, @olderRunId, 'permission', '{"command":"dotnet test"}', 'Pending', now(), NULL),
+                       (@activeApprovalId, @newerRunId, 'permission', '{"command":"dotnet test"}', 'Pending', now(), NULL);
+
+                INSERT INTO "RunEvents" ("Id", "RunId", "Type", "PayloadJson", "CreatedAt")
+                VALUES (@runEventId, @olderRunId, 'tool.read', '{"path":"README.md"}', now());
+                """,
+                connection);
+            command.Parameters.AddWithValue("olderApprovalId", olderApprovalId);
+            command.Parameters.AddWithValue("activeApprovalId", activeApprovalId);
+            command.Parameters.AddWithValue("olderRunId", olderRunId);
+            command.Parameters.AddWithValue("newerRunId", newerRunId);
+            command.Parameters.AddWithValue("runEventId", runEventId);
+            await command.ExecuteNonQueryAsync();
+        }
+
         await using (var db = temp.CreateDbContext())
         {
             await db.Database.MigrateAsync();
@@ -276,8 +309,73 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
         Assert.Null(newer.FailureReason);
         Assert.Equal("old run 1", newer.Summary);
 
+        Assert.Equal(2, (await verify.TaskItems.SingleAsync(item => item.Id == taskId)).Attempts);
+
+        // Pending approvals on superseded runs are expired; the surviving run keeps its approval.
+        var supersededApproval = await verify.Approvals.SingleAsync(approval => approval.Id == olderApprovalId);
+        Assert.Equal(ApprovalStatus.Expired, supersededApproval.Status);
+        Assert.NotNull(supersededApproval.DecidedAt);
+
+        var activeApproval = await verify.Approvals.SingleAsync(approval => approval.Id == activeApprovalId);
+        Assert.Equal(ApprovalStatus.Pending, activeApproval.Status);
+        Assert.Null(activeApproval.DecidedAt);
+
+        // The event log of the superseded run is preserved untouched.
+        var runEvent = await verify.RunEvents.SingleAsync(item => item.Id == runEventId);
+        Assert.Equal(olderRunId, runEvent.RunId);
+        Assert.Equal("tool.read", runEvent.Type);
+        using var payload = JsonDocument.Parse(runEvent.PayloadJson);
+        Assert.Equal("README.md", payload.RootElement.GetProperty("path").GetString());
+
         var indexes = await SchemaCatalog.IndexesAsync(temp.ConnectionString, "Runs");
         Assert.Contains("ux_runs_active_task", indexes.Keys);
+    }
+
+    [Fact]
+    public async Task Migration_UsesIdAsTheTieBreakerWhenActiveRunsStartAtTheSameTime()
+    {
+        await using var temp = await TemporaryDatabase.CreateAsync(Fixture.ConnectionString);
+
+        var projectId = Guid.NewGuid();
+        var roleId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var taskId = Guid.NewGuid();
+        var olderRunId = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        var newerRunId = Guid.Parse("00000000-0000-0000-0000-000000000002");
+        var startedAt = DateTimeOffset.UtcNow.AddHours(-2);
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await MigrateToInitialAsync(db);
+        }
+
+        await SeedInitialSchemaTaskAsync(
+            temp.ConnectionString,
+            projectId,
+            roleId,
+            agentId,
+            taskId,
+            [
+                (olderRunId, "Running", startedAt),
+                (newerRunId, "WaitingForApproval", startedAt)
+            ]);
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await db.Database.MigrateAsync();
+        }
+
+        await using var verify = temp.CreateDbContext();
+        var runs = await verify.Runs.ToListAsync();
+
+        Assert.Equal(2, runs.Count);
+        var superseded = runs.Single(run => run.Id == olderRunId);
+        var active = runs.Single(run => run.Id == newerRunId);
+        Assert.Equal(RunStatus.Failed, superseded.Status);
+        Assert.Equal("SupersededByMigration", superseded.FailureReason);
+        Assert.Equal(RunStatus.WaitingForApproval, active.Status);
+        Assert.Null(active.FailureReason);
+        Assert.Equal(new[] { 1, 2 }, runs.OrderBy(run => run.Attempt).Select(run => run.Attempt));
     }
 
     [Fact]
@@ -385,6 +483,17 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
         var initial = db.Database.GetMigrations()
             .Single(migration => migration.EndsWith("_Initial", StringComparison.Ordinal));
         await db.GetService<IMigrator>().MigrateAsync(initial);
+    }
+
+    private static async Task<int> ReadTaskAttemptsAsync(string connectionString, Guid taskId)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            """SELECT "Attempts" FROM "TaskItems" WHERE "Id" = @taskId""",
+            connection);
+        command.Parameters.AddWithValue("taskId", taskId);
+        return (int)(await command.ExecuteScalarAsync())!;
     }
 
     /// <summary>

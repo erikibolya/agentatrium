@@ -185,9 +185,13 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
             // Legacy databases predate the queue invariants. Repair that data before the unique
             // indexes exist, without deleting anything:
             // - every run gets a stable attempt number per task, oldest first;
+            // - TaskItems.Attempts is lifted to the highest run attempt so a supervisor that
+            //   derives the next attempt from it cannot collide with ux_runs_task_attempt;
             // - if a task somehow has more than one active run, the newest (StartedAt, then Id)
             //   stays active and the older ones are closed as Failed. Starting, Running and
-            //   WaitingForApproval all allow the Failed state in RunStateMachine.
+            //   WaitingForApproval all allow the Failed state in RunStateMachine;
+            // - pending approvals attached to those superseded runs are expired and stamped with
+            //   DecidedAt, so no approvable row points at a dead run.
             migrationBuilder.Sql(
                 """
                 WITH ranked AS (
@@ -199,6 +203,40 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                 SET "Attempt" = ranked.rn::int
                 FROM ranked
                 WHERE r."Id" = ranked."Id";
+                """);
+
+            migrationBuilder.Sql(
+                """
+                UPDATE "TaskItems" AS t
+                SET "Attempts" = GREATEST(t."Attempts", r."MaxAttempt")
+                FROM (
+                    SELECT "TaskId", MAX("Attempt") AS "MaxAttempt"
+                    FROM "Runs"
+                    GROUP BY "TaskId"
+                ) AS r
+                WHERE t."Id" = r."TaskId";
+                """);
+
+            // This runs before the runs are closed: the ranking uses the active statuses, which
+            // are still intact at this point.
+            migrationBuilder.Sql(
+                """
+                WITH ranked AS (
+                    SELECT "Id",
+                           row_number() OVER (
+                               PARTITION BY "TaskId"
+                               ORDER BY "StartedAt" DESC, "Id" DESC
+                           ) AS rn
+                    FROM "Runs"
+                    WHERE "Status" IN ('Starting', 'Running', 'WaitingForApproval')
+                )
+                UPDATE "Approvals" AS a
+                SET "Status" = 'Expired',
+                    "DecidedAt" = now()
+                FROM ranked
+                WHERE a."RunId" = ranked."Id"
+                  AND ranked.rn > 1
+                  AND a."Status" = 'Pending';
                 """);
 
             migrationBuilder.Sql(
@@ -271,6 +309,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            // Down reverses the schema only. The Up data repair (attempt renumbering,
+            // TaskItems.Attempts reconciliation, expired approvals and closed superseded runs)
+            // stays in place; the M2 columns are dropped together with their values. Take a backup
+            // before downgrading a real installation.
             // Drop the hand-written indexes before the columns they reference disappear.
             migrationBuilder.Sql(
                 """
