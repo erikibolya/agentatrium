@@ -3,53 +3,54 @@ namespace AgentAtrium.Core.OpenCode;
 /// <summary>The session created by OpenCode and the directory it was created in.</summary>
 public sealed record OpenCodeCreatedSession(string Id, string Directory, string? Title);
 
-/// <summary>The state returned when a session wait completes or gives up.</summary>
-public sealed record OpenCodeWaitResult(string Status, bool Completed);
+/// <summary>OpenCode's <c>Model.Ref</c>: a model id and provider id, with an optional variant.</summary>
+public sealed record OpenCodeModelRef(
+    string Id,
+    string ProviderId,
+    string? Variant = null);
 
-/// <summary>One message in a session transcript.</summary>
+/// <summary>One message in a session transcript. <see cref="Type"/> is OpenCode's message type.</summary>
 public sealed record OpenCodeMessage(
     string Id,
-    string Role,
+    string Type,
     string Text,
     DateTimeOffset? CreatedAt);
 
-/// <summary>The session transcript and a short summary of the last assistant reply.</summary>
+/// <summary>The session transcript and the latest assistant text, when there is one.</summary>
 public sealed record OpenCodeMessages(
     IReadOnlyList<OpenCodeMessage> Messages,
     string? Summary);
 
-/// <summary>Cost and token counters. Missing fields stay null so unknown providers survive.</summary>
+/// <summary>Cost and token counters from <c>TokenUsage.Info</c> and <c>Money.USD</c>.</summary>
 public sealed record OpenCodeUsage(
-    decimal? Cost,
-    long? Tokens,
-    long? InputTokens = null,
-    long? OutputTokens = null,
-    long? ReasoningTokens = null,
-    long? CachedTokens = null);
+    decimal Cost,
+    long Tokens,
+    long InputTokens,
+    long OutputTokens,
+    long ReasoningTokens,
+    long CachedTokens);
 
-/// <summary>Usage attributed to a single session.</summary>
+/// <summary>Usage attributed to a single session, read from <c>Session.Info</c>.</summary>
 public sealed record OpenCodeSessionUsage(
     string SessionId,
-    OpenCodeUsage Usage,
-    string? Status)
+    OpenCodeUsage Usage)
 {
-    public decimal? Cost => Usage.Cost;
+    public decimal Cost => Usage.Cost;
 
-    public long? Tokens => Usage.Tokens;
+    public long Tokens => Usage.Tokens;
 }
 
-/// <summary>
-/// Server usage totals. <see cref="Session"/> is populated only when the server reports
-/// per-session usage for the requested session.
-/// </summary>
+/// <summary>Aggregate session statistics plus the requested session's own usage.</summary>
 public sealed record OpenCodeStats(
     OpenCodeUsage Total,
-    int? SessionCount,
-    OpenCodeSessionUsage? Session)
+    int SessionCount,
+    OpenCodeSessionUsage Session)
 {
-    public decimal? Cost => Total.Cost;
+    /// <summary>The requested session's cost, from <c>Session.Info.cost</c>.</summary>
+    public decimal Cost => Session.Cost;
 
-    public long? Tokens => Total.Tokens;
+    /// <summary>The requested session's tokens, from <c>Session.Info.tokens</c>.</summary>
+    public long Tokens => Session.Tokens;
 }
 
 /// <summary>One changed file in a session diff.</summary>
@@ -58,7 +59,7 @@ public sealed record OpenCodeDiffFile(
     string Patch,
     int Additions,
     int Deletions,
-    string? Status);
+    string Status);
 
 /// <summary>The files changed by the session's latest turn.</summary>
 public sealed record OpenCodeDiff(IReadOnlyList<OpenCodeDiffFile> Files);

@@ -90,33 +90,51 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Toy repo commits and tracks changes | `ToyRepoFixtureTests.Commit_StagesAndRecordsChange` | ✅ |
 | Toy verify command gates on `verified.marker` | `ToyRepoFixtureTests.VerifyCommand_FailsWithoutMarkerAndSucceedsWithMarker` | ✅ |
 | Toy repo removes its temp directory | `ToyRepoFixtureTests.Dispose_RemovesTemporaryDirectory` | ✅ |
-| Fake OpenCode server creates a session in the requested directory | `FakeOpenCodeServerTests.CreateSession_ReturnsRequestedDirectory` | ✅ |
-| Fake OpenCode session endpoints respond and record requests | `FakeOpenCodeServerTests.SessionEndpoints_RespondAndRecordRequests` | ✅ |
+| Fake OpenCode server creates a session in the requested directory | `FakeOpenCodeServerTests.CreateSession_ReturnsRequestedDirectoryInDataEnvelope` | ✅ |
+| Fake OpenCode server rejects a top-level directory-only create | `FakeOpenCodeServerTests.CreateSession_RejectsTopLevelDirectoryOnly` | ✅ |
+| Fake OpenCode session endpoints use the published envelopes and record requests | `FakeOpenCodeServerTests.SessionEndpoints_UsePublishedShapesAndRecordRequests` | ✅ |
+| Fake OpenCode agent endpoint rejects a model in the agent body | `FakeOpenCodeServerTests.Agent_RejectsModelInAgentBody` | ✅ |
+| Fake OpenCode prompt endpoint rejects a non-published body | `FakeOpenCodeServerTests.Prompt_RejectsNonPublishedBody` | ✅ |
+| Fake OpenCode interrupt reports running vs idle semantics | `FakeOpenCodeServerTests.Interrupt_ReturnsTrueWhileRunningAndFalseWhenIdle` | ✅ |
 | Fake OpenCode edit mode writes into the session directory | `FakeOpenCodeServerTests.SucceedWithEdit_WritesFileIntoSessionDirectory` | ✅ |
 | Fake OpenCode wrong-directory mode is detectable | `FakeOpenCodeServerTests.WrongDirectory_IsDetectable` | ✅ |
 | Fake OpenCode hang mode honours cancellation | `FakeOpenCodeServerTests.Hang_WaitHonoursCancellation` | ✅ |
-| Fake OpenCode failure mode is observable | `FakeOpenCodeServerTests.Fail_IsObservable` | ✅ |
-| Fake OpenCode permission mode returns a permission request | `FakeOpenCodeServerTests.PermissionAsked_WaitReturnsPermissionRequest` | ✅ |
+| Fake OpenCode failure mode uses 502 SkillLoadError and 503 wait | `FakeOpenCodeServerTests.Fail_IsObservable` | ✅ |
+| Fake OpenCode permission mode uses the published permission endpoint | `FakeOpenCodeServerTests.PermissionAsked_WaitReturnsNoContentAndPermissionEndpoint` | ✅ |
+| Fake OpenCode messages honour order, limit and cursor | `FakeOpenCodeServerTests.Messages_HonourOrderLimitAndCursor` | ✅ |
+| Fake OpenCode health uses `/api/info`; `/global/health` is not published | `FakeOpenCodeServerTests.Health_UsesApiInfoAndGlobalHealthIsNotPublished` | ✅ |
+| Fake OpenCode active sessions use the running map | `FakeOpenCodeServerTests.ActiveSessions_UsePublishedMapShape` | ✅ |
+| Fake OpenCode server supports a base path prefix | `FakeOpenCodeServerTests.Server_SupportsABasePathPrefix` | ✅ |
 | Fake OpenCode server stops on dispose | `FakeOpenCodeServerTests.DisposeAsync_StopsServer` | ✅ |
-| Run API creates a session in the requested directory | `OpenCodeRunApiTests.CreateSession_SendsDirectoryAndTitle_AndReturnsCreatedDirectory` | ✅ |
-| Run API sets agent/model before prompting and accepts 202/204 | `OpenCodeRunApiTests.SetAgentAndPrompt_SendExpectedBodies_AndAcceptQueuedResponses` | ✅ |
-| Run API wait returns completed when the agent stops | `OpenCodeRunApiTests.Wait_ReturnsCompleted_WhenAgentStops` | ✅ |
-| Run API wait accepts 204 as idle | `OpenCodeRunApiTests.Wait_AcceptsNoContentAsCompleted` | ✅ |
-| Run API wait surfaces a permission state without interrupting | `OpenCodeRunApiTests.Wait_ReturnsPermissionStateWithoutInterrupting` | ✅ |
-| Run API wait timeout is typed and interrupts exactly once | `OpenCodeRunApiTests.Wait_ThrowsTimeout_AndInterruptsExactlyOnce` | ✅ |
-| Run API wait falls back to session-status polling on 404 | `OpenCodeRunApiTests.Wait_FallsBackToSessionPolling_WhenWaitEndpointIsMissing` | ✅ |
-| Run API polling fallback honours the deadline | `OpenCodeRunApiTests.Wait_FallsBackToSessionPolling_AndTimesOut` | ✅ |
-| Run API maps messages and the assistant summary | `OpenCodeRunApiTests.Messages_MapAssistantReplyAndSummary` | ✅ |
-| Run API maps cost, tokens and per-session usage | `OpenCodeRunApiTests.Stats_MapCostTokensAndSessionUsage` | ✅ |
-| Run API maps changed files and patches | `OpenCodeRunApiTests.Diff_MapsChangedFiles` | ✅ |
-| Run API maps HTTP 500 to unavailable and keeps the body | `OpenCodeRunApiTests.ServerError_ThrowsUnavailableWithBody` | ✅ |
+| Run API create sends `location.directory` and reads the data envelope | `OpenCodeRunApiTests.CreateSession_SendsLocationDirectoryAndReadsDataEnvelope` | ✅ |
+| Run API exposes a wrong session directory to the caller | `OpenCodeRunApiTests.CreateSession_WrongDirectory_IsVisibleInTheCreatedSession` | ✅ |
+| Run API selects agent and model through separate published endpoints | `OpenCodeRunApiTests.SetAgentAndModel_SendSeparatePublishedBodiesBeforePrompt` | ✅ |
+| Run API skips the model endpoint when no model is given | `OpenCodeRunApiTests.SetAgent_WithoutModel_DoesNotCallModelEndpoint` | ✅ |
+| Run API prompt sends `text` and accepts the published queued response | `OpenCodeRunApiTests.Prompt_SendsTextAndAcceptsPublishedQueuedResponse` | ✅ |
+| Run API prompt tolerates 202/204 queued status codes | `OpenCodeRunApiTests.Prompt_ToleratesQueuedStatusCodes` | ✅ |
+| Run API maps prompt 502 SkillLoadError to a protocol error with the body | `OpenCodeRunApiTests.Prompt_502SkillLoadError_ThrowsProtocolWithBody` | ✅ |
+| Run API maps prompt 500 to unavailable | `OpenCodeRunApiTests.Prompt_500_ThrowsUnavailable` | ✅ |
+| Run API wait returns on 204 without interrupting | `OpenCodeRunApiTests.Wait_ReturnsAfterNoContentWithoutInterrupting` | ✅ |
+| Run API wait maps 404 to the published SessionNotFound body | `OpenCodeRunApiTests.Wait_SessionNotFound_ThrowsProtocolWithPublishedBody` | ✅ |
+| Run API wait maps 503 to unavailable | `OpenCodeRunApiTests.Wait_503_ThrowsUnavailable` | ✅ |
+| Run API wait timeout is typed and interrupts exactly once | `OpenCodeRunApiTests.Wait_Timeout_InterruptsExactlyOnce` | ✅ |
+| Run API wait does not interrupt when the deadline was already passed | `OpenCodeRunApiTests.Wait_DeadlineAlreadyPassed_DoesNotInterrupt` | ✅ |
+| Run API reads assistant content[] and user text from the message envelope | `OpenCodeRunApiTests.Messages_ReadsPublishedEnvelopeAndFiltersAssistantContent` | ✅ |
+| Run API follows `cursor.next` without assuming a single page | `OpenCodeRunApiTests.Messages_FollowsCursor` | ✅ |
+| Run API summary is null when the assistant produced no text | `OpenCodeRunApiTests.Messages_SummaryIsNull_WhenAssistantHasNoText` | ✅ |
+| Run API combines aggregate stats with session cost/tokens | `OpenCodeRunApiTests.Stats_MapsAggregateAndSessionInfo` | ✅ |
+| Run API keeps aggregate totals distinct from the requested session | `OpenCodeRunApiTests.Stats_DistinguishesAggregateTotalsFromTheRequestedSession` | ✅ |
+| Run API maps the published diff envelope and status | `OpenCodeRunApiTests.Diff_MapsPublishedEnvelopeAndStatus` | ✅ |
 | Run API maps an unknown session body to a protocol error | `OpenCodeRunApiTests.UnknownSession_ThrowsProtocolWithRawBody` | ✅ |
 | Run API maps connection failure to unavailable | `OpenCodeRunApiTests.ConnectionFailure_ThrowsUnavailable` | ✅ |
 | Run API maps malformed JSON to a protocol error | `OpenCodeRunApiTests.MalformedJson_ThrowsProtocol` | ✅ |
-| Run API exposes a wrong session directory to the caller | `OpenCodeRunApiTests.WrongDirectory_IsVisibleInTheCreatedSession` | ✅ |
-| Fake OpenCode health, info and active sessions work with the observer | `OpenCodeRunApiTests.HealthInfoAndActiveSessions_WorkWithOpenCodeClient` | ✅ |
-| Fake OpenCode health falls back to `/api/info` | `OpenCodeRunApiTests.Health_FallsBackToInfo_WhenGlobalHealthIsMissing` | ✅ |
+| Run API preserves a BaseAddress path prefix | `OpenCodeRunApiTests.BaseAddressPath_IsPreserved` | ✅ |
 | Run API DI uses a dedicated infinite-timeout client | `OpenCodeRunApiTests.AddAtriumInfrastructure_RegistersRunApiWithInfiniteTimeout` | ✅ |
+| Observer health uses `/api/info` as the primary surface | `OpenCodeClientTests.Health_UsesApiInfoAsThePrimarySurface` | ✅ |
+| Observer health and active sessions preserve a BaseAddress path | `OpenCodeClientTests.HealthAndActiveSessions_PreserveABaseAddressPath` | ✅ |
+| Observer health returns offline when Info cannot be reached | `OpenCodeClientTests.Health_ReturnsOffline_WhenInfoCannotBeReached` | ✅ |
+| Observer active sessions parse the published running map | `OpenCodeClientTests.ActiveSessions_ParsesThePublishedRunningMap` | ✅ |
+| Observer active sessions return empty when the server is offline | `OpenCodeClientTests.ActiveSessions_ReturnsEmpty_WhenTheServerIsOffline` | ✅ |
 | Task prompt renderer emits the exact first-attempt prompt | `TaskPromptRendererTests.Render_AttemptOne_MatchesExactExpectedPrompt` | ✅ |
 | Retry prompt includes failure reason and verify output | `TaskPromptRendererTests.Render_AttemptTwo_MatchesExactExpectedPrompt` | ✅ |
 | Prompt states when no verify command is configured | `TaskPromptRendererTests.Render_WithoutVerifyCommand_StatesThatNoneIsConfigured` | ✅ |
@@ -131,7 +149,6 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Identical input renders byte-identical prompts | `TaskPromptRendererTests.Render_SameInputTwice_IsByteIdentical` | ✅ |
 | Prompt is LF-only and independent of the current culture | `TaskPromptRendererTests.Render_IsLfOnlyAndIndependentOfCurrentCulture` | ✅ |
 | Dashboard renders seeded board | — | ⏳ M1 |
-| OpenCode health and session list | — | ⏳ M1 |
 | SSE client emits an event with the default type | `OpenCodeEventStreamClientTests.ReadAsync_EmitsEventWithMessageTypeWhenEventFieldIsAbsent` | ✅ |
 | SSE multi-line data and CRLF line endings | `OpenCodeEventStreamClientTests.ReadAsync_JoinsMultiLineDataAndHandlesCrlf` | ✅ |
 | SSE comments and keep-alives are ignored | `OpenCodeEventStreamClientTests.ReadAsync_IgnoresCommentsAndKeepAlives` | ✅ |
@@ -161,31 +178,39 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 `tests/AgentAtrium.Tests/Fixtures/` holds the deterministic fixtures for the M2 supervisor:
 
 - `ToyRepoFixture` creates a disposable git repository on `dev` with local identity and signing config, one initial commit, and `verify.sh`/`verify.cmd` scripts that exit 0 only when `verified.marker` exists. Use `RunGit`, `WriteFile`, `Commit` and `RunVerify`.
-- `FakeOpenCodeServer` runs Kestrel on a random loopback port and records every request. Modes: `Succeed`, `SucceedWithEdit` (writes a file into the session directory), `Fail`, `Hang` (wait blocks until cancelled), `WrongDirectory` and `PermissionAsked`. Use `CreateClient()` and `FindSession(id)` for assertions. It serves health, info, active sessions, session status and the run endpoints; `WaitEndpointUnavailable` forces the polling fallback, `WaitReturnsNoContent` returns the documented 204 wait response, `PromptStatusCode` selects 202/204, `ReturnMalformedJson` exercises protocol errors, and `HealthEndpointAvailable` exercises the `/api/info` fallback.
+- `FakeOpenCodeServer` runs Kestrel on a random loopback port and records every request. It serves the published v2 envelopes (`{ data: ... }`) for info, session create/get, agent, model, prompt, wait, messages, stats, diff, interrupt, active sessions and the session permission list. Request bodies are strict: create requires `location.directory`, agent rejects a `model`, prompt requires `text`, and model requires `Model.Ref`. Modes: `Succeed`, `SucceedWithEdit`, `Fail` (502 SkillLoadError on prompt, 503 on wait), `Hang`, `WrongDirectory` and `PermissionAsked`. `MessagePageSize` exercises cursor following, `PromptStatusCode` selects 202/204, `PromptFailureStatusCode` selects 500/502, `ReturnMalformedJson` exercises protocol errors, `HealthEndpointAvailable` enables the legacy `/global/health`, and `basePath` exercises BaseAddress prefixes. Use `CreateClient()` and `FindSession(id)` for assertions.
 
 Supervisor tests must use these fixtures rather than a real OpenCode server or the main checkout.
 
 ### OpenCode run API contract
 
-`OpenCodeRunApi` implements `IOpenCodeRunApi` over a dedicated typed `HttpClient` (`opencode-run-api`) with `Timeout.InfiniteTimeSpan`; the 3-second health client is never reused. Calls are bounded by the caller's token, and `WaitAsync` uses its explicit deadline.
+`OpenCodeRunApi` implements `IOpenCodeRunApi` against the published OpenCode v2 HttpApi (`https://opencode.ai/docs/api`, `https://opencode.ai/docs/openapi.json`). It uses a dedicated typed `HttpClient` (`opencode-run-api`) with `Timeout.InfiniteTimeSpan`; the 3-second health client is never reused. Calls are bounded by the caller's token, and `WaitAsync` uses its explicit deadline.
 
-| Operation | OpenCode surface | Contract |
+| Operation | OpenCode operation | Published contract |
 |---|---|---|
-| Create session | `POST /api/session` | Body carries the absolute directory and title; the returned directory is exposed so the supervisor can assert it equals the worktree |
-| Select agent | `POST /api/session/{id}/agent` | Agent and optional model are sent before the prompt |
-| Prompt | `POST /api/session/{id}/prompt` | Queued semantics; any 2xx including 202 and 204 is success |
-| Wait | `POST /api/experimental/session/{id}/wait` | 204 means idle; a 404 falls back to polling `GET /api/session/{id}` every 2 s until the deadline |
-| Messages | `GET /api/session/{id}/message` | Role, text parts and the last assistant reply as the summary |
-| Stats | `GET /api/experimental/session/stats` | Cost, token totals and the matching per-session usage when reported |
-| Diff | `GET /api/session/{id}/diff` | File, patch, additions, deletions |
-| Interrupt | `POST /api/session/{id}/interrupt` | Best-effort stop; used once when the wait deadline expires |
+| Create session | `session.create` `POST /api/session` | Body `{ location: { directory }, title }`; response `{ data: Session.Info }`; directory is `data.location.directory` |
+| Select agent | `session.switchAgent` `POST /api/session/{id}/agent` | Body `{ agent }` only; 204 |
+| Select model | `session.switchModel` `POST /api/session/{id}/model` | Body `{ model: { id, providerID, variant? } }`; 204 |
+| Prompt | `session.prompt` `POST /api/session/{id}/prompt` | Body `{ text }`; 200 is the published queued response; 202/204 are tolerated; 502 is SkillLoadError |
+| Wait | `experimental.session.wait` `POST /api/experimental/session/{id}/wait` | 204 only, meaning the agent stopped/idle; 404 is SessionNotFound; idle is not success |
+| Messages | `session.message.list` `GET /api/session/{id}/message` | `{ data: Session.Message.Info[], cursor }`; assistant has `content[]`, user has `text`; request `order=asc&limit=100` and follow `cursor.next` |
+| Stats | `experimental.session.stats` `GET /api/experimental/session/stats` | `{ data: SessionStats.Info }`; `sessions` is an integer and `tokens` is `TokenUsage.Info`; per-session cost/tokens come from `session.get` |
+| Diff | `session.diff` `GET /api/session/{id}/diff` | `{ data: FileDiff.Info[] }`; every item requires `file`, `patch`, `additions`, `deletions`, `status` |
+| Interrupt | `session.interrupt` `POST /api/session/{id}/interrupt` | 200 `{ interrupted: bool }`; used once when an in-flight wait times out |
+| Active sessions | `session.active` `GET /api/session/active` | `{ data: { "ses_x": { "type": "running" } } }` |
+| Health | `server.info` `GET /api/info` | Primary health path; `/global/health` is only a legacy fallback |
+
+The active-session map carries only the session id and `type`; the observer reports `Title` and `Directory` as null rather than inventing them.
 
 Failure mapping:
 
-- HTTP 5xx, 408, 429 and transport failures raise `OpenCodeUnavailableException`.
-- Unexpected 4xx, missing bodies and malformed JSON raise `OpenCodeProtocolException`; the raw body is logged and kept on the exception.
-- Deadline expiry interrupts the session exactly once and raises `OpenCodeTimeoutException` with the deadline.
-- Unknown response fields are ignored. Responses wrapped in `{ "data": ... }` and the older unwrapped shapes are both accepted.
+- Prompt HTTP 502 (SkillLoadError) is a protocol failure with the raw body; it is not a transport retry.
+- Other 5xx, 408, 429 and transport failures raise `OpenCodeUnavailableException`.
+- Unexpected 4xx, missing envelopes, missing required fields, malformed JSON and wrong response shapes raise `OpenCodeProtocolException`; the raw body is logged and kept on the exception.
+- Deadline expiry raises `OpenCodeTimeoutException`. The session is interrupted once only when the wait request was still in flight; a deadline that has already passed never sends an interrupt.
+- Unknown fields are ignored, but bare arrays, `{ info, parts }` messages, per-session stats arrays and status/outcome liveness shapes are rejected.
+- Create and prompt do not send the optional client id, so a blind retry can create a duplicate session or message; the supervisor must record the session id first.
+- A `BaseAddress` path such as `http://host/opencode/` is preserved when resolving `/api/session`.
 
 The deadline tests use short (600 ms) deadlines and bounded outer tokens, so a regression cannot hang the suite.
 
@@ -238,9 +263,9 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Project loop row | Supervisor starts a project | One row per project; enums stored as names; status and actor survive a reload |
 | Board card | Click card | Agent detail panel shows the matching agent |
 | Office canvas | Open office view | Canvas mounts, agents match the board |
-| OpenCode observer | Live session starts | Card updates without refresh |
+| OpenCode observer | Live session starts | Active-session running map and `/api/info` health; card refresh is M1 |
 | OpenCode event stream | OpenCode streams events over SSE | SSE type + raw payload exposed; reconnect with backoff; 401/403/404 fails fast |
-| OpenCode run API | Supervisor starts a run | Session directory echoed; agent/model before prompt; 202/204 queued; wait or poll; messages/stats/diff mapped; timeout interrupts once |
+| OpenCode run API | Supervisor starts a run | `location.directory`; `/agent` then `/model`; prompt 200/202/204; 204-only wait; messages cursor; aggregate stats + session cost; diff status; timeout interrupt |
 | Supervisor loop | Start a project loop | Queue drains; stop reason recorded |
 | Task prompt | Supervisor starts a run | Exact attempt 1 and retry prompts; 4 KB feedback tail; constraints present |
 | Approval | Click approve | Run resumes; approval row is approved |

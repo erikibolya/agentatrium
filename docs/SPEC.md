@@ -153,13 +153,18 @@ AgentAtrium uses the OpenCode HTTP API and event stream. The server is external;
 
 | Need | OpenCode surface |
 |---|---|
-| Health | `GET /global/health`, fallback `GET /api/info` |
-| Active sessions | `GET /api/session/active` |
-| Create session | `POST /api/session` with location and agent |
-| Prompt | `POST /api/session/{id}/prompt` |
-| Messages | `GET /api/session/{id}/message` |
+| Health | `GET /api/info` (legacy servers: `GET /global/health`) |
+| Active sessions | `GET /api/session/active` (`{ data: { ses_x: { type: "running" } } }`) |
+| Create session | `POST /api/session` with `{ location: { directory }, title }` |
+| Agent / model | `POST /api/session/{id}/agent`, then `POST /api/session/{id}/model` |
+| Prompt | `POST /api/session/{id}/prompt` with `{ text }` |
+| Wait | `POST /api/experimental/session/{id}/wait` (204 means idle) |
+| Messages | `GET /api/session/{id}/message` (`{ data, cursor }`) |
+| Stats | `GET /api/experimental/session/stats` plus `GET /api/session/{id}` |
+| Diff | `GET /api/session/{id}/diff` (`{ data: FileDiff.Info[] }`) |
+| Interrupt | `POST /api/session/{id}/interrupt` |
 | Live events | server-sent events from the event endpoint |
-| Permissions | permission events and approval responses |
+| Permissions | permission events and the session permission endpoints |
 
 Implementation rules:
 
