@@ -488,6 +488,19 @@ public sealed class RunExecutor(
 
         if (!terminal.Changed)
         {
+            if (terminal.Run.Status == RunStatus.Succeeded)
+            {
+                // The execution strategy re-ran the success unit after the transaction committed but
+                // its acknowledgement was lost (or another writer recorded the same success). The
+                // stored Succeeded row is the stronger fact: return it instead of interrupting the
+                // session, logging a lost lease and rewriting the outcome as LeaseLost.
+                logger.LogInformation(
+                    "Run {RunId} was already Succeeded when the success CAS re-ran; returning the stored success. The worktree stays.",
+                    execution.RunId);
+
+                return RunOutcome.FromRun(terminal.Run);
+            }
+
             logger.LogWarning(
                 "Run {RunId} lost the success CAS to the stored {Status} outcome; the worktree stays.",
                 execution.RunId,

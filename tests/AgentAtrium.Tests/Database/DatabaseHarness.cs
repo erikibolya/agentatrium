@@ -21,7 +21,9 @@ public sealed class DatabaseHarness(PostgresFixture fixture)
     public AtriumDbContext CreateRetryingDbContext() => Fixture.CreateRetryingDbContext();
 
     /// <summary>Factory with the production <c>EnableRetryOnFailure</c> policy.</summary>
-    public IDbContextFactory<AtriumDbContext> CreateRetryingFactory() => Fixture.CreateRetryingFactory();
+    public IDbContextFactory<AtriumDbContext> CreateRetryingFactory(
+        Action<DbContextOptionsBuilder<AtriumDbContext>>? configure = null) =>
+        Fixture.CreateRetryingFactory(configure);
 
     public Task ResetAsync(CancellationToken cancellationToken = default) =>
         Fixture.ResetAsync(cancellationToken);

@@ -86,14 +86,24 @@ public sealed class PostgresFixture : IAsyncLifetime
     }
 
     /// <summary>Creates a factory whose contexts match the production retry policy.</summary>
-    public IDbContextFactory<AtriumDbContext> CreateRetryingFactory()
+    /// <param name="configure">Optional extra options, for test interceptors.</param>
+    public IDbContextFactory<AtriumDbContext> CreateRetryingFactory(
+        Action<DbContextOptionsBuilder<AtriumDbContext>>? configure = null)
     {
         if (_retryingOptions is null)
         {
             throw new InvalidOperationException("The Postgres fixture has not been initialized.");
         }
 
-        return new FixedDbContextFactory(_retryingOptions);
+        var options = _retryingOptions;
+        if (configure is not null)
+        {
+            var builder = new DbContextOptionsBuilder<AtriumDbContext>(options);
+            configure(builder);
+            options = builder.Options;
+        }
+
+        return new FixedDbContextFactory(options);
     }
 
     /// <summary>

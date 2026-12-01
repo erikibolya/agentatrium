@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
@@ -7,6 +8,7 @@ using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -167,6 +169,35 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal(SeedCost + 0.25m, agent.CostToday);
 
         Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == RunLifecycle.ReviewPendingEventType);
+    }
+
+    [Fact]
+    public async Task Apply_ReviewPendingMarkerWriteFailure_RollsBackTheAgentCost()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistSucceededRunAsync(graph, claim, cost: 0.25m);
+        var interceptor = new FailRunEventInsertInterceptor();
+        var factory = Database.CreateRetryingFactory(
+            options => options.AddInterceptors(interceptor));
+        var lifecycle = CreateLifecycle(autoCompleteReview: false, factory: factory);
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(
+            () => lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim));
+        Assert.Contains("scripted RunEvents insert failure", error.ToString(), StringComparison.Ordinal);
+        Assert.True(interceptor.Attempts > 0);
+
+        // The agent UPDATE ran before the marker INSERT, so this proves it was rolled back with
+        // the failed marker instead of committing a cost without the marker.
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Working, agent.State);
+        Assert.Equal(graph.Task.Title, agent.CurrentTask);
+        Assert.Equal(SeedCost, agent.CostToday);
+
+        Assert.Empty(await ReadEventsAsync(run.Id));
     }
 
     [Fact]
@@ -559,10 +590,13 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal(TaskStopReason.Cancelled, RunLifecycle.MapStopReason(RunFailureReason.None, RunStatus.Cancelled));
     }
 
-    private RunLifecycle CreateLifecycle(bool autoCompleteReview = true, bool retrying = false)
+    private RunLifecycle CreateLifecycle(
+        bool autoCompleteReview = true,
+        bool retrying = false,
+        IDbContextFactory<AtriumDbContext>? factory = null)
     {
         var clock = new ManualTimeProvider(Clock);
-        var factory = retrying ? Database.CreateRetryingFactory() : Database.CreateFactory();
+        factory ??= retrying ? Database.CreateRetryingFactory() : Database.CreateFactory();
 
         return new RunLifecycle(
             factory,
@@ -718,5 +752,47 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     {
         await using var db = Database.CreateDbContext();
         return await db.RunEvents.AsNoTracking().ToListAsync();
+    }
+
+    /// <summary>
+    /// Fails the marker INSERT (not the marker SELECT) so a test can prove the agent cost and the
+    /// review-pending marker roll back together.
+    /// </summary>
+    private sealed class FailRunEventInsertInterceptor : DbCommandInterceptor
+    {
+        private int _attempts;
+
+        public int Attempts => Volatile.Read(ref _attempts);
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            ThrowIfMarkerInsert(command);
+            return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            ThrowIfMarkerInsert(command);
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        private void ThrowIfMarkerInsert(DbCommand command)
+        {
+            if (!command.CommandText.Contains("INSERT INTO \"RunEvents\"", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            Interlocked.Increment(ref _attempts);
+            throw new InvalidOperationException("scripted RunEvents insert failure");
+        }
     }
 }

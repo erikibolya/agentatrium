@@ -273,8 +273,8 @@ public sealed class RunLifecycle(
     /// <summary>
     /// Leaves a successful task in Review for the M3 reviewer gate. The durable marker is the
     /// <c>review.pending</c> event for the run: a second application finds it and does not add the
-    /// cost again. The advisory lock, marker check, agent update and marker write run in one
-    /// execution-strategy transaction, so production's Npgsql retries wrap the whole unit.
+    /// cost again. The advisory lock, marker check, agent update and marker insert run in one
+    /// execution-strategy transaction, so the marker and the cost commit or roll back together.
     /// </summary>
     private async Task<RunLifecycleResult> LeaveReviewPendingAsync(
         RunOutcome outcome,
@@ -315,11 +315,10 @@ public sealed class RunLifecycle(
                         new ReviewPendingCompletion(ReviewPendingKind.NotReview, current, null, 0));
                 }
 
-                // Serialize concurrent applications of the same run. A row lock would block the
-                // event sink's INSERT (its foreign key takes a KEY SHARE lock on the run row) from
-                // a second connection, so use a transaction-scoped advisory lock keyed by the run
-                // id instead. The event marker below is written while this lock is held, so the
-                // second applier sees it after the first commits.
+                // Serialize concurrent applications of the same run. The marker is inserted through
+                // this same context and transaction; the transaction-scoped advisory lock makes a
+                // second applier wait until this transaction commits, then its marker check sees
+                // the committed marker and returns NoOp instead of adding the cost again.
                 await db.Database.ExecuteSqlInterpolatedAsync(
                     $"SELECT pg_advisory_xact_lock(hashtext({runId.ToString()}), 0)",
                     ct);
@@ -347,15 +346,16 @@ public sealed class RunLifecycle(
                         AgentState.Idle,
                         run.CostUsd,
                         now,
-                        CancellationToken.None);
+                        ct);
                 }
 
                 var costAdded = agentRows == 1 && run is not null ? run.CostUsd : 0m;
 
-                // This event is the durable idempotency marker for the review-pending policy, not
-                // a post-transaction event. Write it while the advisory lock is held so a second
-                // applier waits until the marker is visible.
-                await EmitSafeAsync(
+                // This event is the durable idempotency marker for the review-pending policy. It
+                // is inserted through the same context and transaction as the agent cost, so a
+                // failed marker write rolls the cost back and a committed marker always has the
+                // cost. Unlike task.transitioned, it is not a post-commit best-effort event.
+                var marker = events.CreateEvent(
                     runId,
                     ReviewPendingEventType,
                     new
@@ -371,8 +371,10 @@ public sealed class RunLifecycle(
                         costUsd = costAdded,
                         commitSha = outcome.CommitSha,
                         summary = outcome.Summary
-                    },
-                    CancellationToken.None);
+                    });
+
+                db.RunEvents.Add(marker);
+                await db.SaveChangesAsync(ct);
 
                 return new TransactionStep<ReviewPendingCompletion>(
                     true,
@@ -396,13 +398,13 @@ public sealed class RunLifecycle(
         if (pending.Kind == ReviewPendingKind.AlreadyApplied)
         {
             logger.LogInformation(
-                "Run {RunId} already emitted {EventType}; task {TaskId} was not changed again.",
+                "Run {RunId} already has the {EventType} marker and its agent cost; task {TaskId} stays in Review and was not changed again.",
                 runId,
                 ReviewPendingEventType,
                 claim.TaskId);
 
             return NoOp(
-                $"{ReviewPendingEventType} was already emitted for run {runId}; the success was already applied.",
+                $"Run {runId} already has the {ReviewPendingEventType} marker and its agent cost; the review-pending state was already committed and this application added no cost.",
                 runId);
         }
 
