@@ -111,7 +111,7 @@ while not stopped:
     if a run is active or a ready task waits for retry backoff:
       wait for a run event or a short poll
       continue
-    if no ready task exists: stop QueueEmpty
+    if no claimable ready task exists: stop QueueEmpty
 
   worktree = create_worktree(project, task)
   session = create_opencode_session(agent, worktree)
@@ -132,7 +132,7 @@ while not stopped:
 
 ### Stop conditions
 
-- The project has no Ready task at all and no run is active.
+- The project has no claimable Ready task at all and no run is active.
 - The project budget or the optional daily budget is exhausted.
 - The loop deadline is reached.
 - The last `MaxConsecutiveFailures` terminal runs that started since the current Start are all failures.

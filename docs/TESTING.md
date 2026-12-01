@@ -85,7 +85,7 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Block records reason and detail and clears the lease | `TaskQueueTests.Block_RecordsTheReasonAndClearsTheLease` | ✅ |
 | `CountReadyAsync` counts only claimable tasks in the project | `TaskQueueTests.CountReady_CountsOnlyClaimableTasksInTheProject` | ✅ |
 | `GetNextReadyAtAsync` returns null when the project has no claimable Ready task | `TaskQueueTests.GetNextReadyAt_WithoutAReadyTask_ReturnsNull` / `GetNextReadyAt_IgnoresAReadyTaskThatExhaustedItsAttempts` | ✅ |
-| `GetNextReadyAtAsync` returns the earliest `AvailableAt` across the project's Ready tasks | `TaskQueueTests.GetNextReadyAt_ReturnsTheEarliestAvailableAtOfTheProjectsReadyTasks` | ✅ |
+| `GetNextReadyAtAsync` returns the earliest `AvailableAt` across the project's claimable Ready tasks | `TaskQueueTests.GetNextReadyAt_ReturnsTheEarliestAvailableAtOfTheProjectsReadyTasks` | ✅ |
 | `GetNextReadyAtAsync` ignores Running, Backlog, Review, Blocked, Done, Cancelled and exhausted Ready rows | `TaskQueueTests.GetNextReadyAt_IgnoresEveryOtherTaskStatusAndExhaustedReadyRows` | ✅ |
 | `GetNextReadyAtAsync` returns an already-due time instead of null | `TaskQueueTests.GetNextReadyAt_WithAReadyTaskInThePast_ReturnsThatTimeInsteadOfNull` | ✅ |
 | An expired lease is recovered, the orphan run fails and the task is requeued | `TaskQueueTests.RecoverExpired_ReclaimsTheTaskAndFailsTheOrphanRun` | ✅ |
