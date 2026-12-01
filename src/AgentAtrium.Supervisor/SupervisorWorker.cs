@@ -84,7 +84,8 @@ public sealed class SupervisorWorker(
                 catch (Exception ex)
                 {
                     // A transient database or work-source failure must not kill the host. The next
-                    // poll retries; M2.12b turns repeated failures into a project-loop stop.
+                    // poll retries; the stop gates on that tick still turn a persistent failure
+                    // condition into a durable project-loop stop.
                     logger.LogError(ex, "Supervisor tick failed; retrying on the next poll or signal.");
                     state.Tick();
                     state.SetStatus("error");
@@ -155,6 +156,7 @@ public sealed class SupervisorWorker(
     private static string StatusFor(LoopOutcome outcome) => outcome.Kind switch
     {
         LoopOutcomeKind.RanTask => "running",
+        LoopOutcomeKind.NoWork when outcome.NoWorkDetail is not null => "waiting for retry",
         LoopOutcomeKind.NoWork => "waiting",
         LoopOutcomeKind.Stopped => $"stopped ({outcome.StopReason})",
         _ => "idle"

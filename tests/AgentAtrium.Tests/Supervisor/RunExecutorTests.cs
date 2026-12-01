@@ -1718,6 +1718,11 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public Task<int> CountReadyAsync(Guid projectId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<DateTimeOffset?> GetNextReadyAtAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<int> RecoverExpiredAsync(
             Guid projectId,
             DateTimeOffset now,

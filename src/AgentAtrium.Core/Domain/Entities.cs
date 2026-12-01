@@ -18,7 +18,16 @@ public sealed class Project
     /// </summary>
     public string? VerifyCommand { get; set; }
     public string? WorktreeRoot { get; set; }
+    /// <summary>
+    /// Hard project budget in USD. Zero allows no spend and is exhausted immediately; a negative
+    /// value is invalid and is treated as an exhausted budget stop with an explicit detail.
+    /// </summary>
     public decimal BudgetUsd { get; set; } = 25m;
+
+    /// <summary>
+    /// Optional daily hard budget in USD. Null disables the daily gate; zero allows no spend today;
+    /// a negative value is invalid and is treated as an exhausted budget stop.
+    /// </summary>
     public decimal? DailyBudgetUsd { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public List<AgentInstance> Agents { get; set; } = [];

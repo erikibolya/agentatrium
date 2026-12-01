@@ -47,6 +47,34 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.Contains("Supervisor worker is not running", host.Html);
     }
 
+    [Theory]
+    [InlineData(
+        LoopStopReason.BudgetExhausted,
+        "Budget exhausted",
+        "The project budget of $10.00 is exhausted: $10.00 spent by terminal runs.")]
+    [InlineData(
+        LoopStopReason.Deadline,
+        "Deadline reached",
+        "The loop deadline of 2026-12-01 09:30:00 UTC was reached at 2026-12-01 10:30:00 UTC.")]
+    [InlineData(
+        LoopStopReason.RepeatedFailure,
+        "Repeated failures",
+        "The last 3 terminal runs for the project all failed.")]
+    public async Task StoppedLoop_RendersEverySupervisorStopGateReason(
+        LoopStopReason reason,
+        string label,
+        string detail)
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Stopped, reason, detail);
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
+
+        Assert.Contains(">Stopped<", host.Html);
+        Assert.Contains(label, host.Html);
+        Assert.Contains(detail, host.Html);
+        Assert.Contains("data-loop-action=\"start\"", host.Html);
+    }
+
     [Fact]
     public async Task RunningLoop_RendersPauseAndStopWithQueueActiveTaskAndLiveWorker()
     {

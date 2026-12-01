@@ -102,12 +102,16 @@ The supervisor is a deterministic `BackgroundService`. It does not ask a model t
 
 ```
 while not stopped:
-  if budget exhausted or wall clock exceeded: stop with reason
+  if now >= deadline: stop Deadline
+  if project or daily budget exhausted: stop BudgetExhausted
+  if last MaxConsecutiveFailures terminal runs since StartedAt all failed: stop RepeatedFailure
+
   task = claim_ready_task()                 # FOR UPDATE SKIP LOCKED
   if task is null:
-    if no running runs and no ready tasks: stop
-    wait for a run event or a short poll
-    continue
+    if a run is active or a ready task waits for retry backoff:
+      wait for a run event or a short poll
+      continue
+    if no claimable ready task exists: stop QueueEmpty
 
   worktree = create_worktree(project, task)
   session = create_opencode_session(agent, worktree)
@@ -128,14 +132,24 @@ while not stopped:
 
 ### Stop conditions
 
-- The queue is empty and no run is active.
-- The project budget, daily budget or task budget is exhausted.
-- The wall-clock limit is reached.
-- The same task fails `MaxAttempts` times.
+- The project has no claimable Ready task at all and no run is active.
+- The project budget or the optional daily budget is exhausted.
+- The loop deadline is reached.
+- The last `MaxConsecutiveFailures` terminal runs that started since the current Start are all failures.
 - A human presses Pause or Stop.
 - A required approval is rejected.
 
-A project-level stop is persisted in `ProjectLoops.StopReason` (`LoopStopReason`) with a human-readable `StopDetail`. A task that leaves the queue for a reason other than success is persisted in `TaskItems.StopReason` (`TaskStopReason`) and `StopDetail`, so a retry prompt and the board can explain why.
+A ready task held back by a retry backoff is **not** an empty queue. The loop asks the queue for the earliest `AvailableAt` across claimable Ready rows (status Ready and `Attempts < MaxAttempts`, the same predicate as the claim), returns `NoWork` while it is in the future and keeps polling; the next claim after the backoff runs the retry instead of stopping the project. A Ready row that is already due but was not claimed (another worker or a race) is also a wait, not a stop. A Ready row at or above its attempt limit is unclaimable and is ignored, so legacy or hand-repaired data cannot hold the loop in a backoff wait forever.
+
+The queue-empty decision is a snapshot, not a reservation. With more than one supervisor, another worker can claim or requeue the last Ready row between the `GetNextReadyAtAsync` read and `TryStopAsync`; the stop is still written and the Ready task waits for the next Start. Queue invariants are not violated, and the intended deployment is one worker per project. Budget and deadline checks are likewise per tick rather than atomic with a claim.
+
+The gates run in a fixed order: deadline, budget, repeated failure. The first one that fires is persisted in `ProjectLoops.StopReason` (`LoopStopReason.Deadline`, `BudgetExhausted` or `RepeatedFailure`) with a human-readable `StopDetail`, the supervisor actor and the tick time, in one conditional update that never overwrites a human's pause or stop. A stop detail includes the deadline or the exhausted limit and spend.
+
+Budget spend is the persisted cost of terminal runs (`Succeeded`, `Failed`, `TimedOut`, `Cancelled`) joined through the task's project. The project gate compares that total with `Project.BudgetUsd`; the daily gate compares the terminal-run cost started in the current UTC day with `Project.DailyBudgetUsd` when it is set. Both use decimal arithmetic and stop at equality, not only above it. Zero is a valid hard "no spend" budget; a negative project or daily limit is invalid and is treated as an exhausted budget stop with an explicit "invalid (negative)" detail, because no work can safely start under it. `AgentInstance.CostToday` is a display cache and is not the source of truth.
+
+The repeated-failure gate orders terminal runs by `EndedAt ?? StartedAt` descending, then id, and considers at most `MaxConsecutiveFailures`. It only considers runs that started at or after `ProjectLoop.StartedAt`, the marker written by every human Start. A `RepeatedFailure` stop followed by Start therefore begins a fresh streak; the old failures remain durable history but cannot re-trigger the stop before the loop claims again. A `Succeeded` run resets the streak, non-terminal runs are skipped, and fewer terminal runs than the maximum are not yet a stop (unless the maximum is 1). A null start marker (legacy or hand-seeded row) falls back to the whole terminal history. A non-positive maximum from direct construction disables the gate; host options validation rejects it.
+
+A task that leaves the queue for a reason other than success is persisted in `TaskItems.StopReason` (`TaskStopReason`) and `StopDetail`, so a retry prompt and the board can explain why.
 
 Human loop transitions are durable and conditional: Start is allowed only from Stopped, Pause only from Running, Resume only from Paused, and Stop from Running or Paused. Start sets the deadline from `Supervisor:MaxLoopHours`; Pause keeps it; Resume shifts it forward by the paused duration so time spent paused does not consume the loop's wall-clock budget. Every transition records the actor and time, and a concurrent transition is reported as a conflict rather than overwritten.
 
@@ -291,7 +305,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - No autonomous merge, deploy or destructive command without a project policy and, by default, a human gate.
 - Provider keys stay in OpenCode's configuration. AgentAtrium never stores them.
 - The app is a control surface for shell-capable agents. Do not expose it publicly without auth. LAN/VPN first. The loop control API (`/api/loop/...`) is unauthenticated in M2 and follows the same rule.
-- Budgets: per task, per project, per day. Hard stop, not a warning.
+- Budgets: project and per-day hard stops are enforced by the supervisor before each claim. The project gate sums the persisted cost of terminal runs; the daily gate sums terminal runs started in the current UTC day. Both stop at or above the configured limit, use decimal arithmetic and persist `BudgetExhausted` with the limit and spend. Zero is a valid no-spend limit; a negative limit is invalid and is treated as an exhausted budget stop with an explicit detail. Per-task budgets and budget alerts are later work.
 - Kill switch: Stop detaches the supervisor, cancels the run and leaves the worktree for inspection.
 
 ## 13. Milestones
