@@ -31,9 +31,10 @@ namespace AgentAtrium.Supervisor;
 /// Checkpoints are persisted before the next external call: the run row first, then the resolved
 /// worktree handle, the created worktree, prompt, session, prompt-send, idle result, diff, verify
 /// result and terminal status. The worktree handle is written with <c>CancellationToken.None</c>
-/// before git runs, and <c>EnsureAsync</c> adopts or recreates state left by a crash. Terminal
-/// status writes are conditional on the expected active status, so a recovery writer always wins
-/// over a late executor update; cleanup happens only after the Succeeded row is durable.
+/// before git runs, and <c>EnsureWithResultAsync</c> adopts or recreates state left by a crash.
+/// Terminal status writes are conditional on the expected active status, so a recovery writer
+/// always wins over a late executor update. The worktree is never removed here: it is retained as
+/// the review artifact until M3 prunes it after review/merge.
 /// </para>
 /// <para>
 /// Agent selection is deliberately simple in M2.10: the first <see cref="AgentInstance"/> of the
@@ -85,12 +86,12 @@ public sealed class RunExecutor(
         var role = resolution.Role!;
         var model = resolution.Model;
 
-        Run run;
+        Run? run;
         try
         {
             run = await InsertRunAsync(claim, agent, cancellationToken);
         }
-        catch (DbUpdateException ex) when (IsConstraintViolation(ex, "ux_runs_active_task"))
+        catch (Exception ex) when (IsConstraintViolation(ex, "ux_runs_active_task"))
         {
             logger.LogWarning(
                 "Task {TaskId} already has an active run; attempt {Attempt} was not started.",
@@ -101,7 +102,7 @@ public sealed class RunExecutor(
                 RunFailureReason.ActiveRunExists,
                 "Another run is already active for this task.");
         }
-        catch (DbUpdateException ex) when (IsConstraintViolation(ex, "ux_runs_task_attempt"))
+        catch (Exception ex) when (IsConstraintViolation(ex, "ux_runs_task_attempt"))
         {
             // The queue gives a new attempt number, so a collision means the durable state is
             // inconsistent (for example a hand-written claim). Starting would corrupt evidence.
@@ -115,10 +116,23 @@ public sealed class RunExecutor(
                 RunFailureReason.Unexpected,
                 $"Attempt {claim.Attempt} already has a run for this task.");
         }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException postgres)
+        catch (PostgresException ex)
         {
             // A PostgreSQL data error is not an outage. Return a typed outcome rather than
             // throwing through the supervisor loop.
+            logger.LogWarning(
+                ex,
+                "Run row for task {TaskId} attempt {Attempt} could not be inserted: {Message}",
+                claim.TaskId,
+                claim.Attempt,
+                ex.MessageText);
+
+            return RunOutcome.NotStarted(
+                RunFailureReason.Unexpected,
+                $"The run row could not be inserted: {ex.MessageText}");
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException postgres)
+        {
             logger.LogWarning(
                 ex,
                 "Run row for task {TaskId} attempt {Attempt} could not be inserted: {Message}",
@@ -129,6 +143,18 @@ public sealed class RunExecutor(
             return RunOutcome.NotStarted(
                 RunFailureReason.Unexpected,
                 $"The run row could not be inserted: {postgres.MessageText}");
+        }
+
+        if (run is null)
+        {
+            logger.LogWarning(
+                "Task {TaskId} attempt {Attempt} no longer matches its live claim; the run was not inserted.",
+                claim.TaskId,
+                claim.Attempt);
+
+            return RunOutcome.NotStarted(
+                RunFailureReason.LeaseLost,
+                "The task claim is no longer current; the task is not Running under this owner/attempt with a live lease.");
         }
 
         await EmitSafeAsync(
@@ -451,10 +477,9 @@ public sealed class RunExecutor(
                 $"The lease heartbeat failed before the run was marked succeeded: {heartbeat.Failure.Message}");
         }
 
-        // Terminal-before-cleanup, lease-guarded: the Succeeded run row and the task's
-        // Running -> Review transition commit together, and only while this exact claim still
-        // holds a live lease. If either side lost the race, no success is written and the stored
-        // outcome (or LeaseLost) wins; cleanup never runs for a rolled-back success.
+        // Lease-guarded: the Succeeded run row and the task's Running -> Review transition commit
+        // together, and only while this exact claim still holds a live lease. If either side lost
+        // the race, no success is written and the stored outcome (or LeaseLost) wins.
         var terminal = await TrySetSucceededAsync(
             claim,
             execution,
@@ -489,55 +514,26 @@ public sealed class RunExecutor(
             },
             CancellationToken.None);
 
-        // Cleanup is strictly after the committed Succeeded+Review transaction. Re-check that
-        // this run still owns the checkout: a recovery requeue and a new run may have adopted the
-        // deterministic path. If not, keep it and record why. A heartbeat lost after the terminal
-        // write also makes cleanup conservative.
-        var cleanup = await EvaluateCleanupOwnershipAsync(claim, execution.RunId);
-        var skipReason = heartbeat.LeaseLost
-            ? "the lease heartbeat was lost after success was committed"
-            : heartbeat.Failure is not null
-                ? "the lease heartbeat failed after success was committed"
-                : cleanup.Reason;
-
-        if (!cleanup.CanCleanup || skipReason is not null)
-        {
-            await EmitSafeAsync(
-                execution.RunId,
-                "worktree.cleanup_skipped",
-                new
-                {
-                    path = handle.Path,
-                    branch = handle.Branch,
-                    reason = skipReason
-                },
-                CancellationToken.None);
-
-            logger.LogWarning(
-                "Skipping worktree cleanup for run {RunId}: {Reason}",
-                execution.RunId,
-                skipReason);
-        }
-        else
-        {
-            // Cleanup uses its own token (CancellationToken.None) so a lost lease or caller
-            // cancellation cannot abort a clean tree. It can never change the Succeeded outcome.
-            var cleanupFailure = await RemoveWorktreeAsync(execution.RunId, handle);
-            if (cleanupFailure is not null)
+        // The worktree is the review artifact. The executor never removes it; M3 removes it
+        // after review/merge. Record that decision explicitly on every successful run.
+        await EmitSafeAsync(
+            execution.RunId,
+            "worktree.retained",
+            new
             {
-                logger.LogWarning(
-                    "Worktree {WorktreePath} for run {RunId} could not be removed: {Failure}",
-                    handle.Path,
-                    execution.RunId,
-                    cleanupFailure);
-            }
-        }
+                path = handle.Path,
+                branch = handle.Branch,
+                commitSha,
+                retainedUntil = "review/merge"
+            },
+            CancellationToken.None);
 
         logger.LogInformation(
-            "Run {RunId} for task {TaskId} succeeded with commit {CommitSha}.",
+            "Run {RunId} for task {TaskId} succeeded with commit {CommitSha}; worktree retained at {WorktreePath}.",
             execution.RunId,
             claim.TaskId,
-            commitSha);
+            commitSha,
+            handle.Path);
 
         return RunOutcome.FromRun(terminal.Run);
     }
@@ -644,25 +640,42 @@ public sealed class RunExecutor(
         return new Resolution(project, role, agent, model, null);
     }
 
-    private async Task<Run> InsertRunAsync(
+    private async Task<Run?> InsertRunAsync(
         TaskClaim claim,
         AgentInstance agent,
         CancellationToken cancellationToken)
     {
+        var runId = Guid.CreateVersion7();
+        var startedAt = time.GetUtcNow();
+        var starting = RunStatus.Starting.ToString();
+        var running = WorkItemStatus.Running.ToString();
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
-        var run = new Run
-        {
-            TaskId = claim.TaskId,
-            AgentInstanceId = agent.Id,
-            Status = RunStatus.Starting,
-            Attempt = claim.Attempt,
-            StartedAt = time.GetUtcNow()
-        };
+        // A claim is a snapshot. Insert only while the task is still Running at the exact
+        // attempt/owner and with a live lease; a stale claim after Review/Ready must not create a
+        // Starting run that could adopt the worktree.
+        var inserted = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            INSERT INTO "Runs" ("Id", "TaskId", "AgentInstanceId", "Status", "Attempt", "StartedAt", "CostUsd", "Tokens")
+            SELECT {runId}, {claim.TaskId}, {agent.Id}, {starting}, {claim.Attempt}, {startedAt}, 0, 0
+            FROM "TaskItems"
+            WHERE "Id" = {claim.TaskId}
+              AND "Status" = {running}
+              AND "LeaseOwner" = {claim.LeaseOwner}
+              AND "Attempts" = {claim.Attempt}
+              AND "LeaseUntil" > {startedAt}
+            """,
+            cancellationToken);
 
-        db.Runs.Add(run);
-        await db.SaveChangesAsync(cancellationToken);
-        return run;
+        if (inserted != 1)
+        {
+            return null;
+        }
+
+        return await db.Runs
+            .AsNoTracking()
+            .SingleAsync(row => row.Id == runId, cancellationToken);
     }
 
     private async Task<Run?> LoadPreviousRunAsync(TaskClaim claim, CancellationToken cancellationToken)
@@ -1475,88 +1488,6 @@ public sealed class RunExecutor(
         }
     }
 
-    private async Task<CleanupDecision> EvaluateCleanupOwnershipAsync(
-        TaskClaim claim,
-        Guid runId)
-    {
-        try
-        {
-            await using var db = await factory.CreateDbContextAsync(CancellationToken.None);
-
-            var task = await db.TaskItems
-                .AsNoTracking()
-                .Where(row => row.Id == claim.TaskId)
-                .Select(row => new { row.Status, row.Attempts })
-                .SingleOrDefaultAsync(CancellationToken.None);
-
-            if (task is null)
-            {
-                return new CleanupDecision(false, "task no longer exists");
-            }
-
-            if (task.Status != WorkItemStatus.Review)
-            {
-                return new CleanupDecision(false, $"task is {task.Status}, not Review");
-            }
-
-            var latestRunId = await db.Runs
-                .AsNoTracking()
-                .Where(row => row.TaskId == claim.TaskId)
-                .OrderByDescending(row => row.Attempt)
-                .Select(row => (Guid?)row.Id)
-                .FirstOrDefaultAsync(CancellationToken.None);
-
-            if (latestRunId != runId)
-            {
-                return new CleanupDecision(false, "a newer run exists for the task");
-            }
-
-            if (task.Attempts != claim.Attempt)
-            {
-                return new CleanupDecision(false, "the task attempt changed");
-            }
-
-            return new CleanupDecision(true, null);
-        }
-        catch (Exception ex)
-        {
-            // The Succeeded+Review transaction already committed. A failed ownership check must
-            // never turn success into failure; it only makes cleanup conservative.
-            logger.LogWarning(
-                ex,
-                "Cleanup ownership for run {RunId} could not be verified; keeping the worktree.",
-                runId);
-
-            return new CleanupDecision(false, "ownership could not be verified");
-        }
-    }
-
-    private async Task<string?> RemoveWorktreeAsync(Guid runId, WorktreeHandle handle)
-    {
-        try
-        {
-            await worktrees.RemoveAsync(handle, force: false, CancellationToken.None);
-            return null;
-        }
-        catch (Exception ex)
-        {
-            // Cleanup runs after the terminal Succeeded write and must never change the result.
-            // Even an unexpected cleanup error is recorded and swallowed.
-            var reason = ex is WorktreeException worktree ? worktree.Reason.ToString() : "Unexpected";
-            var detail = ex is WorktreeException worktreeFailure
-                ? DescribeWorktreeFailure(worktreeFailure)
-                : ex.Message;
-
-            await EmitSafeAsync(
-                runId,
-                "worktree.cleanup_failed",
-                new { path = handle.Path, branch = handle.Branch, reason, detail },
-                CancellationToken.None);
-
-            return reason + ": " + detail;
-        }
-    }
-
     private async Task InterruptOnceAsync(ExecutionState execution)
     {
         if (execution.Session is null)
@@ -1700,10 +1631,19 @@ public sealed class RunExecutor(
         return builder.ToString();
     }
 
-    private static bool IsConstraintViolation(DbUpdateException exception, string constraint) =>
-        exception.InnerException is PostgresException postgres &&
-        string.Equals(postgres.SqlState, PostgresErrorCodes.UniqueViolation, StringComparison.Ordinal) &&
-        string.Equals(postgres.ConstraintName, constraint, StringComparison.Ordinal);
+    private static bool IsConstraintViolation(Exception exception, string constraint)
+    {
+        var postgres = exception switch
+        {
+            PostgresException direct => direct,
+            DbUpdateException { InnerException: PostgresException inner } => inner,
+            _ => null
+        };
+
+        return postgres is not null &&
+               string.Equals(postgres.SqlState, PostgresErrorCodes.UniqueViolation, StringComparison.Ordinal) &&
+               string.Equals(postgres.ConstraintName, constraint, StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// A PostgreSQL data error is a constraint violation, not an outage. Only failures that
@@ -1767,8 +1707,6 @@ public sealed class RunExecutor(
     private sealed record WorktreeResult(WorktreeHandle? Handle, RunOutcome? Outcome);
 
     private sealed record TerminalUpdate(bool Changed, Run Run);
-
-    private sealed record CleanupDecision(bool CanCleanup, string? Reason);
 
     private sealed class ExecutionState(Guid runId)
     {

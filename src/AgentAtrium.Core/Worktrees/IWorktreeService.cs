@@ -3,24 +3,34 @@ using AgentAtrium.Core.Domain;
 namespace AgentAtrium.Core.Worktrees;
 
 /// <summary>
-/// Creates and manages the one git worktree that belongs to a task run. Implementations never
-/// reuse an existing branch or path: a collision is a <see cref="WorktreeException"/> with a typed
-/// reason, and git's stderr is preserved whenever a command ran, so the supervisor can record why a
-/// run could not start.
+/// Creates and manages the one git worktree that belongs to a task run. <see cref="CreateAsync"/>
+/// is strict and refuses an unrelated existing branch or path; <see cref="EnsureAsync"/> /
+/// <see cref="EnsureWithResultAsync"/> adopt only worktrees that belong to this project repository
+/// and its task branch. Git's stderr is preserved in a <see cref="WorktreeException"/> so the
+/// supervisor can record why a run could not start.
 /// </summary>
 /// <remarks>
-/// <see cref="CreateAsync"/> is a first-attempt operation. A failed run keeps its worktree and
-/// branch; a retry of the same task must reuse them by building a <see cref="WorktreeHandle"/> from
-/// the persisted run evidence (<c>Run.WorktreePath</c>/<c>Run.BranchName</c>) and calling the
-/// operations below. It must not call <see cref="CreateAsync"/> again for a task that still has a
-/// worktree; the duplicate failure is intentional.
+/// <para>
+/// A run worktree is retained after success and failure; it is the review artifact until M3 prunes
+/// it after review/merge. The executor does not call <see cref="RemoveAsync"/>.
+/// </para>
+/// <para>
+/// <see cref="EnsureWithResultAsync"/> looks up the project repository's registered worktrees first,
+/// including a worktree under an old <c>WorktreeRoot</c>, and prunes stale registrations. It never
+/// adopts the main checkout, even when the main checkout is on the task branch, and it never adopts
+/// a worktree whose <c>--git-common-dir</c> is a different repository. It adopts a matching linked
+/// worktree, recreates a kept branch, or creates a new branch/worktree and reports which happened.
+/// A locked stale registration is a typed <see cref="WorktreeFailureReason.LockedWorktree"/>
+/// failure with an actionable message.
+/// </para>
 /// </remarks>
 public interface IWorktreeService
 {
     /// <summary>
     /// Resolves the deterministic path, branch and base ref for a task without creating a
-    /// worktree or branch. The supervisor persists this evidence before <see cref="EnsureAsync"/>
-    /// so a crash between git and the database leaves a recoverable handle.
+    /// worktree or branch. The supervisor persists this evidence before
+    /// <see cref="EnsureWithResultAsync"/> so a crash between git and the database leaves a
+    /// recoverable handle.
     /// </summary>
     /// <exception cref="WorktreeException">The repository, base ref, branch or path is unusable.</exception>
     Task<WorktreeHandle> ResolveHandleAsync(

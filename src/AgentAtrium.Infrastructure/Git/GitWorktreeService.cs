@@ -294,6 +294,7 @@ public sealed class GitWorktreeService : IWorktreeService
         {
             string? path = null;
             string? foundBranch = null;
+            var locked = false;
 
             foreach (var rawLine in block.Split('\n'))
             {
@@ -306,6 +307,11 @@ public sealed class GitWorktreeService : IWorktreeService
                 {
                     foundBranch = line["branch ".Length..];
                 }
+                else if (string.Equals(line, "locked", StringComparison.Ordinal) ||
+                         line.StartsWith("locked ", StringComparison.Ordinal))
+                {
+                    locked = true;
+                }
             }
 
             if (path is null ||
@@ -314,10 +320,34 @@ public sealed class GitWorktreeService : IWorktreeService
                 continue;
             }
 
-            if (Directory.Exists(path))
+            var candidatePath = GetFullPath(
+                path,
+                WorktreeFailureReason.InvalidRepository,
+                "registered worktree path");
+
+            // The main checkout is never a run worktree, even if a human left it on the task
+            // branch. A real run worktree is linked, so its --git-dir differs from its common dir.
+            if (WorktreePathComparer.AreEquivalent(candidatePath, repositoryPath))
             {
-                match = path;
+                continue;
+            }
+
+            if (Directory.Exists(candidatePath))
+            {
+                if (!await IsLinkedWorktreeAsync(candidatePath, cancellationToken))
+                {
+                    continue;
+                }
+
+                match = candidatePath;
                 break;
+            }
+
+            if (locked)
+            {
+                throw new WorktreeException(
+                    WorktreeFailureReason.LockedWorktree,
+                    $"Worktree registration '{candidatePath}' is locked but its directory is missing. Run 'git worktree unlock \"{candidatePath}\"' (or remove the registration) before retrying.");
             }
 
             stale = true;
@@ -341,6 +371,41 @@ public sealed class GitWorktreeService : IWorktreeService
         }
 
         return match;
+    }
+
+    private async Task<bool> IsLinkedWorktreeAsync(
+        string worktreePath,
+        CancellationToken cancellationToken)
+    {
+        var gitDirectory = await ResolveGitDirectoryAsync(
+            worktreePath,
+            "--git-dir",
+            cancellationToken);
+        var commonDirectory = await ResolveGitDirectoryAsync(
+            worktreePath,
+            "--git-common-dir",
+            cancellationToken);
+
+        return gitDirectory is not null &&
+               commonDirectory is not null &&
+               !WorktreePathComparer.AreEquivalent(gitDirectory, commonDirectory);
+    }
+
+    private async Task<string?> ResolveGitDirectoryAsync(
+        string worktreePath,
+        string option,
+        CancellationToken cancellationToken)
+    {
+        var result = await RunGitAsync(worktreePath, ["rev-parse", option], cancellationToken);
+        if (!result.Succeeded)
+        {
+            return null;
+        }
+
+        var reported = result.StandardOutput.Trim();
+        return Path.IsPathRooted(reported)
+            ? Path.GetFullPath(reported)
+            : Path.GetFullPath(Path.Combine(worktreePath, reported));
     }
 
     private async Task EnsureBelongsToRepositoryAsync(
@@ -372,11 +437,11 @@ public sealed class GitWorktreeService : IWorktreeService
                 WorktreeFailureReason.InvalidRepository,
                 "git common directory");
 
-        if (!WorktreePathComparer.AreEquivalent(commonDirectory, context.GitDirectory))
+        if (!WorktreePathComparer.AreEquivalent(commonDirectory, context.GitCommonDirectory))
         {
             throw new WorktreeException(
                 WorktreeFailureReason.InvalidRepository,
-                $"Worktree '{worktreePath}' belongs to repository '{commonDirectory}', not '{context.GitDirectory}'.");
+                $"Worktree '{worktreePath}' belongs to repository '{commonDirectory}', not '{context.GitCommonDirectory}'.");
         }
     }
 
@@ -625,6 +690,9 @@ public sealed class GitWorktreeService : IWorktreeService
     {
         var repositoryPath = ResolveRepositoryPath(project);
         var gitDirectory = await EnsureRepositoryAsync(repositoryPath, cancellationToken);
+        var gitCommonDirectory = await ResolveGitCommonDirectoryAsync(
+            repositoryPath,
+            cancellationToken);
 
         var taskKey = task.Id.ToString("N");
         var branch = BranchPrefix + taskKey;
@@ -653,10 +721,40 @@ public sealed class GitWorktreeService : IWorktreeService
         return new WorktreeContext(
             repositoryPath,
             gitDirectory,
+            gitCommonDirectory,
             worktreeRoot,
             worktreePath,
             branch,
             baseRef);
+    }
+
+    private async Task<string> ResolveGitCommonDirectoryAsync(
+        string repositoryPath,
+        CancellationToken cancellationToken)
+    {
+        var common = await RunGitAsync(
+            repositoryPath,
+            ["rev-parse", "--git-common-dir"],
+            cancellationToken);
+
+        if (!common.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.InvalidRepository,
+                $"Could not resolve the git common directory of '{repositoryPath}'",
+                common);
+        }
+
+        var reported = common.StandardOutput.Trim();
+        return Path.IsPathRooted(reported)
+            ? GetFullPath(
+                reported,
+                WorktreeFailureReason.InvalidRepository,
+                "git common directory")
+            : GetFullPath(
+                Path.Combine(repositoryPath, reported),
+                WorktreeFailureReason.InvalidRepository,
+                "git common directory");
     }
 
     private static void EnsureWorktreeRoot(WorktreeRootSelection worktreeRoot)
@@ -1174,6 +1272,7 @@ public sealed class GitWorktreeService : IWorktreeService
     private sealed record WorktreeContext(
         string RepositoryPath,
         string GitDirectory,
+        string GitCommonDirectory,
         WorktreeRootSelection WorktreeRoot,
         string Path,
         string Branch,

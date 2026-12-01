@@ -149,6 +149,13 @@ A task is done only when:
 4. A read-only reviewer approves against the acceptance criteria.
 5. Merge or deploy follows the project policy (human gate where required).
 
+The run executor owns exactly one task transition: after a verified commit it moves the task
+`Running -> Review` in the same lease-guarded transaction that marks the run `Succeeded`. M2.11
+owns the review verdict and every `Review -> Done/Ready/Blocked` and failure/retry transition.
+The task's worktree and branch are retained after the run, success or failure, until M3 removes
+the checkout after review/merge. The worktree is the review artifact; the executor never deletes
+it.
+
 ## 9. OpenCode integration
 
 AgentAtrium uses the OpenCode HTTP API and event stream. The server is external; the app does not spawn agents in-process.
@@ -272,7 +279,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 
 ## 12. Safety and budgets
 
-- One git worktree per task run. Never let two coding agents share a checkout.
+- One git worktree per task run. Never let two coding agents share a checkout. The run worktree and branch are retained until review/merge; M3 prunes them after the merge decision.
 - No autonomous merge, deploy or destructive command without a project policy and, by default, a human gate.
 - Provider keys stay in OpenCode's configuration. AgentAtrium never stores them.
 - The app is a control surface for shell-capable agents. Do not expose it publicly without auth. LAN/VPN first. The loop control API (`/api/loop/...`) is unauthenticated in M2 and follows the same rule.

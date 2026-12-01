@@ -635,6 +635,88 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
+    public async Task Ensure_NeverAdoptsTheMainCheckoutOnTheTaskBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var branch = "atrium/" + task.Id.ToString("N");
+        var checkout = repo.RunGit("checkout", "-b", branch);
+        Assert.True(checkout.Succeeded, checkout.ToString());
+        var before = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+
+        await Assert.ThrowsAsync<WorktreeException>(
+            () => CreateService().EnsureAsync(project, task));
+
+        var currentBranch = repo.RunGit("rev-parse", "--abbrev-ref", "HEAD");
+        Assert.Equal(branch, currentBranch.StandardOutput.Trim());
+        Assert.Equal(before, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.False(Directory.Exists(ExpectedWorktreePath(repo, task)));
+    }
+
+    [Fact]
+    public async Task Ensure_ReportsLockedStaleRegistrationAsActionableFailure()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+
+        var locked = repo.RunGit("worktree", "lock", created.Path);
+        Assert.True(locked.Succeeded, locked.ToString());
+        Directory.Delete(created.Path, recursive: true);
+
+        var exception = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.EnsureAsync(project, task));
+
+        Assert.Equal(WorktreeFailureReason.LockedWorktree, exception.Reason);
+        Assert.Contains("unlock", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Ensure_AcceptsAValidWorktreeWhenTheProjectPathIsItselfLinked()
+    {
+        using var repo = new ToyRepoFixture();
+        var projectPath = Path.Combine(
+            Path.GetTempPath(),
+            "agentatrium-fixtures",
+            "project-view-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.GetDirectoryName(projectPath)!);
+
+        try
+        {
+            var add = repo.RunGit("worktree", "add", "-b", "project-view", projectPath, ToyRepoFixture.BaseBranch);
+            Assert.True(add.Succeeded, add.ToString());
+
+            var project = CreateProjectForPath(projectPath);
+            var task = CreateTask(project);
+            var service = CreateService();
+
+            var created = await service.CreateAsync(project, task);
+            var ensured = await service.EnsureWithResultAsync(project, task);
+
+            Assert.Equal(WorktreeEnsureKind.Adopted, ensured.Kind);
+            Assert.Equal(created.Path, ensured.Handle.Path);
+            Assert.True(Directory.Exists(ensured.Handle.Path));
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(projectPath))
+                {
+                    Directory.Delete(projectPath, recursive: true);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Best effort; the fixture temp directory is disposable.
+            }
+        }
+    }
+
+    [Fact]
     public async Task Ensure_RejectsAWorktreeFromAnotherRepository()
     {
         using var repo = new ToyRepoFixture();
