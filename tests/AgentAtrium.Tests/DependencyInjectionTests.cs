@@ -1,6 +1,8 @@
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Git;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -10,6 +12,25 @@ public sealed class DependencyInjectionTests
 {
     [Fact]
     public void AddAtriumInfrastructure_RegistersProjectLoopStore()
+    {
+        using var provider = BuildProvider();
+        var store = provider.GetService<ProjectLoopStore>();
+
+        Assert.NotNull(store);
+        Assert.Same(store, provider.GetService<ProjectLoopStore>());
+    }
+
+    [Fact]
+    public void AddAtriumInfrastructure_RegistersWorktreeService()
+    {
+        using var provider = BuildProvider();
+        var service = provider.GetService<IWorktreeService>();
+
+        Assert.IsType<GitWorktreeService>(service);
+        Assert.Same(service, provider.GetService<IWorktreeService>());
+    }
+
+    private static ServiceProvider BuildProvider()
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -22,11 +43,7 @@ public sealed class DependencyInjectionTests
         services.AddLogging();
         services.AddAtriumInfrastructure(configuration);
 
-        using var provider = services.BuildServiceProvider();
-        var store = provider.GetService<ProjectLoopStore>();
-
-        Assert.NotNull(store);
-        Assert.Same(store, provider.GetService<ProjectLoopStore>());
+        return services.BuildServiceProvider();
     }
 
     [Fact]

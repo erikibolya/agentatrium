@@ -33,7 +33,7 @@
 | Project | Responsibility | Must not |
 |---|---|---|
 | `AgentAtrium.Core` | Domain entities, enums, state machines, OpenCode contracts | Reference infrastructure or ASP.NET |
-| `AgentAtrium.Infrastructure` | EF Core `DbContext`, migrations, seed, OpenCode HTTP client, database initializer | Contain UI or supervisor loop policy |
+| `AgentAtrium.Infrastructure` | EF Core `DbContext`, migrations, seed, OpenCode HTTP client, git worktree service, database initializer | Contain UI or supervisor loop policy |
 | `AgentAtrium.Supervisor` | Supervisor state, deterministic loop skeleton and background worker; later the claim/run/verify pipeline | Contain Razor components |
 | `AgentAtrium.Web` | Blazor Server UI, dashboard read model, DI composition, HTTP endpoints | Bypass the domain state machines |
 | `web/` | Tailwind input and PixiJS office | Contain business rules |
@@ -100,6 +100,18 @@ The supervisor's durable state is ordinary tables, not process memory:
 - Raw indexes, kept out of the EF model by design, enforce the queue invariants: at most one active run per task (`ux_runs_active_task`), unique attempt numbers within a task (`ux_runs_task_attempt`), and the active-run lookup (`ix_runs_active`).
 - `RunEvents.Id` is a UUIDv7, so event ids sort by creation time without a sequence round trip.
 
+### 3.5 Worktree service (M2.6)
+
+Every run gets one linked worktree. The contract is `IWorktreeService` in Core; `GitWorktreeService` in `Infrastructure/Git` is the only implementation.
+
+- Branch `atrium/<task-id:N>`, path `{WorktreeRoot}/<task-id:N>`. A null `Project.WorktreeRoot` means `<RepoPath>/.atrium/worktrees`; a relative root resolves against the repository.
+- Base ref is `origin/<DefaultBranch>` when that remote-tracking ref exists, otherwise the local default branch. The exact ref (`refs/remotes/origin/<branch>` or `refs/heads/<branch>`) is passed to git so a same-named tag cannot shadow it.
+- `git worktree add -b <branch> <path> <base>` runs once. An existing branch or path is a typed `WorktreeException` (`DuplicateBranch` or `DuplicatePath`); the exception keeps git's stderr whenever git ran. The service never reuses a checkout, and a pre-existing empty directory is rejected before git because git would otherwise check out into it silently.
+- Dirty means `git status --porcelain` is non-empty. `CommitAllAsync` runs `git add -A` and `git commit -m`; a clean worktree is `WorktreeFailureReason.NothingToCommit`, never a fabricated sha. `DiffStatAsync` is exactly `git diff --stat`.
+- `RemoveAsync` refuses a dirty worktree unless forced. It removes only the worktree and keeps the branch, so a reviewer, a retry or a later merge can still reach the commit.
+- Every git call uses `ProcessStartInfo.ArgumentList` with captured stdout/stderr, a two-minute timeout and `GIT_TERMINAL_PROMPT=0`. No shell string is composed, so paths with spaces and shell metacharacters stay single arguments. Failures carry a `WorktreeFailureReason` plus git stderr.
+- The service is stateless and registered as a singleton in `AddAtriumInfrastructure`.
+
 ## 4. Key decisions
 
 ### ADR-001: Blazor Server, not Blazor WASM
@@ -122,7 +134,7 @@ The board is ordinary Razor components. The office is a TypeScript module that r
 
 ### ADR-005: One worktree per run
 
-Coding agents write files. Two agents in one checkout corrupt each other. Every run gets `atrium/<task-id>` in a dedicated worktree. The worktree is kept after a failure for inspection and removed after a merge.
+Coding agents write files. Two agents in one checkout corrupt each other. Every run gets `atrium/<task-id>` in a dedicated worktree. The worktree is kept after a failure for inspection and removed after a merge. Removing a worktree keeps its branch, so the commit survives review and retry; the worktree itself is disposable. The M2.6 `IWorktreeService` enforces this policy and refuses to reuse an existing branch or path.
 
 ### ADR-006: The loop is not a prompt
 
