@@ -269,6 +269,63 @@ public sealed class GitWorktreeService : IWorktreeService
         return diff.StandardOutput.Trim();
     }
 
+    public async Task<string> DiffStatAgainstBaseAsync(
+        WorktreeHandle handle,
+        CancellationToken cancellationToken = default)
+    {
+        var worktreePath = RequireWorktreePath(handle);
+
+        if (string.IsNullOrWhiteSpace(handle.BaseRef))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidRepository,
+                "The worktree handle has no base ref.");
+        }
+
+        // Three dots compare HEAD with the merge base, so a base branch that moved after the
+        // worktree was created does not turn the base branch's own commits into run evidence.
+        var diff = await RunGitAsync(
+            worktreePath,
+            ["diff", "--stat", $"{handle.BaseRef}...HEAD"],
+            cancellationToken);
+
+        if (!diff.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git diff --stat {handle.BaseRef}...HEAD failed in '{worktreePath}'",
+                diff);
+        }
+
+        return diff.StandardOutput.Trim();
+    }
+
+    public async Task<string> ResolveHeadAsync(
+        WorktreeHandle handle,
+        CancellationToken cancellationToken = default)
+    {
+        var worktreePath = RequireWorktreePath(handle);
+
+        var head = await RunGitAsync(worktreePath, ["rev-parse", "HEAD"], cancellationToken);
+        if (!head.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git rev-parse HEAD failed in '{worktreePath}'",
+                head);
+        }
+
+        var sha = head.StandardOutput.Trim();
+        if (sha.Length == 0)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.CommandFailed,
+                $"git rev-parse HEAD returned no commit id in '{worktreePath}'.");
+        }
+
+        return sha;
+    }
+
     private static string GetFullPath(
         string path,
         WorktreeFailureReason reason,

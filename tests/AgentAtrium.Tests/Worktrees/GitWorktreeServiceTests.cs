@@ -547,6 +547,48 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
+    public async Task DiffStatAgainstBase_SeesWorkCommittedByTheAgent()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        var file = Path.Combine(handle.Path, "agent-committed.txt");
+        await File.WriteAllTextAsync(file, "committed by the agent\n");
+
+        var commitSha = await service.CommitAllAsync(handle, "feat: agent work");
+
+        var working = await service.DiffStatAsync(handle);
+        Assert.Equal(string.Empty, working);
+
+        var committed = await service.DiffStatAgainstBaseAsync(handle);
+
+        Assert.Contains("agent-committed.txt", committed, StringComparison.Ordinal);
+        Assert.Matches("1 file changed", committed);
+
+        var head = await service.ResolveHeadAsync(handle);
+        Assert.Equal(commitSha, head);
+        AssertCommitSha(head);
+    }
+
+    [Fact]
+    public async Task DiffStatAgainstBase_WhenTheBranchIsCleanAtBase_ReturnsEmpty()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+
+        var committed = await service.DiffStatAgainstBaseAsync(handle);
+        var head = await service.ResolveHeadAsync(handle);
+
+        Assert.Equal(string.Empty, committed);
+        AssertCommitSha(head);
+    }
+
+    [Fact]
     public async Task Operations_WithAHandleForAMissingWorktree_FailTyped()
     {
         using var repo = new ToyRepoFixture();
@@ -567,6 +609,14 @@ public sealed class GitWorktreeServiceTests
         var remove = await Assert.ThrowsAsync<WorktreeException>(
             () => service.RemoveAsync(handle, force: false));
         Assert.Equal(WorktreeFailureReason.WorktreeNotFound, remove.Reason);
+
+        var range = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.DiffStatAgainstBaseAsync(handle));
+        Assert.Equal(WorktreeFailureReason.WorktreeNotFound, range.Reason);
+
+        var head = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.ResolveHeadAsync(handle));
+        Assert.Equal(WorktreeFailureReason.WorktreeNotFound, head.Reason);
     }
 
     private static GitWorktreeService CreateService() => new(NullLogger<GitWorktreeService>.Instance);

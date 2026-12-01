@@ -94,6 +94,16 @@ public sealed class ToyRepoFixture : IDisposable
         ? $"call \"{VerifyCommand}\""
         : QuoteForPosixShell(VerifyCommand);
 
+    /// <summary>
+    /// Full command line for a run worktree: the script is resolved relative to the working
+    /// directory, which is the linked worktree rather than the main checkout. Use this when a test
+    /// runs the verify command inside a worktree; <see cref="VerifyCommandLine"/> points at the
+    /// main checkout's script on purpose.
+    /// </summary>
+    public string WorktreeVerifyCommandLine => OperatingSystem.IsWindows()
+        ? "call verify.cmd"
+        : "sh './verify.sh'";
+
     /// <summary>Runs git in the repository and returns its exit code and output without throwing on failure.</summary>
     public CommandResult RunGit(params string[] arguments)
     {

@@ -1,6 +1,7 @@
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
@@ -45,6 +46,7 @@ public static class DependencyInjection
             TimeSpan.FromHours(maxLoopHours > 0 ? maxLoopHours : ProjectLoopStore.DefaultMaxLoopDuration.TotalHours)));
         services.AddSingleton<ITaskQueue, DapperTaskQueue>();
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
+        services.AddSingleton<IRunEventSink, RunEventStore>();
 
         services.Configure<OpenCodeOptions>(configuration.GetSection("OpenCode"));
         services.AddHttpClient<IOpenCodeClient, OpenCodeClient>((sp, client) =>

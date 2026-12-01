@@ -33,7 +33,10 @@ public enum FakeOpenCodeMode
     WrongDirectory,
 
     /// <summary>Wait completes with a pending permission request on the published permission endpoint.</summary>
-    PermissionAsked
+    PermissionAsked,
+
+    /// <summary>Prompt succeeds, then wait returns 204 with a failed idle message and session outcome.</summary>
+    IdleFailed
 }
 
 /// <summary>A request received by <see cref="FakeOpenCodeServer"/>.</summary>
@@ -598,6 +601,10 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
             case FakeOpenCodeMode.PermissionAsked:
                 session.SetWaitingForPermission();
+                return Results.NoContent();
+
+            case FakeOpenCodeMode.IdleFailed:
+                session.Fail(FailureMessage);
                 return Results.NoContent();
 
             case FakeOpenCodeMode.SucceedWithEdit:

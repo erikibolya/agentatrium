@@ -131,6 +131,7 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Supervisor DI binds every option and registers the loop, signal, events, worker and empty work source | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerAndTheEmptyWorkSource` / `AddAtriumSupervisor_BindsEveryOptionFromConfiguration` / `AddAtriumSupervisor_WithoutConfiguration_UsesTheDocumentedDefaults` | ✅ |
 | Invalid supervisor options fail validation at resolve and at host start | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RejectsInvalidOptions` / `AddAtriumSupervisor_HostStartValidatesOptions` | ✅ |
 | New run events use UUIDv7 ids | `RunEventIdTests.NewRunEvent_UsesAUuidVersion7Id` | ✅ |
+| Run event sink persists payload, UUIDv7 and the injected clock | `RunEventStoreTests.Emit_PersistsUuidV7JsonPayloadAndInjectedTimestamp` | ✅ |
 | Run evidence fields round-trip non-null through Postgres | `RunEvidenceTests.RunEvidenceFields_RoundTripThroughPostgres` | ✅ |
 | Run history lists persisted runs newest first with task, agent, attempt, status, duration, cost and failure | `RunQueryServiceTests.List_ReturnsNewestFirstWithTaskAgentAttemptStatusDurationAndFailure` | ✅ |
 | Run detail maps every evidence field and orders events by `(CreatedAt, Id)` | `RunQueryServiceTests.Get_ReturnsEveryEvidenceFieldAndOrdersEventsByCreatedAtThenId` | ✅ |
@@ -161,7 +162,26 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Loop HTTP endpoints return the same state as the persisted row | `LoopApiTests.StartPauseResumeStop_ReturnsTheSameStateAsTheDatabase` | ✅ |
 | An invalid loop HTTP transition returns 409 and leaves the row untouched | `LoopApiTests.InvalidTransition_ReturnsConflictAndKeepsThePersistedRow` | ✅ |
 | Unknown loop HTTP projects return 404 for reads and actions | `LoopApiTests.UnknownProject_ReturnsNotFoundForReadsAndActions` | ✅ |
+| Run executor happy path | `RunExecutorTests.Execute_HappyPath_PersistsEveryCheckpointAndRemovesTheWorktree` | ✅ |
+| Run executor verify failure keeps evidence | `RunExecutorTests.Execute_VerifyFailure_KeepsTheWorktreeAndRecordsStderr` | ✅ |
+| Run executor timeout interrupts once | `RunExecutorTests.Execute_Timeout_InterruptsOnceAndKeepsPartialEvidence` | ✅ |
+| Run executor rejects a wrong session directory | `RunExecutorTests.Execute_WrongSessionDirectory_FailsBeforePromptingAndKeepsTheWorktree` | ✅ |
+| Run executor rejects an empty diff before verify | `RunExecutorTests.Execute_EmptyDiff_FailsBeforeVerify` | ✅ |
+| Run executor rejects success without a verify command | `RunExecutorTests.Execute_WithoutVerifyCommand_DoesNotReportSuccess` | ✅ |
+| Run executor records a worktree collision | `RunExecutorTests.Execute_WorktreeCreateFailure_PersistsAWorktreeFailureAndNoPath` | ✅ |
+| Run executor initial lease loss | `RunExecutorTests.Execute_InitialLeaseLoss_FailsWithoutStartingASession` | ✅ |
+| Run executor heartbeat lease loss | `RunExecutorTests.Execute_HeartbeatLeaseLoss_AbortsTheHangingSession` | ✅ |
+| Run executor rejects a second active run | `RunExecutorTests.Execute_ActiveRunExists_ReturnsTypedOutcomeWithoutASecondRun` | ✅ |
+| Run executor fails an OpenCode idle error | `RunExecutorTests.Execute_FailedIdleOutcome_FailsWithOpenCodeFailed` | ✅ |
+| Run executor maps an unexpected exception to `Unexpected` | `RunExecutorTests.Execute_UnexpectedException_MarksFailedUnexpectedAndKeepsTheWorktree` | ✅ |
+| Run executor resolution failures | `RunExecutorTests.Execute_MissingProject_ReturnsTypedOutcomeWithoutARun` / `Execute_MissingAgent_ReturnsTypedOutcomeWithoutARun` / `Execute_BlankPromptField_ReturnsPromptFailedWithoutARun` | ✅ |
+| Run executor records committed agent work | `RunExecutorTests.Execute_CommittedAgentWork_IsRecordedFromTheBaseToHeadDiff` | ✅ |
+| Run executor reuses a kept worktree on retry | `RunExecutorTests.Execute_Retry_ReusesTheKeptWorktreeAndRendersPreviousFeedback` | ✅ |
+| Model reference parser | `OpenCodeModelRefParserTests.TryParse_*` / `Parse_InvalidReference_ThrowsFormatException` | ✅ |
+| Worktree base..HEAD diff and HEAD resolution | `GitWorktreeServiceTests.DiffStatAgainstBase_SeesWorkCommittedByTheAgent` / `DiffStatAgainstBase_WhenTheBranchIsCleanAtBase_ReturnsEmpty` | ✅ |
 | Infrastructure registration exposes the project loop store | `DependencyInjectionTests.AddAtriumInfrastructure_RegistersProjectLoopStore` | ✅ |
+| Infrastructure registration exposes the run event sink | `DependencyInjectionTests.AddAtriumInfrastructure_RegistersTheRunEventSink` | ✅ |
+| Supervisor registration exposes the transient run executor | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerAndTheEmptyWorkSource` | ✅ |
 | Reset removes an inserted project | `DatabaseResetTests.ResetAsync_RemovesInsertedProject` | ✅ |
 | Reset empties every table in the EF model | `DatabaseResetTests.ResetAsync_EmptiesEveryTableInTheModel` | ✅ |
 | Same collection shares one fixture, container and database, sequentially | `SharedCollectionTestsA` / `SharedCollectionTestsB` | ✅ |
@@ -398,14 +418,35 @@ Failure mapping:
 
 The deadline tests use short (600 ms) deadlines and bounded outer tokens, so a regression cannot hang the suite.
 
+### Run executor (M2.10)
+
+`RunExecutorTests` is the integration proof for the real pipeline. Each test creates a disposable `ToyRepoFixture`, uses the shared PostgreSQL collection, starts the in-process `FakeOpenCodeServer`, and drives the real `OpenCodeRunApi`, `GitWorktreeService`, `ProcessCommandRunner` and `RunEventStore` through `RunExecutor.ExecuteAsync`.
+
+- Happy path: `DapperTaskQueue.TryClaimAsync` takes the real Postgres claim; `SucceedWithEdit` writes `verified.marker`; the run is `Succeeded`, the branch keeps the commit, the worktree is removed, cost/tokens/usage/diff/verify fields are persisted, and the event order is exactly `run.started`, `worktree.created`, `prompt.rendered`, `session.created`, `prompt.sent`, `verify.completed`, `run.succeeded`.
+- Verify failure: the agent edits a non-marker file; verify exits 1; the run is `Failed`/`VerifyFailed`, the worktree and branch are kept, and `Run.VerifyStderr`/`Feedback` contain the script's stderr.
+- Timeout: `Hang` with `RunTimeoutSeconds = 1`; exactly one interrupt request is recorded, the run is `TimedOut`/`Timeout`, partial messages/stats/usage survive, and the worktree is kept.
+- Wrong directory: `WrongDirectory`; the run is `Failed`/`SessionDirectory`, the session id is persisted, no prompt request is sent, the session is interrupted and the worktree is kept.
+- Empty diff: `Succeed` without an edit; the run is `Failed`/`EmptyDiff` before the verify command can run.
+- Missing verify command: a project with a diff but no `VerifyCommand` is `Failed`/`VerifyFailed`; it never reports success without verification.
+- Worktree collision: a pre-created branch produces `Failed`/`WorktreeFailed` and no worktree path.
+- Lease loss: a scripted queue returns `false` on the initial renewal and on the heartbeat; both are `Failed`/`LeaseLost`, no task transition is written, and the hanging wait is aborted.
+- Active run: a pre-inserted active run makes the executor return `ActiveRunExists` with no second active row.
+- OpenCode failure: `IdleFailed` returns 204 with a failed idle message; the run is `Failed`/`OpenCodeFailed`.
+- Resolution failures: a missing project, a missing agent and blank title/description/criteria return typed outcomes without a run row.
+- Committed work: a test `IOpenCodeRunApi` wrapper commits inside the worktree before idle, so the working-tree stat is empty and `DiffStatAgainstBaseAsync` supplies `Run.DiffStat`.
+- Retry: a previous failed run's worktree is reused (`worktree.reused`, no `worktree.created`) and the retry prompt carries the previous failure reason and feedback.
+
+All tests use bounded cancellation tokens and short deadlines; none sleeps for a configured lease or run timeout.
+
 ### Verify command contract
 
 - `Project.VerifyCommand` is a full shell command line **without a shell prefix**. The runner adds `cmd.exe /d /c` on Windows or `/bin/sh -c` on Unix. It is host-specific: use `call "verify.cmd"` on Windows and `'./verify.sh'` on Unix.
-- The supervisor verify step is planned for M2.10; `ProcessCommandRunner` is implemented and tested, but supervisor wiring is **not covered yet**. When wired, the supervisor passes the command line and the task worktree as the working directory.
+- The M2.10 run executor passes the command line and the task worktree as the working directory; `RunExecutorTests` exercises this through the real `ProcessCommandRunner`. `Project.VerifyCommand` is a project setting, not a per-run override.
 - Windows: `ProcessCommandRunner` runs `cmd.exe /d /c <commandLine>` and passes the command line through raw `ProcessStartInfo.Arguments`, so `.NET` cannot requote spaces or double a trailing backslash. `WindowsShell` must be `cmd.exe` or a full path to `cmd.exe`; anything else throws `CommandExecutionException` with `UnsupportedShell`.
 - Unix: the runner runs `/bin/sh -c <commandLine>` through `ArgumentList`, wrapped in `setsid --wait` when session containment is available. `UnixShell` must be a POSIX `sh`-compatible shell that accepts `-c`; it is resolved to an executable absolute path before start, so a missing or non-executable shell is still a typed `StartFailed`.
 - `ToyRepoFixture.VerifyCommandLine` emits the same host-specific command line: `call "<path>"` on Windows and `'<path>'` on Unix. Stored commands must not include `cmd.exe /c` or `/bin/sh -c`; the runner adds the shell.
 - On Unix, a bare quoted path such as `'./verify.sh'` relies on the script's executable bit and shebang. If the script is not executable, store `sh './verify.sh'` as the command line instead; the runner still supplies `/bin/sh -c`.
+- `ToyRepoFixture.VerifyCommandLine` targets the main checkout. A test that runs verification inside a run worktree uses `ToyRepoFixture.WorktreeVerifyCommandLine` (`call verify.cmd` or `sh './verify.sh'`), which resolves the script relative to the worktree working directory.
 - Exit 0 means verified. A non-zero exit is a normal `CommandResult`, not an exception. `CommandExecutionException` is reserved for `InvalidWorkingDirectory`, `UnsupportedShell` and `StartFailed`; caller cancellation throws `OperationCanceledException`, and invalid arguments or invalid timeout values throw `ArgumentException` / `ArgumentOutOfRangeException`.
 - A command that exceeds its runtime timeout is a result, not an exception: `TimedOut = true`. The timeout kills the contained session/process group or job, so a background child that outlived the shell dies with it. `ExitCode` may be `-1` when the shell had not exited after the kill. See **Process containment** below for the platform guarantee and the fallback.
 - Pipes are drained within one total `OutputDrainTimeout` budget (default five seconds), not a fresh timeout per await. When the budget expires the runner cancels and closes the readers and returns the already captured partial output. Caller cancellation during the drain kills the contained group/job (the Windows job is kept open for exactly this reason even in opt-out mode) and throws `OperationCanceledException`.
@@ -509,6 +550,15 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Verify command runner | Supervisor verify step (planned; runner only today) | Runner returns exit code, streams, timeout and truncation; supervisor wiring is not covered yet |
 | Command process containment | A verify command times out, is cancelled or exits after starting a background child | Unix shell is a session/process-group leader (`setsid`); Windows job holds the tree; timeout, cancellation and (default) normal completion kill the group/job, so the child's late marker never appears; opt-out keeps the child; the no-`setsid` fallback is documented and tested |
 | Worktree isolation | Supervisor creates a run worktree | `atrium/<task>` at `{WorktreeRoot}/<task>` from `origin/<default>` or the local default; the default `.atrium` root stays self-ignoring, so the main checkout remains clean; duplicate branch/path refused with git stderr; the staged diff includes untracked and staged files before commit; dirty removal is blocked without force; lock errors keep git stderr; the branch tip survives removal; a retry reuses the kept worktree |
+| Run executor (happy path) | Supervisor runs a real queue claim end to end | Run `Succeeded`; session id, prompt, summary, cost 0.01, 1234 tokens, usage JSON, diff and commit persisted; verify exit 0; worktree removed; branch keeps the commit; exact event sequence |
+| Run executor (failures) | Supervisor records a failed or timed-out attempt | `VerifyFailed` keeps the worktree and stderr feedback; `Timeout` interrupts once and keeps partial evidence; `SessionDirectory` sends no prompt; `EmptyDiff` skips verify; `WorktreeFailed` records no path; `OpenCodeFailed` reads the failed idle message |
+| Run executor (lease) | Supervisor loses the task lease | Initial renewal failure and heartbeat failure both end `Failed`/`LeaseLost`; the hanging wait is cancelled; the task row keeps its claim state (no task transition) |
+| Run executor (active run) | A task already has an active run | `ActiveRunExists` with no run id and exactly one active run row |
+| Run executor (resolution) | Project, agent or prompt fields are missing | Typed outcome, no run row, no crash |
+| Run executor (committed work) | The agent commits its own changes | Empty working diff falls back to `DiffStatAgainstBaseAsync`; `CommitSha` is the branch tip |
+| Run executor (retry) | A failed attempt is retried | Kept worktree is reused; prompt carries the previous failure reason/feedback; `worktree.reused` replaces `worktree.created` |
+| Verify command runner | Supervisor verify step | Runner returns exit code, streams, timeout and truncation; the executor runs the command line in the run worktree and persists the result |
+| Worktree isolation | Supervisor creates or reuses a run worktree | `atrium/<task>` at `{WorktreeRoot}/<task>` from `origin/<default>` or the local default; the default `.atrium` root stays self-ignoring, so the main checkout remains clean; duplicate branch/path refused with git stderr; the staged diff includes untracked and staged files before commit; base..HEAD stat sees committed work; `ResolveHeadAsync` returns HEAD; dirty removal is blocked without force; lock errors keep git stderr; the branch tip survives removal; a retry reuses the kept worktree |
 | Approval | Click approve | Run resumes; approval row is approved |
 | Budget guard | Exhaust a task budget | Run stops; task blocked with reason |
 | Runs history | Open `/runs` | Newest first; task, agent name/initials/color, attempt, status, started/ended, duration, cost and failure reason from `Runs` only; empty state when there are no runs; each row links to `/runs/{id}` |

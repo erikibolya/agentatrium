@@ -1,0 +1,64 @@
+using AgentAtrium.Core.Domain;
+
+namespace AgentAtrium.Core.Runs;
+
+/// <summary>
+/// Result of one <c>RunExecutor.ExecuteAsync</c> attempt. It is a value, not a live entity: the
+/// executor has already persisted the run status and evidence. Task transition, retry, review and
+/// agent-state updates belong to M2.11 and later.
+/// </summary>
+public sealed record RunOutcome
+{
+    /// <summary>The persisted run id, or <see langword="null"/> when no run row was created.</summary>
+    public Guid? RunId { get; init; }
+
+    /// <summary>The terminal run status, or <see langword="null"/> when no run row was created.</summary>
+    public RunStatus? Status { get; init; }
+
+    /// <summary><see cref="RunFailureReason.None"/> for a succeeded run.</summary>
+    public RunFailureReason FailureReason { get; init; } = RunFailureReason.None;
+
+    /// <summary>Capped human-readable feedback for the next attempt or the reviewer.</summary>
+    public string? Feedback { get; init; }
+
+    /// <summary>The latest assistant summary, when OpenCode produced one.</summary>
+    public string? Summary { get; init; }
+
+    /// <summary>The commit the run left on its branch, when one was recorded.</summary>
+    public string? CommitSha { get; init; }
+
+    /// <summary>The worktree the run used, kept on failures for inspection.</summary>
+    public string? WorktreePath { get; init; }
+
+    /// <summary>The branch the run used; cleanup keeps it for review and retry.</summary>
+    public string? BranchName { get; init; }
+
+    public bool Succeeded => Status == RunStatus.Succeeded;
+
+    /// <summary>An outcome for a request that never produced a run row.</summary>
+    public static RunOutcome NotStarted(RunFailureReason reason, string feedback) =>
+        new()
+        {
+            FailureReason = reason,
+            Feedback = feedback
+        };
+
+    /// <summary>An outcome projected from one terminal run row.</summary>
+    public static RunOutcome FromRun(Run run) =>
+        new()
+        {
+            RunId = run.Id,
+            Status = run.Status,
+            FailureReason = ParseReason(run.FailureReason),
+            Feedback = run.Feedback,
+            Summary = run.Summary,
+            CommitSha = run.CommitSha,
+            WorktreePath = run.WorktreePath,
+            BranchName = run.BranchName
+        };
+
+    private static RunFailureReason ParseReason(string? value) =>
+        Enum.TryParse<RunFailureReason>(value, ignoreCase: false, out var reason)
+            ? reason
+            : RunFailureReason.None;
+}

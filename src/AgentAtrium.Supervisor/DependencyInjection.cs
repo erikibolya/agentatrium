@@ -50,6 +50,11 @@ public static class DependencyInjection
         services.AddSingleton<SupervisorEvents>();
         services.AddSingleton<SupervisorLoop>();
 
+        // The executor borrows every dependency per call and keeps no state between runs. A
+        // transient registration lets M2.11 resolve one per claimed task without sharing a
+        // DbContext or a lease heartbeat.
+        services.AddTransient<RunExecutor>();
+
         // Register the concrete worker once so tests can resolve it; the hosted-service
         // registration points at the same instance.
         services.AddSingleton<SupervisorWorker>();

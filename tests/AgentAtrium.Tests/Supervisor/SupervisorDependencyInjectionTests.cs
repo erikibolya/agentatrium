@@ -27,6 +27,8 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Same(TimeProvider.System, provider.GetRequiredService<TimeProvider>());
         Assert.IsType<EmptyWorkSource>(provider.GetRequiredService<IWorkSource>());
         Assert.NotNull(provider.GetRequiredService<SupervisorLoop>());
+        Assert.NotNull(provider.GetRequiredService<RunExecutor>());
+        Assert.NotSame(provider.GetRequiredService<RunExecutor>(), provider.GetRequiredService<RunExecutor>());
 
         var state = provider.GetRequiredService<SupervisorState>();
         Assert.Same(state, provider.GetRequiredService<SupervisorState>());

@@ -67,4 +67,20 @@ public interface IWorktreeService
     Task<string> DiffStatAsync(
         WorktreeHandle handle,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns <c>git diff --stat &lt;BaseRef&gt;...HEAD</c>: the work committed on the branch since
+    /// its merge base with the base ref. Use it after <see cref="DiffStatAsync"/> returns empty,
+    /// so work the agent committed itself is still evidence for the run.
+    /// </summary>
+    /// <exception cref="WorktreeException">The worktree or base ref is unusable, or git failed.</exception>
+    Task<string> DiffStatAgainstBaseAsync(
+        WorktreeHandle handle,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Returns the full commit sha at <c>HEAD</c>.</summary>
+    /// <exception cref="WorktreeException">The worktree is missing, has no commit or git failed.</exception>
+    Task<string> ResolveHeadAsync(
+        WorktreeHandle handle,
+        CancellationToken cancellationToken = default);
 }
