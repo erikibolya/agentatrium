@@ -114,6 +114,11 @@ stat -c '%U:%G %a' /mnt/user/ProgramDataSSD/OpenCode/data/auth.json
 # uid 1000 must be able to read it; adjust ACL/group ownership deliberately if it cannot.
 ```
 
+The image's `/home/ubuntu` is not writable by uid 1000. The OpenCode service keeps
+`XDG_STATE_HOME`, `XDG_CACHE_HOME` and `XDG_CONFIG_HOME` under the writable data volume
+(`/home/ubuntu/.local/share/opencode/{state,cache,config}`); without those paths `opencode serve`
+fails with `EACCES` on `/home/ubuntu/.local/state` before it listens.
+
 Do **not** mount the shared OpenCode config directory. It contains the shared server password.
 The project `AGENTS.md` in `/workspace` is enough project configuration for the preview.
 
@@ -179,8 +184,10 @@ live**; if not, check `opencode` logs and the dedicated password, never print th
 auth file.
 
 First-run seed values are in `compose.yaml`: project `AgentAtrium Preview`, repo `/workspace`,
-verify `dotnet build AgentAtrium.slnx`, model `anthropic/claude-sonnet-5-5`, agent `build`, and
-demo data disabled. A non-empty database is not reseeded.
+verify `dotnet build AgentAtrium.slnx`, model `opencode/big-pickle`, agent `build`, and demo data
+disabled. A non-empty database is not reseeded. The dedicated server exposes the free
+`opencode/*` models; the shared server's `anthropic/*` list is not available to the isolated
+service.
 
 If the dedicated OpenCode data volume is root-owned on first start, initialize it once:
 

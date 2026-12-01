@@ -63,10 +63,10 @@ services:
       # here. The preview verifies with a build; a full `dotnet test` verify needs a Docker-enabled
       # runner, which is later work. The local default seed still uses `dotnet test`.
       AgentAtrium__Seed__VerifyCommand: dotnet build AgentAtrium.slnx
-      # The dedicated server exposes anthropic/claude-sonnet-5-5 but not the local Designer/QA
-      # models (openai/gpt-5.4, openai/gpt-5.4-mini). Pin one available model for every role; a
-      # mismatch fails at model selection.
-      AgentAtrium__Seed__Model: anthropic/claude-sonnet-5-5
+      # The dedicated server's model list in this environment contains the free opencode/*
+      # models, not the local anthropic/openai defaults. Pin one exposed model for every role;
+      # a mismatch fails at model selection during the run.
+      AgentAtrium__Seed__Model: opencode/big-pickle
 
       OpenCode__BaseUrl: http://opencode:4096
       OpenCode__Username: opencode
@@ -112,6 +112,12 @@ services:
     command: ["opencode", "serve", "--hostname", "0.0.0.0", "--port", "4096"]
     environment:
       HOME: /home/ubuntu
+      # The image's /home/ubuntu is not writable by uid 1000. Keep every XDG path inside the
+      # writable data volume; otherwise `opencode serve` fails with EACCES on
+      # /home/ubuntu/.local/state before it can listen.
+      XDG_STATE_HOME: /home/ubuntu/.local/share/opencode/state
+      XDG_CACHE_HOME: /home/ubuntu/.local/share/opencode/cache
+      XDG_CONFIG_HOME: /home/ubuntu/.local/share/opencode/config
       # The 2.1.4 serve command reads this variable for HTTP Basic auth. Generated for this
       # dedicated server only; never reuse the shared opencode server's password.
       OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?set OPENCODE_PASSWORD in deploy/preview/.env}
