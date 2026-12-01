@@ -1,3 +1,4 @@
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.Extensions.Configuration;
@@ -26,5 +27,26 @@ public sealed class DependencyInjectionTests
 
         Assert.NotNull(store);
         Assert.Same(store, provider.GetService<ProjectLoopStore>());
+    }
+
+    [Fact]
+    public void AddAtriumInfrastructure_RegistersTheTaskQueue()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:Atrium"] = "Host=localhost;Database=test;Username=test;Password=test"
+            })
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddAtriumInfrastructure(configuration);
+
+        using var provider = services.BuildServiceProvider();
+        var queue = provider.GetService<ITaskQueue>();
+
+        Assert.NotNull(queue);
+        Assert.Same(queue, provider.GetService<ITaskQueue>());
     }
 }

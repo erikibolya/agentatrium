@@ -66,8 +66,8 @@ public sealed class DashboardService(
             .Include(t => t.Runs)
             .ThenInclude(r => r.Agent)
             .Where(t => t.ProjectId == project.Id)
-            .OrderByDescending(t => t.Priority)
-            .ThenByDescending(t => t.CreatedAt)
+            .OrderBy(t => t.Priority)
+            .ThenBy(t => t.CreatedAt)
             .ToListAsync(cancellationToken);
 
         var agentCards = agents

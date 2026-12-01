@@ -13,6 +13,33 @@ internal static class TestData
         CreatedAt = DateTimeOffset.UtcNow
     };
 
+    /// <summary>Creates (but does not save) a task on <paramref name="project"/> for queue tests.</summary>
+    public static TaskItem NewTask(
+        Project project,
+        string title,
+        int priority = 3,
+        DateTimeOffset? createdAt = null,
+        DateTimeOffset? availableAt = null,
+        WorkItemStatus status = WorkItemStatus.Ready,
+        int attempts = 0,
+        int maxAttempts = 3)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return new TaskItem
+        {
+            Project = project,
+            Title = title,
+            Description = "test",
+            AcceptanceCriteria = "test",
+            Status = status,
+            Priority = priority,
+            Attempts = attempts,
+            MaxAttempts = maxAttempts,
+            CreatedAt = createdAt ?? now,
+            AvailableAt = availableAt ?? now.AddMinutes(-1)
+        };
+    }
+
     /// <summary>
     /// Persists the smallest graph a run needs — project, role, agent instance and a Ready task —
     /// and returns it for the test to attach runs or loop assertions to.

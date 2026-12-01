@@ -31,10 +31,10 @@ A new database test joins the collection and reuses the base class:
 
 ```csharp
 [Collection(DatabaseCollection.Name)]
-public sealed class QueueClaimTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     [Fact]
-    public async Task Claim_UsesSkipLocked()
+    public async Task TryClaim_UsesSkipLocked()
     {
         await using var db = Database.CreateDbContext();
         // seed, claim, assert persisted state
@@ -67,6 +67,23 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Queue and run indexes exist with their partial predicates | `QueueIndexTests.QueueIndexes_ExistWithTheirPartialPredicates` | ✅ |
 | One active run per task is enforced | `QueueIndexTests.ActiveRunIndex_RejectsASecondActiveRunForTheSameTask` | ✅ |
 | Attempt numbers are unique per task and advance on retry | `QueueIndexTests.AttemptIndex_RejectsTwoAttemptsWithTheSameNumberAndAllowsTheNextOne` | ✅ |
+| Claim takes priority 1 first, then the oldest task, and increments the attempt | `TaskQueueTests.TryClaim_TakesPriorityThenOldestFirstAndIncrementsTheAttempt` | ✅ |
+| Two concurrent claimers receive distinct tasks | `TaskQueueTests.TryClaim_TwoConcurrentClaimersReceiveDistinctTasks` | ✅ |
+| A task whose `AvailableAt` is in the future is skipped | `TaskQueueTests.TryClaim_SkipsTasksWhoseAvailableAtIsInTheFuture` | ✅ |
+| Claims are scoped to the project | `TaskQueueTests.TryClaim_IsScopedToTheRequestedProject` | ✅ |
+| A task that exhausted its attempts is not claimed | `TaskQueueTests.TryClaim_DoesNotTakeATaskThatExhaustedItsAttempts` | ✅ |
+| Renewing a lease moves `LeaseUntil` for the current owner | `TaskQueueTests.Renew_ExtendsTheLeaseForTheCurrentOwner` | ✅ |
+| A stale owner cannot renew, release, requeue or block | `TaskQueueTests.StaleOwner_CannotRenewReleaseRequeueOrBlock` | ✅ |
+| Release returns the task to Ready and allows the next attempt | `TaskQueueTests.Release_ReturnsTheTaskToReadyAndClearsTheLease` | ✅ |
+| Requeue holds the task until `AvailableAt` | `TaskQueueTests.Requeue_ReturnsTheTaskToReadyWithABackoffTime` | ✅ |
+| Block records reason and detail and clears the lease | `TaskQueueTests.Block_RecordsTheReasonAndClearsTheLease` | ✅ |
+| `CountReadyAsync` counts only claimable tasks in the project | `TaskQueueTests.CountReady_CountsOnlyClaimableTasksInTheProject` | ✅ |
+| An expired lease is recovered, the orphan run fails and the task is requeued | `TaskQueueTests.RecoverExpired_ReclaimsTheTaskAndFailsTheOrphanRun` | ✅ |
+| An expired lease with no attempts left blocks the task | `TaskQueueTests.RecoverExpired_BlocksTheTaskWhenAttemptsAreExhausted` | ✅ |
+| Demo Running rows without a lease are untouched by recovery | `TaskQueueTests.RecoverExpired_LeavesDemoRunningTasksWithoutALeaseUntouched` | ✅ |
+| Lease recovery is scoped to the project | `TaskQueueTests.RecoverExpired_IsScopedToTheRequestedProject` | ✅ |
+| Board lists tasks by ascending priority, oldest first | `DashboardServiceTests.GetSnapshot_OrdersTheBoardByAscendingPriorityThenOldestFirst` | ✅ |
+| Task queue is registered in infrastructure DI | `DependencyInjectionTests.AddAtriumInfrastructure_RegistersTheTaskQueue` | ✅ |
 | Project loop creation is idempotent under concurrent contexts | `ProjectLoopStoreTests.GetOrCreate_FromManyConcurrentContexts_CreatesOneLoop` | ✅ |
 | Project loop enums are stored as names | `ProjectLoopStoreTests.StopReasonEnums_ArePersistedAsTheirNames` | ✅ |
 | Project loop creation writes Stopped/supervisor strings | `ProjectLoopStoreTests.GetOrCreate_PersistsEnumsAsStringsWithTheSupervisorActor` | ✅ |
@@ -199,7 +216,6 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | SSE option defaults | `OpenCodeEventStreamClientTests.OpenCodeOptions_HaveStreamingDefaults` | ✅ |
 | Event stream DI uses an infinite request timeout | `OpenCodeEventStreamClientTests.AddAtriumInfrastructure_RegistersEventStreamWithInfiniteTimeout` | ✅ |
 | Event projection into agent state | — | ⏳ M1 |
-| Queue claim with `SKIP LOCKED` | — | ⏳ M2 |
 | Supervisor drains a toy queue | — | ⏳ M2 |
 | Supervisor runs the project verify command in the worktree | — | ⏳ M2 |
 | Post-exit child containment (background child outlives the shell) | — | ⏳ M2.7b |
@@ -316,6 +332,8 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Task state machine | Supervisor transition | Persisted status + timestamp |
 | Queue schema | Migrate an existing database | Rows preserved; attempts renumbered and `TaskItems.Attempts` reconciled; superseded approvals expired; one loop per project; indexes in `pg_indexes` |
 | Queue indexes | Two active runs for one task | Second active run is rejected; duplicate attempt is rejected; claim/lease indexes exist |
+| Task queue | Supervisor claims work | Priority order (1 first, oldest first), attempt increment, lease owner/until, stale owner rejected, release/requeue/block, expired lease recovered, orphan run failed, demo Running rows without a lease untouched |
+| Board order | Open the board | Cards ordered by ascending priority (1 first), then oldest |
 | Run evidence | Supervisor records a run | Non-null attempt, worktree, branch, commit, prompt, usage JSON, diff, verify output/exit/duration, failure reason and feedback round-trip from Postgres |
 | Project loop row | Supervisor starts a project | One row per project; enums stored as names; status and actor survive a reload |
 | Board card | Click card | Agent detail panel shows the matching agent |

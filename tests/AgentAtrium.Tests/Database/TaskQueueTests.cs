@@ -1,0 +1,442 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
+using Microsoft.EntityFrameworkCore;
+
+namespace AgentAtrium.Tests.Database;
+
+[Collection(DatabaseCollection.Name)]
+public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    private ITaskQueue Queue => new DapperTaskQueue(Database.CreateFactory());
+
+    [Fact]
+    public async Task TryClaim_TakesPriorityThenOldestFirstAndIncrementsTheAttempt()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var laterHigh = TestData.NewTask(project, "later-high", priority: 1, createdAt: now.AddMinutes(-10));
+        var earlierHigh = TestData.NewTask(project, "earlier-high", priority: 1, createdAt: now.AddMinutes(-20));
+        var middle = TestData.NewTask(project, "middle", priority: 2, createdAt: now.AddMinutes(-40));
+        var low = TestData.NewTask(project, "low", priority: 3, createdAt: now.AddMinutes(-50));
+        await SaveAsync(project, laterHigh, earlierHigh, middle, low);
+
+        var claims = new List<TaskClaim>();
+        for (var index = 0; index < 4; index++)
+        {
+            var claim = await Queue.TryClaimAsync(project.Id, $"worker-{index}", TimeSpan.FromMinutes(10));
+            Assert.NotNull(claim);
+            claims.Add(claim);
+        }
+
+        Assert.Equal(
+            [earlierHigh.Id, laterHigh.Id, middle.Id, low.Id],
+            claims.Select(claim => claim.TaskId));
+
+        var stored = await ReadTaskAsync(earlierHigh.Id);
+        Assert.Equal(WorkItemStatus.Running, stored.Status);
+        Assert.Equal(1, stored.Attempts);
+        Assert.Equal("worker-0", stored.LeaseOwner);
+        Assert.NotNull(stored.LeaseUntil);
+        Assert.True(stored.LeaseUntil > DateTimeOffset.UtcNow);
+        Assert.NotNull(stored.StartedAt);
+        Assert.Equal(1, claims[0].Attempt);
+        Assert.Equal("worker-0", claims[0].LeaseOwner);
+        Assert.Equal(1, claims[0].Task.Attempts);
+    }
+
+    [Fact]
+    public async Task TryClaim_TwoConcurrentClaimersReceiveDistinctTasks()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var first = TestData.NewTask(project, "first", priority: 1, createdAt: now.AddMinutes(-2));
+        var second = TestData.NewTask(project, "second", priority: 2, createdAt: now.AddMinutes(-1));
+        await SaveAsync(project, first, second);
+
+        var queueA = new DapperTaskQueue(Database.CreateFactory());
+        var queueB = new DapperTaskQueue(Database.CreateFactory());
+        var claims = await Task.WhenAll(
+            queueA.TryClaimAsync(project.Id, "worker-a", TimeSpan.FromMinutes(10)),
+            queueB.TryClaimAsync(project.Id, "worker-b", TimeSpan.FromMinutes(10)));
+
+        var claimA = Assert.IsType<TaskClaim>(claims[0]);
+        var claimB = Assert.IsType<TaskClaim>(claims[1]);
+        Assert.NotEqual(claimA.TaskId, claimB.TaskId);
+
+        var stored = await ReadTasksAsync(project.Id);
+        Assert.Equal(2, stored.Count(task => task.Status == WorkItemStatus.Running));
+        var owners = stored.Select(task => task.LeaseOwner!).OrderBy(owner => owner).ToArray();
+        Assert.Equal(["worker-a", "worker-b"], owners);
+        Assert.All(stored, task => Assert.Equal(1, task.Attempts));
+    }
+
+    [Fact]
+    public async Task TryClaim_SkipsTasksWhoseAvailableAtIsInTheFuture()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var future = TestData.NewTask(
+            project,
+            "future",
+            priority: 1,
+            createdAt: now.AddMinutes(-5),
+            availableAt: now.AddHours(1));
+        await SaveAsync(project, future);
+
+        Assert.Null(await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10)));
+
+        await SetAvailableAtAsync(future.Id, now.AddMinutes(-1));
+
+        var claim = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
+        Assert.NotNull(claim);
+        Assert.Equal(future.Id, claim.TaskId);
+    }
+
+    [Fact]
+    public async Task TryClaim_IsScopedToTheRequestedProject()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var projectA = TestData.NewProject($"queue-a-{Guid.NewGuid():N}");
+        var projectB = TestData.NewProject($"queue-b-{Guid.NewGuid():N}");
+        var taskA = TestData.NewTask(projectA, "task-a", priority: 1, createdAt: now.AddMinutes(-2));
+        var taskB = TestData.NewTask(projectB, "task-b", priority: 2, createdAt: now.AddMinutes(-1));
+        await SaveAsync(projectA, taskA);
+        await SaveAsync(projectB, taskB);
+
+        var claimB = await Queue.TryClaimAsync(projectB.Id, "worker-b", TimeSpan.FromMinutes(10));
+
+        Assert.NotNull(claimB);
+        Assert.Equal(taskB.Id, claimB.TaskId);
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(taskA.Id)).Status);
+        Assert.Equal(WorkItemStatus.Running, (await ReadTaskAsync(taskB.Id)).Status);
+    }
+
+    [Fact]
+    public async Task TryClaim_DoesNotTakeATaskThatExhaustedItsAttempts()
+    {
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var exhausted = TestData.NewTask(project, "exhausted", priority: 1, attempts: 3, maxAttempts: 3);
+        await SaveAsync(project, exhausted);
+
+        Assert.Null(await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10)));
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(exhausted.Id)).Status);
+    }
+
+    [Fact]
+    public async Task Renew_ExtendsTheLeaseForTheCurrentOwner()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var until = DateTimeOffset.UtcNow.AddMinutes(25);
+
+        var renewed = await Queue.RenewAsync(claim, until);
+
+        Assert.True(renewed);
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal("worker-1", stored.LeaseOwner);
+        Assert.NotNull(stored.LeaseUntil);
+        Assert.Equal(until, stored.LeaseUntil.Value, TimeSpan.FromMilliseconds(1));
+    }
+
+    [Fact]
+    public async Task StaleOwner_CannotRenewReleaseRequeueOrBlock()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var stale = claim with { LeaseOwner = "worker-stale" };
+        var originalUntil = claim.LeaseUntil;
+
+        Assert.False(await Queue.RenewAsync(stale, DateTimeOffset.UtcNow.AddHours(1)));
+        Assert.False(await Queue.ReleaseAsync(stale));
+        Assert.False(await Queue.RequeueAsync(stale, DateTimeOffset.UtcNow.AddMinutes(5)));
+        Assert.False(await Queue.BlockAsync(stale, TaskStopReason.HumanBlocked, "stale owner"));
+
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Running, stored.Status);
+        Assert.Equal("worker-1", stored.LeaseOwner);
+        Assert.Equal(originalUntil, stored.LeaseUntil!.Value, TimeSpan.FromMilliseconds(1));
+        Assert.Null(stored.StopReason);
+        Assert.Null(stored.StopDetail);
+
+        Assert.True(await Queue.ReleaseAsync(claim));
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(graph.Task.Id)).Status);
+    }
+
+    [Fact]
+    public async Task Release_ReturnsTheTaskToReadyAndClearsTheLease()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+
+        Assert.True(await Queue.ReleaseAsync(claim));
+
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, stored.Status);
+        Assert.Null(stored.LeaseOwner);
+        Assert.Null(stored.LeaseUntil);
+
+        var reclaimed = await Queue.TryClaimAsync(graph.Project.Id, "worker-2", TimeSpan.FromMinutes(10));
+        Assert.NotNull(reclaimed);
+        Assert.Equal(graph.Task.Id, reclaimed.TaskId);
+        Assert.Equal(2, reclaimed.Attempt);
+    }
+
+    [Fact]
+    public async Task Requeue_ReturnsTheTaskToReadyWithABackoffTime()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var availableAt = DateTimeOffset.UtcNow.AddMinutes(5);
+
+        Assert.True(await Queue.RequeueAsync(claim, availableAt));
+
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, stored.Status);
+        Assert.Null(stored.LeaseOwner);
+        Assert.Null(stored.LeaseUntil);
+        Assert.Equal(availableAt, stored.AvailableAt, TimeSpan.FromMilliseconds(1));
+
+        Assert.Null(await Queue.TryClaimAsync(graph.Project.Id, "worker-2", TimeSpan.FromMinutes(10)));
+
+        await SetAvailableAtAsync(graph.Task.Id, DateTimeOffset.UtcNow.AddMinutes(-1));
+
+        var reclaimed = await Queue.TryClaimAsync(graph.Project.Id, "worker-2", TimeSpan.FromMinutes(10));
+        Assert.NotNull(reclaimed);
+        Assert.Equal(2, reclaimed.Attempt);
+    }
+
+    [Fact]
+    public async Task Block_RecordsTheReasonAndClearsTheLease()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+
+        Assert.True(await Queue.BlockAsync(claim, TaskStopReason.VerifyFailed, "dotnet test exited 1"));
+
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, stored.Status);
+        Assert.Equal(TaskStopReason.VerifyFailed, stored.StopReason);
+        Assert.Equal("dotnet test exited 1", stored.StopDetail);
+        Assert.Null(stored.LeaseOwner);
+        Assert.Null(stored.LeaseUntil);
+    }
+
+    [Fact]
+    public async Task CountReady_CountsOnlyClaimableTasksInTheProject()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var other = TestData.NewProject($"queue-other-{Guid.NewGuid():N}");
+        var ready = TestData.NewTask(project, "ready");
+        var future = TestData.NewTask(project, "future", availableAt: now.AddHours(1));
+        var backlog = TestData.NewTask(project, "backlog", status: WorkItemStatus.Backlog);
+        var running = TestData.NewTask(project, "running", status: WorkItemStatus.Running);
+        var exhausted = TestData.NewTask(project, "exhausted", attempts: 3, maxAttempts: 3);
+        var otherReady = TestData.NewTask(other, "other-ready");
+        await SaveAsync(project, ready, future, backlog, running, exhausted);
+        await SaveAsync(other, otherReady);
+
+        Assert.Equal(1, await Queue.CountReadyAsync(project.Id));
+        Assert.Equal(1, await Queue.CountReadyAsync(other.Id));
+    }
+
+    [Fact]
+    public async Task RecoverExpired_ReclaimsTheTaskAndFailsTheOrphanRun()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+        await AddActiveRunAsync(graph, claim.Attempt);
+
+        var now = DateTimeOffset.UtcNow;
+        var recovered = await Queue.RecoverExpiredAsync(graph.Project.Id, now);
+
+        Assert.Equal(1, recovered);
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, stored.Status);
+        Assert.Null(stored.LeaseOwner);
+        Assert.Null(stored.LeaseUntil);
+        Assert.Equal(now + DapperTaskQueue.RecoveryBackoff, stored.AvailableAt, TimeSpan.FromMilliseconds(1));
+        Assert.Null(stored.StopReason);
+
+        var run = await ReadRunAsync(graph.Task.Id);
+        Assert.Equal(RunStatus.Failed, run.Status);
+        Assert.Equal("LeaseExpired", run.FailureReason);
+        Assert.NotNull(run.EndedAt);
+        Assert.Contains("lease expired", run.Summary, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Null(await Queue.TryClaimAsync(graph.Project.Id, "worker-2", TimeSpan.FromMinutes(10)));
+
+        await SetAvailableAtAsync(graph.Task.Id, now.AddMinutes(-1));
+        var reclaimed = await Queue.TryClaimAsync(graph.Project.Id, "worker-2", TimeSpan.FromMinutes(10));
+        Assert.NotNull(reclaimed);
+        Assert.Equal(2, reclaimed.Attempt);
+    }
+
+    [Fact]
+    public async Task RecoverExpired_BlocksTheTaskWhenAttemptsAreExhausted()
+    {
+        var graph = await SeedGraphAsync(maxAttempts: 3, attempts: 2);
+        var claim = await ClaimAsync(graph);
+        Assert.Equal(3, claim.Attempt);
+        await ExpireLeaseAsync(graph.Task.Id);
+        await AddActiveRunAsync(graph, claim.Attempt);
+
+        var recovered = await Queue.RecoverExpiredAsync(graph.Project.Id, DateTimeOffset.UtcNow);
+
+        Assert.Equal(1, recovered);
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, stored.Status);
+        Assert.Equal(TaskStopReason.MaxAttempts, stored.StopReason);
+        Assert.Contains("3 of 3", stored.StopDetail, StringComparison.Ordinal);
+        Assert.Null(stored.LeaseOwner);
+        Assert.Null(stored.LeaseUntil);
+
+        var run = await ReadRunAsync(graph.Task.Id);
+        Assert.Equal(RunStatus.Failed, run.Status);
+        Assert.Equal("LeaseExpired", run.FailureReason);
+    }
+
+    [Fact]
+    public async Task RecoverExpired_LeavesDemoRunningTasksWithoutALeaseUntouched()
+    {
+        await Database.SeedAsync();
+
+        Guid projectId;
+        Guid[] runningTaskIds;
+        await using (var db = Database.CreateDbContext())
+        {
+            projectId = await db.Projects.Select(project => project.Id).SingleAsync();
+            runningTaskIds = await db.TaskItems
+                .Where(task => task.Status == WorkItemStatus.Running)
+                .Select(task => task.Id)
+                .ToArrayAsync();
+            Assert.Equal(2, runningTaskIds.Length);
+        }
+
+        var recovered = await Queue.RecoverExpiredAsync(projectId, DateTimeOffset.UtcNow);
+
+        Assert.Equal(0, recovered);
+        var tasks = await ReadTasksAsync(projectId);
+        Assert.All(
+            tasks.Where(task => runningTaskIds.Contains(task.Id)),
+            task =>
+            {
+                Assert.Equal(WorkItemStatus.Running, task.Status);
+                Assert.Null(task.LeaseOwner);
+                Assert.Null(task.LeaseUntil);
+            });
+
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(0, await verify.Runs.CountAsync(run => run.Status == RunStatus.Failed));
+        Assert.Equal(3, await verify.Runs.CountAsync(run =>
+            run.Status == RunStatus.Running || run.Status == RunStatus.WaitingForApproval));
+    }
+
+    [Fact]
+    public async Task RecoverExpired_IsScopedToTheRequestedProject()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var projectA = TestData.NewProject($"queue-a-{Guid.NewGuid():N}");
+        var projectB = TestData.NewProject($"queue-b-{Guid.NewGuid():N}");
+        var taskA = TestData.NewTask(projectA, "task-a", priority: 1, createdAt: now.AddMinutes(-2));
+        var taskB = TestData.NewTask(projectB, "task-b", priority: 1, createdAt: now.AddMinutes(-2));
+        await SaveAsync(projectA, taskA);
+        await SaveAsync(projectB, taskB);
+
+        var claimA = await Queue.TryClaimAsync(projectA.Id, "worker-a", TimeSpan.FromMinutes(10));
+        var claimB = await Queue.TryClaimAsync(projectB.Id, "worker-b", TimeSpan.FromMinutes(10));
+        Assert.NotNull(claimA);
+        Assert.NotNull(claimB);
+        await ExpireLeaseAsync(taskA.Id);
+        await ExpireLeaseAsync(taskB.Id);
+
+        var recovered = await Queue.RecoverExpiredAsync(projectA.Id, DateTimeOffset.UtcNow);
+
+        Assert.Equal(1, recovered);
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(taskA.Id)).Status);
+        var untouched = await ReadTaskAsync(taskB.Id);
+        Assert.Equal(WorkItemStatus.Running, untouched.Status);
+        Assert.Equal("worker-b", untouched.LeaseOwner);
+    }
+
+    private async Task<TaskGraph> SeedGraphAsync(int attempts = 0, int maxAttempts = 3)
+    {
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        graph.Task.Attempts = attempts;
+        graph.Task.MaxAttempts = maxAttempts;
+        await db.SaveChangesAsync();
+        return graph;
+    }
+
+    private async Task<TaskClaim> ClaimAsync(TaskGraph graph)
+    {
+        var claim = await Queue.TryClaimAsync(graph.Project.Id, "worker-1", TimeSpan.FromMinutes(10));
+        Assert.NotNull(claim);
+        return claim;
+    }
+
+    private async Task SaveAsync(Project project, params TaskItem[] tasks)
+    {
+        await using var db = Database.CreateDbContext();
+        db.Projects.Add(project);
+        db.TaskItems.AddRange(tasks);
+        await db.SaveChangesAsync();
+    }
+
+    private async Task<TaskItem> ReadTaskAsync(Guid taskId)
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.TaskItems.AsNoTracking().SingleAsync(task => task.Id == taskId);
+    }
+
+    private async Task<List<TaskItem>> ReadTasksAsync(Guid projectId)
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.TaskItems
+            .AsNoTracking()
+            .Where(task => task.ProjectId == projectId)
+            .ToListAsync();
+    }
+
+    private async Task<Run> ReadRunAsync(Guid taskId)
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.Runs.AsNoTracking().SingleAsync(run => run.TaskId == taskId);
+    }
+
+    private async Task SetAvailableAtAsync(Guid taskId, DateTimeOffset availableAt)
+    {
+        await using var db = Database.CreateDbContext();
+        await db.TaskItems
+            .Where(task => task.Id == taskId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(task => task.AvailableAt, availableAt));
+    }
+
+    private async Task ExpireLeaseAsync(Guid taskId)
+    {
+        await using var db = Database.CreateDbContext();
+        await db.TaskItems
+            .Where(task => task.Id == taskId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(task => task.LeaseUntil, DateTimeOffset.UtcNow.AddMinutes(-1)));
+    }
+
+    private async Task AddActiveRunAsync(TaskGraph graph, int attempt)
+    {
+        await using var db = Database.CreateDbContext();
+        db.Runs.Add(new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            OpenCodeSessionId = $"ses_test_{Guid.NewGuid():N}",
+            Status = RunStatus.Running,
+            Attempt = attempt,
+            WorktreePath = "/tmp/agentatrium-tests/worktree",
+            BranchName = "feat/test"
+        });
+        await db.SaveChangesAsync();
+    }
+}

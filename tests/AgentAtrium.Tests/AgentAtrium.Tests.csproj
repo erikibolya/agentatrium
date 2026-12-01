@@ -30,6 +30,7 @@
     <ProjectReference Include="..\..\src\AgentAtrium.Core\AgentAtrium.Core.csproj" />
     <ProjectReference Include="..\..\src\AgentAtrium.Infrastructure\AgentAtrium.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\AgentAtrium.Supervisor\AgentAtrium.Supervisor.csproj" />
+    <ProjectReference Include="..\..\src\AgentAtrium.Web\AgentAtrium.Web.csproj" />
   </ItemGroup>
 
 </Project>

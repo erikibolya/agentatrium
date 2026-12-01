@@ -1,0 +1,78 @@
+using AgentAtrium.Core.Domain;
+
+namespace AgentAtrium.Core.Queue;
+
+/// <summary>
+/// The durable task queue the supervisor claims from.
+/// </summary>
+/// <remarks>
+/// Every mutation after a claim is owner-guarded: a caller that no longer holds the lease cannot
+/// move the task. Implementations must be safe for concurrent claimants; a task is leased to
+/// exactly one owner until it is released, requeued, blocked or its lease expires.
+/// </remarks>
+public interface ITaskQueue
+{
+    /// <summary>
+    /// Atomically claims the next eligible task in <paramref name="projectId"/>: the highest
+    /// priority (lowest number) that is <see cref="WorkItemStatus.Ready"/> and whose
+    /// <see cref="TaskItem.AvailableAt"/> has passed, oldest first on a tie.
+    /// </summary>
+    /// <returns>The claim, or <c>null</c> when no task is eligible.</returns>
+    Task<TaskClaim?> TryClaimAsync(
+        Guid projectId,
+        string owner,
+        TimeSpan lease,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Extends the lease of a task the caller still owns.</summary>
+    /// <returns><c>false</c> when the owner no longer holds the task; the lease is then untouched.</returns>
+    Task<bool> RenewAsync(
+        TaskClaim claim,
+        DateTimeOffset until,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Returns a claimed task to <see cref="WorkItemStatus.Ready"/> and clears the lease.</summary>
+    /// <returns><c>false</c> when the owner no longer holds the task.</returns>
+    Task<bool> ReleaseAsync(
+        TaskClaim claim,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns a claimed task to <see cref="WorkItemStatus.Ready"/>, clears the lease and holds it
+    /// back until <paramref name="availableAt"/> (the retry backoff).
+    /// </summary>
+    /// <returns><c>false</c> when the owner no longer holds the task.</returns>
+    Task<bool> RequeueAsync(
+        TaskClaim claim,
+        DateTimeOffset availableAt,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Moves a claimed task to <see cref="WorkItemStatus.Blocked"/>, clears the lease and records
+    /// why it left the queue.
+    /// </summary>
+    /// <returns><c>false</c> when the owner no longer holds the task.</returns>
+    Task<bool> BlockAsync(
+        TaskClaim claim,
+        TaskStopReason reason,
+        string detail,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Counts the tasks in the project that can be claimed right now.</summary>
+    Task<int> CountReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reclaims tasks whose lease expired before <paramref name="now"/>. Only tasks that are still
+    /// <see cref="WorkItemStatus.Running"/> and hold a lease are considered, so rows that never had
+    /// one (for example demo seed data) are untouched. The orphaned active run is marked
+    /// <see cref="RunStatus.Failed"/>; the task is requeued with a backoff, or blocked with
+    /// <see cref="TaskStopReason.MaxAttempts"/> when it has no attempts left.
+    /// </summary>
+    /// <returns>The number of expired leases recovered.</returns>
+    Task<int> RecoverExpiredAsync(
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default);
+}
