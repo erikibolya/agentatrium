@@ -11,15 +11,29 @@ public sealed record WorkItem(Guid TaskId, Guid ProjectId, string Title);
 public interface IWorkSource
 {
     /// <summary>
-    /// Returns the next claimable item for <paramref name="workerId"/>, or <see langword="null"/>
-    /// when the queue has nothing this worker may take. The call must not block indefinitely.
+    /// Returns the next claimable item of <paramref name="projectId"/> for
+    /// <paramref name="workerId"/>, or <see langword="null"/> when the queue has nothing this
+    /// worker may take. The call must not block indefinitely.
     /// </summary>
-    Task<WorkItem?> TryGetNextAsync(string workerId, CancellationToken cancellationToken = default);
+    /// <remarks>
+    /// The project scope is part of the contract. A real implementation filters by project in SQL;
+    /// the loop additionally rejects an item whose <see cref="WorkItem.ProjectId"/> differs from
+    /// the project it asked for, logs the violation and neither claims nor stops anything. This
+    /// keeps a bug in a future work source from running a task against the wrong repository, or
+    /// from stopping a project because another project's queue was empty.
+    /// </remarks>
+    Task<WorkItem?> TryGetNextAsync(
+        Guid projectId,
+        string workerId,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Work source for the loop skeleton: there is never any work to take.</summary>
 public sealed class EmptyWorkSource : IWorkSource
 {
-    public Task<WorkItem?> TryGetNextAsync(string workerId, CancellationToken cancellationToken = default) =>
+    public Task<WorkItem?> TryGetNextAsync(
+        Guid projectId,
+        string workerId,
+        CancellationToken cancellationToken = default) =>
         Task.FromResult<WorkItem?>(null);
 }

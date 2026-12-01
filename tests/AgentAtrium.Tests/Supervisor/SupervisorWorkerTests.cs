@@ -61,6 +61,79 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         Assert.Null(snapshot.ActiveTaskId);
     }
 
+    [Fact]
+    public async Task ExecuteAsync_TicksOnThePollIntervalAndMarksStoppedOnCancellation()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var source = new GatedWorkSource();
+        var state = new SupervisorState(time);
+        var worker = CreateWorker(state, time, source);
+
+        await worker.StartAsync(CancellationToken.None);
+        await time.WaitForTimerAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        // The first tick only happens when the manual clock reaches the poll interval.
+        Assert.Equal(0, source.Calls);
+        time.Advance(TimeSpan.FromSeconds(2));
+        var first = await source.NextCallAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(graph.Project.Id, first.ProjectId);
+        Assert.Equal(WorkerId, first.WorkerId);
+        first.Answer.SetResult(new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title));
+
+        // A second call proves the first tick finished and the timer fired again.
+        time.Advance(TimeSpan.FromSeconds(2));
+        await source.NextCallAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        var during = state.Snapshot();
+        Assert.True(during.IsAlive);
+        Assert.Equal("running", during.Status);
+        Assert.Equal(graph.Task.Id, during.ActiveTaskId);
+        Assert.Equal(Now.AddSeconds(4), during.LastTick);
+
+        await worker.StopAsync(CancellationToken.None);
+
+        var after = state.Snapshot();
+        Assert.False(after.IsAlive);
+        Assert.Equal("stopped", after.Status);
+        Assert.Null(after.ActiveTaskId);
+        Assert.Equal(Now.AddSeconds(4), after.LastTick);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenATickThrows_RecordsErrorAndKeepsPolling()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var source = new GatedWorkSource { FailFirstCall = true };
+        var state = new SupervisorState(time);
+        var worker = CreateWorker(state, time, source);
+
+        await worker.StartAsync(CancellationToken.None);
+        await time.WaitForTimerAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        time.Advance(TimeSpan.FromSeconds(2));
+        var failed = await source.NextCallAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(graph.Project.Id, failed.ProjectId);
+
+        // The second call only happens because the worker survived the first failure.
+        time.Advance(TimeSpan.FromSeconds(2));
+        await source.NextCallAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        var during = state.Snapshot();
+        Assert.True(during.IsAlive);
+        Assert.Equal("error", during.Status);
+        Assert.Equal(Now.AddSeconds(4), during.LastTick);
+        Assert.Null(during.ActiveTaskId);
+
+        await worker.StopAsync(CancellationToken.None);
+        Assert.Equal("stopped", state.Snapshot().Status);
+    }
+
     private SupervisorWorker CreateWorker(
         SupervisorState state,
         TimeProvider time,

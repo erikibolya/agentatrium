@@ -1,5 +1,7 @@
 using AgentAtrium.Infrastructure;
+using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -9,33 +11,18 @@ namespace AgentAtrium.Tests.Supervisor;
 
 public sealed class SupervisorDependencyInjectionTests
 {
+    private const string ConnectionString =
+        "Host=localhost;Database=test;Username=test;Password=test";
+
     [Fact]
     public void AddAtriumSupervisor_RegistersOptionsLoopWorkerAndTheEmptyWorkSource()
     {
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["ConnectionStrings:Atrium"] = "Host=localhost;Database=test;Username=test;Password=test",
-                ["Supervisor:WorkerId"] = "test-worker"
-            })
-            .Build();
+        var configuration = BuildConfiguration(new Dictionary<string, string?>
+        {
+            ["Supervisor:WorkerId"] = "test-worker"
+        });
 
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddAtriumInfrastructure(configuration);
-        services.AddAtriumSupervisor(configuration);
-        using var provider = services.BuildServiceProvider();
-
-        var options = provider.GetRequiredService<IOptions<SupervisorOptions>>().Value;
-        Assert.Equal("test-worker", options.WorkerId);
-        Assert.Equal(2, options.PollIntervalSeconds);
-        Assert.Equal(300, options.LeaseSeconds);
-        Assert.Equal(1800, options.RunTimeoutSeconds);
-        Assert.Equal(900, options.VerifyTimeoutSeconds);
-        Assert.Equal(8, options.MaxLoopHours);
-        Assert.Equal(30, options.RetryBackoffSeconds);
-        Assert.Equal(3, options.MaxConsecutiveFailures);
-        Assert.True(options.RequireNonEmptyDiff);
+        using var provider = BuildProvider(configuration);
 
         Assert.Same(TimeProvider.System, provider.GetRequiredService<TimeProvider>());
         Assert.IsType<EmptyWorkSource>(provider.GetRequiredService<IWorkSource>());
@@ -46,5 +33,122 @@ public sealed class SupervisorDependencyInjectionTests
 
         var worker = provider.GetRequiredService<SupervisorWorker>();
         Assert.Contains(provider.GetServices<IHostedService>(), service => ReferenceEquals(service, worker));
+    }
+
+    [Fact]
+    public void AddAtriumSupervisor_BindsEveryOptionFromConfiguration()
+    {
+        var configuration = BuildConfiguration(new Dictionary<string, string?>
+        {
+            ["Supervisor:WorkerId"] = "worker-42",
+            ["Supervisor:PollIntervalSeconds"] = "7",
+            ["Supervisor:LeaseSeconds"] = "11",
+            ["Supervisor:RunTimeoutSeconds"] = "13",
+            ["Supervisor:VerifyTimeoutSeconds"] = "17",
+            ["Supervisor:MaxLoopHours"] = "19",
+            ["Supervisor:RetryBackoffSeconds"] = "23",
+            ["Supervisor:MaxConsecutiveFailures"] = "29",
+            ["Supervisor:RequireNonEmptyDiff"] = "false"
+        });
+
+        using var provider = BuildProvider(configuration);
+        var options = provider.GetRequiredService<IOptions<SupervisorOptions>>().Value;
+
+        Assert.Equal("worker-42", options.WorkerId);
+        Assert.Equal(7, options.PollIntervalSeconds);
+        Assert.Equal(11, options.LeaseSeconds);
+        Assert.Equal(13, options.RunTimeoutSeconds);
+        Assert.Equal(17, options.VerifyTimeoutSeconds);
+        Assert.Equal(19, options.MaxLoopHours);
+        Assert.Equal(23, options.RetryBackoffSeconds);
+        Assert.Equal(29, options.MaxConsecutiveFailures);
+        Assert.False(options.RequireNonEmptyDiff);
+    }
+
+    [Fact]
+    public void AddAtriumSupervisor_WithoutConfiguration_UsesTheDocumentedDefaults()
+    {
+        using var provider = BuildProvider(BuildConfiguration(new Dictionary<string, string?>()));
+
+        var options = provider.GetRequiredService<IOptions<SupervisorOptions>>().Value;
+
+        Assert.False(string.IsNullOrWhiteSpace(options.WorkerId));
+        Assert.Equal(2, options.PollIntervalSeconds);
+        Assert.Equal(300, options.LeaseSeconds);
+        Assert.Equal(1800, options.RunTimeoutSeconds);
+        Assert.Equal(900, options.VerifyTimeoutSeconds);
+        Assert.Equal(8, options.MaxLoopHours);
+        Assert.Equal(30, options.RetryBackoffSeconds);
+        Assert.Equal(3, options.MaxConsecutiveFailures);
+        Assert.True(options.RequireNonEmptyDiff);
+    }
+
+    [Theory]
+    [InlineData("Supervisor:WorkerId", "")]
+    [InlineData("Supervisor:WorkerId", "   ")]
+    [InlineData("Supervisor:PollIntervalSeconds", "0")]
+    [InlineData("Supervisor:PollIntervalSeconds", "-1")]
+    [InlineData("Supervisor:LeaseSeconds", "0")]
+    [InlineData("Supervisor:RunTimeoutSeconds", "-5")]
+    [InlineData("Supervisor:VerifyTimeoutSeconds", "0")]
+    [InlineData("Supervisor:MaxLoopHours", "0")]
+    [InlineData("Supervisor:RetryBackoffSeconds", "-1")]
+    [InlineData("Supervisor:MaxConsecutiveFailures", "0")]
+    public void AddAtriumSupervisor_RejectsInvalidOptions(string key, string value)
+    {
+        var configuration = BuildConfiguration(new Dictionary<string, string?> { [key] = value });
+        using var provider = BuildProvider(configuration);
+
+        var exception = Assert.Throws<OptionsValidationException>(
+            () => provider.GetRequiredService<IOptions<SupervisorOptions>>().Value);
+
+        Assert.Contains(key, exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AddAtriumSupervisor_HostStartValidatesOptions()
+    {
+        var builder = Host.CreateApplicationBuilder();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:Atrium"] = ConnectionString,
+            ["Supervisor:PollIntervalSeconds"] = "0"
+        });
+        builder.Services.AddDbContextFactory<AtriumDbContext>(options =>
+            options.UseNpgsql(ConnectionString));
+        builder.Services.AddSingleton<ProjectLoopStore>();
+        builder.Services.AddAtriumSupervisor(builder.Configuration);
+
+        using var host = builder.Build();
+
+        var exception = await Assert.ThrowsAsync<OptionsValidationException>(
+            () => host.StartAsync());
+
+        Assert.Contains("PollIntervalSeconds", exception.Message, StringComparison.Ordinal);
+        Assert.False(host.Services.GetRequiredService<SupervisorState>().Snapshot().IsAlive);
+    }
+
+    private static IConfiguration BuildConfiguration(Dictionary<string, string?> overrides)
+    {
+        var values = new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:Atrium"] = ConnectionString
+        };
+
+        foreach (var (key, value) in overrides)
+        {
+            values[key] = value;
+        }
+
+        return new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+    }
+
+    private static ServiceProvider BuildProvider(IConfiguration configuration)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddAtriumInfrastructure(configuration);
+        services.AddAtriumSupervisor(configuration);
+        return services.BuildServiceProvider();
     }
 }

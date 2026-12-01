@@ -46,6 +46,7 @@ public sealed class DashboardService(
         var project = await db.Projects
             .AsNoTracking()
             .OrderBy(p => p.CreatedAt)
+            .ThenBy(p => p.Id)
             .FirstOrDefaultAsync(cancellationToken);
 
         if (project is null)

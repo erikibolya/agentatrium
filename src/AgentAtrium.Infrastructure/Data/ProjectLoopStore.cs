@@ -58,9 +58,10 @@ public sealed class ProjectLoopStore(IDbContextFactory<AtriumDbContext> factory,
     /// </returns>
     /// <remarks>
     /// The transition is a single conditional UPDATE (<c>WHERE "Status" = 'Running'</c>), so it is
-    /// idempotent: a second call changes nothing. A human pause or stop that races the supervisor
-    /// wins, because a non-running row never matches. The update is deliberately not expressed
-    /// through the detached entity from <see cref="GetOrCreateAsync"/>; reload the row afterwards.
+    /// idempotent: a second call changes nothing. A human transition committed first is never
+    /// overwritten; the supervisor never overwrites a row that is no longer Running. The update is
+    /// deliberately not expressed through the detached entity from
+    /// <see cref="GetOrCreateAsync"/>; reload the row afterwards.
     /// </remarks>
     public async Task<bool> TryStopAsync(
         Guid projectId,

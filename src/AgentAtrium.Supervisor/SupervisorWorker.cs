@@ -70,10 +70,10 @@ public sealed class SupervisorWorker(
     public async Task<LoopOutcome> TickAsync(CancellationToken cancellationToken = default)
     {
         state.MarkAlive(options.Value.WorkerId);
+        state.Tick();
 
         var outcome = await loop.ExecuteOnceAsync(cancellationToken);
 
-        state.Tick();
         state.SetStatus(StatusFor(outcome), outcome.Work?.TaskId);
         return outcome;
     }

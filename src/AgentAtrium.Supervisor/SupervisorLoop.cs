@@ -62,9 +62,27 @@ public sealed class SupervisorLoop(
 
         // M2.12 adds the budget, wall-clock and repeated-failure gates here, before any work is
         // claimed; they read ProjectLoop.DeadlineAt and the project/task budgets.
-        var work = await workSource.TryGetNextAsync(workerId, cancellationToken);
+        //
+        // The work source is consulted even when a run is active: the durable invariant is at most
+        // one active run per task (ux_runs_active_task), not per project, so a project may execute
+        // several tasks at once. The active-run check below only decides between "wait" and
+        // "stop" when nothing is claimable, and is not a claim gate. M2.5 keeps that contract.
+        var work = await workSource.TryGetNextAsync(projectId.Value, workerId, cancellationToken);
         if (work is not null)
         {
+            if (work.ProjectId != projectId.Value)
+            {
+                // A work source may never hand the loop a task from another project. Claiming it
+                // would run against the wrong repository; treating it as an empty queue would stop
+                // the loop for a reason that has nothing to do with the project. Do neither.
+                logger.LogError(
+                    "Work source returned task {TaskId} for project {WorkProjectId}, but the loop is running project {ProjectId}; ignoring it.",
+                    work.TaskId,
+                    work.ProjectId,
+                    projectId);
+                return LoopOutcome.Idle;
+            }
+
             // M2.5-M2.10 fill in claim -> worktree -> run -> verify -> review. Until then the
             // loop only reports the decision, so a real work source must not be registered yet.
             logger.LogInformation(
@@ -124,6 +142,11 @@ public sealed class SupervisorLoop(
             .FirstOrDefaultAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Whether any run of <paramref name="projectId"/> is still active. This only distinguishes
+    /// <see cref="LoopOutcome.NoWork"/> from a queue-empty stop; it is not a claim gate, because
+    /// concurrency is limited per task by the database, not per project.
+    /// </summary>
     private async Task<bool> HasActiveRunAsync(Guid projectId, CancellationToken cancellationToken)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);

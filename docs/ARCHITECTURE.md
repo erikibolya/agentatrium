@@ -54,18 +54,20 @@ The read path never mutates agent state.
 
 ### 3.2 Supervisor loop (M2 skeleton)
 
-The supervisor is a deterministic tick, not a prompt. `SupervisorWorker` is a `BackgroundService` that calls `SupervisorLoop.ExecuteOnceAsync` every `Supervisor:PollIntervalSeconds` (2 s by default) and projects the result into the in-memory `SupervisorState` (`IsAlive`, `WorkerId`, `Status`, `LastTick`, `ActiveTaskId`).
+The supervisor is a deterministic tick, not a prompt. `SupervisorWorker` is a `BackgroundService` that calls `SupervisorLoop.ExecuteOnceAsync` every `Supervisor:PollIntervalSeconds` (2 s by default) and projects the result into the in-memory `SupervisorState` (`IsAlive`, `WorkerId`, `Status`, `LastTick`, `ActiveTaskId`). A tick that throws is logged, reported as `error` and retried on the next poll; shutdown marks the worker stopped.
 
 One tick:
 
-1. Resolve the project the dashboard shows (the oldest project; a project selector is still missing) and load its `ProjectLoops` row through `ProjectLoopStore.GetOrCreateAsync`. A project without a row gets a `Stopped` one first.
+1. Resolve the project the dashboard shows (the oldest project, tie-broken by id; a project selector is still missing) and load its `ProjectLoops` row through `ProjectLoopStore.GetOrCreateAsync`. A project without a row gets a `Stopped` one first.
 2. If the row is `Paused` or `Stopped`, return `Idle` without touching the queue. The human owns those states.
-3. Ask `IWorkSource.TryGetNextAsync(workerId)`. M2.4 registers `EmptyWorkSource`, which returns nothing; M2.5 replaces it with the Postgres `FOR UPDATE SKIP LOCKED` claim.
+3. Ask `IWorkSource.TryGetNextAsync(projectId, workerId)`. M2.4 registers `EmptyWorkSource`, which returns nothing; M2.5 replaces it with the Postgres `FOR UPDATE SKIP LOCKED` claim. The project is part of the contract: a source must only return that project's tasks, and the loop rejects an item whose `ProjectId` differs (it logs, claims nothing and stops nothing).
 4. Work returned: return `RanTask(work)`. The claim → worktree → run → verify → review pipeline lands in M2.5–M2.10; until then the loop only reports the decision.
 5. No work but an active run (`Starting`, `Running`, `WaitingForApproval`): return `NoWork` and poll again.
 6. No work and no active run: `ProjectLoopStore.TryStopAsync` writes `Stopped`, `QueueEmpty`, the detail and the supervisor actor in one conditional UPDATE (`WHERE "Status" = 'Running'`), then the tick returns `Stopped(QueueEmpty)`.
 
-`LoopOutcome` is one of `Idle`, `RanTask`, `NoWork`, `Stopped(reason, detail)`. Stopping is idempotent and never overrides a pause or stop a human wrote first: a non-running row does not match the UPDATE, and the tick returns `Idle` instead.
+The work source is consulted before the active-run check on purpose. Concurrency is limited per task by the unique active-run index (`ux_runs_active_task`), not per project, so a project may write several tasks at once; the active-run check only chooses between `NoWork` and a stop when nothing is claimable. It is not a claim gate.
+
+`LoopOutcome` is one of `Idle`, `RanTask`, `NoWork`, `Stopped(reason, detail)`. Stopping is idempotent: a human transition committed first is never overwritten, because the supervisor only updates a row that is still `Running`. A race returns `Idle` instead.
 
 All supervisor time comes from `TimeProvider`, so tests drive the loop with a manual clock. Budget, wall-clock, retry and repeated-failure gates are reserved for M2.12; the `SupervisorOptions` values for them are already bound and validated.
 

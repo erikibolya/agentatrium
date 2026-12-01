@@ -106,8 +106,11 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(ProjectLoopActors.Human, row.UpdatedBy);
     }
 
-    [Fact]
-    public async Task ExecuteOnce_WithARunningLoopAndAnActiveRun_ReturnsNoWorkAndKeepsRunning()
+    [Theory]
+    [InlineData(RunStatus.Starting)]
+    [InlineData(RunStatus.Running)]
+    [InlineData(RunStatus.WaitingForApproval)]
+    public async Task ExecuteOnce_WithAnActiveRunAndNoWork_ReturnsNoWorkAndKeepsRunning(RunStatus status)
     {
         var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
         await using (var db = Database.CreateDbContext())
@@ -116,7 +119,7 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
             {
                 TaskId = graph.Task.Id,
                 AgentInstanceId = graph.Agent.Id,
-                Status = RunStatus.Running,
+                Status = status,
                 StartedAt = Now
             });
             await db.SaveChangesAsync();
@@ -133,6 +136,85 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         var row = await verify.ProjectLoops.SingleAsync();
         Assert.Equal(LoopStatus.Running, row.Status);
         Assert.Null(row.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithWorkAndAnActiveRun_ReturnsRanTask()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Runs.Add(new Run
+            {
+                TaskId = graph.Task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Running,
+                StartedAt = Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var work = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title);
+        var source = new RecordingWorkSource { Next = work };
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+
+        // Runs are serialized per task, not per project: a claimable task wins over the wait.
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Equal(work, outcome.Work);
+        Assert.Equal(1, source.Calls);
+
+        await using var verify = Database.CreateDbContext();
+        var row = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WhenTheSourceReturnsWorkForAnotherProject_IgnoresIt()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
+        var otherProject = Guid.NewGuid();
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(Guid.NewGuid(), otherProject, "another project's task")
+        };
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Idle, outcome.Kind);
+        Assert.Null(outcome.Work);
+        Assert.Equal(1, source.Calls);
+        Assert.Equal(graph.Project.Id, source.LastProjectId);
+
+        await using var verify = Database.CreateDbContext();
+        var row = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+        Assert.Null(row.StopReason);
+        Assert.Equal(ProjectLoopActors.Human, row.UpdatedBy);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithAProjectAndNoLoopRow_CreatesAStoppedRowAndReturnsIdle()
+    {
+        await using (var db = Database.CreateDbContext())
+        {
+            await TestData.SeedTaskGraphAsync(db);
+        }
+
+        var source = new RecordingWorkSource();
+        var time = new ManualTimeProvider(Now);
+
+        var outcome = await CreateLoop(source, time).ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Idle, outcome.Kind);
+        Assert.Equal(0, source.Calls);
+
+        await using var verify = Database.CreateDbContext();
+        var row = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, row.Status);
+        Assert.Null(row.StopReason);
+        Assert.Equal(ProjectLoopActors.Supervisor, row.UpdatedBy);
+        Assert.Equal(Now, row.UpdatedAt);
     }
 
     [Fact]

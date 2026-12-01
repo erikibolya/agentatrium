@@ -42,7 +42,7 @@ public sealed class SupervisorState(TimeProvider time)
         }
     }
 
-    /// <summary>Records the time of a completed tick.</summary>
+    /// <summary>Records the start time of a tick.</summary>
     public void Tick()
     {
         lock (_gate)

@@ -231,6 +231,30 @@ public sealed class ProjectLoopStoreTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task TryStop_WhenTheLoopRowDoesNotExist_ReturnsFalse()
+    {
+        TaskGraph graph;
+        await using (var db = Database.CreateDbContext())
+        {
+            graph = await TestData.SeedTaskGraphAsync(db);
+        }
+
+        var now = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+        var store = new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System);
+
+        var stopped = await store.TryStopAsync(
+            graph.Project.Id,
+            LoopStopReason.QueueEmpty,
+            "no row to stop",
+            now);
+
+        Assert.False(stopped);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(0, await verify.ProjectLoops.CountAsync());
+    }
+
+    [Fact]
     public async Task Seed_CreatesOneLoopPerSeededProject()
     {
         await Database.SeedAsync();
