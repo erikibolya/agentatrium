@@ -29,6 +29,18 @@
 | Run lifecycle allows valid transitions | `RunStateMachineTests.CanTransition_AllowsExpectedTransitions` | ✅ |
 | Run lifecycle rejects invalid transitions | `RunStateMachineTests.CanTransition_RejectsInvalidTransitions` | ✅ |
 | Invalid run transition throws | `RunStateMachineTests.Transition_ThrowsForInvalidTransition` | ✅ |
+| Toy repo fixture creates a temp repo on `dev` | `ToyRepoFixtureTests.CreatesRepositoryOnDevBranchWithInitialCommit` | ✅ |
+| Toy repo commits and tracks changes | `ToyRepoFixtureTests.Commit_StagesAndRecordsChange` | ✅ |
+| Toy verify command gates on `verified.marker` | `ToyRepoFixtureTests.VerifyCommand_FailsWithoutMarkerAndSucceedsWithMarker` | ✅ |
+| Toy repo removes its temp directory | `ToyRepoFixtureTests.Dispose_RemovesTemporaryDirectory` | ✅ |
+| Fake OpenCode server creates a session in the requested directory | `FakeOpenCodeServerTests.CreateSession_ReturnsRequestedDirectory` | ✅ |
+| Fake OpenCode session endpoints respond and record requests | `FakeOpenCodeServerTests.SessionEndpoints_RespondAndRecordRequests` | ✅ |
+| Fake OpenCode edit mode writes into the session directory | `FakeOpenCodeServerTests.SucceedWithEdit_WritesFileIntoSessionDirectory` | ✅ |
+| Fake OpenCode wrong-directory mode is detectable | `FakeOpenCodeServerTests.WrongDirectory_IsDetectable` | ✅ |
+| Fake OpenCode hang mode honours cancellation | `FakeOpenCodeServerTests.Hang_WaitHonoursCancellation` | ✅ |
+| Fake OpenCode failure mode is observable | `FakeOpenCodeServerTests.Fail_IsObservable` | ✅ |
+| Fake OpenCode permission mode returns a permission request | `FakeOpenCodeServerTests.PermissionAsked_WaitReturnsPermissionRequest` | ✅ |
+| Fake OpenCode server stops on dispose | `FakeOpenCodeServerTests.DisposeAsync_StopsServer` | ✅ |
 | Dashboard renders seeded board | — | ⏳ M1 |
 | OpenCode health and session list | — | ⏳ M1 |
 | Event stream projection | — | ⏳ M1 |
@@ -37,6 +49,15 @@
 | Review rejection returns to Ready | — | ⏳ M3 |
 | Budget stop is persisted | — | ⏳ M4 |
 | Office canvas mounts and destroys | — | ⏳ M1 |
+
+### Supervisor fixtures
+
+`tests/AgentAtrium.Tests/Fixtures/` holds the deterministic fixtures for the M2 supervisor:
+
+- `ToyRepoFixture` creates a disposable git repository on `dev` with local identity and signing config, one initial commit, and `verify.sh`/`verify.cmd` scripts that exit 0 only when `verified.marker` exists. Use `RunGit`, `WriteFile`, `Commit` and `RunVerify`.
+- `FakeOpenCodeServer` runs Kestrel on a random loopback port and records every request. Modes: `Succeed`, `SucceedWithEdit` (writes a file into the session directory), `Fail`, `Hang` (wait blocks until cancelled), `WrongDirectory` and `PermissionAsked`. Use `CreateClient()` and `FindSession(id)` for assertions.
+
+Supervisor tests must use these fixtures rather than a real OpenCode server or the main checkout.
 
 ## 4. Commands
 
