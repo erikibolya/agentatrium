@@ -57,6 +57,26 @@ public sealed class CommandRunnerOptions
     /// </summary>
     public string UnixShell { get; set; } = "/bin/sh";
 
+    /// <summary>
+    /// Optional override for the <c>setsid</c> binary used to put the Unix shell in its own
+    /// session and process group. <c>null</c> (the default) auto-detects <c>setsid</c> on
+    /// <c>PATH</c> and in the usual system locations. An empty or whitespace value disables
+    /// session containment on purpose; an explicit path is used only when it is executable.
+    /// Without <c>setsid</c> the runner falls back to killing the live process tree and cannot
+    /// contain a background child that outlives the shell (see <c>docs/TESTING.md</c>).
+    /// </summary>
+    public string? UnixSetSidPath { get; set; }
+
+    /// <summary>
+    /// When true (the default), a background process that outlives the shell is terminated when
+    /// the run finishes normally, too: the Unix process group or the Windows job object is killed
+    /// after the shell exits. Set to false only for a command that intentionally starts a
+    /// long-running server; the run then returns while that child keeps running, and only the
+    /// output drain bound protects the caller. Timeout and cancellation always kill the contained
+    /// tree, regardless of this option.
+    /// </summary>
+    public bool KillBackgroundChildrenOnExit { get; set; } = true;
+
     /// <summary>Maximum captured bytes per stream. Defaults to 64 KB.</summary>
     public int OutputCapBytes { get; set; } = DefaultOutputCapBytes;
 

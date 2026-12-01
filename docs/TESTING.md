@@ -148,7 +148,13 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Command runner returns stdout and exit 0 | `ProcessCommandRunnerTests.RunAsync_ExitZero_CapturesStdoutWithoutThrowing` | ✅ |
 | Invalid timeout values throw `ArgumentOutOfRangeException` | `ProcessCommandRunnerTests.RunAsync_InvalidTimeoutValue_ThrowsArgumentOutOfRangeException` | ✅ |
 | Non-zero exit is returned with stderr | `ProcessCommandRunnerTests.RunAsync_NonZeroExit_IsReturnedWithCapturedStderr` | ✅ |
-| Timeout waits for the live-shell child to start, kills the tree and sets `TimedOut` | `ProcessCommandRunnerTests.RunAsync_Timeout_KillsLiveShellChildAndSetsTimedOut` | ✅ |
+| Timeout waits for the live-shell child to start, kills the session/process group or job and sets `TimedOut` | `ProcessCommandRunnerTests.RunAsync_Timeout_KillsLiveShellChildAndSetsTimedOut` | ✅ |
+| A post-exit background child is killed after normal completion | `ProcessCommandRunnerTests.RunAsync_PostExitBackgroundChild_DefaultKillsIt` | ✅ |
+| `KillBackgroundChildrenOnExit=false` leaves an intentional background child running | `ProcessCommandRunnerTests.RunAsync_PostExitBackgroundChild_OptOutLeavesItRunning` | ✅ |
+| Cancellation kills a background child that outlived the shell | `ProcessCommandRunnerTests.RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell` | ✅ |
+| Cancellation during the post-exit drain still kills the opted-out background child | `ProcessCommandRunnerTests.RunAsync_CancellationDuringPostExitDrain_KillsBackgroundChild` | ✅ |
+| The Unix shell is a session and process-group leader | `ProcessCommandRunnerTests.RunAsync_UnixShell_IsASessionAndProcessGroupLeader` | ✅ Unix |
+| A Unix host without `setsid` falls back to the live tree and cannot contain a post-exit child | `ProcessCommandRunnerTests.RunAsync_UnixWithoutSetsid_FallsBackToLiveTreeKill` | ✅ Unix |
 | A child holding the output pipes returns partial output within one drain bound | `ProcessCommandRunnerTests.RunAsync_ChildHoldingPipes_ReturnsPartialOutputWithinBoundedDrainTimeout` | ✅ |
 | Cancellation during post-exit drain throws without hanging | `ProcessCommandRunnerTests.RunAsync_CancellationDuringPostExitDrain_ThrowsWithoutHanging` | ✅ |
 | Output is capped per stream with a truncation marker | `ProcessCommandRunnerTests.RunAsync_LargeStdoutAndStderr_TruncatesEachStreamWithMarker` | ✅ |
@@ -275,7 +281,7 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Event projection into agent state | — | ⏳ M1 |
 | Supervisor drains a toy queue | — | ⏳ M2 |
 | Supervisor runs the project verify command in the worktree | — | ⏳ M2 |
-| Post-exit child containment (background child outlives the shell) | — | ⏳ M2.7b |
+| Post-exit child containment (background child outlives the shell) | `ProcessCommandRunnerTests.RunAsync_PostExitBackgroundChild_DefaultKillsIt` / `RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell` / `RunAsync_UnixShell_IsASessionAndProcessGroupLeader` | ✅ |
 | Review rejection returns to Ready | — | ⏳ M3 |
 | Budget stop is persisted | — | ⏳ M4 |
 | Office canvas mounts and destroys | — | ⏳ M1 |
@@ -363,21 +369,52 @@ The deadline tests use short (600 ms) deadlines and bounded outer tokens, so a r
 - `Project.VerifyCommand` is a full shell command line **without a shell prefix**. The runner adds `cmd.exe /d /c` on Windows or `/bin/sh -c` on Unix. It is host-specific: use `call "verify.cmd"` on Windows and `'./verify.sh'` on Unix.
 - The supervisor verify step is planned for M2.10; `ProcessCommandRunner` is implemented and tested, but supervisor wiring is **not covered yet**. When wired, the supervisor passes the command line and the task worktree as the working directory.
 - Windows: `ProcessCommandRunner` runs `cmd.exe /d /c <commandLine>` and passes the command line through raw `ProcessStartInfo.Arguments`, so `.NET` cannot requote spaces or double a trailing backslash. `WindowsShell` must be `cmd.exe` or a full path to `cmd.exe`; anything else throws `CommandExecutionException` with `UnsupportedShell`.
-- Unix: the runner runs `/bin/sh -c <commandLine>` through `ArgumentList`. `UnixShell` must be a POSIX `sh`-compatible shell that accepts `-c`.
+- Unix: the runner runs `/bin/sh -c <commandLine>` through `ArgumentList`, wrapped in `setsid --wait` when session containment is available. `UnixShell` must be a POSIX `sh`-compatible shell that accepts `-c`; it is resolved to an executable absolute path before start, so a missing or non-executable shell is still a typed `StartFailed`.
 - `ToyRepoFixture.VerifyCommandLine` emits the same host-specific command line: `call "<path>"` on Windows and `'<path>'` on Unix. Stored commands must not include `cmd.exe /c` or `/bin/sh -c`; the runner adds the shell.
 - On Unix, a bare quoted path such as `'./verify.sh'` relies on the script's executable bit and shebang. If the script is not executable, store `sh './verify.sh'` as the command line instead; the runner still supplies `/bin/sh -c`.
 - Exit 0 means verified. A non-zero exit is a normal `CommandResult`, not an exception. `CommandExecutionException` is reserved for `InvalidWorkingDirectory`, `UnsupportedShell` and `StartFailed`; caller cancellation throws `OperationCanceledException`, and invalid arguments or invalid timeout values throw `ArgumentException` / `ArgumentOutOfRangeException`.
-- A command that exceeds its runtime timeout is a result, not an exception: `TimedOut = true`. While the shell is running, the timeout kills the shell and its descendants (best effort). A background child that outlives the shell is **not guaranteed** to be killed; see the M2.7b limitation. `ExitCode` may be `-1` when the shell had not exited after the kill.
-- Pipes are drained within one total `OutputDrainTimeout` budget (default five seconds), not a fresh timeout per await. When the budget expires the runner cancels and closes the readers and returns the already captured partial output. Caller cancellation during the drain attempts to kill the live shell tree and throws `OperationCanceledException`; it cannot contain a child that outlived the shell (M2.7b).
+- A command that exceeds its runtime timeout is a result, not an exception: `TimedOut = true`. The timeout kills the contained session/process group or job, so a background child that outlived the shell dies with it. `ExitCode` may be `-1` when the shell had not exited after the kill. See **Process containment** below for the platform guarantee and the fallback.
+- Pipes are drained within one total `OutputDrainTimeout` budget (default five seconds), not a fresh timeout per await. When the budget expires the runner cancels and closes the readers and returns the already captured partial output. Caller cancellation during the drain kills the contained group/job (the Windows job is kept open for exactly this reason even in opt-out mode) and throws `OperationCanceledException`.
 - The child environment starts empty. Only `CommandRunnerOptions.InheritedEnvironmentVariables` is copied from the host, then caller-provided variables are merged. Windows: `SystemRoot`, `windir`, `PATH`, `PATHEXT`, `COMSPEC`, `TEMP`, `TMP`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `ProgramData`, `ProgramFiles`, `CommonProgramFiles`, `SystemDrive`, `PSModulePath`, `DOTNET_ROOT`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES`. Unix: `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ`, `DOTNET_ROOT`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES`. Everything else in the environment is dropped. This filters environment variables only, not filesystem or network access: the child still runs as the app user with the same filesystem and network reach.
 - Captured output is capped at 64 KB per stream by default. A capped stream ends with `CommandResult.TruncationMarker` and sets `Truncated`. `OutputEncoding` defaults to UTF-8; legacy Windows tools that emit OEM output need an explicit code page (register `CodePagesEncodingProvider` first on .NET Core/.NET 5+).
 
-### Process containment limitation (M2.7b)
+### Process containment (M2.7b)
 
-- While the shell is running, timeout and cancellation call `Process.Kill(entireProcessTree: true)`. This is best effort and covers descendants the OS still reports as children of the live shell.
-- A background child that outlives the shell is **not contained or guaranteed to be killed**. The output drain bound only prevents that child from blocking the runner after the shell exits; it does not terminate it.
-- The live-shell timeout test asserts that its started child does not write its late marker. The post-exit pipe-holding and cancellation-drain tests intentionally make no such assertion.
-- OS-level containment is descoped from M2.7 and tracked as **M2.7b**: a Windows Job Object and a Unix process group / `setsid` session.
+The runner attaches an OS container to every shell it starts and kills that container, not only the
+shell, on timeout, caller cancellation and (by default) normal completion.
+
+- **Unix:** the shell starts through `setsid --wait`, so its pid, session id and process-group id
+  are the same value. `RunAsync_UnixShell_IsASessionAndProcessGroupLeader` asserts that from inside
+  the shell. Killing sends `SIGKILL` to `-pgid`; every descendant that stayed in the group dies,
+  including a child that outlived the shell. `RunAsync_PostExitBackgroundChild_DefaultKillsIt`
+  proves the late marker never appears; `RunAsync_UnixWithoutSetsid_FallsBackToLiveTreeKill` proves
+  the default test is not vacuous.
+- **Windows:** the shell is assigned to a private Job Object immediately after `Process.Start`
+  returns. `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` is set, so a runner crash also takes the tree down.
+  Timeout, cancellation and normal completion call `TerminateJobObject`; `start /b` grandchildren
+  inherit the job and die with it. The late-marker tests run on Windows too.
+- **Normal completion and the opt-out:** `KillBackgroundChildrenOnExit` defaults to `true`, which
+  kills leftovers before the output drain, so their inherited pipes close instead of burning the
+  five-second drain budget. Setting it to `false` leaves the group/job alive after a normal shell
+  exit for a command that intentionally starts a server; timeout and cancellation still kill it.
+  The opt-out is covered by `RunAsync_PostExitBackgroundChild_OptOutLeavesItRunning` and
+  `RunAsync_CancellationDuringPostExitDrain_KillsBackgroundChild`.
+- **Residual Windows race:** `ProcessStartInfo` has no suspended-start option, so the job is
+  assigned after `CreateProcess` returns. The guarantee covers every descendant created after the
+  assignment. A descendant created in the microseconds between `CreateProcess` and
+  `AssignProcessToJobObject` is not covered; cmd.exe has not run the command line when the
+  assignment completes in practice, but this is best-effort, not a proof. A race-free
+  implementation needs `CREATE_SUSPENDED` plus manual pipe and environment setup.
+- **Residual Unix escape:** a descendant that calls `setsid()`/`setpgid()` itself (a deliberate
+  daemon) leaves the group. The runner does not use Linux cgroups; a fully hostile command needs a
+  container or cgroup per run.
+- **Fallback:** when `setsid` is absent or not executable (including an empty
+  `UnixSetSidPath`), or when Windows refuses the job (for example a parent job that disallows
+  nesting), the runner falls back to `Process.Kill(entireProcessTree: true)` while the shell is
+  alive and cannot reach a child that outlived the shell. This is documented behaviour, asserted
+  by the Unix fallback test, and not replaced by a silent claim of containment. The Unix wrapper
+  uses `setsid --wait` (util-linux 2.24+, modern BusyBox); a host whose `setsid` rejects the flag
+  fails the command visibly instead of running it without the session.
 
 ## 4. Commands
 
@@ -436,6 +473,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Supervisor loop skeleton | Start a project loop with an empty queue | Paused or stopped loops stay idle without asking for work; work is scoped to the project and a mismatch is ignored; an empty queue stops the loop with `QueueEmpty`, detail and the supervisor actor; the worker ticks on the poll interval, reports worker id and active task, records `error` on a failed tick and marks itself stopped on cancellation |
 | Task prompt | Supervisor starts a run | Exact attempt 1 and retry prompts; 4 KB feedback tail; constraints present |
 | Verify command runner | Supervisor verify step (planned; runner only today) | Runner returns exit code, streams, timeout and truncation; supervisor wiring is not covered yet |
+| Command process containment | A verify command times out, is cancelled or exits after starting a background child | Unix shell is a session/process-group leader (`setsid`); Windows job holds the tree; timeout, cancellation and (default) normal completion kill the group/job, so the child's late marker never appears; opt-out keeps the child; the no-`setsid` fallback is documented and tested |
 | Worktree isolation | Supervisor creates a run worktree | `atrium/<task>` at `{WorktreeRoot}/<task>` from `origin/<default>` or the local default; the default `.atrium` root stays self-ignoring, so the main checkout remains clean; duplicate branch/path refused with git stderr; the staged diff includes untracked and staged files before commit; dirty removal is blocked without force; lock errors keep git stderr; the branch tip survives removal; a retry reuses the kept worktree |
 | Approval | Click approve | Run resumes; approval row is approved |
 | Budget guard | Exhaust a task budget | Run stops; task blocked with reason |

@@ -151,7 +151,7 @@ A prompt like "keep going until the tasks are done" is not a loop. It cannot enf
 | OpenCode down | Dashboard shows offline; supervisor refuses to claim work |
 | SSE disconnect | Reconnect with backoff; resync sessions from the API; no duplicate runs |
 | Session timeout | Run marked `TimedOut`; task returns to `Ready` or `Blocked` |
-| Background child outlives the shell | Not contained by M2.7. The runner kills the live shell tree only; the drain bound stops it from blocking the run. Tracked as M2.7b (Windows Job Object / Unix process group). |
+| Background child outlives the shell | Contained by M2.7b. The shell runs in a Unix session/process group (`setsid`) or a Windows Job Object; timeout, caller cancellation and (by default) normal completion kill the group/job. Windows assigns the job just after `CreateProcess`, so a descendant created in that tiny window is outside the guarantee; Unix falls back to a live-tree kill when `setsid` is unavailable; a Unix child that calls `setsid()` itself escapes. |
 | Permission denied | Run waits; approval card is surfaced; no silent retry |
 | Budget exhausted | Supervisor stops; reason persisted; UI shows the stop reason |
 | Agent edits outside the worktree | Permission policy and sandbox deny it; incident logged |
@@ -163,7 +163,7 @@ A prompt like "keep going until the tasks are done" is not a loop. It cannot enf
 - No public exposure without authentication. First deployment is local/LAN behind a reverse proxy with auth.
 - Provider credentials live in OpenCode. The app never reads or displays them.
 - Run worktrees are isolated from the main checkout; the default root is self-ignoring so orchestration never dirties the project. A later milestone adds a container per run.
-- Verify commands run as the app user. Environment allow-listing filters variables only; it is not a filesystem or network sandbox. Background children that outlive the shell are not contained until M2.7b.
+- Verify commands run as the app user. Environment allow-listing filters variables only; it is not a filesystem or network sandbox. Background children are contained by the M2.7b process group/job, with the residual Windows assignment race and Unix self-daemonizing escape documented in `docs/TESTING.md`; a fully hostile command needs a container or cgroup per run.
 - Merge, deploy, delete and secret access require an explicit policy and, by default, a human approval.
 
 ## 7. Deployment
@@ -184,5 +184,5 @@ Holly (later): a Komodo stack with the web image, PostgreSQL and a mounted OpenC
 - OpenCode session creation and the live event pump.
 - The claim, worktree, run and verify pipeline (the loop skeleton and the queue-empty stop exist).
 - Budget enforcement.
-- OS-level containment for background children that outlive the shell (M2.7b: Windows Job Object, Unix process group/`setsid`).
+- A container or cgroup per run; command containment today is a Unix process group and a Windows job object, not an OS sandbox.
 - 3D, office editor, furniture catalog and pets.

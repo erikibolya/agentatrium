@@ -86,10 +86,29 @@ public sealed class ProcessCommandRunner : ICommandRunner
                 $"The working directory '{workingDirectory}' does not exist.");
         }
 
-        var startInfo = CreateStartInfo(commandLine, workingDirectory, environment);
+        string? unixShell = null;
+        if (!OperatingSystem.IsWindows())
+        {
+            unixShell = UnixProcessGroup.ResolveShell(_options.UnixShell);
+            if (unixShell is null)
+            {
+                throw new CommandExecutionException(
+                    CommandFailureKind.StartFailed,
+                    commandLine,
+                    workingDirectory,
+                    $"Could not start the shell '{_options.UnixShell}': the file does not exist or is not executable.",
+                    new FileNotFoundException(
+                        $"The Unix shell '{_options.UnixShell}' does not exist or is not executable.",
+                        _options.UnixShell));
+            }
+        }
+
+        var launch = CreateStartInfo(commandLine, workingDirectory, unixShell, environment);
+        var startInfo = launch.StartInfo;
         using var process = new Process { StartInfo = startInfo };
         var stopwatch = Stopwatch.StartNew();
         var started = false;
+        ProcessContainment? containment = null;
 
         try
         {
@@ -115,6 +134,14 @@ public sealed class ProcessCommandRunner : ICommandRunner
                     $"Could not start the shell '{startInfo.FileName}': {ex.Message}",
                     ex);
             }
+
+            // Attach the OS container immediately: a descendant created after this point inherits
+            // it. On Windows the shell may already have run part of the command line; the job is
+            // still the closest attach point ProcessStartInfo allows (documented race). On Unix
+            // the attachment waits for setsid to take effect inside the child.
+            containment = await ProcessContainment
+                .CreateAsync(process, _options, launch.UsesSetSid)
+                .ConfigureAwait(false);
 
             // The command may read stdin; an immediate EOF keeps it from waiting for a console.
             try
@@ -146,14 +173,19 @@ public sealed class ProcessCommandRunner : ICommandRunner
                 }
                 catch (OperationCanceledException)
                 {
-                    if (!process.HasExited)
-                    {
-                        await KillProcessTreeAsync(process).ConfigureAwait(false);
-                    }
-
                     cancelled = cancellationToken.IsCancellationRequested;
                     timedOut = !cancelled;
+                    await KillShellAsync(process, containment).ConfigureAwait(false);
                 }
+            }
+
+            if (!timedOut && !cancelled)
+            {
+                // The shell exited on its own. With the default options, terminate what it left
+                // behind before draining: that closes the inherited pipes and leaves no late
+                // writer. With KillBackgroundChildrenOnExit=false the child is left running and
+                // the single drain budget below keeps the caller bounded.
+                containment.OnShellExited(_options.KillBackgroundChildrenOnExit);
             }
 
             var (stdout, stderr) = await DrainOutputAsync(
@@ -169,10 +201,7 @@ public sealed class ProcessCommandRunner : ICommandRunner
 
             if (cancelled || cancellationToken.IsCancellationRequested)
             {
-                if (started && !process.HasExited)
-                {
-                    await KillProcessTreeAsync(process).ConfigureAwait(false);
-                }
+                await KillShellAsync(process, containment).ConfigureAwait(false);
 
                 throw new OperationCanceledException("The command run was cancelled.", cancellationToken);
             }
@@ -189,20 +218,27 @@ public sealed class ProcessCommandRunner : ICommandRunner
         {
             if (started && !process.HasExited)
             {
-                await KillProcessTreeAsync(process).ConfigureAwait(false);
+                await KillShellAsync(process, containment).ConfigureAwait(false);
             }
+
+            // Closing the Windows job handle is the last safety net: with the default options it
+            // carries KILL_ON_JOB_CLOSE, so even an unexpectedly escaping run cannot leak the
+            // tree. With KillBackgroundChildrenOnExit=false the job has no such limit and the
+            // background child survives on purpose.
+            containment?.Dispose();
         }
     }
 
-    private ProcessStartInfo CreateStartInfo(
+    private ShellLaunch CreateStartInfo(
         string commandLine,
         string workingDirectory,
+        string? resolvedUnixShell,
         IReadOnlyDictionary<string, string>? environment)
     {
         var isWindows = OperatingSystem.IsWindows();
         var startInfo = new ProcessStartInfo
         {
-            FileName = isWindows ? _options.WindowsShell : _options.UnixShell,
+            FileName = isWindows ? _options.WindowsShell : resolvedUnixShell ?? _options.UnixShell,
             WorkingDirectory = workingDirectory,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -210,6 +246,7 @@ public sealed class ProcessCommandRunner : ICommandRunner
             UseShellExecute = false,
             CreateNoWindow = true
         };
+        var usesSetSid = false;
 
         if (isWindows)
         {
@@ -220,12 +257,28 @@ public sealed class ProcessCommandRunner : ICommandRunner
         }
         else
         {
-            startInfo.ArgumentList.Add("-c");
-            startInfo.ArgumentList.Add(commandLine);
+            // Put the shell in its own session and process group. setsid only forks when it is
+            // already a process-group leader, which cannot happen for a child Process.Start
+            // creates; --wait keeps the exit code and the wait correct even if it ever does.
+            var setSid = UnixProcessGroup.ResolveSetSid(_options.UnixSetSidPath);
+            if (setSid is not null)
+            {
+                startInfo.FileName = setSid;
+                startInfo.ArgumentList.Add("--wait");
+                startInfo.ArgumentList.Add(resolvedUnixShell ?? _options.UnixShell);
+                startInfo.ArgumentList.Add("-c");
+                startInfo.ArgumentList.Add(commandLine);
+                usesSetSid = true;
+            }
+            else
+            {
+                startInfo.ArgumentList.Add("-c");
+                startInfo.ArgumentList.Add(commandLine);
+            }
         }
 
         ApplyEnvironment(startInfo, environment);
-        return startInfo;
+        return new ShellLaunch(startInfo, usesSetSid);
     }
 
     private void ApplyEnvironment(ProcessStartInfo startInfo, IReadOnlyDictionary<string, string>? environment)
@@ -368,23 +421,28 @@ public sealed class ProcessCommandRunner : ICommandRunner
         }
     }
 
-    private static async Task KillProcessTreeAsync(Process process)
+    private static async Task KillShellAsync(Process process, ProcessContainment? containment)
     {
-        // Process.Kill(entireProcessTree: true) only sees descendants that are still alive while
-        // this shell process is alive. A background child that outlives the shell is NOT contained
-        // or guaranteed to be killed. OS-level containment is descoped from M2.7 and tracked as
-        // M2.7b: a Windows Job Object and a Unix process group/setsid session.
-        try
+        // The containment kills the private session/process group or job, so descendants that
+        // outlived the shell are reached too. Without containment this is the pre-M2.7b live-tree
+        // kill, which cannot see orphaned children.
+        if (containment is not null)
         {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
+            containment.Kill();
         }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or AggregateException)
+        else
         {
-            // The process exited in between, or the platform refused part of the tree kill.
-            // The wait and output drain below are bounded, so this must not hang the caller.
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or AggregateException)
+            {
+                // The process exited in between, or the platform refused part of the tree kill.
+            }
         }
 
         try
@@ -469,4 +527,6 @@ public sealed class ProcessCommandRunner : ICommandRunner
     }
 
     private readonly record struct CapturedOutput(string Text, bool Truncated);
+
+    private readonly record struct ShellLaunch(ProcessStartInfo StartInfo, bool UsesSetSid);
 }
