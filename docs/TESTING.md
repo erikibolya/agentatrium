@@ -95,7 +95,7 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Command runner returns stdout and exit 0 | `ProcessCommandRunnerTests.RunAsync_ExitZero_CapturesStdoutWithoutThrowing` | ✅ |
 | Invalid timeout values throw `ArgumentOutOfRangeException` | `ProcessCommandRunnerTests.RunAsync_InvalidTimeoutValue_ThrowsArgumentOutOfRangeException` | ✅ |
 | Non-zero exit is returned with stderr | `ProcessCommandRunnerTests.RunAsync_NonZeroExit_IsReturnedWithCapturedStderr` | ✅ |
-| Timeout waits for the child to start, kills the live shell tree and sets `TimedOut` | `ProcessCommandRunnerTests.RunAsync_Timeout_KillsChildProcessAndSetsTimedOut` | ✅ |
+| Timeout waits for the live-shell child to start, kills the tree and sets `TimedOut` | `ProcessCommandRunnerTests.RunAsync_Timeout_KillsLiveShellChildAndSetsTimedOut` | ✅ |
 | A child holding the output pipes returns partial output within one drain bound | `ProcessCommandRunnerTests.RunAsync_ChildHoldingPipes_ReturnsPartialOutputWithinBoundedDrainTimeout` | ✅ |
 | Cancellation during post-exit drain throws without hanging | `ProcessCommandRunnerTests.RunAsync_CancellationDuringPostExitDrain_ThrowsWithoutHanging` | ✅ |
 | Output is capped per stream with a truncation marker | `ProcessCommandRunnerTests.RunAsync_LargeStdoutAndStderr_TruncatesEachStreamWithMarker` | ✅ |
@@ -112,7 +112,7 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Missing working directory throws a typed exception | `ProcessCommandRunnerTests.RunAsync_MissingWorkingDirectory_ThrowsTypedException` | ✅ |
 | Missing shell throws a typed exception | `ProcessCommandRunnerTests.RunAsync_MissingShell_ThrowsTypedException` | ✅ |
 | Non-cmd Windows shell throws a typed exception | `ProcessCommandRunnerTests.RunAsync_NonCmdWindowsShell_ThrowsTypedException` | ✅ Windows |
-| Caller cancellation throws promptly | `ProcessCommandRunnerTests.RunAsync_CallerCancellation_KillsProcessAndThrows` | ✅ |
+| Caller cancellation kills the live shell | `ProcessCommandRunnerTests.RunAsync_CallerCancellation_KillsLiveShellAndThrows` | ✅ |
 | Runner options use the documented defaults | `ProcessCommandRunnerTests.Options_UseContractDefaults` | ✅ |
 | Fake OpenCode server creates a session in the requested directory | `FakeOpenCodeServerTests.CreateSession_ReturnsRequestedDirectoryInDataEnvelope` | ✅ |
 | Fake OpenCode server rejects a top-level directory-only create | `FakeOpenCodeServerTests.CreateSession_RejectsTopLevelDirectoryOnly` | ✅ |
@@ -202,6 +202,7 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Queue claim with `SKIP LOCKED` | — | ⏳ M2 |
 | Supervisor drains a toy queue | — | ⏳ M2 |
 | Supervisor runs the project verify command in the worktree | — | ⏳ M2 |
+| Post-exit child containment (background child outlives the shell) | — | ⏳ M2.7b |
 | Review rejection returns to Ready | — | ⏳ M3 |
 | Budget stop is persisted | — | ⏳ M4 |
 | Office canvas mounts and destroys | — | ⏳ M1 |
@@ -255,13 +256,20 @@ The deadline tests use short (600 ms) deadlines and bounded outer tokens, so a r
 - The supervisor verify step is planned for M2.10; `ProcessCommandRunner` is implemented and tested, but supervisor wiring is **not covered yet**. When wired, the supervisor passes the command line and the task worktree as the working directory.
 - Windows: `ProcessCommandRunner` runs `cmd.exe /d /c <commandLine>` and passes the command line through raw `ProcessStartInfo.Arguments`, so `.NET` cannot requote spaces or double a trailing backslash. `WindowsShell` must be `cmd.exe` or a full path to `cmd.exe`; anything else throws `CommandExecutionException` with `UnsupportedShell`.
 - Unix: the runner runs `/bin/sh -c <commandLine>` through `ArgumentList`. `UnixShell` must be a POSIX `sh`-compatible shell that accepts `-c`.
-- `ToyRepoFixture.VerifyCommandLine` emits the same host-specific command line: `call "<path>"` on Windows and `'<path>'` on Unix. Stored commands must not include `cmd.exe /c` or `/bin/sh -c`; the runner adds the shell. On Unix the script needs the executable bit and a shebang; use `sh '<path>'` if it does not.
+- `ToyRepoFixture.VerifyCommandLine` emits the same host-specific command line: `call "<path>"` on Windows and `'<path>'` on Unix. Stored commands must not include `cmd.exe /c` or `/bin/sh -c`; the runner adds the shell.
+- On Unix, a bare quoted path such as `'./verify.sh'` relies on the script's executable bit and shebang. If the script is not executable, store `sh './verify.sh'` as the command line instead; the runner still supplies `/bin/sh -c`.
 - Exit 0 means verified. A non-zero exit is a normal `CommandResult`, not an exception. `CommandExecutionException` is reserved for `InvalidWorkingDirectory`, `UnsupportedShell` and `StartFailed`; caller cancellation throws `OperationCanceledException`, and invalid arguments or invalid timeout values throw `ArgumentException` / `ArgumentOutOfRangeException`.
-- A command that exceeds its runtime timeout is a result, not an exception: `TimedOut = true` after a best-effort kill of the live shell tree. `ExitCode` may be `-1` when the process had not exited after that kill. A background child that outlives the shell is not guaranteed to be killed; this is the **M2.7b** process-containment limitation.
-- Pipes are drained within one total `OutputDrainTimeout` budget (default five seconds), not a fresh timeout per await. When the budget expires the runner cancels and closes the readers and returns the already captured partial output. Caller cancellation during the drain attempts a best-effort tree kill and throws `OperationCanceledException`.
-- The child environment starts empty. Only `CommandRunnerOptions.InheritedEnvironmentVariables` is copied from the host, then caller-provided variables are merged. Windows: `SystemRoot`, `windir`, `PATH`, `PATHEXT`, `COMSPEC`, `TEMP`, `TMP`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `ProgramData`, `ProgramFiles`, `CommonProgramFiles`, `SystemDrive`, `PSModulePath`, `DOTNET_ROOT`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES`. Unix: `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ`, `DOTNET_ROOT`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES`. Everything else, including database connection strings and deployment secrets, is dropped.
-- Environment isolation is **not a sandbox**. The child still runs as the app user with the same filesystem and network access.
+- A command that exceeds its runtime timeout is a result, not an exception: `TimedOut = true`. While the shell is running, the timeout kills the shell and its descendants (best effort). A background child that outlives the shell is **not guaranteed** to be killed; see the M2.7b limitation. `ExitCode` may be `-1` when the shell had not exited after the kill.
+- Pipes are drained within one total `OutputDrainTimeout` budget (default five seconds), not a fresh timeout per await. When the budget expires the runner cancels and closes the readers and returns the already captured partial output. Caller cancellation during the drain attempts to kill the live shell tree and throws `OperationCanceledException`; it cannot contain a child that outlived the shell (M2.7b).
+- The child environment starts empty. Only `CommandRunnerOptions.InheritedEnvironmentVariables` is copied from the host, then caller-provided variables are merged. Windows: `SystemRoot`, `windir`, `PATH`, `PATHEXT`, `COMSPEC`, `TEMP`, `TMP`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `ProgramData`, `ProgramFiles`, `CommonProgramFiles`, `SystemDrive`, `PSModulePath`, `DOTNET_ROOT`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES`. Unix: `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ`, `DOTNET_ROOT`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES`. Everything else in the environment is dropped. This filters environment variables only, not filesystem or network access: the child still runs as the app user with the same filesystem and network reach.
 - Captured output is capped at 64 KB per stream by default. A capped stream ends with `CommandResult.TruncationMarker` and sets `Truncated`. `OutputEncoding` defaults to UTF-8; legacy Windows tools that emit OEM output need an explicit code page (register `CodePagesEncodingProvider` first on .NET Core/.NET 5+).
+
+### Process containment limitation (M2.7b)
+
+- While the shell is running, timeout and cancellation call `Process.Kill(entireProcessTree: true)`. This is best effort and covers descendants the OS still reports as children of the live shell.
+- A background child that outlives the shell is **not contained or guaranteed to be killed**. The output drain bound only prevents that child from blocking the runner after the shell exits; it does not terminate it.
+- The live-shell timeout test asserts that its started child does not write its late marker. The post-exit pipe-holding and cancellation-drain tests intentionally make no such assertion.
+- OS-level containment is descoped from M2.7 and tracked as **M2.7b**: a Windows Job Object and a Unix process group / `setsid` session.
 
 ## 4. Commands
 

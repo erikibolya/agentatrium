@@ -126,6 +126,7 @@ A prompt like "keep going until the tasks are done" is not a loop. It cannot enf
 | OpenCode down | Dashboard shows offline; supervisor refuses to claim work |
 | SSE disconnect | Reconnect with backoff; resync sessions from the API; no duplicate runs |
 | Session timeout | Run marked `TimedOut`; task returns to `Ready` or `Blocked` |
+| Background child outlives the shell | Not contained by M2.7. The runner kills the live shell tree only; the drain bound stops it from blocking the run. Tracked as M2.7b (Windows Job Object / Unix process group). |
 | Permission denied | Run waits; approval card is surfaced; no silent retry |
 | Budget exhausted | Supervisor stops; reason persisted; UI shows the stop reason |
 | Agent edits outside the worktree | Permission policy and sandbox deny it; incident logged |
@@ -137,6 +138,7 @@ A prompt like "keep going until the tasks are done" is not a loop. It cannot enf
 - No public exposure without authentication. First deployment is local/LAN behind a reverse proxy with auth.
 - Provider credentials live in OpenCode. The app never reads or displays them.
 - Run worktrees are isolated from the main checkout. A later milestone adds a container per run.
+- Verify commands run as the app user. Environment allow-listing filters variables only; it is not a filesystem or network sandbox. Background children that outlive the shell are not contained until M2.7b.
 - Merge, deploy, delete and secret access require an explicit policy and, by default, a human approval.
 
 ## 7. Deployment
@@ -157,4 +159,5 @@ Holly (later): a Komodo stack with the web image, PostgreSQL and a mounted OpenC
 - OpenCode session creation and the live event pump.
 - The supervisor claim/verify loop.
 - Budget enforcement.
+- OS-level containment for background children that outlive the shell (M2.7b: Windows Job Object, Unix process group/`setsid`).
 - 3D, office editor, furniture catalog and pets.

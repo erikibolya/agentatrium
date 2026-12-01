@@ -24,7 +24,7 @@ public sealed class ProcessCommandRunnerTests
         Assert.Equal("/bin/sh", options.UnixShell);
         Assert.Equal(64 * 1024, options.OutputCapBytes);
         Assert.Equal("utf-8", options.OutputEncoding.WebName);
-        Assert.True(options.OutputDrainTimeout > TimeSpan.Zero);
+        Assert.Equal(TimeSpan.FromSeconds(5), options.OutputDrainTimeout);
         Assert.Contains("PATH", options.InheritedEnvironmentVariables);
 
         if (OperatingSystem.IsWindows())
@@ -91,7 +91,7 @@ public sealed class ProcessCommandRunnerTests
     }
 
     [Fact]
-    public async Task RunAsync_Timeout_KillsChildProcessAndSetsTimedOut()
+    public async Task RunAsync_Timeout_KillsLiveShellChildAndSetsTimedOut()
     {
         using var directory = new TemporaryDirectory();
         var command = OperatingSystem.IsWindows()
@@ -107,7 +107,8 @@ public sealed class ProcessCommandRunnerTests
             environment: null,
             CancellationToken.None);
 
-        // The child must really start before the timeout proves that killing the tree stops it.
+        // The parent shell is still running when the timeout fires. This covers the live-shell
+        // tree kill only; a background child that outlives the shell is not contained (M2.7b).
         var childStarted = await WaitForFileAsync(startedPath, TimeSpan.FromSeconds(5));
         var result = await runTask;
 
@@ -120,7 +121,7 @@ public sealed class ProcessCommandRunnerTests
         await Task.Delay(TimeSpan.FromSeconds(3));
         Assert.False(
             File.Exists(latePath),
-            "The timed-out command left a child process running after the tree kill.");
+            "The live-shell timeout left a child process running after the live-shell tree kill.");
     }
 
     [Fact]
@@ -140,6 +141,9 @@ public sealed class ProcessCommandRunnerTests
             command, directory.Path, DefaultTimeout, environment: null, CancellationToken.None);
         stopwatch.Stop();
 
+        // The background child outlives the shell by design; post-exit containment is descoped to
+        // M2.7b. This test only proves the drain stays within its configured bound and keeps the
+        // output captured before the shell exited.
         Assert.Equal(0, result.ExitCode);
         Assert.False(result.TimedOut);
         Assert.Contains("partial-output", result.Stdout);
@@ -166,7 +170,9 @@ public sealed class ProcessCommandRunnerTests
         var shellExited = await WaitForFileAsync(shellExitedPath, TimeSpan.FromSeconds(5));
         Assert.True(shellExited, "The shell did not exit before cancellation, so the drain path was not exercised.");
 
-        // The shell is gone; a background child still holds the pipes open.
+        // The shell is gone; a background child still holds the pipes open. That child is not
+        // contained after shell exit (M2.7b). This test only proves cancellation during the
+        // post-exit drain is prompt and observable; it does not assert that the child is killed.
         await Task.Delay(100);
         var stopwatch = Stopwatch.StartNew();
         cancellation.Cancel();
@@ -461,13 +467,15 @@ public sealed class ProcessCommandRunnerTests
     }
 
     [Fact]
-    public async Task RunAsync_CallerCancellation_KillsProcessAndThrows()
+    public async Task RunAsync_CallerCancellation_KillsLiveShellAndThrows()
     {
         using var directory = new TemporaryDirectory();
         var command = OperatingSystem.IsWindows() ? "ping -n 30 127.0.0.1 >nul" : "sleep 30";
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
         var stopwatch = Stopwatch.StartNew();
 
+        // The shell itself is still running when cancellation fires; post-exit children are not
+        // covered by this test (M2.7b).
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => _runner.RunAsync(command, directory.Path, DefaultTimeout, environment: null, cancellation.Token));
 

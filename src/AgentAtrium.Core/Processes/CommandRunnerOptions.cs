@@ -2,7 +2,7 @@ using System.Text;
 
 namespace AgentAtrium.Core.Processes;
 
-/// <summary>Shell selection, environment isolation and output limits for <see cref="ICommandRunner"/>.</summary>
+/// <summary>Shell selection, environment filtering and output limits for <see cref="ICommandRunner"/>.</summary>
 public sealed class CommandRunnerOptions
 {
     /// <summary>Default cap per stream: 64 KB.</summary>
@@ -76,8 +76,9 @@ public sealed class CommandRunnerOptions
 
     /// <summary>
     /// Host environment variables copied to the child before caller-provided variables are merged.
-    /// Everything else in the host environment is dropped so a verify command cannot read the
-    /// app's database connection string, deployment secrets or other unrelated state.
+    /// Everything else in the host environment is dropped. This filters environment variables
+    /// only: the child still runs as the app user with the app's filesystem and network access.
+    /// It is not a sandbox.
     /// </summary>
     public IReadOnlyList<string> InheritedEnvironmentVariables { get; set; } =
         OperatingSystem.IsWindows() ? WindowsEnvironmentAllowList : UnixEnvironmentAllowList;

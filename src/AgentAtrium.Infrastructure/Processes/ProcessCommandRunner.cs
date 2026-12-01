@@ -370,6 +370,10 @@ public sealed class ProcessCommandRunner : ICommandRunner
 
     private static async Task KillProcessTreeAsync(Process process)
     {
+        // Process.Kill(entireProcessTree: true) only sees descendants that are still alive while
+        // this shell process is alive. A background child that outlives the shell is NOT contained
+        // or guaranteed to be killed. OS-level containment is descoped from M2.7 and tracked as
+        // M2.7b: a Windows Job Object and a Unix process group/setsid session.
         try
         {
             if (!process.HasExited)

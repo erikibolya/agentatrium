@@ -3,12 +3,15 @@ namespace AgentAtrium.Core.Processes;
 /// <summary>Outcome of one shell command line execution.</summary>
 /// <param name="ExitCode">
 /// Exit code of the shell process. Non-zero is a normal result. <c>-1</c> when a timed-out
-/// process had not exited after the best-effort tree kill.
+/// process had not exited after the best-effort live-shell kill.
 /// </param>
 /// <param name="Stdout">Captured standard output, possibly capped and marked as truncated.</param>
 /// <param name="Stderr">Captured standard error, possibly capped and marked as truncated.</param>
 /// <param name="Duration">Wall-clock time from process start to the end of output capture.</param>
-/// <param name="TimedOut">True when the timeout expired; the process tree was killed on a best-effort basis.</param>
+/// <param name="TimedOut">
+/// True when the timeout expired; the live shell process tree was killed on a best-effort basis.
+/// A background child that outlived the shell is not guaranteed to be killed (M2.7b).
+/// </param>
 /// <param name="Truncated">True when either stream exceeded the output cap.</param>
 public sealed record CommandResult(
     int ExitCode,
