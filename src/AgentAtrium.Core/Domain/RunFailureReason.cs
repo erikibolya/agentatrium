@@ -7,7 +7,10 @@ namespace AgentAtrium.Core.Domain;
 /// <remarks>
 /// <see cref="None"/> means no failure: the run either succeeded or has not finished yet.
 /// <see cref="ActiveRunExists"/> and the resolution reasons are returned without a run row when
-/// the executor could not start one.
+/// the executor could not start one; M2.11 treats <see cref="ActiveRunExists"/> as "back off or
+/// requeue", not as a terminal task failure.
+/// Unknown persisted strings map to <see cref="Unexpected"/> in <c>RunOutcome.FromRun</c>, so a
+/// legacy or future reason is never silently reported as success.
 /// </remarks>
 public enum RunFailureReason
 {
@@ -33,6 +36,18 @@ public enum RunFailureReason
 
     /// <summary>The task lease was lost before the run finished.</summary>
     LeaseLost,
+
+    /// <summary>
+    /// The queue recovered an expired lease and marked the orphaned run failed. This reason is
+    /// written by <c>ITaskQueue.RecoverExpiredAsync</c> rather than by the run executor.
+    /// </summary>
+    LeaseExpired,
+
+    /// <summary>
+    /// The M2 migration closed an older active run for the same task. This value exists only in
+    /// migrated data; the executor never writes it.
+    /// </summary>
+    SupersededByMigration,
 
     /// <summary>Another non-terminal run already exists for the task.</summary>
     ActiveRunExists,

@@ -87,6 +87,19 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.True(branchSha.Succeeded, branchSha.ToString());
         Assert.Equal(stored.Run.CommitSha, branchSha.StandardOutput.Trim());
 
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+            Assert.Equal(WorkItemStatus.Running, task.Status);
+            Assert.Equal(1, task.Attempts);
+            Assert.Equal("test-worker", task.LeaseOwner);
+
+            var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+            Assert.Equal(AgentState.Idle, agent.State);
+            Assert.Null(agent.CurrentTask);
+            Assert.Null(agent.StateChangedAt);
+        }
+
         Assert.Equal(
             [
                 "run.started",
@@ -103,6 +116,339 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         using var usage = JsonDocument.Parse(stored.Run.UsageJson!);
         Assert.Equal(1000, usage.RootElement
             .GetProperty("session").GetProperty("usage").GetProperty("inputTokens").GetInt64());
+    }
+
+    [Fact]
+    public async Task Execute_CleanupFailure_LeavesTheSucceededRunAndWorktreeIntact()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo);
+        var factory = Database.CreateFactory();
+        var worktrees = new CleanupFailingWorktreeService(
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            factory,
+            seeded.Task.Id);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            worktrees: worktrees);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        Assert.Equal(RunStatus.Succeeded, worktrees.StatusAtCleanup);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(RunStatus.Succeeded, stored.Run.Status);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.Contains("run.succeeded", stored.Events);
+        Assert.Contains("worktree.cleanup_failed", stored.Events);
+    }
+
+    [Fact]
+    public async Task Execute_HeartbeatLossDuringCleanup_DoesNotChangeTheSucceededOutcome()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo);
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var queue = new ScriptedQueue([true, true, false]);
+        var cleanup = new BlockingCleanupWorktreeService(
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance));
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue,
+            clock: clock,
+            settings: Settings(leaseSeconds: 60, runTimeoutSeconds: 120),
+            worktrees: cleanup);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var runTask = executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        await cleanup.CleanupStarted.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        clock.Advance(TimeSpan.FromSeconds(30));
+        await queue.SecondRenewal.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        clock.Advance(TimeSpan.FromSeconds(30));
+        await queue.ThirdRenewal.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        cleanup.Release.TrySetResult();
+
+        var outcome = await runTask.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        Assert.Equal(RunFailureReason.None, outcome.FailureReason);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(RunStatus.Succeeded, stored.Run.Status);
+        Assert.False(Directory.Exists(stored.Run.WorktreePath));
+        Assert.Contains("run.succeeded", stored.Events);
+        Assert.DoesNotContain("worktree.cleanup_failed", stored.Events);
+        Assert.Equal(0, InterruptRequests(server));
+    }
+
+    [Fact]
+    public async Task Execute_LeaseLostDuringCommit_FailsBeforeRemovingTheWorktree()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo);
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var queue = new ScriptedQueue([true, true, false]);
+        var inner = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var blocking = new BlockingCommitWorktreeService(inner);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue,
+            clock: clock,
+            settings: Settings(leaseSeconds: 60, runTimeoutSeconds: 120),
+            worktrees: blocking);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var runTask = executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        await blocking.CommitStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        clock.Advance(TimeSpan.FromSeconds(30));
+        await queue.SecondRenewal.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        clock.Advance(TimeSpan.FromSeconds(30));
+        await queue.ThirdRenewal.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var outcome = await runTask.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.LeaseLost, outcome.FailureReason);
+        Assert.Equal(0, blocking.RemoveCalls);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal("LeaseLost", stored.Run.FailureReason);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.DoesNotContain("run.succeeded", stored.Events);
+        Assert.DoesNotContain("worktree.cleanup_failed", stored.Events);
+    }
+
+    [Fact]
+    public async Task Execute_RecoveryRace_DoesNotResurrectTheRunOrRemoveTheWorktree()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo);
+        var factory = Database.CreateFactory();
+        var recovering = new RecoveringWorktreeService(
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            factory,
+            seeded.Task.Id);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            worktrees: recovering);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.LeaseExpired, outcome.FailureReason);
+        Assert.Equal(0, recovering.RemoveCalls);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(RunStatus.Failed, stored.Run.Status);
+        Assert.Equal("LeaseExpired", stored.Run.FailureReason);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.DoesNotContain("run.succeeded", stored.Events);
+        Assert.DoesNotContain("worktree.cleanup_failed", stored.Events);
+    }
+
+    [Fact]
+    public async Task Execute_HeartbeatLeaseLossDuringPrompt_InterruptsOnceAndFails()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo);
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var queue = new ScriptedQueue([true, false]);
+        using var client = CreateClient(server);
+        var inner = new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance);
+        var gated = new GatedPromptRunApi(inner);
+        var executor = CreateExecutor(
+            gated,
+            queue: queue,
+            clock: clock,
+            settings: Settings(leaseSeconds: 60, runTimeoutSeconds: 120));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var runTask = executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        await gated.PromptStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        clock.Advance(TimeSpan.FromSeconds(30));
+        await queue.SecondRenewal.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var outcome = await runTask.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.LeaseLost, outcome.FailureReason);
+        Assert.Equal(1, InterruptRequests(server));
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal("LeaseLost", stored.Run.FailureReason);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.Contains("session.interrupt", stored.Events);
+        Assert.Contains("run.failed", stored.Events);
+    }
+
+    [Fact]
+    public async Task Execute_RecoveryBeforeRunning_DoesNotResurrectTheRun()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        var seeded = await SeedAsync(repo);
+        var factory = Database.CreateFactory();
+        var inner = new OpenCodeRunApi(
+            CreateClient(server),
+            NullLogger<OpenCodeRunApi>.Instance);
+        var recovering = new RecoveringRunApi(inner, factory, seeded.Task.Id);
+        var executor = CreateExecutor(recovering);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.LeaseExpired, outcome.FailureReason);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(RunStatus.Failed, stored.Run.Status);
+        Assert.Equal("LeaseExpired", stored.Run.FailureReason);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.Contains("prompt.sent", stored.Events);
+        Assert.Contains("session.interrupt", stored.Events);
+        Assert.DoesNotContain("run.succeeded", stored.Events);
+        Assert.DoesNotContain("verify.completed", stored.Events);
+    }
+
+    [Fact]
+    public async Task Execute_CallerCancellation_InterruptsOnceAndKeepsTheWorktree()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Hang);
+        var seeded = await SeedAsync(repo);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            settings: Settings(runTimeoutSeconds: 120));
+
+        using var cancellation = new CancellationTokenSource(TestTimeout);
+        var runTask = executor.ExecuteAsync(seeded.Claim, cancellation.Token);
+
+        await WaitForRequestAsync(
+            server,
+            request => request.Method == "POST" &&
+                       request.Path.Split('?')[0].EndsWith("/wait", StringComparison.Ordinal));
+        cancellation.Cancel();
+
+        var outcome = await runTask.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.Unexpected, outcome.FailureReason);
+        Assert.Equal(1, InterruptRequests(server));
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.Contains("session.interrupt", stored.Events);
+        Assert.Contains("run.failed", stored.Events);
+    }
+
+    [Fact]
+    public async Task Execute_WaitFailure_InterruptsOnceAndFailsOpenCode()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.WaitFailed);
+        server.FailureMessage = "wait is unavailable";
+        var seeded = await SeedAsync(repo);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.OpenCodeFailed, outcome.FailureReason);
+        Assert.Equal(1, InterruptRequests(server));
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.Contains("session.interrupt", stored.Events);
+        using var interrupt = await LoadEventPayloadAsync(outcome.RunId!.Value, "session.interrupt");
+        Assert.True(interrupt.RootElement.GetProperty("succeeded").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Execute_FailedInterrupt_KeepsTheOriginalFailureAndRecordsTheFailure()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.InterruptFailureStatusCode = 500;
+        var seeded = await SeedAsync(repo);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.EmptyDiff, outcome.FailureReason);
+        Assert.Equal(1, InterruptRequests(server));
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal("EmptyDiff", stored.Run.FailureReason);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.Contains("session.interrupt", stored.Events);
+        Assert.Contains("run.failed", stored.Events);
+
+        using var interrupt = await LoadEventPayloadAsync(outcome.RunId!.Value, "session.interrupt");
+        Assert.False(interrupt.RootElement.GetProperty("succeeded").GetBoolean());
+        Assert.NotNull(interrupt.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Execute_WhenTheEventSinkFails_StillPersistsTheTerminalRun()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo);
+        var sink = new FailingRunEventSink();
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            events: sink);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        Assert.True(sink.Calls > 0);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(RunStatus.Succeeded, stored.Run.Status);
+        Assert.Empty(stored.Events);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(0, await db.RunEvents.CountAsync());
     }
 
     [Fact]
@@ -168,12 +514,12 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.False(string.IsNullOrWhiteSpace(stored.Run.PromptText));
         Assert.NotNull(stored.Run.UsageJson);
         Assert.NotNull(stored.Run.EndedAt);
+        Assert.Contains("session.interrupt", stored.Events);
         Assert.Contains("run.timeout", stored.Events);
+        Assert.Equal(1, InterruptRequests(server));
 
-        Assert.Equal(
-            1,
-            server.Requests.Count(request => request.Method == "POST" &&
-                                              request.Path.Split('?')[0].EndsWith("/interrupt", StringComparison.Ordinal)));
+        using var interrupt = await LoadEventPayloadAsync(outcome.RunId!.Value, "session.interrupt");
+        Assert.True(interrupt.RootElement.GetProperty("succeeded").GetBoolean());
     }
 
     [Fact]
@@ -241,42 +587,32 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
-    public async Task Execute_WithoutVerifyCommand_DoesNotReportSuccess()
+    public async Task Execute_WithoutVerifyCommand_FailsBeforeCreatingARun()
     {
         using var repo = new ToyRepoFixture();
-        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
-        server.EditRelativePath = "verified.marker";
         var seeded = await SeedAsync(repo, configureProject: project => project.VerifyCommand = null);
+        var executor = CreateExecutor(new UnusedRunApi());
 
-        using var client = CreateClient(server);
-        var executor = CreateExecutor(
-            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+        var outcome = await executor.ExecuteAsync(seeded.Claim);
 
-        using var timeout = new CancellationTokenSource(TestTimeout);
-        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
-
-        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Null(outcome.RunId);
+        Assert.Null(outcome.Status);
         Assert.Equal(RunFailureReason.VerifyFailed, outcome.FailureReason);
-        Assert.NotNull(outcome.RunId);
+        Assert.Contains("not configured", outcome.Feedback, StringComparison.OrdinalIgnoreCase);
 
-        var stored = await LoadRunAsync(outcome.RunId!.Value);
-        Assert.Equal("VerifyFailed", stored.Run.FailureReason);
-        Assert.Null(stored.Run.VerifyCommand);
-        Assert.Contains("not configured", stored.Run.Feedback, StringComparison.OrdinalIgnoreCase);
-        Assert.True(Directory.Exists(stored.Run.WorktreePath));
-        Assert.Contains("verify.failed", stored.Events);
-        Assert.Contains("run.failed", stored.Events);
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(0, await db.Runs.CountAsync());
     }
 
     [Fact]
-    public async Task Execute_WorktreeCreateFailure_PersistsAWorktreeFailureAndNoPath()
+    public async Task Execute_WorktreeCreateFailure_PersistsTheResolvedHandleAndFails()
     {
         using var repo = new ToyRepoFixture();
         var seeded = await SeedAsync(repo);
-        var branch = "atrium/" + seeded.Task.Id.ToString("N");
-        var createBranch = repo.RunGit("branch", branch, ToyRepoFixture.BaseBranch);
-        Assert.True(createBranch.Succeeded, createBranch.ToString());
-
+        var path = Path.GetFullPath(
+            Path.Combine(repo.Path, ".atrium", "worktrees", seeded.Task.Id.ToString("N")));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await File.WriteAllTextAsync(path, "not a worktree");
         var executor = CreateExecutor(new UnusedRunApi());
 
         using var timeout = new CancellationTokenSource(TestTimeout);
@@ -289,10 +625,11 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         var stored = await LoadRunAsync(outcome.RunId!.Value);
 
         Assert.Equal("WorktreeFailed", stored.Run.FailureReason);
-        Assert.Null(stored.Run.WorktreePath);
-        Assert.Null(stored.Run.BranchName);
-        Assert.Contains("DuplicateBranch", stored.Run.Feedback, StringComparison.Ordinal);
+        Assert.Equal(path, stored.Run.WorktreePath);
+        Assert.Equal("atrium/" + seeded.Task.Id.ToString("N"), stored.Run.BranchName);
+        Assert.Contains("DuplicatePath", stored.Run.Feedback, StringComparison.Ordinal);
         Assert.Contains("run.failed", stored.Events);
+        Assert.True(File.Exists(path));
     }
 
     [Fact]
@@ -359,8 +696,10 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         var stored = await LoadRunAsync(outcome.RunId!.Value);
         Assert.Equal("LeaseLost", stored.Run.FailureReason);
         Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.Contains("session.interrupt", stored.Events);
         Assert.Contains("run.failed", stored.Events);
         Assert.DoesNotContain("run.timeout", stored.Events);
+        Assert.Equal(1, InterruptRequests(server));
 
         await using var db = Database.CreateDbContext();
         var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
@@ -480,6 +819,23 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_InvalidModel_ReturnsPromptFailedWithoutARunOrSession()
+    {
+        using var repo = new ToyRepoFixture();
+        var seeded = await SeedAsync(repo, configureRole: role => role.Model = "not-a-model-reference");
+        var executor = CreateExecutor(new UnusedRunApi());
+
+        var outcome = await executor.ExecuteAsync(seeded.Claim);
+
+        Assert.Null(outcome.RunId);
+        Assert.Equal(RunFailureReason.PromptFailed, outcome.FailureReason);
+        Assert.Contains("provider/id", outcome.Feedback, StringComparison.Ordinal);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(0, await db.Runs.CountAsync());
+    }
+
+    [Fact]
     public async Task Execute_MissingAgent_ReturnsTypedOutcomeWithoutARun()
     {
         using var repo = new ToyRepoFixture();
@@ -561,6 +917,143 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_Retry_AdoptsAWorktreeThatWasCreatedButNotRecorded()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo, attempt: 2);
+
+        var worktreeService = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var handle = await worktreeService.CreateAsync(seeded.Project, seeded.Task);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Runs.Add(new Run
+            {
+                TaskId = seeded.Task.Id,
+                AgentInstanceId = seeded.Agent.Id,
+                Status = RunStatus.Failed,
+                Attempt = 1,
+                FailureReason = RunFailureReason.Unexpected.ToString(),
+                Feedback = "crashed before path evidence was persisted",
+                StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+                EndedAt = DateTimeOffset.UtcNow.AddMinutes(-4)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(handle.Path, stored.Run.WorktreePath);
+        Assert.Contains("worktree.reused", stored.Events);
+        Assert.DoesNotContain("worktree.created", stored.Events);
+    }
+
+    [Fact]
+    public async Task Execute_Retry_RecreatesTheWorktreeFromItsKeptBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo, attempt: 2);
+
+        var worktreeService = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var handle = await worktreeService.CreateAsync(seeded.Project, seeded.Task);
+        await worktreeService.RemoveAsync(handle, force: false);
+        Assert.False(Directory.Exists(handle.Path));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Runs.Add(new Run
+            {
+                TaskId = seeded.Task.Id,
+                AgentInstanceId = seeded.Agent.Id,
+                Status = RunStatus.Failed,
+                Attempt = 1,
+                WorktreePath = handle.Path,
+                BranchName = handle.Branch,
+                FailureReason = RunFailureReason.VerifyFailed.ToString(),
+                Feedback = "missing verified.marker",
+                StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+                EndedAt = DateTimeOffset.UtcNow.AddMinutes(-4)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(handle.Path, stored.Run.WorktreePath);
+        Assert.Contains("worktree.created", stored.Events);
+        Assert.False(Directory.Exists(stored.Run.WorktreePath));
+
+        var branch = repo.RunGit("rev-parse", "--verify", $"refs/heads/{handle.Branch}");
+        Assert.True(branch.Succeeded, branch.ToString());
+    }
+
+    [Fact]
+    public async Task Execute_Retry_UsesTheOriginBaseWhenTheLocalDefaultBranchIsMissing()
+    {
+        using var repo = new ToyRepoFixture();
+        var baseSha = repo.RunGit("rev-parse", ToyRepoFixture.BaseBranch).StandardOutput.Trim();
+        Assert.True(repo.RunGit("branch", "-m", ToyRepoFixture.BaseBranch, "working").Succeeded);
+        Assert.True(repo.RunGit("update-ref", $"refs/remotes/origin/{ToyRepoFixture.BaseBranch}", baseSha).Succeeded);
+
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        var seeded = await SeedAsync(repo, attempt: 2);
+
+        var worktreeService = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var handle = await worktreeService.CreateAsync(seeded.Project, seeded.Task);
+        Assert.Equal("origin/" + ToyRepoFixture.BaseBranch, handle.BaseRef);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Runs.Add(new Run
+            {
+                TaskId = seeded.Task.Id,
+                AgentInstanceId = seeded.Agent.Id,
+                Status = RunStatus.Failed,
+                Attempt = 1,
+                WorktreePath = handle.Path,
+                BranchName = handle.Branch,
+                FailureReason = RunFailureReason.VerifyFailed.ToString(),
+                Feedback = "missing verified.marker",
+                StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+                EndedAt = DateTimeOffset.UtcNow.AddMinutes(-4)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = CreateClient(server);
+        var inner = new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance);
+        var committing = new CommittingRunApi(inner, "verified.marker", "verified\n");
+        var executor = CreateExecutor(committing);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Contains("verified.marker", stored.Run.DiffStat, StringComparison.Ordinal);
+        Assert.DoesNotContain("README.md", stored.Run.DiffStat, StringComparison.Ordinal);
+        Assert.Contains("worktree.reused", stored.Events);
+    }
+
+    [Fact]
     public async Task Execute_Retry_ReusesTheKeptWorktreeAndRendersPreviousFeedback()
     {
         using var repo = new ToyRepoFixture();
@@ -616,7 +1109,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         bool includeAgent = true,
         bool claimed = true,
         Action<TaskItem>? task = null,
-        Action<Project>? configureProject = null)
+        Action<Project>? configureProject = null,
+        Action<Role>? configureRole = null)
     {
         var suffix = Guid.NewGuid().ToString("N");
         var project = new Project
@@ -638,6 +1132,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             SystemPrompt = "test",
             PermissionsJson = "{}"
         };
+
+        configureRole?.Invoke(role);
 
         var agent = new AgentInstance
         {
@@ -696,18 +1192,21 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         IOpenCodeRunApi openCode,
         ITaskQueue? queue = null,
         TimeProvider? clock = null,
-        SupervisorOptions? settings = null)
+        SupervisorOptions? settings = null,
+        IWorktreeService? worktrees = null,
+        IRunEventSink? events = null)
     {
         var factory = Database.CreateFactory();
         var time = clock ?? TimeProvider.System;
+        var worktreeService = worktrees ?? new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
 
         return new RunExecutor(
             factory,
             queue ?? new DapperTaskQueue(factory),
-            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            worktreeService,
             openCode,
             new ProcessCommandRunner(),
-            new RunEventStore(factory, time),
+            events ?? new RunEventStore(factory, time),
             Options.Create(settings ?? Settings()),
             time,
             NullLogger<RunExecutor>.Instance);
@@ -755,6 +1254,24 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             eventRows.Select(row => row.Id).ToList());
     }
 
+    private async Task<JsonDocument> LoadEventPayloadAsync(Guid runId, string type)
+    {
+        await using var db = Database.CreateDbContext();
+        var payload = await db.RunEvents
+            .AsNoTracking()
+            .Where(row => row.RunId == runId && row.Type == type)
+            .OrderByDescending(row => row.CreatedAt)
+            .Select(row => row.PayloadJson)
+            .FirstAsync();
+
+        return JsonDocument.Parse(payload);
+    }
+
+    private static int InterruptRequests(FakeOpenCodeServer server) =>
+        server.Requests.Count(
+            request => request.Method == "POST" &&
+                       request.Path.Split('?')[0].EndsWith("/interrupt", StringComparison.Ordinal));
+
     private static async Task WaitForRequestAsync(
         FakeOpenCodeServer server,
         Func<FakeOpenCodeRequest, bool> predicate)
@@ -786,7 +1303,328 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         IReadOnlyList<string> Events,
         IReadOnlyList<Guid> EventIds);
 
-    /// <summary>Queue double that scripts the renewal results and signals the second call.</summary>
+    /// <summary>IWorktreeService decorator used to inject a cleanup or commit failure.</summary>
+    private class WorktreeDecorator(IWorktreeService inner) : IWorktreeService
+    {
+        protected IWorktreeService Inner { get; } = inner;
+
+        public virtual Task<WorktreeHandle> ResolveHandleAsync(
+            Project project,
+            TaskItem task,
+            CancellationToken cancellationToken = default) =>
+            Inner.ResolveHandleAsync(project, task, cancellationToken);
+
+        public virtual Task<WorktreeHandle> CreateAsync(
+            Project project,
+            TaskItem task,
+            CancellationToken cancellationToken = default) =>
+            Inner.CreateAsync(project, task, cancellationToken);
+
+        public virtual Task<WorktreeHandle> EnsureAsync(
+            Project project,
+            TaskItem task,
+            CancellationToken cancellationToken = default) =>
+            Inner.EnsureAsync(project, task, cancellationToken);
+
+        public virtual Task<bool> IsDirtyAsync(
+            WorktreeHandle handle,
+            CancellationToken cancellationToken = default) =>
+            Inner.IsDirtyAsync(handle, cancellationToken);
+
+        public virtual Task<string> CommitAllAsync(
+            WorktreeHandle handle,
+            string message,
+            CancellationToken cancellationToken = default) =>
+            Inner.CommitAllAsync(handle, message, cancellationToken);
+
+        public virtual Task RemoveAsync(
+            WorktreeHandle handle,
+            bool force,
+            CancellationToken cancellationToken = default) =>
+            Inner.RemoveAsync(handle, force, cancellationToken);
+
+        public virtual Task<string> DiffStatAsync(
+            WorktreeHandle handle,
+            CancellationToken cancellationToken = default) =>
+            Inner.DiffStatAsync(handle, cancellationToken);
+
+        public virtual Task<string> DiffStatAgainstBaseAsync(
+            WorktreeHandle handle,
+            CancellationToken cancellationToken = default) =>
+            Inner.DiffStatAgainstBaseAsync(handle, cancellationToken);
+
+        public virtual Task<string> ResolveHeadAsync(
+            WorktreeHandle handle,
+            CancellationToken cancellationToken = default) =>
+            Inner.ResolveHeadAsync(handle, cancellationToken);
+    }
+
+    private sealed class CleanupFailingWorktreeService(
+        IWorktreeService inner,
+        IDbContextFactory<AtriumDbContext> factory,
+        Guid taskId) : WorktreeDecorator(inner)
+    {
+        public RunStatus? StatusAtCleanup { get; private set; }
+
+        public override async Task RemoveAsync(
+            WorktreeHandle handle,
+            bool force,
+            CancellationToken cancellationToken = default)
+        {
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+            StatusAtCleanup = await db.Runs
+                .AsNoTracking()
+                .Where(row => row.TaskId == taskId)
+                .OrderByDescending(row => row.StartedAt)
+                .Select(row => row.Status)
+                .FirstAsync(cancellationToken);
+
+            throw new WorktreeException(
+                WorktreeFailureReason.CommandFailed,
+                "scripted cleanup failure");
+        }
+    }
+
+    private sealed class BlockingCommitWorktreeService(IWorktreeService inner)
+        : WorktreeDecorator(inner)
+    {
+        public TaskCompletionSource CommitStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int RemoveCalls { get; private set; }
+
+        public override async Task<string> CommitAllAsync(
+            WorktreeHandle handle,
+            string message,
+            CancellationToken cancellationToken = default)
+        {
+            CommitStarted.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("The blocked commit unexpectedly resumed.");
+        }
+
+        public override Task RemoveAsync(
+            WorktreeHandle handle,
+            bool force,
+            CancellationToken cancellationToken = default)
+        {
+            RemoveCalls++;
+            return Inner.RemoveAsync(handle, force, cancellationToken);
+        }
+    }
+
+    private sealed class BlockingCleanupWorktreeService(IWorktreeService inner)
+        : WorktreeDecorator(inner)
+    {
+        public TaskCompletionSource CleanupStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async Task RemoveAsync(
+            WorktreeHandle handle,
+            bool force,
+            CancellationToken cancellationToken = default)
+        {
+            CleanupStarted.TrySetResult();
+            await Release.Task;
+            await Inner.RemoveAsync(handle, force, CancellationToken.None);
+        }
+    }
+
+    private sealed class RecoveringWorktreeService(
+        IWorktreeService inner,
+        IDbContextFactory<AtriumDbContext> factory,
+        Guid taskId) : WorktreeDecorator(inner)
+    {
+        private int _triggered;
+
+        public int RemoveCalls { get; private set; }
+
+        public override async Task<string> CommitAllAsync(
+            WorktreeHandle handle,
+            string message,
+            CancellationToken cancellationToken = default)
+        {
+            var sha = await Inner.CommitAllAsync(handle, message, cancellationToken);
+
+            if (Interlocked.Exchange(ref _triggered, 1) == 0)
+            {
+                // Simulate the queue recovery writer winning the race immediately before the
+                // executor's conditional Succeeded update.
+                await using var db = await factory.CreateDbContextAsync(cancellationToken);
+                var run = await db.Runs
+                    .Where(row => row.TaskId == taskId &&
+                                  (row.Status == RunStatus.Starting ||
+                                   row.Status == RunStatus.Running ||
+                                   row.Status == RunStatus.WaitingForApproval))
+                    .OrderByDescending(row => row.StartedAt)
+                    .FirstAsync(cancellationToken);
+
+                run.Status = RunStatus.Failed;
+                run.FailureReason = RunFailureReason.LeaseExpired.ToString();
+                run.Feedback = "recovered by the queue";
+                run.EndedAt = DateTimeOffset.UtcNow;
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            return sha;
+        }
+
+        public override Task RemoveAsync(
+            WorktreeHandle handle,
+            bool force,
+            CancellationToken cancellationToken = default)
+        {
+            RemoveCalls++;
+            return Inner.RemoveAsync(handle, force, cancellationToken);
+        }
+    }
+
+    private sealed class GatedPromptRunApi(IOpenCodeRunApi inner) : IOpenCodeRunApi
+    {
+        public TaskCompletionSource PromptStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<OpenCodeCreatedSession> CreateSessionAsync(
+            string directory,
+            string title,
+            CancellationToken cancellationToken = default) =>
+            inner.CreateSessionAsync(directory, title, cancellationToken);
+
+        public Task SetAgentAsync(
+            string sessionId,
+            string agent,
+            OpenCodeModelRef? model,
+            CancellationToken cancellationToken = default) =>
+            inner.SetAgentAsync(sessionId, agent, model, cancellationToken);
+
+        public async Task PromptAsync(
+            string sessionId,
+            string text,
+            CancellationToken cancellationToken = default)
+        {
+            PromptStarted.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+
+        public Task WaitAsync(
+            string sessionId,
+            DateTimeOffset deadline,
+            CancellationToken cancellationToken = default) =>
+            inner.WaitAsync(sessionId, deadline, cancellationToken);
+
+        public Task<OpenCodeMessages> GetMessagesAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetMessagesAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeStats> GetStatsAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetStatsAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeDiff> GetDiffAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetDiffAsync(sessionId, cancellationToken);
+
+        public Task InterruptAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.InterruptAsync(sessionId, cancellationToken);
+    }
+
+    private sealed class RecoveringRunApi(
+        IOpenCodeRunApi inner,
+        IDbContextFactory<AtriumDbContext> factory,
+        Guid taskId) : IOpenCodeRunApi
+    {
+        private int _triggered;
+
+        public Task<OpenCodeCreatedSession> CreateSessionAsync(
+            string directory,
+            string title,
+            CancellationToken cancellationToken = default) =>
+            inner.CreateSessionAsync(directory, title, cancellationToken);
+
+        public Task SetAgentAsync(
+            string sessionId,
+            string agent,
+            OpenCodeModelRef? model,
+            CancellationToken cancellationToken = default) =>
+            inner.SetAgentAsync(sessionId, agent, model, cancellationToken);
+
+        public async Task PromptAsync(
+            string sessionId,
+            string text,
+            CancellationToken cancellationToken = default)
+        {
+            await inner.PromptAsync(sessionId, text, cancellationToken);
+
+            if (Interlocked.Exchange(ref _triggered, 1) == 0)
+            {
+                await using var db = await factory.CreateDbContextAsync(cancellationToken);
+                var run = await db.Runs
+                    .Where(row => row.TaskId == taskId &&
+                                  (row.Status == RunStatus.Starting ||
+                                   row.Status == RunStatus.Running ||
+                                   row.Status == RunStatus.WaitingForApproval))
+                    .OrderByDescending(row => row.StartedAt)
+                    .FirstAsync(cancellationToken);
+
+                run.Status = RunStatus.Failed;
+                run.FailureReason = RunFailureReason.LeaseExpired.ToString();
+                run.Feedback = "recovered before the prompt send completed";
+                run.EndedAt = DateTimeOffset.UtcNow;
+                await db.SaveChangesAsync(cancellationToken);
+            }
+        }
+
+        public Task WaitAsync(
+            string sessionId,
+            DateTimeOffset deadline,
+            CancellationToken cancellationToken = default) =>
+            inner.WaitAsync(sessionId, deadline, cancellationToken);
+
+        public Task<OpenCodeMessages> GetMessagesAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetMessagesAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeStats> GetStatsAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetStatsAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeDiff> GetDiffAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetDiffAsync(sessionId, cancellationToken);
+
+        public Task InterruptAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.InterruptAsync(sessionId, cancellationToken);
+    }
+
+    private sealed class FailingRunEventSink : IRunEventSink
+    {
+        public int Calls { get; private set; }
+
+        public Task EmitAsync(
+            Guid runId,
+            string type,
+            object? payload,
+            CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return Task.FromException(new InvalidOperationException("scripted event store failure"));
+        }
+    }
+
+    /// <summary>Queue double that scripts the renewal results and signals each renewal.</summary>
     private sealed class ScriptedQueue(IReadOnlyList<bool> renewals) : ITaskQueue
     {
         private int _renewCalls;
@@ -794,6 +1632,9 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public int RenewCalls => Volatile.Read(ref _renewCalls);
 
         public TaskCompletionSource SecondRenewal { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource ThirdRenewal { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Task<TaskClaim?> TryClaimAsync(
@@ -814,6 +1655,11 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             if (call == 2)
             {
                 SecondRenewal.TrySetResult();
+            }
+
+            if (call == 3)
+            {
+                ThirdRenewal.TrySetResult();
             }
 
             return Task.FromResult(result);

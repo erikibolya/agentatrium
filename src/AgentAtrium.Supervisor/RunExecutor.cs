@@ -17,7 +17,8 @@ using Npgsql;
 namespace AgentAtrium.Supervisor;
 
 /// <summary>
-/// Executes exactly one claimed task attempt and leaves a persisted, evidence-complete run.
+/// Executes exactly one claimed task attempt and leaves a persisted run with durable row
+/// evidence and a best-effort event timeline.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -25,9 +26,12 @@ namespace AgentAtrium.Supervisor;
 /// agent instance and never reviews or merges; those decisions belong to M2.11 and later.
 /// </para>
 /// <para>
-/// Checkpoints are persisted before the next external call: the run row first, then the worktree,
-/// prompt, session, prompt-send, idle result, diff, verify result and terminal status. A crash
-/// leaves the latest durable checkpoint plus the run's events for recovery.
+/// Checkpoints are persisted before the next external call: the run row first, then the resolved
+/// worktree handle, the created worktree, prompt, session, prompt-send, idle result, diff, verify
+/// result and terminal status. The worktree handle is written with <c>CancellationToken.None</c>
+/// before git runs, and <c>EnsureAsync</c> adopts or recreates state left by a crash. Terminal
+/// status writes are conditional on the expected active status, so a recovery writer always wins
+/// over a late executor update; cleanup happens only after the Succeeded row is durable.
 /// </para>
 /// <para>
 /// Agent selection is deliberately simple in M2.10: the first <see cref="AgentInstance"/> of the
@@ -75,8 +79,9 @@ public sealed class RunExecutor(
         }
 
         var project = resolution.Project!;
-        var role = resolution.Role!;
         var agent = resolution.Agent!;
+        var role = resolution.Role!;
+        var model = resolution.Model;
 
         Run run;
         try
@@ -108,6 +113,21 @@ public sealed class RunExecutor(
                 RunFailureReason.Unexpected,
                 $"Attempt {claim.Attempt} already has a run for this task.");
         }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException postgres)
+        {
+            // A PostgreSQL data error is not an outage. Return a typed outcome rather than
+            // throwing through the supervisor loop.
+            logger.LogWarning(
+                ex,
+                "Run row for task {TaskId} attempt {Attempt} could not be inserted: {Message}",
+                claim.TaskId,
+                claim.Attempt,
+                postgres.MessageText);
+
+            return RunOutcome.NotStarted(
+                RunFailureReason.Unexpected,
+                $"The run row could not be inserted: {postgres.MessageText}");
+        }
 
         await EmitSafeAsync(
             run.Id,
@@ -121,28 +141,32 @@ public sealed class RunExecutor(
             },
             cancellationToken);
 
+        var execution = new ExecutionState(run.Id);
+
         try
         {
-            return await ExecuteRunAsync(claim, project, role, run, cancellationToken);
+            return await ExecuteRunAsync(claim, project, role.AgentName, model, run, execution, cancellationToken);
         }
         catch (Exception ex) when (!IsDatabaseUnavailable(ex))
         {
             logger.LogError(ex, "Run {RunId} for task {TaskId} failed unexpectedly.", run.Id, claim.TaskId);
-            return await FailUnexpectedAsync(run.Id, ex);
+            return await FailUnexpectedAsync(execution, ex);
         }
     }
 
     private async Task<RunOutcome> ExecuteRunAsync(
         TaskClaim claim,
         Project project,
-        Role role,
+        string agentName,
+        OpenCodeModelRef? model,
         Run run,
+        ExecutionState execution,
         CancellationToken cancellationToken)
     {
         var settings = options.Value;
         var previous = await LoadPreviousRunAsync(claim, cancellationToken);
 
-        var worktree = await EnsureWorktreeAsync(run, project, claim.Task, previous, cancellationToken);
+        var worktree = await EnsureWorktreeAsync(run, project, claim.Task, execution, cancellationToken);
         if (worktree.Outcome is not null)
         {
             return worktree.Outcome;
@@ -154,8 +178,7 @@ public sealed class RunExecutor(
         // Checkpoint 4: the claim may already be stale when the worktree finally exists.
         if (!await queue.RenewAsync(claim, time.GetUtcNow() + lease, cancellationToken))
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.LeaseLost,
                 "The task lease could not be renewed before the OpenCode session started.");
         }
@@ -163,8 +186,7 @@ public sealed class RunExecutor(
         var prompt = RenderPrompt(project, claim.Task, handle, claim.Attempt, previous);
         if (prompt.Error is not null)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.PromptFailed,
                 "The task prompt could not be rendered: " + prompt.Error);
         }
@@ -195,12 +217,11 @@ public sealed class RunExecutor(
         SessionResult session;
         try
         {
-            session = await CreateSessionAsync(run, handle, claim.Task, heartbeat.Token);
+            session = await CreateSessionAsync(run, handle, claim.Task, execution, heartbeat.Token);
         }
         catch (OperationCanceledException) when (heartbeat.LeaseLost)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.LeaseLost,
                 "The task lease was lost while OpenCode was creating the session.");
         }
@@ -212,74 +233,64 @@ public sealed class RunExecutor(
 
         var created = session.Session!;
 
-        if (string.IsNullOrWhiteSpace(role.AgentName))
-        {
-            return await FailAsync(
-                run.Id,
-                RunFailureReason.PromptFailed,
-                "Role.AgentName is empty; OpenCode cannot select an agent.");
-        }
-
-        if (!OpenCodeModelRefParser.TryParse(role.Model, out var model, out var modelError))
-        {
-            return await FailAsync(
-                run.Id,
-                RunFailureReason.PromptFailed,
-                $"Role.Model is not a valid model reference: {modelError}");
-        }
-
         try
         {
-            await openCode.SetAgentAsync(created.Id, role.AgentName, model, heartbeat.Token);
+            await openCode.SetAgentAsync(created.Id, agentName, model, heartbeat.Token);
             await openCode.PromptAsync(created.Id, prompt.Text!, heartbeat.Token);
         }
         catch (OperationCanceledException) when (heartbeat.LeaseLost)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.LeaseLost,
                 "The task lease was lost before the prompt was sent.");
         }
         catch (OpenCodeException ex)
         {
-            await TryInterruptAsync(created.Id);
-
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.OpenCodeFailed,
                 $"OpenCode could not start the run: {ex.Message}");
         }
 
         if (heartbeat.Failure is not null)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.Unexpected,
                 $"The lease heartbeat failed: {heartbeat.Failure.Message}");
         }
 
         if (heartbeat.LeaseLost)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.LeaseLost,
                 "The task lease was lost before the run started waiting.");
         }
 
-        await TransitionRunAsync(run.Id, RunStatus.Running, cancellationToken);
         await EmitSafeAsync(
             run.Id,
             "prompt.sent",
             new
             {
                 sessionId = created.Id,
-                agent = role.AgentName,
+                agent = agentName,
                 model = model?.Id,
                 characters = prompt.Text!.Length
             },
             cancellationToken);
 
-        var wait = await WaitForIdleAsync(run.Id, created.Id, handle, heartbeat, settings);
+        if (!await TryTransitionToRunningAsync(run.Id, cancellationToken))
+        {
+            // Recovery won before the run started. Interrupt once, then return the stored
+            // terminal outcome; never resurrect a recovered run.
+            await InterruptOnceAsync(execution);
+            var stored = await LoadRunAsync(run.Id, CancellationToken.None);
+            logger.LogWarning(
+                "Run {RunId} was already {Status} when it tried to start running; returning the stored outcome.",
+                run.Id,
+                stored.Status);
+            return RunOutcome.FromRun(stored);
+        }
+
+        var wait = await WaitForIdleAsync(execution, created.Id, handle, heartbeat, settings);
         if (wait is not null)
         {
             return wait;
@@ -293,22 +304,19 @@ public sealed class RunExecutor(
         catch (OperationCanceledException) when (heartbeat.LeaseLost)
         {
             await CollectPartialEvidenceAsync(run.Id, created.Id, handle);
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.LeaseLost,
                 "The task lease was lost while collecting the OpenCode result.");
         }
         catch (OpenCodeException ex)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.OpenCodeFailed,
                 $"OpenCode result could not be collected: {ex.Message}");
         }
         catch (WorktreeException ex)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.WorktreeFailed,
                 $"The run diff could not be collected: {DescribeWorktreeFailure(ex)}");
         }
@@ -317,16 +325,14 @@ public sealed class RunExecutor(
 
         if (heartbeat.Failure is not null)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.Unexpected,
                 $"The lease heartbeat failed: {heartbeat.Failure.Message}");
         }
 
         if (heartbeat.LeaseLost)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.LeaseLost,
                 "The task lease was lost after the session became idle.");
         }
@@ -334,7 +340,7 @@ public sealed class RunExecutor(
         var openCodeFailure = DescribeOpenCodeFailure(evidence);
         if (openCodeFailure is not null)
         {
-            return await FailAsync(run.Id, RunFailureReason.OpenCodeFailed, openCodeFailure);
+            return await FailAsync(execution, RunFailureReason.OpenCodeFailed, openCodeFailure);
         }
 
         var diffStat = evidence.DiffStat ?? string.Empty;
@@ -346,15 +352,13 @@ public sealed class RunExecutor(
             }
             catch (OperationCanceledException) when (heartbeat.LeaseLost)
             {
-                return await FailAsync(
-                    run.Id,
+                return await FailAsync(execution,
                     RunFailureReason.LeaseLost,
                     "The task lease was lost while collecting committed-work evidence.");
             }
             catch (WorktreeException ex)
             {
-                return await FailAsync(
-                    run.Id,
+                return await FailAsync(execution,
                     RunFailureReason.WorktreeFailed,
                     $"Committed-work evidence could not be collected: {DescribeWorktreeFailure(ex)}");
             }
@@ -370,13 +374,12 @@ public sealed class RunExecutor(
 
         if (settings.RequireNonEmptyDiff && string.IsNullOrWhiteSpace(diffStat))
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.EmptyDiff,
                 $"The run produced no changes in worktree '{handle.Path}'.");
         }
 
-        var verify = await RunVerifyAsync(run.Id, project, handle, heartbeat);
+        var verify = await RunVerifyAsync(execution, project, handle, heartbeat);
         if (verify is not null)
         {
             return verify;
@@ -384,16 +387,14 @@ public sealed class RunExecutor(
 
         if (heartbeat.Failure is not null)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.Unexpected,
                 $"The lease heartbeat failed: {heartbeat.Failure.Message}");
         }
 
         if (heartbeat.LeaseLost)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.LeaseLost,
                 "The task lease was lost before the run could be finalized.");
         }
@@ -416,96 +417,85 @@ public sealed class RunExecutor(
             }
             catch (WorktreeException headFailure)
             {
-                return await FailAsync(
-                    run.Id,
+                return await FailAsync(execution,
                     RunFailureReason.WorktreeFailed,
                     $"The run commit could not be resolved: {DescribeWorktreeFailure(headFailure)}");
             }
         }
         catch (OperationCanceledException) when (heartbeat.LeaseLost)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.LeaseLost,
                 "The task lease was lost before the run commit was recorded.");
         }
         catch (WorktreeException ex)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.WorktreeFailed,
                 $"The run could not be committed: {DescribeWorktreeFailure(ex)}");
         }
 
-        await UpdateRunAsync(run.Id, row => row.CommitSha = commitSha, CancellationToken.None);
-
         if (heartbeat.LeaseLost)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.LeaseLost,
                 "The task lease was lost before the run was marked succeeded.");
         }
 
-        var cleanupFailure = await RemoveWorktreeAsync(run.Id, handle);
-        if (cleanupFailure is not null)
-        {
-            logger.LogWarning(
-                "Worktree {WorktreePath} for run {RunId} could not be removed: {Failure}",
-                handle.Path,
-                run.Id,
-                cleanupFailure);
-        }
-
-        if (heartbeat.LeaseLost)
-        {
-            return await FailAsync(
-                run.Id,
-                RunFailureReason.LeaseLost,
-                "The task lease was lost during worktree cleanup.");
-        }
-
         if (heartbeat.Failure is not null)
         {
-            return await FailAsync(
-                run.Id,
+            return await FailAsync(execution,
                 RunFailureReason.Unexpected,
-                $"The lease heartbeat failed during worktree cleanup: {heartbeat.Failure.Message}");
+                $"The lease heartbeat failed before the run was marked succeeded: {heartbeat.Failure.Message}");
         }
 
-        var succeeded = await UpdateRunAsync(
-            run.Id,
-            row =>
-            {
-                row.Status = RunStateMachine.Transition(row.Status, RunStatus.Succeeded);
-                row.EndedAt = time.GetUtcNow();
-                row.FailureReason = null;
-            },
-            CancellationToken.None);
+        // Terminal-before-cleanup: the Succeeded row is persisted atomically before the worktree
+        // is touched. A recovery writer that already failed the run wins; then no cleanup runs.
+        var terminal = await TrySetSucceededAsync(execution, commitSha, CancellationToken.None);
+        if (!terminal.Changed)
+        {
+            logger.LogWarning(
+                "Run {RunId} was no longer active when it tried to succeed; keeping the stored {Status} outcome and the worktree.",
+                execution.RunId,
+                terminal.Run.Status);
+
+            return RunOutcome.FromRun(terminal.Run);
+        }
 
         await EmitSafeAsync(
-            run.Id,
+            execution.RunId,
             "run.succeeded",
             new
             {
                 commitSha,
-                diffStat = succeeded.DiffStat,
-                summary = succeeded.Summary,
-                costUsd = succeeded.CostUsd,
-                tokens = succeeded.Tokens,
-                worktreeRemoved = cleanupFailure is null,
+                diffStat = terminal.Run.DiffStat,
+                summary = terminal.Run.Summary,
+                costUsd = terminal.Run.CostUsd,
+                tokens = terminal.Run.Tokens,
                 worktreePath = handle.Path,
                 branch = handle.Branch
             },
             CancellationToken.None);
 
+        // Cleanup is strictly after the terminal write and can never change the outcome. It uses
+        // its own token (CancellationToken.None) so a lost lease cannot abort a clean tree.
+        var cleanupFailure = await RemoveWorktreeAsync(execution.RunId, handle);
+        if (cleanupFailure is not null)
+        {
+            logger.LogWarning(
+                "Worktree {WorktreePath} for run {RunId} could not be removed: {Failure}",
+                handle.Path,
+                execution.RunId,
+                cleanupFailure);
+        }
+
         logger.LogInformation(
             "Run {RunId} for task {TaskId} succeeded with commit {CommitSha}.",
-            run.Id,
+            execution.RunId,
             claim.TaskId,
             commitSha);
 
-        return RunOutcome.FromRun(succeeded);
+        return RunOutcome.FromRun(terminal.Run);
     }
 
     private async Task<Resolution> ResolveAsync(TaskClaim claim, CancellationToken cancellationToken)
@@ -522,6 +512,14 @@ public sealed class RunExecutor(
                 RunOutcome.NotStarted(
                     RunFailureReason.ProjectMissing,
                     $"Project '{claim.ProjectId}' does not exist."));
+        }
+
+        if (string.IsNullOrWhiteSpace(project.VerifyCommand))
+        {
+            return Resolution.Failed(
+                RunOutcome.NotStarted(
+                    RunFailureReason.VerifyFailed,
+                    "Project.VerifyCommand is not configured; M2 requires a verify command before a run can start."));
         }
 
         if (string.IsNullOrWhiteSpace(claim.Task.Title))
@@ -583,7 +581,23 @@ public sealed class RunExecutor(
                     $"No agent instance exists for project '{claim.ProjectId}' and role '{roleId}'."));
         }
 
-        return new Resolution(project, role, agent, null);
+        if (string.IsNullOrWhiteSpace(role.AgentName))
+        {
+            return Resolution.Failed(
+                RunOutcome.NotStarted(
+                    RunFailureReason.PromptFailed,
+                    "Role.AgentName is empty; OpenCode cannot select an agent."));
+        }
+
+        if (!OpenCodeModelRefParser.TryParse(role.Model, out var model, out var modelError))
+        {
+            return Resolution.Failed(
+                RunOutcome.NotStarted(
+                    RunFailureReason.PromptFailed,
+                    $"Role.Model is not a valid model reference: {modelError}"));
+        }
+
+        return new Resolution(project, role, agent, model, null);
     }
 
     private async Task<Run> InsertRunAsync(
@@ -626,58 +640,23 @@ public sealed class RunExecutor(
         Run run,
         Project project,
         TaskItem task,
-        Run? previous,
+        ExecutionState execution,
         CancellationToken cancellationToken)
     {
-        // The M2.6 contract: a failed run keeps its worktree and branch, and a retry reuses them
-        // instead of calling CreateAsync again. The base ref is not persisted on Run, so the
-        // project default is the documented approximation for committed-work evidence.
-        if (previous is not null &&
-            !string.IsNullOrWhiteSpace(previous.WorktreePath) &&
-            Directory.Exists(previous.WorktreePath))
-        {
-            var reused = new WorktreeHandle(
-                previous.WorktreePath,
-                string.IsNullOrWhiteSpace(previous.BranchName)
-                    ? "atrium/" + task.Id.ToString("N")
-                    : previous.BranchName,
-                project.DefaultBranch);
-
-            await UpdateRunAsync(
-                run.Id,
-                row =>
-                {
-                    row.WorktreePath = reused.Path;
-                    row.BranchName = reused.Branch;
-                },
-                cancellationToken);
-
-            await EmitSafeAsync(
-                run.Id,
-                "worktree.reused",
-                new
-                {
-                    path = reused.Path,
-                    branch = reused.Branch,
-                    baseRef = reused.BaseRef,
-                    previousRunId = previous.Id
-                },
-                cancellationToken);
-
-            return new WorktreeResult(reused, null);
-        }
-
         WorktreeHandle handle;
         try
         {
-            handle = await worktrees.CreateAsync(project, task, cancellationToken);
+            // Resolve is deterministic and has no worktree side effect. Persist the handle with
+            // CancellationToken.None before git runs; a crash after creation can then adopt or
+            // recreate the worktree on the next attempt instead of wedging on DuplicateBranch.
+            handle = await worktrees.ResolveHandleAsync(project, task, cancellationToken);
         }
         catch (WorktreeException ex)
         {
             return new WorktreeResult(
                 null,
                 await FailAsync(
-                    run.Id,
+                    execution,
                     RunFailureReason.WorktreeFailed,
                     DescribeWorktreeFailure(ex)));
         }
@@ -686,14 +665,39 @@ public sealed class RunExecutor(
             run.Id,
             row =>
             {
-                row.WorktreePath = handle.Path;
-                row.BranchName = handle.Branch;
+                row.WorktreePath = CapIdentifier(handle.Path, 1024);
+                row.BranchName = CapIdentifier(handle.Branch, 255);
             },
-            cancellationToken);
+            CancellationToken.None);
+
+        var existed = Directory.Exists(handle.Path);
+
+        try
+        {
+            handle = await worktrees.EnsureAsync(project, task, cancellationToken);
+        }
+        catch (WorktreeException ex)
+        {
+            return new WorktreeResult(
+                null,
+                await FailAsync(
+                    execution,
+                    RunFailureReason.WorktreeFailed,
+                    DescribeWorktreeFailure(ex)));
+        }
+
+        await UpdateRunAsync(
+            run.Id,
+            row =>
+            {
+                row.WorktreePath = CapIdentifier(handle.Path, 1024);
+                row.BranchName = CapIdentifier(handle.Branch, 255);
+            },
+            CancellationToken.None);
 
         await EmitSafeAsync(
             run.Id,
-            "worktree.created",
+            existed ? "worktree.reused" : "worktree.created",
             new { path = handle.Path, branch = handle.Branch, baseRef = handle.BaseRef },
             cancellationToken);
 
@@ -736,6 +740,7 @@ public sealed class RunExecutor(
         Run run,
         WorktreeHandle handle,
         TaskItem task,
+        ExecutionState execution,
         CancellationToken cancellationToken)
     {
         OpenCodeCreatedSession created;
@@ -748,16 +753,20 @@ public sealed class RunExecutor(
             return new SessionResult(
                 null,
                 await FailAsync(
-                    run.Id,
+                    execution,
                     RunFailureReason.OpenCodeFailed,
                     $"OpenCode could not create a session: {ex.Message}"));
         }
 
+        // The session exists from this point on. Every terminal failure now owns exactly one
+        // interrupt attempt, recorded as a session.interrupt event.
+        execution.Session = new SessionInterruptState(created.Id);
+
         // Persist the id before anything else: create has no idempotency key, so a blind retry
-        // would create a second session.
+        // would create a second session. The column is 200 characters.
         await UpdateRunAsync(
             run.Id,
-            row => row.OpenCodeSessionId = created.Id,
+            row => row.OpenCodeSessionId = CapIdentifier(created.Id, 200),
             CancellationToken.None);
 
         await EmitSafeAsync(
@@ -772,14 +781,12 @@ public sealed class RunExecutor(
             },
             CancellationToken.None);
 
-        if (!DirectoriesMatch(handle.Path, created.Directory))
+        if (!WorktreePathComparer.AreEquivalent(handle.Path, created.Directory))
         {
-            await TryInterruptAsync(created.Id);
-
             return new SessionResult(
                 created,
                 await FailAsync(
-                    run.Id,
+                    execution,
                     RunFailureReason.SessionDirectory,
                     $"OpenCode created session '{created.Id}' in '{created.Directory}' instead of the worktree '{handle.Path}'."));
         }
@@ -788,7 +795,7 @@ public sealed class RunExecutor(
     }
 
     private async Task<RunOutcome?> WaitForIdleAsync(
-        Guid runId,
+        ExecutionState execution,
         string sessionId,
         WorktreeHandle handle,
         LeaseHeartbeat heartbeat,
@@ -801,7 +808,6 @@ public sealed class RunExecutor(
             waitTimeout.Token);
 
         var timedOut = false;
-        var apiInterrupted = false;
         OpenCodeException? failure = null;
 
         try
@@ -816,7 +822,6 @@ public sealed class RunExecutor(
         catch (OpenCodeTimeoutException)
         {
             timedOut = true;
-            apiInterrupted = true;
         }
         catch (OperationCanceledException) when (waitTimeout.IsCancellationRequested &&
                                                   !heartbeat.Token.IsCancellationRequested)
@@ -833,49 +838,43 @@ public sealed class RunExecutor(
         }
         catch (OperationCanceledException)
         {
-            return await FailAsync(
-                runId,
+            return await FailAsync(execution,
                 RunFailureReason.Unexpected,
                 "The run was cancelled before the OpenCode session became idle.");
         }
 
         if (heartbeat.Failure is not null)
         {
-            return await FailAsync(
-                runId,
+            return await FailAsync(execution,
                 RunFailureReason.Unexpected,
                 $"The lease heartbeat failed while waiting: {heartbeat.Failure.Message}");
         }
 
         if (heartbeat.LeaseLost)
         {
-            await TryInterruptAsync(sessionId);
-            await CollectPartialEvidenceAsync(runId, sessionId, handle);
-            return await FailAsync(
-                runId,
+            await InterruptOnceAsync(execution);
+            await CollectPartialEvidenceAsync(execution.RunId, sessionId, handle);
+            return await FailAsync(execution,
                 RunFailureReason.LeaseLost,
                 "The task lease was lost while the OpenCode session was running.");
         }
 
         if (failure is not null)
         {
-            return await FailAsync(
-                runId,
+            return await FailAsync(execution,
                 RunFailureReason.OpenCodeFailed,
                 $"OpenCode stopped responding while the run was active: {failure.Message}");
         }
 
         if (timedOut)
         {
-            if (!apiInterrupted)
-            {
-                await TryInterruptAsync(sessionId);
-            }
-
-            await CollectPartialEvidenceAsync(runId, sessionId, handle);
+            // The executor is the only interrupt owner. Exactly one attempt is made here;
+            // TimeoutAsync sees the recorded attempt and does not send a second one.
+            await InterruptOnceAsync(execution);
+            await CollectPartialEvidenceAsync(execution.RunId, sessionId, handle);
 
             return await TimeoutAsync(
-                runId,
+                execution,
                 $"The run did not become idle within {settings.RunTimeoutSeconds} seconds.");
         }
 
@@ -883,11 +882,12 @@ public sealed class RunExecutor(
     }
 
     private async Task<RunOutcome?> RunVerifyAsync(
-        Guid runId,
+        ExecutionState execution,
         Project project,
         WorktreeHandle handle,
         LeaseHeartbeat heartbeat)
     {
+        var runId = execution.RunId;
         var commandLine = project.VerifyCommand?.Trim();
 
         if (string.IsNullOrWhiteSpace(commandLine))
@@ -903,8 +903,7 @@ public sealed class RunExecutor(
                 new { configured = false, reason = "Project.VerifyCommand is empty." },
                 CancellationToken.None);
 
-            return await FailAsync(
-                runId,
+            return await FailAsync(execution,
                 RunFailureReason.VerifyFailed,
                 "Project.VerifyCommand is not configured, so the run cannot be verified.");
         }
@@ -923,8 +922,7 @@ public sealed class RunExecutor(
         }
         catch (OperationCanceledException) when (heartbeat.LeaseLost)
         {
-            return await FailAsync(
-                runId,
+            return await FailAsync(execution,
                 RunFailureReason.LeaseLost,
                 "The task lease was lost while the verify command was running.");
         }
@@ -946,8 +944,7 @@ public sealed class RunExecutor(
                 },
                 CancellationToken.None);
 
-            return await FailAsync(
-                runId,
+            return await FailAsync(execution,
                 RunFailureReason.VerifyFailed,
                 $"The verify command could not run: {ex.Message}");
         }
@@ -986,7 +983,7 @@ public sealed class RunExecutor(
                 CancellationToken.None);
 
             var feedback = detail + "\n" + result.Stderr;
-            return await FailAsync(runId, RunFailureReason.VerifyFailed, feedback);
+            return await FailAsync(execution, RunFailureReason.VerifyFailed, feedback);
         }
 
         await EmitSafeAsync(
@@ -1173,96 +1170,194 @@ public sealed class RunExecutor(
     }
 
     private async Task<RunOutcome> FailAsync(
-        Guid runId,
+        ExecutionState execution,
         RunFailureReason reason,
         string feedback)
     {
         var capped = CapText(feedback, FeedbackCapBytes);
-        var endedAt = time.GetUtcNow();
 
-        Run updated;
-        try
+        await InterruptOnceAsync(execution);
+
+        var update = await TrySetFailedAsync(
+            execution.RunId,
+            reason,
+            capped,
+            CancellationToken.None);
+
+        if (!update.Changed)
         {
-            updated = await UpdateRunAsync(
-                runId,
-                row =>
-                {
-                    row.Status = RunStateMachine.Transition(row.Status, RunStatus.Failed);
-                    row.EndedAt = endedAt;
-                    row.FailureReason = reason.ToString();
-                    row.Feedback = capped;
-                },
-                CancellationToken.None);
-        }
-        catch (InvalidOperationException ex) when (ex.Message.StartsWith("Cannot transition", StringComparison.Ordinal))
-        {
-            // A terminal row is already evidence; never invent a second transition.
-            logger.LogWarning(ex, "Run {RunId} was already terminal when it failed.", runId);
-            updated = await LoadRunAsync(runId, CancellationToken.None);
+            logger.LogWarning(
+                "Run {RunId} was no longer active when it tried to fail with {Reason}; keeping the stored {Status} outcome.",
+                execution.RunId,
+                reason,
+                update.Run.Status);
+
+            return RunOutcome.FromRun(update.Run);
         }
 
         await EmitSafeAsync(
-            runId,
+            execution.RunId,
             "run.failed",
             new
             {
                 reason = reason.ToString(),
                 feedback = capped,
-                worktreePath = updated.WorktreePath,
-                branch = updated.BranchName
+                worktreePath = update.Run.WorktreePath,
+                branch = update.Run.BranchName,
+                interruptAttempted = execution.Session?.Attempted ?? false,
+                interruptSucceeded = execution.Session?.Succeeded,
+                interruptError = execution.Session?.Error
             },
             CancellationToken.None);
 
         logger.LogWarning(
             "Run {RunId} failed with {Reason}: {Feedback}",
-            runId,
+            execution.RunId,
             reason,
             capped);
 
-        return RunOutcome.FromRun(updated);
+        return RunOutcome.FromRun(update.Run);
     }
 
-    private async Task<RunOutcome> TimeoutAsync(Guid runId, string feedback)
+    private async Task<RunOutcome> TimeoutAsync(ExecutionState execution, string feedback)
     {
         var capped = CapText(feedback, FeedbackCapBytes);
-        var endedAt = time.GetUtcNow();
 
-        var updated = await UpdateRunAsync(
-            runId,
-            row =>
-            {
-                row.Status = RunStateMachine.Transition(row.Status, RunStatus.TimedOut);
-                row.EndedAt = endedAt;
-                row.FailureReason = RunFailureReason.Timeout.ToString();
-                row.Feedback = capped;
-            },
+        await InterruptOnceAsync(execution);
+
+        var update = await TrySetTimedOutAsync(
+            execution.RunId,
+            capped,
             CancellationToken.None);
 
+        if (!update.Changed)
+        {
+            logger.LogWarning(
+                "Run {RunId} was no longer active when it timed out; keeping the stored {Status} outcome.",
+                execution.RunId,
+                update.Run.Status);
+
+            return RunOutcome.FromRun(update.Run);
+        }
+
         await EmitSafeAsync(
-            runId,
+            execution.RunId,
             "run.timeout",
             new
             {
                 reason = RunFailureReason.Timeout.ToString(),
                 feedback = capped,
-                worktreePath = updated.WorktreePath,
-                branch = updated.BranchName
+                worktreePath = update.Run.WorktreePath,
+                branch = update.Run.BranchName,
+                interruptAttempted = execution.Session?.Attempted ?? false,
+                interruptSucceeded = execution.Session?.Succeeded,
+                interruptError = execution.Session?.Error
             },
             CancellationToken.None);
 
-        logger.LogWarning("Run {RunId} timed out: {Feedback}", runId, capped);
+        logger.LogWarning("Run {RunId} timed out: {Feedback}", execution.RunId, capped);
 
-        return RunOutcome.FromRun(updated);
+        return RunOutcome.FromRun(update.Run);
     }
 
-    private async Task<RunOutcome> FailUnexpectedAsync(Guid runId, Exception error)
-    {
-        await TryInterruptForRunAsync(runId);
-
-        return await FailAsync(
-            runId,
+    private async Task<RunOutcome> FailUnexpectedAsync(ExecutionState execution, Exception error) =>
+        await FailAsync(
+            execution,
             RunFailureReason.Unexpected,
             $"{error.GetType().Name}: {error.Message}");
+
+    private async Task<TerminalUpdate> TrySetFailedAsync(
+        Guid runId,
+        RunFailureReason reason,
+        string feedback,
+        CancellationToken cancellationToken)
+    {
+        ValidateFailureTransition(RunStatus.Starting);
+        ValidateFailureTransition(RunStatus.Running);
+        ValidateFailureTransition(RunStatus.WaitingForApproval);
+
+        var endedAt = time.GetUtcNow();
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var affected = await db.Runs
+            .Where(row => row.Id == runId &&
+                          (row.Status == RunStatus.Starting ||
+                           row.Status == RunStatus.Running ||
+                           row.Status == RunStatus.WaitingForApproval))
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(row => row.Status, RunStatus.Failed)
+                    .SetProperty(row => row.EndedAt, endedAt)
+                    .SetProperty(row => row.FailureReason, reason.ToString())
+                    .SetProperty(row => row.Feedback, feedback),
+                cancellationToken);
+
+        return new TerminalUpdate(
+            affected == 1,
+            await db.Runs.AsNoTracking().SingleAsync(row => row.Id == runId, cancellationToken));
+    }
+
+    private async Task<TerminalUpdate> TrySetTimedOutAsync(
+        Guid runId,
+        string feedback,
+        CancellationToken cancellationToken)
+    {
+        if (!RunStateMachine.CanTransition(RunStatus.Running, RunStatus.TimedOut))
+        {
+            throw new InvalidOperationException("Running cannot transition to TimedOut.");
+        }
+
+        var endedAt = time.GetUtcNow();
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var affected = await db.Runs
+            .Where(row => row.Id == runId && row.Status == RunStatus.Running)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(row => row.Status, RunStatus.TimedOut)
+                    .SetProperty(row => row.EndedAt, endedAt)
+                    .SetProperty(row => row.FailureReason, RunFailureReason.Timeout.ToString())
+                    .SetProperty(row => row.Feedback, feedback),
+                cancellationToken);
+
+        return new TerminalUpdate(
+            affected == 1,
+            await db.Runs.AsNoTracking().SingleAsync(row => row.Id == runId, cancellationToken));
+    }
+
+    private async Task<TerminalUpdate> TrySetSucceededAsync(
+        ExecutionState execution,
+        string commitSha,
+        CancellationToken cancellationToken)
+    {
+        if (!RunStateMachine.CanTransition(RunStatus.Running, RunStatus.Succeeded))
+        {
+            throw new InvalidOperationException("Running cannot transition to Succeeded.");
+        }
+
+        var endedAt = time.GetUtcNow();
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var affected = await db.Runs
+            .Where(row => row.Id == execution.RunId && row.Status == RunStatus.Running)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(row => row.Status, RunStatus.Succeeded)
+                    .SetProperty(row => row.EndedAt, endedAt)
+                    .SetProperty(row => row.CommitSha, commitSha),
+                cancellationToken);
+
+        return new TerminalUpdate(
+            affected == 1,
+            await db.Runs.AsNoTracking().SingleAsync(row => row.Id == execution.RunId, cancellationToken));
+    }
+
+    private static void ValidateFailureTransition(RunStatus from)
+    {
+        if (!RunStateMachine.CanTransition(from, RunStatus.Failed))
+        {
+            throw new InvalidOperationException($"{from} cannot transition to Failed.");
+        }
     }
 
     private async Task<string?> RemoveWorktreeAsync(Guid runId, WorktreeHandle handle)
@@ -1272,9 +1367,11 @@ public sealed class RunExecutor(
             await worktrees.RemoveAsync(handle, force: false, CancellationToken.None);
             return null;
         }
-        catch (Exception ex) when (ex is WorktreeException or OperationCanceledException)
+        catch (Exception ex)
         {
-            var reason = ex is WorktreeException worktree ? worktree.Reason.ToString() : "Cancelled";
+            // Cleanup runs after the terminal Succeeded write and must never change the result.
+            // Even an unexpected cleanup error is recorded and swallowed.
+            var reason = ex is WorktreeException worktree ? worktree.Reason.ToString() : "Unexpected";
             var detail = ex is WorktreeException worktreeFailure
                 ? DescribeWorktreeFailure(worktreeFailure)
                 : ex.Message;
@@ -1289,37 +1386,64 @@ public sealed class RunExecutor(
         }
     }
 
-    private async Task TryInterruptAsync(string sessionId)
+    private async Task InterruptOnceAsync(ExecutionState execution)
     {
-        try
+        if (execution.Session is null)
         {
-            using var timeout = new CancellationTokenSource(InterruptTimeout);
-            await openCode.InterruptAsync(sessionId, timeout.Token);
+            try
+            {
+                var run = await LoadRunAsync(execution.RunId, CancellationToken.None);
+                if (!string.IsNullOrWhiteSpace(run.OpenCodeSessionId))
+                {
+                    execution.Session = new SessionInterruptState(run.OpenCodeSessionId);
+                }
+            }
+            catch (Exception ex) when (!IsDatabaseUnavailable(ex))
+            {
+                logger.LogWarning(
+                    ex,
+                    "The OpenCode session for run {RunId} could not be looked up before interrupting.",
+                    execution.RunId);
+                return;
+            }
         }
-        catch (Exception ex) when (ex is OpenCodeException or OperationCanceledException)
-        {
-            logger.LogWarning(ex, "OpenCode session {SessionId} could not be interrupted.", sessionId);
-        }
-    }
 
-    private async Task TryInterruptForRunAsync(Guid runId)
-    {
-        string? sessionId;
-        try
+        var session = execution.Session;
+        if (session is null || session.Attempted)
         {
-            var run = await LoadRunAsync(runId, CancellationToken.None);
-            sessionId = run.OpenCodeSessionId;
-        }
-        catch (Exception ex) when (!IsDatabaseUnavailable(ex))
-        {
-            logger.LogWarning(ex, "The OpenCode session for run {RunId} could not be looked up.", runId);
             return;
         }
 
-        if (!string.IsNullOrWhiteSpace(sessionId))
+        session.Attempted = true;
+
+        try
         {
-            await TryInterruptAsync(sessionId);
+            using var timeout = new CancellationTokenSource(InterruptTimeout);
+            await openCode.InterruptAsync(session.SessionId, timeout.Token);
+            session.Succeeded = true;
         }
+        catch (Exception ex)
+        {
+            session.Succeeded = false;
+            session.Error = ex.Message;
+            logger.LogWarning(
+                ex,
+                "OpenCode session {SessionId} for run {RunId} could not be interrupted.",
+                session.SessionId,
+                execution.RunId);
+        }
+
+        await EmitSafeAsync(
+            execution.RunId,
+            "session.interrupt",
+            new
+            {
+                sessionId = session.SessionId,
+                attempted = true,
+                succeeded = session.Succeeded,
+                error = session.Error
+            },
+            CancellationToken.None);
     }
 
     private async Task<Run> LoadRunAsync(Guid runId, CancellationToken cancellationToken)
@@ -1340,15 +1464,23 @@ public sealed class RunExecutor(
         return run;
     }
 
-    private async Task TransitionRunAsync(
+    private async Task<bool> TryTransitionToRunningAsync(
         Guid runId,
-        RunStatus status,
         CancellationToken cancellationToken)
     {
-        await UpdateRunAsync(
-            runId,
-            row => row.Status = RunStateMachine.Transition(row.Status, status),
-            cancellationToken);
+        if (!RunStateMachine.CanTransition(RunStatus.Starting, RunStatus.Running))
+        {
+            throw new InvalidOperationException("Starting cannot transition to Running.");
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var affected = await db.Runs
+            .Where(row => row.Id == runId && row.Status == RunStatus.Starting)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(row => row.Status, RunStatus.Running),
+                cancellationToken);
+
+        return affected == 1;
     }
 
     private async Task EmitSafeAsync(
@@ -1397,33 +1529,34 @@ public sealed class RunExecutor(
         return builder.ToString();
     }
 
-    private static bool DirectoriesMatch(string expected, string actual)
-    {
-        if (string.IsNullOrWhiteSpace(expected) || string.IsNullOrWhiteSpace(actual))
-        {
-            return false;
-        }
-
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-
-        return string.Equals(
-            TrimDirectorySeparators(expected),
-            TrimDirectorySeparators(actual),
-            comparison);
-    }
-
-    private static string TrimDirectorySeparators(string path) =>
-        path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
     private static bool IsConstraintViolation(DbUpdateException exception, string constraint) =>
         exception.InnerException is PostgresException postgres &&
         string.Equals(postgres.SqlState, PostgresErrorCodes.UniqueViolation, StringComparison.Ordinal) &&
         string.Equals(postgres.ConstraintName, constraint, StringComparison.Ordinal);
 
-    private static bool IsDatabaseUnavailable(Exception exception) =>
-        exception is DbException or DbUpdateException;
+    /// <summary>
+    /// A PostgreSQL data error is a constraint violation, not an outage. Only failures that
+    /// cannot be attributed to the data (connection loss, timeout, store failure) escape the
+    /// executor so the next tick can retry against a healthy database.
+    /// </summary>
+    private static bool IsDatabaseUnavailable(Exception exception) => exception switch
+    {
+        PostgresException => false,
+        NpgsqlException => true,
+        DbUpdateException update => update.InnerException is null || IsDatabaseUnavailable(update.InnerException),
+        DbException => true,
+        _ => false
+    };
+
+    internal static string CapIdentifier(string? value, int maxCharacters)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        return value.Length <= maxCharacters ? value : value[..maxCharacters];
+    }
 
     internal static string CapText(string? value, int maxBytes)
     {
@@ -1453,13 +1586,34 @@ public sealed class RunExecutor(
         Project? Project,
         Role? Role,
         AgentInstance? Agent,
+        OpenCodeModelRef? Model,
         RunOutcome? Failure)
     {
         public static Resolution Failed(RunOutcome failure) =>
-            new(null, null, null, failure);
+            new(null, null, null, null, failure);
     }
 
     private sealed record WorktreeResult(WorktreeHandle? Handle, RunOutcome? Outcome);
+
+    private sealed record TerminalUpdate(bool Changed, Run Run);
+
+    private sealed class ExecutionState(Guid runId)
+    {
+        public Guid RunId { get; } = runId;
+
+        public SessionInterruptState? Session { get; set; }
+    }
+
+    private sealed class SessionInterruptState(string sessionId)
+    {
+        public string SessionId { get; } = sessionId;
+
+        public bool Attempted { get; set; }
+
+        public bool Succeeded { get; set; }
+
+        public string? Error { get; set; }
+    }
 
     private sealed record PromptResult(string? Text, string? Error);
 

@@ -49,7 +49,7 @@ public sealed record RunOutcome
         {
             RunId = run.Id,
             Status = run.Status,
-            FailureReason = ParseReason(run.FailureReason),
+            FailureReason = ParseReason(run.FailureReason, run.Status),
             Feedback = run.Feedback,
             Summary = run.Summary,
             CommitSha = run.CommitSha,
@@ -57,8 +57,18 @@ public sealed record RunOutcome
             BranchName = run.BranchName
         };
 
-    private static RunFailureReason ParseReason(string? value) =>
-        Enum.TryParse<RunFailureReason>(value, ignoreCase: false, out var reason)
+    private static RunFailureReason ParseReason(string? value, RunStatus status)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return status is RunStatus.Succeeded or RunStatus.Starting or RunStatus.Running
+                or RunStatus.WaitingForApproval
+                ? RunFailureReason.None
+                : RunFailureReason.Unexpected;
+        }
+
+        return Enum.TryParse<RunFailureReason>(value, ignoreCase: false, out var reason)
             ? reason
-            : RunFailureReason.None;
+            : RunFailureReason.Unexpected;
+    }
 }

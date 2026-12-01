@@ -36,7 +36,10 @@ public enum FakeOpenCodeMode
     PermissionAsked,
 
     /// <summary>Prompt succeeds, then wait returns 204 with a failed idle message and session outcome.</summary>
-    IdleFailed
+    IdleFailed,
+
+    /// <summary>Prompt succeeds, then wait returns 503 without changing the session.</summary>
+    WaitFailed
 }
 
 /// <summary>A request received by <see cref="FakeOpenCodeServer"/>.</summary>
@@ -202,6 +205,9 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
     /// <summary>When true the message, stats and diff endpoints return malformed JSON.</summary>
     public bool ReturnMalformedJson { get; set; }
+
+    /// <summary>Status returned by the interrupt endpoint; 200 by default. Set 5xx to fail a cleanup.</summary>
+    public int InterruptFailureStatusCode { get; set; } = StatusCodes.Status200OK;
 
     /// <summary>Requests received so far, in arrival order.</summary>
     public IReadOnlyList<FakeOpenCodeRequest> Requests => _requests.ToArray();
@@ -607,6 +613,16 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
                 session.Fail(FailureMessage);
                 return Results.NoContent();
 
+            case FakeOpenCodeMode.WaitFailed:
+                return Results.Json(
+                    new
+                    {
+                        _tag = "ServiceUnavailableError",
+                        message = FailureMessage,
+                        service = "fake"
+                    },
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+
             case FakeOpenCodeMode.SucceedWithEdit:
                 var editFailure = await TryWriteEditAsync(session, cancellationToken).ConfigureAwait(false);
                 if (editFailure is not null)
@@ -624,6 +640,13 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
     private IResult Interrupt(HttpContext context, string id)
     {
         Record(context, null);
+
+        if (InterruptFailureStatusCode is < 200 or >= 300)
+        {
+            return Results.Json(
+                new { _tag = "UnknownError", message = "Scripted interrupt failure." },
+                statusCode: InterruptFailureStatusCode);
+        }
 
         if (!_sessions.TryGetValue(id, out var session))
         {

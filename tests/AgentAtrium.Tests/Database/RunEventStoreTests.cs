@@ -9,7 +9,7 @@ namespace AgentAtrium.Tests.Database;
 public sealed class RunEventStoreTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     [Fact]
-    public async Task Emit_PersistsUuidV7JsonPayloadAndInjectedTimestamp()
+    public async Task Emit_PersistsUuidV7JsonPayloadAndMonotonicInjectedTimestamps()
     {
         TaskGraph graph;
         Guid runId;
@@ -36,16 +36,23 @@ public sealed class RunEventStoreTests(PostgresFixture fixture) : DatabaseTestBa
             runId,
             "verify.completed",
             new { exitCode = 0, command = "dotnet test AgentAtrium.slnx" });
+        await store.EmitAsync(runId, "run.succeeded", new { commitSha = "abc123" });
 
         await using var verify = Database.CreateDbContext();
-        var stored = await verify.RunEvents.SingleAsync();
+        var stored = await verify.RunEvents
+            .OrderBy(row => row.CreatedAt)
+            .ThenBy(row => row.Id)
+            .ToListAsync();
 
-        Assert.Equal(runId, stored.RunId);
-        Assert.Equal("verify.completed", stored.Type);
-        Assert.Equal(timestamp, stored.CreatedAt);
-        Assert.Equal(7, stored.Id.Version);
+        Assert.Equal(2, stored.Count);
+        Assert.All(stored, row => Assert.Equal(runId, row.RunId));
+        Assert.All(stored, row => Assert.Equal(7, row.Id.Version));
+        Assert.Equal("verify.completed", stored[0].Type);
+        Assert.Equal(timestamp, stored[0].CreatedAt);
+        Assert.Equal(timestamp.AddTicks(10), stored[1].CreatedAt);
+        Assert.True(stored[1].CreatedAt > stored[0].CreatedAt);
 
-        using var payload = JsonDocument.Parse(stored.PayloadJson);
+        using var payload = JsonDocument.Parse(stored[0].PayloadJson);
         Assert.Equal(0, payload.RootElement.GetProperty("exitCode").GetInt32());
         Assert.Equal(
             "dotnet test AgentAtrium.slnx",

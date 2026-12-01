@@ -23,8 +23,6 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
     private const int MessagePageSize = 100;
     private const int MaxMessagePages = 100;
 
-    private static readonly TimeSpan InterruptTimeout = TimeSpan.FromSeconds(5);
-
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly JsonDocumentOptions DocumentOptions = new()
     {
@@ -170,7 +168,6 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
             cancellationToken,
             deadlineSource.Token);
 
-        var idleConfirmed = false;
         try
         {
             using var request = new HttpRequestMessage(
@@ -189,19 +186,12 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
                     response.StatusCode,
                     body);
             }
-
-            idleConfirmed = true;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested &&
                                                   deadlineSource.IsCancellationRequested)
         {
-            // Only a completed 204 proves the session was idle. A timeout while headers or a
-            // non-204 body are still pending means the wait was in flight, so interrupt it.
-            if (!idleConfirmed)
-            {
-                await InterruptAfterTimeoutAsync(sessionId).ConfigureAwait(false);
-            }
-
+            // Interrupt ownership: the supervisor decides whether and when to stop the session.
+            // This adapter only reports that the wait deadline expired.
             throw Timeout(sessionId, deadline);
         }
     }
@@ -365,23 +355,6 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
             ResolveUri($"/api/session/{Escape(sessionId)}/interrupt"));
         using var response = await SendAsync(request, "interrupt", cancellationToken).ConfigureAwait(false);
         await EnsureSuccessAsync(response, "interrupt", cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task InterruptAfterTimeoutAsync(string sessionId)
-    {
-        try
-        {
-            using var timeout = new CancellationTokenSource(InterruptTimeout);
-            await InterruptAsync(sessionId, timeout.Token).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is OpenCodeException or OperationCanceledException)
-        {
-            // The timeout is the failure the caller must see; a failed cleanup is only logged.
-            logger.LogWarning(
-                ex,
-                "OpenCode session {SessionId} could not be interrupted after its wait deadline",
-                sessionId);
-        }
     }
 
     private async Task<HttpResponseMessage> SendAsync(

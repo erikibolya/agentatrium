@@ -547,6 +547,78 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
+    public async Task Ensure_AdoptsAnExistingWorktreeOnTheTaskBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+
+        var ensured = await service.EnsureAsync(project, task);
+
+        Assert.Equal(created.Path, ensured.Path);
+        Assert.Equal(created.Branch, ensured.Branch);
+        Assert.True(Directory.Exists(ensured.Path));
+    }
+
+    [Fact]
+    public async Task Ensure_RecreatesTheWorktreeFromAKeptBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+
+        await service.RemoveAsync(created, force: false);
+
+        Assert.False(Directory.Exists(created.Path));
+        Directory.CreateDirectory(created.Path);
+        var branch = repo.RunGit("rev-parse", "--verify", $"refs/heads/{created.Branch}");
+        Assert.True(branch.Succeeded, branch.ToString());
+
+        var ensured = await service.EnsureAsync(project, task);
+
+        Assert.Equal(created.Path, ensured.Path);
+        Assert.Equal(created.Branch, ensured.Branch);
+        Assert.True(Directory.Exists(ensured.Path));
+
+        var head = Git(repo, ensured.Path, "rev-parse", "HEAD");
+        Assert.True(head.Succeeded, head.ToString());
+        Assert.Equal(branch.StandardOutput.Trim(), head.StandardOutput.Trim());
+    }
+
+    [Fact]
+    public async Task ResolveHandle_UsesOriginDefaultWhenTheLocalDefaultIsMissing()
+    {
+        using var repo = new ToyRepoFixture();
+        var baseSha = repo.RunGit("rev-parse", ToyRepoFixture.BaseBranch).StandardOutput.Trim();
+        var rename = repo.RunGit("branch", "-m", ToyRepoFixture.BaseBranch, "working");
+        Assert.True(rename.Succeeded, rename.ToString());
+        var remote = repo.RunGit("update-ref", $"refs/remotes/origin/{ToyRepoFixture.BaseBranch}", baseSha);
+        Assert.True(remote.Succeeded, remote.ToString());
+
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+
+        var resolved = await service.ResolveHandleAsync(project, task);
+        var ensured = await service.EnsureAsync(project, task);
+
+        Assert.Equal("origin/" + ToyRepoFixture.BaseBranch, resolved.BaseRef);
+        Assert.Equal("origin/" + ToyRepoFixture.BaseBranch, ensured.BaseRef);
+
+        await File.WriteAllTextAsync(Path.Combine(ensured.Path, "agent-only.txt"), "committed work\n");
+        await service.CommitAllAsync(ensured, "feat: agent work");
+
+        var diff = await service.DiffStatAgainstBaseAsync(ensured);
+        Assert.Contains("agent-only.txt", diff, StringComparison.Ordinal);
+        Assert.DoesNotContain("README.md", diff, StringComparison.Ordinal);
+        Assert.Matches("1 file changed", diff);
+    }
+
+    [Fact]
     public async Task DiffStatAgainstBase_SeesWorkCommittedByTheAgent()
     {
         using var repo = new ToyRepoFixture();

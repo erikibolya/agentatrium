@@ -18,13 +18,36 @@ namespace AgentAtrium.Core.Worktrees;
 public interface IWorktreeService
 {
     /// <summary>
+    /// Resolves the deterministic path, branch and base ref for a task without creating a
+    /// worktree or branch. The supervisor persists this evidence before <see cref="EnsureAsync"/>
+    /// so a crash between git and the database leaves a recoverable handle.
+    /// </summary>
+    /// <exception cref="WorktreeException">The repository, base ref, branch or path is unusable.</exception>
+    Task<WorktreeHandle> ResolveHandleAsync(
+        Project project,
+        TaskItem task,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Creates the <c>atrium/&lt;task-id&gt;</c> branch in a new worktree under the project's
     /// worktree root. The base is <c>origin/&lt;DefaultBranch&gt;</c> when that ref exists and the
-    /// local default branch otherwise. This is for a task's first attempt; see the interface
-    /// remarks for the retry contract.
+    /// local default branch otherwise. This is the first-attempt operation; use
+    /// <see cref="EnsureAsync"/> when a previous attempt may have left state behind.
     /// </summary>
     /// <exception cref="WorktreeException">The repository, base ref, branch or path is unusable.</exception>
     Task<WorktreeHandle> CreateAsync(
+        Project project,
+        TaskItem task,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns a usable worktree for the task, adopting state left by an interrupted attempt:
+    /// an existing linked worktree on the task branch is used as-is; a kept branch whose
+    /// worktree is gone is checked out again; otherwise a new branch and worktree are created.
+    /// It never returns a path that belongs to another branch.
+    /// </summary>
+    /// <exception cref="WorktreeException">The repository, base ref, branch or path is unusable.</exception>
+    Task<WorktreeHandle> EnsureAsync(
         Project project,
         TaskItem task,
         CancellationToken cancellationToken = default);
