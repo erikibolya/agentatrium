@@ -31,6 +31,28 @@ public sealed class OpenCodeClientTests
     }
 
     [Fact]
+    public async Task Health_FallsBackToLegacyGlobalHealth_WhenInfoIsUnavailable()
+    {
+        await using var server = await FakeOpenCodeServer.StartAsync();
+        server.InfoEndpointAvailable = false;
+        server.HealthEndpointAvailable = true;
+        using var client = server.CreateClient();
+        var observer = new OpenCodeClient(client, NullLogger<OpenCodeClient>.Instance);
+        using var timeout = new CancellationTokenSource(TestTimeout);
+
+        var health = await observer.GetHealthAsync(timeout.Token);
+
+        Assert.True(health.IsOnline);
+        Assert.Equal("fake-2.1.4", health.Version);
+        Assert.Contains(
+            server.Requests,
+            request => request.Method == "GET" && request.Path == "/api/info");
+        Assert.Contains(
+            server.Requests,
+            request => request.Method == "GET" && request.Path == "/global/health");
+    }
+
+    [Fact]
     public async Task Health_ReturnsOffline_WhenInfoCannotBeReached()
     {
         var address = UnusedLoopbackAddress();

@@ -9,12 +9,27 @@ public sealed record OpenCodeModelRef(
     string ProviderId,
     string? Variant = null);
 
-/// <summary>One message in a session transcript. <see cref="Type"/> is OpenCode's message type.</summary>
+/// <summary>
+/// A structured error attached to an idle message. Mirrors the required
+/// <c>type</c>/<c>message</c> fields of <c>Session.StructuredError</c>.
+/// </summary>
+public sealed record OpenCodeMessageError(
+    string Type,
+    string Message,
+    int? Status = null,
+    string? ResponseBody = null);
+
+/// <summary>
+/// One message in a session transcript. <see cref="Type"/> is OpenCode's message type.
+/// Idle messages additionally carry <see cref="Outcome"/> and an optional <see cref="Error"/>.
+/// </summary>
 public sealed record OpenCodeMessage(
     string Id,
     string Type,
     string Text,
-    DateTimeOffset? CreatedAt);
+    DateTimeOffset? CreatedAt,
+    string? Outcome = null,
+    OpenCodeMessageError? Error = null);
 
 /// <summary>The session transcript and the latest assistant text, when there is one.</summary>
 public sealed record OpenCodeMessages(
@@ -30,10 +45,11 @@ public sealed record OpenCodeUsage(
     long ReasoningTokens,
     long CachedTokens);
 
-/// <summary>Usage attributed to a single session, read from <c>Session.Info</c>.</summary>
+/// <summary>Usage and outcome attributed to a single session, read from <c>Session.Info</c>.</summary>
 public sealed record OpenCodeSessionUsage(
     string SessionId,
-    OpenCodeUsage Usage)
+    OpenCodeUsage Usage,
+    string? Outcome = null)
 {
     public decimal Cost => Usage.Cost;
 
@@ -43,7 +59,7 @@ public sealed record OpenCodeSessionUsage(
 /// <summary>Aggregate session statistics plus the requested session's own usage.</summary>
 public sealed record OpenCodeStats(
     OpenCodeUsage Total,
-    int SessionCount,
+    long SessionCount,
     OpenCodeSessionUsage Session)
 {
     /// <summary>The requested session's cost, from <c>Session.Info.cost</c>.</summary>
@@ -57,8 +73,8 @@ public sealed record OpenCodeStats(
 public sealed record OpenCodeDiffFile(
     string File,
     string Patch,
-    int Additions,
-    int Deletions,
+    long Additions,
+    long Deletions,
     string Status);
 
 /// <summary>The files changed by the session's latest turn.</summary>

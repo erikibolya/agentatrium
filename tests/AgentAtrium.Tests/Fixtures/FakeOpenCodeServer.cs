@@ -77,6 +77,19 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
     private int _promptStatusCode = StatusCodes.Status200OK;
     private int _promptFailureStatusCode = StatusCodes.Status502BadGateway;
     private int _messagePageSize = 100;
+    private string? _promptFailureTag = "SkillLoadError";
+
+    private static readonly string[] CreateSessionProperties =
+    [
+        "id", "parentID", "title", "agent", "model", "location", "metadata", "permissions"
+    ];
+
+    private static readonly string[] AgentProperties = ["agent"];
+    private static readonly string[] ModelProperties = ["model"];
+    private static readonly string[] PromptProperties =
+    [
+        "id", "text", "files", "agents", "skills", "metadata", "delivery", "resume"
+    ];
 
     private FakeOpenCodeServer(FakeOpenCodeMode mode, string? basePath)
     {
@@ -156,6 +169,16 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
             : throw new ArgumentOutOfRangeException(nameof(value), "The prompt failure must be 4xx or 5xx.");
     }
 
+    /// <summary>
+    /// Error tag returned by a failing prompt. Defaults to SkillLoadError for a 502; set to
+    /// null to simulate a proxy 502 without the tag.
+    /// </summary>
+    public string? PromptFailureTag
+    {
+        get => _promptFailureTag;
+        set => _promptFailureTag = value;
+    }
+
     /// <summary>Maximum messages per page; set to 1 to exercise cursor following.</summary>
     public int MessagePageSize
     {
@@ -167,6 +190,12 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
     /// <summary>When true the legacy <c>/global/health</c> endpoint responds; default is 404.</summary>
     public bool HealthEndpointAvailable { get; set; }
+
+    /// <summary>When false <c>/api/info</c> returns 503 so the legacy health fallback is used.</summary>
+    public bool InfoEndpointAvailable { get; set; } = true;
+
+    /// <summary>Delay before a failing wait writes its body, for timeout-during-body tests.</summary>
+    public int WaitFailureBodyDelayMs { get; set; }
 
     /// <summary>When true the message, stats and diff endpoints return malformed JSON.</summary>
     public bool ReturnMalformedJson { get; set; }
@@ -293,6 +322,18 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
     {
         Record(context, null);
 
+        if (!InfoEndpointAvailable)
+        {
+            return Results.Json(
+                new
+                {
+                    _tag = "ServiceUnavailableError",
+                    message = "The info endpoint is disabled.",
+                    service = "fake"
+                },
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
         return Results.Json(new
         {
             version = "fake-2.1.4",
@@ -309,7 +350,7 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         var active = new Dictionary<string, object>(StringComparer.Ordinal);
         foreach (var session in Sessions)
         {
-            if (session.Status is "prompted" or "running" or "waiting_for_permission")
+            if (session.Status == "running")
             {
                 active[session.Id] = new { type = "running" };
             }
@@ -331,6 +372,12 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(requestedDirectory))
         {
             return InvalidRequest("location.directory is required.", "location.directory");
+        }
+
+        var unknownCreateProperty = RejectUnknownProperties(root, CreateSessionProperties, "session.create");
+        if (unknownCreateProperty is not null)
+        {
+            return unknownCreateProperty;
         }
 
         var title = ReadString(root, "title") ?? "Fake session";
@@ -358,9 +405,10 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         using var document = TryParse(body);
         var root = document?.RootElement;
 
-        if (root is { ValueKind: JsonValueKind.Object } element && element.TryGetProperty("model", out _))
+        var unknownAgentProperty = RejectUnknownProperties(root, AgentProperties, "session.switchAgent");
+        if (unknownAgentProperty is not null)
         {
-            return InvalidRequest("model must be sent to /api/session/{id}/model.", "model");
+            return unknownAgentProperty;
         }
 
         var agent = ReadString(root, "agent");
@@ -384,7 +432,15 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         }
 
         using var document = TryParse(body);
-        var model = ReadObject(document?.RootElement, "model");
+        var root = document?.RootElement;
+
+        var unknownModelProperty = RejectUnknownProperties(root, ModelProperties, "session.switchModel");
+        if (unknownModelProperty is not null)
+        {
+            return unknownModelProperty;
+        }
+
+        var model = ReadObject(root, "model");
         var modelId = ReadString(model, "id");
         var providerId = ReadString(model, "providerID");
 
@@ -408,7 +464,15 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         }
 
         using var document = TryParse(body);
-        var text = ReadString(document?.RootElement, "text");
+        var root = document?.RootElement;
+
+        var unknownPromptProperty = RejectUnknownProperties(root, PromptProperties, "session.prompt");
+        if (unknownPromptProperty is not null)
+        {
+            return unknownPromptProperty;
+        }
+
+        var text = ReadString(root, "text");
         if (string.IsNullOrWhiteSpace(text))
         {
             return InvalidRequest("text is required.", "text");
@@ -416,7 +480,7 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
         if (Mode == FakeOpenCodeMode.Fail)
         {
-            session.Fail();
+            session.Fail(FailureMessage);
             return PromptFailure();
         }
 
@@ -433,11 +497,30 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
     {
         if (PromptFailureStatusCode == StatusCodes.Status502BadGateway)
         {
+            if (string.Equals(PromptFailureTag, "SkillLoadError", StringComparison.Ordinal))
+            {
+                return Results.Json(
+                    new
+                    {
+                        _tag = "SkillLoadError",
+                        skill = "fake-skill",
+                        message = FailureMessage
+                    },
+                    statusCode: PromptFailureStatusCode);
+            }
+
+            if (PromptFailureTag is null)
+            {
+                // A proxy 502 without the OpenCode error tag.
+                return Results.Json(
+                    new { error = FailureMessage },
+                    statusCode: PromptFailureStatusCode);
+            }
+
             return Results.Json(
                 new
                 {
-                    _tag = "SkillLoadError",
-                    skill = "fake-skill",
+                    _tag = PromptFailureTag,
                     message = FailureMessage
                 },
                 statusCode: PromptFailureStatusCode);
@@ -464,7 +547,34 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         switch (Mode)
         {
             case FakeOpenCodeMode.Fail:
-                session.Fail();
+                if (WaitFailureBodyDelayMs > 0)
+                {
+                    // Simulate a proxy that sends 503 headers and stalls the body while the
+                    // agent is still running. The client should time out and interrupt.
+                    var payload = JsonSerializer.Serialize(new
+                    {
+                        _tag = "ServiceUnavailableError",
+                        message = FailureMessage,
+                        service = "fake"
+                    });
+
+                    try
+                    {
+                        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                        context.Response.ContentType = "application/json";
+                        await context.Response.StartAsync(cancellationToken).ConfigureAwait(false);
+                        await Task.Delay(WaitFailureBodyDelayMs, cancellationToken).ConfigureAwait(false);
+                        await context.Response.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        // The client gave up; leave the session running so the interrupt is observable.
+                    }
+
+                    return Results.Empty;
+                }
+
+                session.Fail(FailureMessage);
                 return Results.Json(
                     new
                     {
@@ -545,9 +655,16 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
         var snapshot = session.Snapshot();
         var type = context.Request.Query["type"].FirstOrDefault();
-        var order = context.Request.Query["order"].FirstOrDefault() ?? "asc";
+        var orderValue = context.Request.Query["order"].FirstOrDefault();
         var limitValue = context.Request.Query["limit"].FirstOrDefault();
         var cursorValue = context.Request.Query["cursor"].FirstOrDefault();
+
+        if (cursorValue is not null && orderValue is not null)
+        {
+            return InvalidRequest("cursor must not be combined with order.", "order");
+        }
+
+        var order = orderValue ?? "asc";
 
         if (!string.Equals(order, "asc", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(order, "desc", StringComparison.OrdinalIgnoreCase))
@@ -727,7 +844,7 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            session.Fail();
+            session.Fail(ex.Message);
             return Results.Json(
                 new { _tag = "UnknownError", message = $"fake edit failed: {ex.Message}" },
                 statusCode: StatusCodes.Status500InternalServerError);
@@ -829,6 +946,15 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
             case "idle":
                 common["outcome"] = message.Outcome ?? "succeeded";
+                if (message.ErrorType is not null)
+                {
+                    common["error"] = new
+                    {
+                        type = message.ErrorType,
+                        message = message.ErrorMessage ?? string.Empty
+                    };
+                }
+
                 return common;
 
             default:
@@ -859,6 +985,29 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
             context.Request.Path + context.Request.QueryString,
             body,
             DateTimeOffset.UtcNow));
+    }
+
+    private static IResult? RejectUnknownProperties(
+        JsonElement? root,
+        string[] allowed,
+        string operation)
+    {
+        if (root is not { ValueKind: JsonValueKind.Object } element)
+        {
+            return null;
+        }
+
+        foreach (var property in element.EnumerateObject())
+        {
+            if (!allowed.Contains(property.Name, StringComparer.Ordinal))
+            {
+                return InvalidRequest(
+                    $"Unknown property '{property.Name}' for {operation}.",
+                    property.Name);
+            }
+        }
+
+        return null;
     }
 
     private static IResult InvalidRequest(string message, string field) =>
@@ -985,7 +1134,14 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         return builder.ToString();
     }
 
-    private sealed record FakeMessage(string Id, string Type, long Created, string Text, string? Outcome);
+    private sealed record FakeMessage(
+        string Id,
+        string Type,
+        long Created,
+        string Text,
+        string? Outcome,
+        string? ErrorType = null,
+        string? ErrorMessage = null);
 
     private sealed class SessionState(string id, string requestedDirectory, string directory, string title)
     {
@@ -1049,7 +1205,7 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
             lock (_gate)
             {
                 _prompt = prompt;
-                _status = "prompted";
+                _status = "running";
                 _outcome = null;
                 _assistantAdded = false;
                 _idleAdded = false;
@@ -1093,7 +1249,7 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
             }
         }
 
-        public void Fail()
+        public void Fail(string? errorMessage = null)
         {
             lock (_gate)
             {
@@ -1102,7 +1258,12 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
                 if (!_idleAdded)
                 {
-                    _messages.Add(NewMessage("idle", string.Empty, "failed"));
+                    _messages.Add(NewMessage(
+                        "idle",
+                        string.Empty,
+                        "failed",
+                        errorMessage is null ? null : "error",
+                        errorMessage));
                     _idleAdded = true;
                 }
 
@@ -1114,7 +1275,7 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         {
             lock (_gate)
             {
-                if (_status is not ("prompted" or "running" or "waiting_for_permission"))
+                if (_status is not "running")
                 {
                     return false;
                 }
@@ -1171,10 +1332,22 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
             }
         }
 
-        private FakeMessage NewMessage(string type, string text, string? outcome)
+        private FakeMessage NewMessage(
+            string type,
+            string text,
+            string? outcome,
+            string? errorType = null,
+            string? errorMessage = null)
         {
             var created = NextCreated();
-            return new FakeMessage($"msg_{Id}_{++_messageCounter:D4}", type, created, text, outcome);
+            return new FakeMessage(
+                $"msg_{Id}_{++_messageCounter:D4}",
+                type,
+                created,
+                text,
+                outcome,
+                errorType,
+                errorMessage);
         }
 
         private long NextCreated()

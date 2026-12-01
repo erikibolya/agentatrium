@@ -69,6 +69,37 @@ public sealed class FakeOpenCodeServerTests
     }
 
     [Fact]
+    public async Task CreateSession_RejectsUnknownProperty()
+    {
+        await using var server = await FakeOpenCodeServer.StartAsync();
+        using var client = server.CreateClient();
+        var directory = NewTempDirectory();
+
+        try
+        {
+            using var response = await PostJsonAsync(
+                client,
+                "/api/session",
+                new
+                {
+                    location = new { directory },
+                    title = "Unknown field",
+                    unexpected = true
+                });
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+            using var document = await ReadJsonAsync(response);
+            Assert.Equal("unexpected", document.RootElement.GetProperty("field").GetString());
+            Assert.Empty(server.Sessions);
+        }
+        finally
+        {
+            TryDelete(directory);
+        }
+    }
+
+    [Fact]
     public async Task SessionEndpoints_UsePublishedShapesAndRecordRequests()
     {
         await using var server = await FakeOpenCodeServer.StartAsync();
@@ -116,7 +147,7 @@ public sealed class FakeOpenCodeServerTests
             Assert.Equal("fake-provider", session.Model.ProviderId);
             Assert.Equal("fast", session.Model.Variant);
             Assert.Equal("Implement the change", session.Prompt);
-            Assert.Equal("prompted", session.Status);
+            Assert.Equal("running", session.Status);
 
             using (var waitResponse = await PostJsonAsync(
                        client,
@@ -312,6 +343,66 @@ public sealed class FakeOpenCodeServerTests
                 using var document = await ReadJsonAsync(second);
                 Assert.False(document.RootElement.GetProperty("interrupted").GetBoolean());
             }
+        }
+        finally
+        {
+            TryDelete(directory);
+        }
+    }
+
+    [Fact]
+    public async Task Model_RejectsUnknownProperty()
+    {
+        await using var server = await FakeOpenCodeServer.StartAsync();
+        using var client = server.CreateClient();
+        var directory = NewTempDirectory();
+
+        try
+        {
+            var sessionId = await CreateSessionAsync(client, directory);
+
+            using var response = await PostJsonAsync(
+                client,
+                $"/api/session/{sessionId}/model",
+                new
+                {
+                    model = new { id = "fake-model", providerID = "fake-provider" },
+                    unexpected = true
+                });
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+            using var document = await ReadJsonAsync(response);
+            Assert.Equal("unexpected", document.RootElement.GetProperty("field").GetString());
+            Assert.Null(server.FindSession(sessionId)!.Model);
+        }
+        finally
+        {
+            TryDelete(directory);
+        }
+    }
+
+    [Fact]
+    public async Task Prompt_RejectsUnknownProperty()
+    {
+        await using var server = await FakeOpenCodeServer.StartAsync();
+        using var client = server.CreateClient();
+        var directory = NewTempDirectory();
+
+        try
+        {
+            var sessionId = await CreateSessionAsync(client, directory);
+
+            using var response = await PostJsonAsync(
+                client,
+                $"/api/session/{sessionId}/prompt",
+                new { text = "Work", unexpected = true });
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+            using var document = await ReadJsonAsync(response);
+            Assert.Equal("unexpected", document.RootElement.GetProperty("field").GetString());
+            Assert.Null(server.FindSession(sessionId)!.Prompt);
         }
         finally
         {
@@ -534,7 +625,7 @@ public sealed class FakeOpenCodeServerTests
             }
 
             using (var second = await client.GetAsync(
-                       $"/api/session/{sessionId}/message?order=asc&limit=1&cursor=1"))
+                       $"/api/session/{sessionId}/message?limit=1&cursor=1"))
             {
                 using var document = await ReadJsonAsync(second);
                 Assert.Equal(1, document.RootElement.GetProperty("data").GetArrayLength());
@@ -542,12 +633,40 @@ public sealed class FakeOpenCodeServerTests
             }
 
             using (var last = await client.GetAsync(
-                       $"/api/session/{sessionId}/message?order=asc&limit=1&cursor=2"))
+                       $"/api/session/{sessionId}/message?limit=1&cursor=2"))
             {
                 using var document = await ReadJsonAsync(last);
                 Assert.Equal(1, document.RootElement.GetProperty("data").GetArrayLength());
                 Assert.Equal(JsonValueKind.Null, document.RootElement.GetProperty("cursor").GetProperty("next").ValueKind);
             }
+        }
+        finally
+        {
+            TryDelete(directory);
+        }
+    }
+
+    [Fact]
+    public async Task Messages_RejectOrderCombinedWithCursor()
+    {
+        await using var server = await FakeOpenCodeServer.StartAsync();
+        server.MessagePageSize = 1;
+        using var client = server.CreateClient();
+        var directory = NewTempDirectory();
+
+        try
+        {
+            var sessionId = await CreateSessionAsync(client, directory);
+            await PromptAsync(client, sessionId, "First");
+
+            using var response = await client.GetAsync(
+                $"/api/session/{sessionId}/message?order=asc&limit=1&cursor=1");
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+            using var document = await ReadJsonAsync(response);
+            Assert.Equal("InvalidRequestError", document.RootElement.GetProperty("_tag").GetString());
+            Assert.Equal("order", document.RootElement.GetProperty("field").GetString());
         }
         finally
         {
@@ -594,6 +713,21 @@ public sealed class FakeOpenCodeServerTests
             var data = document.RootElement.GetProperty("data");
             Assert.Equal(JsonValueKind.Object, data.ValueKind);
             Assert.Equal("running", data.GetProperty(sessionId).GetProperty("type").GetString());
+
+            server.Mode = FakeOpenCodeMode.PermissionAsked;
+            using (var wait = await PostJsonAsync(
+                       client,
+                       $"/api/experimental/session/{sessionId}/wait",
+                       new { }))
+            {
+                Assert.Equal(HttpStatusCode.NoContent, wait.StatusCode);
+            }
+
+            using var waitingResponse = await client.GetAsync("/api/session/active");
+            using var waitingDocument = await ReadJsonAsync(waitingResponse);
+            Assert.False(waitingDocument.RootElement
+                .GetProperty("data")
+                .TryGetProperty(sessionId, out _));
         }
         finally
         {

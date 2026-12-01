@@ -92,9 +92,12 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Toy repo removes its temp directory | `ToyRepoFixtureTests.Dispose_RemovesTemporaryDirectory` | ✅ |
 | Fake OpenCode server creates a session in the requested directory | `FakeOpenCodeServerTests.CreateSession_ReturnsRequestedDirectoryInDataEnvelope` | ✅ |
 | Fake OpenCode server rejects a top-level directory-only create | `FakeOpenCodeServerTests.CreateSession_RejectsTopLevelDirectoryOnly` | ✅ |
+| Fake OpenCode create rejects an unknown top-level property | `FakeOpenCodeServerTests.CreateSession_RejectsUnknownProperty` | ✅ |
 | Fake OpenCode session endpoints use the published envelopes and record requests | `FakeOpenCodeServerTests.SessionEndpoints_UsePublishedShapesAndRecordRequests` | ✅ |
 | Fake OpenCode agent endpoint rejects a model in the agent body | `FakeOpenCodeServerTests.Agent_RejectsModelInAgentBody` | ✅ |
 | Fake OpenCode prompt endpoint rejects a non-published body | `FakeOpenCodeServerTests.Prompt_RejectsNonPublishedBody` | ✅ |
+| Fake OpenCode prompt rejects an unknown top-level property | `FakeOpenCodeServerTests.Prompt_RejectsUnknownProperty` | ✅ |
+| Fake OpenCode model rejects an unknown top-level property | `FakeOpenCodeServerTests.Model_RejectsUnknownProperty` | ✅ |
 | Fake OpenCode interrupt reports running vs idle semantics | `FakeOpenCodeServerTests.Interrupt_ReturnsTrueWhileRunningAndFalseWhenIdle` | ✅ |
 | Fake OpenCode edit mode writes into the session directory | `FakeOpenCodeServerTests.SucceedWithEdit_WritesFileIntoSessionDirectory` | ✅ |
 | Fake OpenCode wrong-directory mode is detectable | `FakeOpenCodeServerTests.WrongDirectory_IsDetectable` | ✅ |
@@ -102,8 +105,9 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Fake OpenCode failure mode uses 502 SkillLoadError and 503 wait | `FakeOpenCodeServerTests.Fail_IsObservable` | ✅ |
 | Fake OpenCode permission mode uses the published permission endpoint | `FakeOpenCodeServerTests.PermissionAsked_WaitReturnsNoContentAndPermissionEndpoint` | ✅ |
 | Fake OpenCode messages honour order, limit and cursor | `FakeOpenCodeServerTests.Messages_HonourOrderLimitAndCursor` | ✅ |
+| Fake OpenCode rejects `order` combined with `cursor` | `FakeOpenCodeServerTests.Messages_RejectOrderCombinedWithCursor` | ✅ |
 | Fake OpenCode health uses `/api/info`; `/global/health` is not published | `FakeOpenCodeServerTests.Health_UsesApiInfoAndGlobalHealthIsNotPublished` | ✅ |
-| Fake OpenCode active sessions use the running map | `FakeOpenCodeServerTests.ActiveSessions_UsePublishedMapShape` | ✅ |
+| Fake OpenCode active sessions use only running entries | `FakeOpenCodeServerTests.ActiveSessions_UsePublishedMapShape` | ✅ |
 | Fake OpenCode server supports a base path prefix | `FakeOpenCodeServerTests.Server_SupportsABasePathPrefix` | ✅ |
 | Fake OpenCode server stops on dispose | `FakeOpenCodeServerTests.DisposeAsync_StopsServer` | ✅ |
 | Run API create sends `location.directory` and reads the data envelope | `OpenCodeRunApiTests.CreateSession_SendsLocationDirectoryAndReadsDataEnvelope` | ✅ |
@@ -113,14 +117,17 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Run API prompt sends `text` and accepts the published queued response | `OpenCodeRunApiTests.Prompt_SendsTextAndAcceptsPublishedQueuedResponse` | ✅ |
 | Run API prompt tolerates 202/204 queued status codes | `OpenCodeRunApiTests.Prompt_ToleratesQueuedStatusCodes` | ✅ |
 | Run API maps prompt 502 SkillLoadError to a protocol error with the body | `OpenCodeRunApiTests.Prompt_502SkillLoadError_ThrowsProtocolWithBody` | ✅ |
+| Run API maps a proxy 502 without the tag to unavailable | `OpenCodeRunApiTests.Prompt_502WithoutSkillLoadErrorTag_ThrowsUnavailable` | ✅ |
 | Run API maps prompt 500 to unavailable | `OpenCodeRunApiTests.Prompt_500_ThrowsUnavailable` | ✅ |
 | Run API wait returns on 204 without interrupting | `OpenCodeRunApiTests.Wait_ReturnsAfterNoContentWithoutInterrupting` | ✅ |
 | Run API wait maps 404 to the published SessionNotFound body | `OpenCodeRunApiTests.Wait_SessionNotFound_ThrowsProtocolWithPublishedBody` | ✅ |
 | Run API wait maps 503 to unavailable | `OpenCodeRunApiTests.Wait_503_ThrowsUnavailable` | ✅ |
 | Run API wait timeout is typed and interrupts exactly once | `OpenCodeRunApiTests.Wait_Timeout_InterruptsExactlyOnce` | ✅ |
+| Run API wait timeout while reading a 503 body still interrupts | `OpenCodeRunApiTests.Wait_TimeoutWhileReadingA503Body_StillInterrupts` | ✅ |
 | Run API wait does not interrupt when the deadline was already passed | `OpenCodeRunApiTests.Wait_DeadlineAlreadyPassed_DoesNotInterrupt` | ✅ |
 | Run API reads assistant content[] and user text from the message envelope | `OpenCodeRunApiTests.Messages_ReadsPublishedEnvelopeAndFiltersAssistantContent` | ✅ |
-| Run API follows `cursor.next` without assuming a single page | `OpenCodeRunApiTests.Messages_FollowsCursor` | ✅ |
+| Run API follows `cursor.next` without `order` on later pages | `OpenCodeRunApiTests.Messages_FollowsCursor` | ✅ |
+| Run API exposes failed idle outcome and error | `OpenCodeRunApiTests.Messages_ExposeFailedIdleOutcomeAndError` | ✅ |
 | Run API summary is null when the assistant produced no text | `OpenCodeRunApiTests.Messages_SummaryIsNull_WhenAssistantHasNoText` | ✅ |
 | Run API combines aggregate stats with session cost/tokens | `OpenCodeRunApiTests.Stats_MapsAggregateAndSessionInfo` | ✅ |
 | Run API keeps aggregate totals distinct from the requested session | `OpenCodeRunApiTests.Stats_DistinguishesAggregateTotalsFromTheRequestedSession` | ✅ |
@@ -131,6 +138,7 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Run API preserves a BaseAddress path prefix | `OpenCodeRunApiTests.BaseAddressPath_IsPreserved` | ✅ |
 | Run API DI uses a dedicated infinite-timeout client | `OpenCodeRunApiTests.AddAtriumInfrastructure_RegistersRunApiWithInfiniteTimeout` | ✅ |
 | Observer health uses `/api/info` as the primary surface | `OpenCodeClientTests.Health_UsesApiInfoAsThePrimarySurface` | ✅ |
+| Observer health falls back to legacy `/global/health` when Info is unavailable | `OpenCodeClientTests.Health_FallsBackToLegacyGlobalHealth_WhenInfoIsUnavailable` | ✅ |
 | Observer health and active sessions preserve a BaseAddress path | `OpenCodeClientTests.HealthAndActiveSessions_PreserveABaseAddressPath` | ✅ |
 | Observer health returns offline when Info cannot be reached | `OpenCodeClientTests.Health_ReturnsOffline_WhenInfoCannotBeReached` | ✅ |
 | Observer active sessions parse the published running map | `OpenCodeClientTests.ActiveSessions_ParsesThePublishedRunningMap` | ✅ |
@@ -178,7 +186,7 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 `tests/AgentAtrium.Tests/Fixtures/` holds the deterministic fixtures for the M2 supervisor:
 
 - `ToyRepoFixture` creates a disposable git repository on `dev` with local identity and signing config, one initial commit, and `verify.sh`/`verify.cmd` scripts that exit 0 only when `verified.marker` exists. Use `RunGit`, `WriteFile`, `Commit` and `RunVerify`.
-- `FakeOpenCodeServer` runs Kestrel on a random loopback port and records every request. It serves the published v2 envelopes (`{ data: ... }`) for info, session create/get, agent, model, prompt, wait, messages, stats, diff, interrupt, active sessions and the session permission list. Request bodies are strict: create requires `location.directory`, agent rejects a `model`, prompt requires `text`, and model requires `Model.Ref`. Modes: `Succeed`, `SucceedWithEdit`, `Fail` (502 SkillLoadError on prompt, 503 on wait), `Hang`, `WrongDirectory` and `PermissionAsked`. `MessagePageSize` exercises cursor following, `PromptStatusCode` selects 202/204, `PromptFailureStatusCode` selects 500/502, `ReturnMalformedJson` exercises protocol errors, `HealthEndpointAvailable` enables the legacy `/global/health`, and `basePath` exercises BaseAddress prefixes. Use `CreateClient()` and `FindSession(id)` for assertions.
+- `FakeOpenCodeServer` runs Kestrel on a random loopback port and records every request. It serves the published v2 envelopes (`{ data: ... }`) for info, session create/get, agent, model, prompt, wait, messages, stats, diff, interrupt, active sessions and the session permission list. Request bodies are strict with the published `additionalProperties:false` rule: unknown top-level properties are rejected, create requires `location.directory`, agent rejects a `model`, prompt requires `text`, and model requires `Model.Ref`. It also rejects `order` combined with `cursor`. Modes: `Succeed`, `SucceedWithEdit`, `Fail` (502 SkillLoadError on prompt, 503 on wait), `Hang`, `WrongDirectory` and `PermissionAsked`. `MessagePageSize` exercises cursor following, `PromptStatusCode` selects 202/204, `PromptFailureStatusCode` selects 500/502, `PromptFailureTag` selects SkillLoadError vs a proxy 502, `WaitFailureBodyDelayMs` stalls a 503 body for timeout tests, `ReturnMalformedJson` exercises protocol errors, `InfoEndpointAvailable` and `HealthEndpointAvailable` exercise the health fallback, and `basePath` exercises BaseAddress prefixes. Use `CreateClient()` and `FindSession(id)` for assertions.
 
 Supervisor tests must use these fixtures rather than a real OpenCode server or the main checkout.
 
@@ -193,22 +201,24 @@ Supervisor tests must use these fixtures rather than a real OpenCode server or t
 | Select model | `session.switchModel` `POST /api/session/{id}/model` | Body `{ model: { id, providerID, variant? } }`; 204 |
 | Prompt | `session.prompt` `POST /api/session/{id}/prompt` | Body `{ text }`; 200 is the published queued response; 202/204 are tolerated; 502 is SkillLoadError |
 | Wait | `experimental.session.wait` `POST /api/experimental/session/{id}/wait` | 204 only, meaning the agent stopped/idle; 404 is SessionNotFound; idle is not success |
-| Messages | `session.message.list` `GET /api/session/{id}/message` | `{ data: Session.Message.Info[], cursor }`; assistant has `content[]`, user has `text`; request `order=asc&limit=100` and follow `cursor.next` |
-| Stats | `experimental.session.stats` `GET /api/experimental/session/stats` | `{ data: SessionStats.Info }`; `sessions` is an integer and `tokens` is `TokenUsage.Info`; per-session cost/tokens come from `session.get` |
-| Diff | `session.diff` `GET /api/session/{id}/diff` | `{ data: FileDiff.Info[] }`; every item requires `file`, `patch`, `additions`, `deletions`, `status` |
+| Messages | `session.message.list` `GET /api/session/{id}/message` | `{ data: Session.Message.Info[], cursor }`; assistant has `content[]`, user has `text`; first page `order=asc&limit=100`, later pages `limit=100&cursor=...` without `order`; follow `cursor.next` |
+| Stats | `experimental.session.stats` `GET /api/experimental/session/stats` | `{ data: SessionStats.Info }`; `sessions` is an integer and `tokens` is `TokenUsage.Info`; per-session cost/tokens and outcome come from `session.get` |
+| Diff | `session.diff` `GET /api/session/{id}/diff` | `{ data: FileDiff.Info[] }`; every item requires `file`, `patch`, `additions`, `deletions`, `status`; counts are `long` because the schema allows 2^53 |
 | Interrupt | `session.interrupt` `POST /api/session/{id}/interrupt` | 200 `{ interrupted: bool }`; used once when an in-flight wait times out |
-| Active sessions | `session.active` `GET /api/session/active` | `{ data: { "ses_x": { "type": "running" } } }` |
+| Active sessions | `session.active` `GET /api/session/active` | `{ data: { "ses_x": { "type": "running" } } }`; only `running` entries |
 | Health | `server.info` `GET /api/info` | Primary health path; `/global/health` is only a legacy fallback |
 
-The active-session map carries only the session id and `type`; the observer reports `Title` and `Directory` as null rather than inventing them.
+The active-session map carries only the session id and `type`; the observer reports `Title` and `Directory` as null rather than inventing them. If the office needs metadata, follow up with `GET /api/session/{id}` (`session.get`).
+
+`WaitAsync` returning 204 means only that the agent stopped and the session is idle. The run outcome (succeeded, failed or interrupted) is on the idle message's `outcome`/`error` and in `Session.Info.outcome`.
 
 Failure mapping:
 
-- Prompt HTTP 502 (SkillLoadError) is a protocol failure with the raw body; it is not a transport retry.
+- Prompt HTTP 502 is a protocol failure only when the body `_tag` is `SkillLoadError`; a proxy 502 without that tag raises `OpenCodeUnavailableException` and is retryable.
 - Other 5xx, 408, 429 and transport failures raise `OpenCodeUnavailableException`.
 - Unexpected 4xx, missing envelopes, missing required fields, malformed JSON and wrong response shapes raise `OpenCodeProtocolException`; the raw body is logged and kept on the exception.
-- Deadline expiry raises `OpenCodeTimeoutException`. The session is interrupted once only when the wait request was still in flight; a deadline that has already passed never sends an interrupt.
-- Unknown fields are ignored, but bare arrays, `{ info, parts }` messages, per-session stats arrays and status/outcome liveness shapes are rejected.
+- Deadline expiry raises `OpenCodeTimeoutException`. The session is interrupted once unless a valid 204 was received; a timeout while a non-204 body is still being read still interrupts the in-flight session. A deadline that has already passed never sends an interrupt.
+- Unknown response fields are ignored, but bare arrays, `{ info, parts }` messages, per-session stats arrays and status/outcome liveness shapes are rejected.
 - Create and prompt do not send the optional client id, so a blind retry can create a duplicate session or message; the supervisor must record the session id first.
 - A `BaseAddress` path such as `http://host/opencode/` is preserved when resolving `/api/session`.
 

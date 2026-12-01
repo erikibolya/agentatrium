@@ -124,17 +124,28 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
         using var response = await SendAsync(request, "prompt", cancellationToken).ConfigureAwait(false);
 
         // In the published contract 502 is SkillLoadError, a semantic failure of the request,
-        // not a transport failure that should be retried.
+        // not a transport failure that should be retried. A proxy can also return a bare 502;
+        // only the tagged SkillLoadError is terminal.
         if (response.StatusCode == HttpStatusCode.BadGateway)
         {
             var body = await ReadBodyAsync(response, "prompt", cancellationToken).ConfigureAwait(false);
+            if (string.Equals(ReadErrorTag(body), "SkillLoadError", StringComparison.Ordinal))
+            {
+                logger.LogWarning(
+                    "OpenCode prompt failed with HTTP 502 (SkillLoadError); raw body: {Body}",
+                    Truncate(body, MaxBodyLength));
+                throw new OpenCodeProtocolException(
+                    "OpenCode prompt failed with HTTP 502 (SkillLoadError)." + BodySuffix(body),
+                    response.StatusCode,
+                    body);
+            }
+
             logger.LogWarning(
-                "OpenCode prompt failed with HTTP 502 (SkillLoadError); raw body: {Body}",
+                "OpenCode prompt returned HTTP 502 without SkillLoadError; raw body: {Body}",
                 Truncate(body, MaxBodyLength));
-            throw new OpenCodeProtocolException(
-                "OpenCode prompt failed with HTTP 502 (SkillLoadError)." + BodySuffix(body),
-                response.StatusCode,
-                body);
+            throw new OpenCodeUnavailableException(
+                "OpenCode prompt failed with HTTP 502 without a SkillLoadError tag." + BodySuffix(body),
+                response.StatusCode);
         }
 
         await EnsureSuccessAsync(response, "prompt", cancellationToken).ConfigureAwait(false);
@@ -159,14 +170,13 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
             cancellationToken,
             deadlineSource.Token);
 
-        var responseReceived = false;
+        var idleConfirmed = false;
         try
         {
             using var request = new HttpRequestMessage(
                 HttpMethod.Post,
                 ResolveUri($"/api/experimental/session/{Escape(sessionId)}/wait"));
             using var response = await SendAsync(request, "wait", linked.Token).ConfigureAwait(false);
-            responseReceived = true;
 
             await EnsureSuccessAsync(response, "wait", linked.Token).ConfigureAwait(false);
 
@@ -179,12 +189,15 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
                     response.StatusCode,
                     body);
             }
+
+            idleConfirmed = true;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested &&
                                                   deadlineSource.IsCancellationRequested)
         {
-            // Only a wait that was still in flight implies a running session worth interrupting.
-            if (!responseReceived)
+            // Only a completed 204 proves the session was idle. A timeout while headers or a
+            // non-204 body are still pending means the wait was in flight, so interrupt it.
+            if (!idleConfirmed)
             {
                 await InterruptAfterTimeoutAsync(sessionId).ConfigureAwait(false);
             }
@@ -206,11 +219,11 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
 
         for (var page = 0; page < MaxMessagePages; page++)
         {
-            var query = $"?order=asc&limit={MessagePageSize}";
-            if (cursor is not null)
-            {
-                query += $"&cursor={Uri.EscapeDataString(cursor)}";
-            }
+            // `order` is only valid on the first page; the published cursor contract forbids
+            // combining it with `cursor`.
+            var query = cursor is null
+                ? $"?order=asc&limit={MessagePageSize}"
+                : $"?limit={MessagePageSize}&cursor={Uri.EscapeDataString(cursor)}";
 
             using var request = new HttpRequestMessage(
                 HttpMethod.Get,
@@ -263,7 +276,7 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
             .ConfigureAwait(false);
         var statsData = RequireDataObject(statsDocument.RootElement, "get stats");
         var total = ParseUsage(statsData, "get stats");
-        var sessionCount = RequireInt(statsData, "sessions", "get stats");
+        var sessionCount = RequireLong(statsData, "sessions", "get stats");
         if (sessionCount < 0)
         {
             throw Protocol("get stats", "reported a negative session count", statsData);
@@ -286,7 +299,13 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
         }
 
         var usage = ParseUsage(sessionData, "get session");
-        return new OpenCodeStats(total, sessionCount, new OpenCodeSessionUsage(id, usage));
+        var outcome = ReadString(sessionData, "outcome");
+        if (outcome is not null && outcome is not ("succeeded" or "failed" or "interrupted"))
+        {
+            throw Protocol("get session", $"reported unknown outcome '{outcome}'", sessionData);
+        }
+
+        return new OpenCodeStats(total, sessionCount, new OpenCodeSessionUsage(id, usage, outcome));
     }
 
     public async Task<OpenCodeDiff> GetDiffAsync(
@@ -315,8 +334,8 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
 
             var file = RequireString(item, "file", "get diff");
             var patch = RequireStringValue(item, "patch", "get diff");
-            var additions = RequireInt(item, "additions", "get diff");
-            var deletions = RequireInt(item, "deletions", "get diff");
+            var additions = RequireLong(item, "additions", "get diff");
+            var deletions = RequireLong(item, "deletions", "get diff");
             var status = RequireString(item, "status", "get diff");
 
             if (additions < 0 || deletions < 0)
@@ -560,10 +579,49 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
                 _ => ReadString(item, "text") ?? string.Empty
             };
 
-            messages.Add(new OpenCodeMessage(id, type, text, createdAt));
+            string? outcome = null;
+            OpenCodeMessageError? error = null;
+            if (string.Equals(type, "idle", StringComparison.Ordinal))
+            {
+                outcome = RequireString(item, "outcome", "get messages");
+                if (outcome is not ("succeeded" or "failed" or "interrupted"))
+                {
+                    throw Protocol("get messages", $"idle message reported unknown outcome '{outcome}'", item);
+                }
+
+                error = ParseMessageError(item);
+            }
+
+            messages.Add(new OpenCodeMessage(id, type, text, createdAt, outcome, error));
         }
 
         return (messages, next);
+    }
+
+    private static OpenCodeMessageError? ParseMessageError(JsonElement item)
+    {
+        if (!item.TryGetProperty("error", out var error) || error.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (error.ValueKind != JsonValueKind.Object)
+        {
+            throw Protocol("get messages", "idle error was not a JSON object", item);
+        }
+
+        var type = RequireString(error, "type", "get messages");
+        var message = RequireStringValue(error, "message", "get messages");
+        var status = ReadOptionalInt(error, "status", "get messages");
+        string? responseBody = null;
+
+        if (error.TryGetProperty("response", out var response) &&
+            response.ValueKind == JsonValueKind.Object)
+        {
+            responseBody = ReadString(response, "body");
+        }
+
+        return new OpenCodeMessageError(type, message, status, responseBody);
     }
 
     private static string ParseAssistantText(JsonElement item)
@@ -736,14 +794,16 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
         return value.GetString();
     }
 
-    private static int RequireInt(JsonElement element, string property, string operation)
+    private static int? ReadOptionalInt(JsonElement element, string property, string operation)
     {
-        if (element.ValueKind != JsonValueKind.Object ||
-            !element.TryGetProperty(property, out var value) ||
-            value.ValueKind != JsonValueKind.Number ||
-            !value.TryGetInt32(out var result))
+        if (!element.TryGetProperty(property, out var value) || value.ValueKind == JsonValueKind.Null)
         {
-            throw Protocol(operation, $"response did not contain an integer '{property}'", element);
+            return null;
+        }
+
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var result))
+        {
+            throw Protocol(operation, $"response contained a non-integer '{property}'", element);
         }
 
         return result;
@@ -793,6 +853,29 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
         return new OpenCodeProtocolException(
             $"OpenCode {operation} {detail}." + BodySuffix(raw),
             responseBody: raw);
+    }
+
+    private static string? ReadErrorTag(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body, DocumentOptions);
+            var root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object &&
+                   root.TryGetProperty("_tag", out var tag) &&
+                   tag.ValueKind == JsonValueKind.String
+                ? tag.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static OpenCodeTimeoutException Timeout(string sessionId, DateTimeOffset deadline) =>

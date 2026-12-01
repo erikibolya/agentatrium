@@ -241,6 +241,33 @@ public sealed class OpenCodeRunApiTests
     }
 
     [Fact]
+    public async Task Prompt_502WithoutSkillLoadErrorTag_ThrowsUnavailable()
+    {
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Fail);
+        server.FailureMessage = "bad gateway";
+        server.PromptFailureTag = null;
+        using var client = server.CreateClient();
+        var api = CreateApi(client);
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var directory = NewTempDirectory();
+
+        try
+        {
+            var created = await api.CreateSessionAsync(directory, "Proxy failure", timeout.Token);
+
+            var exception = await Assert.ThrowsAsync<OpenCodeUnavailableException>(() =>
+                api.PromptAsync(created.Id, "Fail through a proxy", timeout.Token));
+
+            Assert.Equal(HttpStatusCode.BadGateway, exception.StatusCode);
+            Assert.Contains("bad gateway", exception.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            TryDelete(directory);
+        }
+    }
+
+    [Fact]
     public async Task Prompt_500_ThrowsUnavailable()
     {
         await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Fail);
@@ -336,6 +363,38 @@ public sealed class OpenCodeRunApiTests
 
             Assert.Equal(HttpStatusCode.ServiceUnavailable, exception.StatusCode);
             Assert.Contains("wait is unavailable", exception.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            TryDelete(directory);
+        }
+    }
+
+    [Fact]
+    public async Task Wait_TimeoutWhileReadingA503Body_StillInterrupts()
+    {
+        await using var server = await FakeOpenCodeServer.StartAsync();
+        using var client = server.CreateClient();
+        var api = CreateApi(client);
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var directory = NewTempDirectory();
+
+        try
+        {
+            var created = await api.CreateSessionAsync(directory, "Stalled 503", timeout.Token);
+            await api.PromptAsync(created.Id, "Work", timeout.Token);
+
+            server.Mode = FakeOpenCodeMode.Fail;
+            server.WaitFailureBodyDelayMs = 2000;
+
+            await Assert.ThrowsAsync<OpenCodeTimeoutException>(() =>
+                api.WaitAsync(created.Id, DateTimeOffset.UtcNow.AddMilliseconds(600), timeout.Token));
+
+            Assert.Single(
+                server.Requests,
+                request => request.Method == "POST" &&
+                           request.Path == $"/api/session/{created.Id}/interrupt");
+            Assert.Equal("interrupted", server.FindSession(created.Id)!.Status);
         }
         finally
         {
@@ -468,13 +527,54 @@ public sealed class OpenCodeRunApiTests
 
             Assert.Equal(3, messages.Messages.Count);
             Assert.Equal(server.AssistantReply, messages.Summary);
-            Assert.True(
-                server.Requests.Count(request =>
-                    request.Method == "GET" &&
-                    request.Path.StartsWith($"/api/session/{created.Id}/message", StringComparison.Ordinal)) >= 3);
-            Assert.Contains(
-                server.Requests,
-                request => request.Path.Contains("cursor=", StringComparison.Ordinal));
+
+            var messageRequests = server.Requests
+                .Where(request => request.Method == "GET" &&
+                                  request.Path.StartsWith(
+                                      $"/api/session/{created.Id}/message",
+                                      StringComparison.Ordinal))
+                .ToList();
+
+            Assert.True(messageRequests.Count >= 3, "Expected at least three message pages.");
+            Assert.Contains("order=asc", messageRequests[0].Path, StringComparison.Ordinal);
+            Assert.DoesNotContain("order=", messageRequests[1].Path, StringComparison.Ordinal);
+            Assert.Contains("cursor=", messageRequests[1].Path, StringComparison.Ordinal);
+        }
+        finally
+        {
+            TryDelete(directory);
+        }
+    }
+
+    [Fact]
+    public async Task Messages_ExposeFailedIdleOutcomeAndError()
+    {
+        await using var server = await FakeOpenCodeServer.StartAsync();
+        server.FailureMessage = "the agent failed";
+        using var client = server.CreateClient();
+        var api = CreateApi(client);
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var directory = NewTempDirectory();
+
+        try
+        {
+            var created = await api.CreateSessionAsync(directory, "Failed idle", timeout.Token);
+            await api.PromptAsync(created.Id, "Work", timeout.Token);
+
+            server.Mode = FakeOpenCodeMode.Fail;
+            await Assert.ThrowsAsync<OpenCodeUnavailableException>(() =>
+                api.WaitAsync(created.Id, DateTimeOffset.UtcNow.AddSeconds(5), timeout.Token));
+
+            var messages = await api.GetMessagesAsync(created.Id, timeout.Token);
+            var idle = Assert.Single(messages.Messages, message => message.Type == "idle");
+
+            Assert.Equal("failed", idle.Outcome);
+            Assert.NotNull(idle.Error);
+            Assert.Equal("error", idle.Error!.Type);
+            Assert.Equal("the agent failed", idle.Error.Message);
+
+            var stats = await api.GetStatsAsync(created.Id, timeout.Token);
+            Assert.Equal("failed", stats.Session.Outcome);
         }
         finally
         {
@@ -523,6 +623,7 @@ public sealed class OpenCodeRunApiTests
         {
             var created = await api.CreateSessionAsync(directory, "Stats", timeout.Token);
             await api.PromptAsync(created.Id, "Spend some tokens", timeout.Token);
+            await api.WaitAsync(created.Id, DateTimeOffset.UtcNow.AddSeconds(5), timeout.Token);
 
             var stats = await api.GetStatsAsync(created.Id, timeout.Token);
 
@@ -532,11 +633,12 @@ public sealed class OpenCodeRunApiTests
             Assert.Equal(234, stats.Total.OutputTokens);
             Assert.Equal(0.01m, stats.Cost);
             Assert.Equal(1234, stats.Tokens);
-            Assert.Equal(1, stats.SessionCount);
+            Assert.Equal(1L, stats.SessionCount);
 
             Assert.Equal(created.Id, stats.Session.SessionId);
             Assert.Equal(0.01m, stats.Session.Cost);
             Assert.Equal(1234, stats.Session.Tokens);
+            Assert.Equal("succeeded", stats.Session.Outcome);
 
             Assert.Contains(
                 server.Requests,
@@ -570,7 +672,7 @@ public sealed class OpenCodeRunApiTests
 
             var stats = await api.GetStatsAsync(first.Id, timeout.Token);
 
-            Assert.Equal(2, stats.SessionCount);
+            Assert.Equal(2L, stats.SessionCount);
             Assert.Equal(0.02m, stats.Total.Cost);
             Assert.Equal(2468, stats.Total.Tokens);
             Assert.Equal(first.Id, stats.Session.SessionId);
@@ -605,8 +707,8 @@ public sealed class OpenCodeRunApiTests
 
             var file = Assert.Single(diff.Files);
             Assert.Equal("src/output.txt", file.File);
-            Assert.Equal(2, file.Additions);
-            Assert.Equal(0, file.Deletions);
+            Assert.Equal(2L, file.Additions);
+            Assert.Equal(0L, file.Deletions);
             Assert.Equal("added", file.Status);
             Assert.Contains("+line one", file.Patch, StringComparison.Ordinal);
             Assert.Contains("+line two", file.Patch, StringComparison.Ordinal);
