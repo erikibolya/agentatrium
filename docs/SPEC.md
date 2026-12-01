@@ -135,6 +135,8 @@ while not stopped:
 - A human presses Pause or Stop.
 - A required approval is rejected.
 
+A project-level stop is persisted in `ProjectLoops.StopReason` (`LoopStopReason`) with a human-readable `StopDetail`. A task that leaves the queue for a reason other than success is persisted in `TaskItems.StopReason` (`TaskStopReason`) and `StopDetail`, so a retry prompt and the board can explain why.
+
 ### Definition of done
 
 A task is done only when:
@@ -173,12 +175,13 @@ Core tables:
 
 | Table | Key fields |
 |---|---|
-| `Projects` | `Id`, `Name`, `RepoPath`, `DefaultBranch`, `SetupCommand`, `VerifyCommand`, `BudgetUsd` |
+| `Projects` | `Id`, `Name`, `RepoPath`, `DefaultBranch`, `SetupCommand`, `VerifyCommand`, `WorktreeRoot`, `BudgetUsd`, `DailyBudgetUsd` |
 | `Roles` | `Id`, `Name`, `AgentName`, `Model`, `SystemPrompt`, `PermissionsJson` |
 | `Agents` | `Id`, `ProjectId`, `RoleId`, `DisplayName`, `Initials`, `Color`, `DeskIndex`, `State`, `CurrentTask`, `CostToday` |
-| `TaskItems` | `Id`, `ProjectId`, `RoleId`, `Title`, `Description`, `AcceptanceCriteria`, `Status`, `Priority`, `Attempts`, `MaxAttempts` |
-| `Runs` | `Id`, `TaskId`, `AgentInstanceId`, `OpenCodeSessionId`, `Status`, `StartedAt`, `EndedAt`, `CostUsd`, `Tokens`, `Summary` |
-| `RunEvents` | `Id`, `RunId`, `Type`, `PayloadJson`, `CreatedAt` |
+| `TaskItems` | `Id`, `ProjectId`, `RoleId`, `Title`, `Description`, `AcceptanceCriteria`, `Status`, `Priority`, `Attempts`, `MaxAttempts`, `AvailableAt`, `LeaseOwner`, `LeaseUntil`, `StopReason`, `StopDetail` |
+| `Runs` | `Id`, `TaskId`, `AgentInstanceId`, `OpenCodeSessionId`, `Status`, `Attempt`, `WorktreePath`, `BranchName`, `CommitSha`, `PromptText`, `UsageJson`, `DiffStat`, `VerifyCommand`, `VerifyExitCode`, `VerifyStdout`, `VerifyStderr`, `VerifyDurationMs`, `FailureReason`, `Feedback`, `StartedAt`, `EndedAt`, `CostUsd`, `Tokens`, `Summary` |
+| `RunEvents` | `Id` (UUIDv7), `RunId`, `Type`, `PayloadJson`, `CreatedAt` |
+| `ProjectLoops` | `Id`, `ProjectId` (unique), `Status`, `StopReason`, `StopDetail`, `StartedAt`, `DeadlineAt`, `UpdatedAt`, `UpdatedBy`, `LastHeartbeatAt` |
 | `Approvals` | `Id`, `RunId`, `Kind`, `PayloadJson`, `Status`, `CreatedAt`, `DecidedAt` |
 
 Queue claim (Postgres):
@@ -196,7 +199,19 @@ WHERE "Id" = (
 RETURNING *;
 ```
 
-Lease fields are planned for M2; the current schema seeds the board without a live queue.
+The M2 schema adds the lease columns and the queue indexes:
+
+- `ix_tasks_claim` on `("ProjectId", "Priority", "CreatedAt", "AvailableAt")` where the task is `Ready`.
+- `ix_tasks_lease` on `("LeaseUntil")` where a lease exists.
+- `ux_runs_active_task` allows at most one `Starting`, `Running` or `WaitingForApproval` run per task.
+- `ux_runs_task_attempt` makes `("TaskId", "Attempt")` unique, so a retry always gets a new attempt number.
+- `ix_runs_active` serves the active-run lookup.
+
+`AvailableAt` defaults to `now()` and `Runs.Attempt` defaults to `1`; existing rows are backfilled by the migration. Enums are stored as their names. `ProjectLoops` has exactly one row per project: the migration inserts a `Stopped` row for every existing project, the demo seed creates it for a fresh database, and `ProjectLoopStore.GetOrCreateAsync` creates it for projects added later.
+
+The M2 migration is upgrade-safe for legacy data. Before creating the unique indexes it renumbers every run per task (`StartedAt`, then `Id`), so `Attempt` becomes 1, 2, 3… within each task, and lifts `TaskItems.Attempts` to `max(TaskItems.Attempts, max(Runs.Attempt))` so `Attempts + 1` cannot collide with the unique attempt index. If a legacy task has more than one active run, the newest (`StartedAt DESC`, then `Id DESC`, which also decides equal start times) stays active; older active runs are marked `Failed` with `EndedAt = now()`, `FailureReason = 'SupersededByMigration'` and a summary that keeps their previous summary. Pending approvals attached to superseded runs are marked `Expired` with `DecidedAt = now()`; approvals on the surviving run are untouched. Runs, events and approvals are never deleted by the repair.
+
+`Down` reverses only the schema. It does not undo the repair (attempt renumbering, reconciled `Attempts`, superseded statuses/summaries or expired approvals), and the dropped columns lose their values; take a backup before downgrading a real installation.
 
 ## 11. UI
 

@@ -8,10 +8,41 @@ public sealed class Project
     public string DefaultBranch { get; set; } = "main";
     public string? SetupCommand { get; set; }
     public string? VerifyCommand { get; set; }
+    public string? WorktreeRoot { get; set; }
     public decimal BudgetUsd { get; set; } = 25m;
+    public decimal? DailyBudgetUsd { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public List<AgentInstance> Agents { get; set; } = [];
     public List<TaskItem> Tasks { get; set; } = [];
+    public ProjectLoop? Loop { get; set; }
+}
+
+/// <summary>
+/// One supervisor loop per project. The row is the durable state of the outer loop: whether it is
+/// running, why it stopped and when it last heartbeated. Transitions are owned by M2.12.
+/// </summary>
+public sealed class ProjectLoop
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid ProjectId { get; set; }
+    public Project Project { get; set; } = null!;
+    public LoopStatus Status { get; set; } = LoopStatus.Stopped;
+    public LoopStopReason? StopReason { get; set; }
+    public string? StopDetail { get; set; }
+    public DateTimeOffset? StartedAt { get; set; }
+    public DateTimeOffset? DeadlineAt { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public string UpdatedBy { get; set; } = ProjectLoopActors.Supervisor;
+    public DateTimeOffset? LastHeartbeatAt { get; set; }
+}
+
+/// <summary>The actors allowed to write <see cref="ProjectLoop.UpdatedBy"/>.</summary>
+public static class ProjectLoopActors
+{
+    public const string Human = "human";
+    public const string Supervisor = "supervisor";
+    public const string Migration = "migration";
+    public const string Seed = "seed";
 }
 
 public sealed class Role
@@ -58,8 +89,13 @@ public sealed class TaskItem
     public int Attempts { get; set; }
     public int MaxAttempts { get; set; } = 3;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset AvailableAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
+    public string? LeaseOwner { get; set; }
+    public DateTimeOffset? LeaseUntil { get; set; }
+    public TaskStopReason? StopReason { get; set; }
+    public string? StopDetail { get; set; }
     public List<Run> Runs { get; set; } = [];
 }
 
@@ -72,6 +108,20 @@ public sealed class Run
     public AgentInstance Agent { get; set; } = null!;
     public string? OpenCodeSessionId { get; set; }
     public RunStatus Status { get; set; } = RunStatus.Starting;
+    public int Attempt { get; set; } = 1;
+    public string? WorktreePath { get; set; }
+    public string? BranchName { get; set; }
+    public string? CommitSha { get; set; }
+    public string? PromptText { get; set; }
+    public string? UsageJson { get; set; }
+    public string? DiffStat { get; set; }
+    public string? VerifyCommand { get; set; }
+    public int? VerifyExitCode { get; set; }
+    public string? VerifyStdout { get; set; }
+    public string? VerifyStderr { get; set; }
+    public int? VerifyDurationMs { get; set; }
+    public string? FailureReason { get; set; }
+    public string? Feedback { get; set; }
     public DateTimeOffset StartedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? EndedAt { get; set; }
     public decimal CostUsd { get; set; }
@@ -83,7 +133,8 @@ public sealed class Run
 
 public sealed class RunEvent
 {
-    public Guid Id { get; set; } = Guid.NewGuid();
+    /// <summary>Time-ordered UUIDv7 so event ids sort with their creation time.</summary>
+    public Guid Id { get; set; } = Guid.CreateVersion7();
     public Guid RunId { get; set; }
     public Run Run { get; set; } = null!;
     public string Type { get; set; } = string.Empty;

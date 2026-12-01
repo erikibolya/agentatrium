@@ -1,0 +1,30 @@
+using AgentAtrium.Infrastructure;
+using AgentAtrium.Infrastructure.Data;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace AgentAtrium.Tests;
+
+public sealed class DependencyInjectionTests
+{
+    [Fact]
+    public void AddAtriumInfrastructure_RegistersProjectLoopStore()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:Atrium"] = "Host=localhost;Database=test;Username=test;Password=test"
+            })
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddAtriumInfrastructure(configuration);
+
+        using var provider = services.BuildServiceProvider();
+        var store = provider.GetService<ProjectLoopStore>();
+
+        Assert.NotNull(store);
+        Assert.Same(store, provider.GetService<ProjectLoopStore>());
+    }
+}

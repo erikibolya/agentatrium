@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Infrastructure.Data;
 
 namespace AgentAtrium.Tests.Database;
 
@@ -11,4 +12,57 @@ internal static class TestData
         DefaultBranch = "dev",
         CreatedAt = DateTimeOffset.UtcNow
     };
+
+    /// <summary>
+    /// Persists the smallest graph a run needs — project, role, agent instance and a Ready task —
+    /// and returns it for the test to attach runs or loop assertions to.
+    /// </summary>
+    public static async Task<TaskGraph> SeedTaskGraphAsync(
+        AtriumDbContext db,
+        CancellationToken cancellationToken = default)
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var project = new Project
+        {
+            Name = $"test-project-{suffix}",
+            RepoPath = "/tmp/agentatrium-tests",
+            DefaultBranch = "dev",
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+
+        var role = new Role
+        {
+            Name = $"test-role-{suffix}",
+            AgentName = "test-agent",
+            SystemPrompt = "test",
+            PermissionsJson = "{}"
+        };
+
+        var agent = new AgentInstance
+        {
+            Project = project,
+            Role = role,
+            DisplayName = "Test Agent",
+            Initials = "TA",
+            Color = "#ffffff",
+            DeskIndex = 0
+        };
+
+        var task = new TaskItem
+        {
+            Project = project,
+            Role = role,
+            Title = $"test-task-{suffix}",
+            Description = "test",
+            AcceptanceCriteria = "test",
+            Status = WorkItemStatus.Ready
+        };
+
+        db.AddRange(project, role, agent, task);
+        await db.SaveChangesAsync(cancellationToken);
+
+        return new TaskGraph(project, role, agent, task);
+    }
 }
+
+internal sealed record TaskGraph(Project Project, Role Role, AgentInstance Agent, TaskItem Task);

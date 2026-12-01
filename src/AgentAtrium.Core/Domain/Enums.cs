@@ -40,3 +40,38 @@ public enum ApprovalStatus
     Rejected,
     Expired
 }
+
+public enum LoopStatus
+{
+    Stopped,
+    Running,
+    Paused
+}
+
+public enum LoopStopReason
+{
+    None,
+    QueueEmpty,
+    BudgetExhausted,
+    Deadline,
+    RepeatedFailure,
+    OpenCodeUnavailable,
+    StoppedByHuman,
+    PausedByHuman,
+    MaxAttempts,
+    UnexpectedError
+}
+
+public enum TaskStopReason
+{
+    None,
+    MaxAttempts,
+    VerifyFailed,
+    WorktreeFailed,
+    OpenCodeFailed,
+    Timeout,
+    Cancelled,
+    HumanBlocked,
+    EmptyDiff,
+    SessionDirectory
+}
