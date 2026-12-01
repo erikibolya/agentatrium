@@ -56,4 +56,4 @@ jobs:
       - name: Verify web assets exist
         run: |
           test -s src/AgentAtrium.Web/wwwroot/app.css
-          test -s src/AgentAtrium.Web/wwwroot/js/office.js
+          test -s src/AgentAtrium.Web/wwwroot/js/office-pixel.js

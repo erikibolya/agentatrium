@@ -9,8 +9,8 @@
   "scripts": {
     "build:css": "npx @tailwindcss/cli -i ./src/app.css -o ../src/AgentAtrium.Web/wwwroot/app.css --minify",
     "watch:css": "npx @tailwindcss/cli -i ./src/app.css -o ../src/AgentAtrium.Web/wwwroot/app.css --watch",
-    "build:js": "esbuild src/office.ts --bundle --format=esm --outfile=../src/AgentAtrium.Web/wwwroot/js/office.js --minify",
-    "watch:js": "esbuild src/office.ts --bundle --format=esm --outfile=../src/AgentAtrium.Web/wwwroot/js/office.js --watch",
+    "build:js": "esbuild src/office-pixel.ts --bundle --format=esm --outfile=../src/AgentAtrium.Web/wwwroot/js/office-pixel.js --minify",
+    "watch:js": "esbuild src/office-pixel.ts --bundle --format=esm --outfile=../src/AgentAtrium.Web/wwwroot/js/office-pixel.js --watch",
     "build": "npm run build:css && npm run build:js",
     "dev": "concurrently \"npm:watch:css\" \"npm:watch:js\""
   },

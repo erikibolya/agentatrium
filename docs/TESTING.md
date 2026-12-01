@@ -192,21 +192,31 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | A database failure throws instead of returning demo data | `DashboardServiceTests.GetSnapshot_WhenTheDatabaseIsUnreachable_ThrowsInsteadOfReturningDemoData` | ✅ |
 | A cancelled dashboard read propagates the cancellation | `DashboardServiceTests.GetSnapshot_WhenTheReadIsCancelled_PropagatesTheCancellation` | ✅ |
 | Board card renders verified, verify failed, no verify and no-run states with the failure reason | `TaskCardViewRenderingTests.VerifiedRun_RendersTheVerifiedBadgeRunMetaAndBranch` / `FailedVerify_RendersTheFailedBadgeExitCodeAndPersistedFailureReason` / `RunWithoutVerifyEvidence_RendersNoVerifyInsteadOfAPass` / `TaskWithoutARun_RendersNoRunAndNoFabricatedEvidence` | ✅ |
+| Board task priority renders the numeric value, not the Razor expression text | `TaskCardViewRenderingTests.Priority_RendersTheNumericValueNotTheRazorExpressionText` | ✅ |
 | Home renders persisted run evidence and none of the removed role scripts or disabled controls | `HomeLiveRenderingTests.Home_RendersThePersistedRunEvidenceAndNotTheRemovedFakeScript` | ✅ |
 | Selecting a task renders its persisted run detail and event timeline in the sidebar | `HomeLiveRenderingTests.Home_SelectedTask_RendersThePersistedRunDetailAndEventTimeline` | ✅ |
 | A selected task without a run shows the empty state and reads no run | `HomeLiveRenderingTests.Home_SelectedTaskWithoutARun_ShowsTheEmptyStateAndReadsNoRun` | ✅ |
 | Auto-refresh keeps the agent selection and the board view | `HomeLiveRenderingTests.Home_AutoRefresh_KeepsTheAgentSelectionAndTheBoardView` | ✅ |
-| Auto-refresh keeps the task selection and the office view and reloads changed run evidence | `HomeLiveRenderingTests.Home_AutoRefresh_KeepsTheSelectedTaskAndTheOfficeView` | ✅ |
+| Auto-refresh keeps the task selection; the office hides the board sidebars and Board restores the refreshed run evidence | `HomeLiveRenderingTests.Home_AutoRefresh_KeepsTheSelectedTaskAndTheOfficeView` | ✅ |
+| Office mode is full-bleed and hides both board sidebars | `HomeLiveRenderingTests.Home_OfficeMode_RendersFullBleedOfficeAndHidesTheBoardSidebars` | ✅ |
+| A canvas click selects the shared agent and Board shows that agent | `HomeLiveRenderingTests.Home_OfficeMode_CanvasClickSelectsTheSharedAgentAndTheBoardKeepsIt` | ✅ |
+| A paused refresh reaches the office canvas and never claims live | `HomeLiveRenderingTests.Home_OfficeMode_PausedRefreshReachesTheCanvasAndNeverClaimsLive` | ✅ |
 | A failed refresh keeps the last good snapshot and reports paused, never live | `HomeLiveRenderingTests.Home_FailedRefresh_KeepsTheLastGoodSnapshotAndShowsTheHonestHint` | ✅ |
 | A first read failure shows the read-failed screen, never a live demo board | `HomeLiveRenderingTests.Home_InitialReadFailure_ShowsTheErrorScreenAndNeverAFakeLiveBoard` | ✅ |
 | A reachable database without a project shows the empty state | `HomeLiveRenderingTests.Home_EmptyDatabase_ShowsTheEmptyStateInsteadOfADemoBoard` | ✅ |
 | A transient run-detail failure is retried on the next refresh | `HomeLiveRenderingTests.Home_TransientRunDetailFailure_RetriesOnTheNextRefresh` | ✅ |
 | A slow refresh never starts a second concurrent read | `HomeLiveRenderingTests.Home_SlowLoad_DoesNotStartASecondRead` | ✅ |
-| Office initializes the canvas once and updates it from a new snapshot without a remount | `OfficeViewRenderingTests.FirstRender_ImportsTheModuleAndInitializesTheCanvasWithTheSnapshot` / `SnapshotChange_UpdatesTheExistingCanvasInsteadOfReinitializingIt` | ✅ |
-| The office badge follows the board state: paused, unknown and no snapshot time | `OfficeViewRenderingTests.PausedBoard_RendersPausedInsteadOfLive` / `UnknownStateWithoutASnapshotTime_RendersNoSnapshotInsteadOfLive` | ✅ |
-| Deactivating the office destroys the canvas and returning reinitializes it | `OfficeViewRenderingTests.Deactivate_DestroysTheCanvasAndReinitializesItOnReturn` | ✅ |
-| A disconnected circuit marks the canvas offline instead of throwing | `OfficeViewRenderingTests.DisconnectedCircuit_MarksTheCanvasOfflineInsteadOfThrowing` | ✅ |
-| Disposing the office destroys and releases the canvas | `OfficeViewRenderingTests.Dispose_DestroysAndReleasesTheCanvas` | ✅ |
+| Pixel office initializes once with the real payload and live state, then updates without a remount | `PixelOfficeViewRenderingTests.FirstRender_InitializesOnceWithTheRealPayloadAndLiveState` / `SnapshotChange_SendsOneUpdateWithTheNewState` / `SameParameters_DoNotInitializeOrUpdateTwice` | ✅ |
+| A live-state change updates the canvas even when the snapshot is unchanged | `PixelOfficeViewRenderingTests.LiveStateChange_SendsUpdateEvenWhenTheSnapshotIsUnchanged` | ✅ |
+| Selection-only changes use `setSelection`, and a canvas click calls the JSInvokable callback | `PixelOfficeViewRenderingTests.SelectionOnlyChange_SendsSetSelectionInsteadOfARedraw` / `CanvasClick_CallsOnSelectAgentThroughTheJsInvokable` | ✅ |
+| Zoom, Fit and Back to board forward correctly; dispose destroys and releases the canvas once | `PixelOfficeViewRenderingTests.ZoomAndFit_ForwardToTheModule_AndDisposeDestroysOnce` / `BackToBoard_InvokesThePageCallback` | ✅ |
+| The toolbar and sidebar share the effective live state; a disconnected update shows offline; dispose during init releases one canvas | `PixelOfficeViewRenderingTests.StaticRender_PassesTheLiveStateToTheOfficeSidebar` / `DisconnectedUpdate_MarksTheCanvasOfflineAndStopsFurtherInterop` / `DisposeDuringInit_DestroysTheCanvasAfterInitReturns` | ✅ |
+| Office sidebar renders real counts, agents, project, OpenCode, supervisor and loop rows | `OfficeSidebarRenderingTests.RendersRealCountsAgentsProjectTaskAndSystemValues` | ✅ |
+| Office sidebar latest tasks show persisted run evidence, verify badges, failure, branch/commit and run links | `OfficeSidebarRenderingTests.LatestRuns_UseThePersistedRunEvidenceAndLinkToTheRunPage` | ✅ |
+| Office sidebar selection highlights the row and invokes the shared selection callback | `OfficeSidebarRenderingTests.SelectedAgent_RendersTheHighlightOnItsRowAndTheCallbackFires` | ✅ |
+| A paused board never renders the sidebar as live; empty data has explicit states | `OfficeSidebarRenderingTests.PausedReadState_NeverRendersTheSidebarAsLive` / `EmptySnapshot_RendersExplicitEmptyStatesAndNoDemoFallback` | ✅ |
+| The office sidebar renders no invented meeting, leaderboard or chat sections | `OfficeSidebarRenderingTests.Sidebar_DoesNotRenderInventedMeetingLeaderboardOrChatSections` | ✅ |
+| `/office-preview` keeps the same persisted snapshot, run evidence, empty and read-failure contract | `OfficePreviewPageTests.Page_DeclaresThePreviewRoute` / `Page_RendersThePixelOfficeWithThePersistedSnapshotAndRunEvidence` / `Page_WithoutAProject_ShowsTheEmptyFloorInsteadOfADemo` / `Page_InitialReadFailure_ShowsThePausedErrorScreen` / `Page_LaterReadFailure_KeepsTheLastGoodSnapshotAndSendsPausedToTheCanvas` | ✅ |
 | Loop start/pause/resume/stop round-trips through the durable row and wakes the worker | `LoopControlServiceTests.StartPauseResumeStop_RoundTripsThroughTheDurableRowAndSignalsTheWorker` | ✅ |
 | An invalid loop action returns a typed error and persists nothing | `LoopControlServiceTests.InvalidAction_ReturnsATypedErrorAndDoesNotPersistOrSignal` | ✅ |
 | A loop action after another actor's transition loses cleanly and keeps their state | `LoopControlServiceTests.Action_AfterAnotherActorChangedTheRow_LosesCleanlyAndKeepsTheirState` | ✅ |

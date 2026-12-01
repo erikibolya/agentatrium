@@ -1,0 +1,279 @@
+@page "/office-preview"
+@using System.Globalization
+@using AgentAtrium.Web.Components.Office
+@using AgentAtrium.Web.Models
+@inject IDashboardService Dashboard
+@inject ILogger<OfficePreview> Logger
+@implements IAsyncDisposable
+
+<PageTitle>AgentAtrium — Pixel office</PageTitle>
+
+@if (_loading)
+{
+    <div class="flex h-screen items-center justify-center bg-[#0a1220]">
+        <div class="text-center">
+            <div class="mx-auto grid h-10 w-10 animate-pulse place-items-center bg-lime-300 text-[10px] font-black text-[#08111b]">AA</div>
+            <p class="mt-4 font-mono text-[10px] uppercase tracking-[0.3em] text-slate-500">Opening the floor</p>
+        </div>
+    </div>
+}
+else if (_snapshot is null)
+{
+    <div class="flex h-screen items-center justify-center bg-[#0a1220] px-6">
+        <div class="max-w-md border border-white/10 bg-[#0b1523] p-6 text-center">
+            <p class="font-mono text-[10px] uppercase tracking-[0.24em] @(EmptyIsError ? "text-amber-300" : "text-lime-300/80")">
+                @(EmptyIsError ? "Read failed" : "Empty floor")
+            </p>
+            <h1 class="mt-3 text-xl font-semibold text-white">
+                @(EmptyIsError ? "The office could not be read." : "No project is persisted yet.")
+            </h1>
+            <p class="mt-2 text-sm leading-6 text-slate-400">@EmptyMessage</p>
+            <p class="mt-2 text-[11px] leading-5 text-slate-500">
+                The office shows persisted state only. @RefreshHint
+            </p>
+            <p data-testid="office-preview-live"
+               data-live="@LiveState"
+               class="mt-4 inline-flex items-center gap-2 border px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] @OfficeDisplay.LiveChip(LiveState)">
+                <span class="h-1.5 w-1.5 rounded-full @OfficeDisplay.LiveDot(LiveState)"></span>
+                @LiveText
+            </p>
+            <div class="mt-4">
+                <a href="/" class="inline-block border border-white/15 px-3 py-2 font-mono text-[10px] uppercase tracking-[0.12em] text-slate-300">Back to board</a>
+            </div>
+        </div>
+    </div>
+}
+else
+{
+    <div class="flex h-screen flex-col overflow-hidden bg-[#0a1220]" data-testid="office-preview">
+        @if (_refreshError is not null)
+        {
+            <div role="alert"
+                 data-testid="office-read-error"
+                 class="shrink-0 border-b border-amber-300/20 bg-amber-300/[0.06] px-4 py-2 text-[11px] leading-5 text-amber-100">
+                Office refresh failed: @_refreshError
+                @if (_lastGoodAt is { } lastGood)
+                {
+                    <span class="text-amber-100/70"> · showing the last good snapshot from @OfficeDisplay.Timestamp(lastGood)</span>
+                }
+            </div>
+        }
+        <div class="min-h-0 flex-1">
+            <PixelOfficeView Snapshot="_snapshot"
+                             SnapshotAt="_lastGoodAt"
+                             LiveState="@LiveState"
+                             ProjectId="@_snapshot.ProjectId"
+                             SelectedAgentId="_selectedAgentId"
+                             OnSelectAgent="SelectAgent" />
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>How often the standalone preview re-reads the snapshot; zero disables polling.</summary>
+    [Parameter] public TimeSpan RefreshInterval { get; set; } = TimeSpan.FromSeconds(3);
+
+    private DashboardSnapshot? _snapshot;
+    private DateTimeOffset? _lastGoodAt;
+    private Guid? _selectedAgentId;
+    private string? _refreshError;
+    private string? _initialError;
+    private bool _loading = true;
+    private bool _loadInProgress;
+    private long _loadVersion;
+    private CancellationTokenSource? _loopCts;
+    private Task? _loopTask;
+
+    private string LiveState => _refreshError is not null
+        ? "paused"
+        : _snapshot is not null && _lastGoodAt is not null
+            ? "live"
+            : "unknown";
+
+    private string LiveText => _refreshError is not null
+        ? _lastGoodAt is { } pausedAt
+            ? $"Paused · last update {OfficeDisplay.Timestamp(pausedAt)}"
+            : "Paused · no successful read"
+        : _snapshot is null
+            ? "No snapshot yet"
+            : _lastGoodAt is { } liveAt
+                ? $"Live · updated {OfficeDisplay.Timestamp(liveAt)}"
+                : "Waiting for the first read";
+
+    private bool EmptyIsError => _initialError is not null;
+
+    private string EmptyMessage => _initialError
+        ?? "The database answered but has no project to draw.";
+
+    private string RefreshHint => RefreshInterval > TimeSpan.Zero
+        ? $"Retrying every {RefreshInterval.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture)} s."
+        : "Automatic refresh is disabled; reload to retry.";
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshAsync();
+        _loading = false;
+    }
+
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || RefreshInterval <= TimeSpan.Zero || _loopCts is not null)
+        {
+            return Task.CompletedTask;
+        }
+
+        _loopCts = new CancellationTokenSource();
+        _loopTask = RunRefreshLoopAsync(_loopCts.Token);
+        return Task.CompletedTask;
+    }
+
+    private async Task RunRefreshLoopAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(RefreshInterval);
+
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                await InvokeAsync(async () =>
+                {
+                    await RefreshAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page is being disposed.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The circuit closed while the timer was waiting.
+        }
+    }
+
+    /// <summary>
+    /// One read at a time. A failed read keeps the last good snapshot and marks the page paused; a
+    /// reachable database without a project clears the office rather than inventing a demo one.
+    /// </summary>
+    private async Task RefreshAsync()
+    {
+        if (_loadInProgress)
+        {
+            return;
+        }
+
+        _loadInProgress = true;
+        var version = ++_loadVersion;
+        var cancellationToken = _loopCts?.Token ?? CancellationToken.None;
+
+        try
+        {
+            var snapshot = await Dashboard.GetSnapshotAsync(cancellationToken);
+            if (version != _loadVersion)
+            {
+                return;
+            }
+
+            if (snapshot is null)
+            {
+                ClearSnapshot();
+            }
+            else
+            {
+                _snapshot = snapshot;
+                _lastGoodAt = DateTimeOffset.Now;
+                _selectedAgentId = PickSelection(snapshot, _selectedAgentId);
+            }
+
+            _refreshError = null;
+            _initialError = null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Disposal or navigation cancelled the read; nothing to report.
+        }
+        catch (Exception ex)
+        {
+            if (version != _loadVersion)
+            {
+                return;
+            }
+
+            Logger.LogWarning(ex, "Could not read the office preview snapshot.");
+            _refreshError = Describe(ex);
+
+            if (_snapshot is null)
+            {
+                _initialError = _refreshError;
+            }
+        }
+        finally
+        {
+            _loadInProgress = false;
+        }
+    }
+
+    private void SelectAgent(Guid id) => _selectedAgentId = id;
+
+    private void ClearSnapshot()
+    {
+        _snapshot = null;
+        _selectedAgentId = null;
+        _lastGoodAt = null;
+    }
+
+    private static Guid? PickSelection(DashboardSnapshot snapshot, Guid? current)
+    {
+        if (current is { } currentId && snapshot.Agents.Any(agent => agent.Id == currentId))
+        {
+            return currentId;
+        }
+
+        return snapshot.Agents.FirstOrDefault(agent => agent.State == AgentState.Working)?.Id
+            ?? snapshot.Agents.FirstOrDefault()?.Id;
+    }
+
+    private static string Describe(Exception exception) =>
+        string.IsNullOrWhiteSpace(exception.Message) ? exception.GetType().Name : exception.Message;
+
+    public ValueTask DisposeAsync()
+    {
+        var cts = _loopCts;
+        var loopTask = _loopTask;
+        _loopCts = null;
+        _loopTask = null;
+
+        if (cts is not null)
+        {
+            _ = CancelLoopAsync(cts, loopTask);
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    private static async Task CancelLoopAsync(CancellationTokenSource cts, Task? loopTask)
+    {
+        try
+        {
+            await cts.CancelAsync().ConfigureAwait(false);
+
+            if (loopTask is not null)
+            {
+                await loopTask.ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected on cancellation.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The renderer closed while the loop was waiting.
+        }
+        finally
+        {
+            cts.Dispose();
+        }
+    }
+}

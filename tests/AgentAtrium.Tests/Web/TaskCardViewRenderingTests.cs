@@ -124,6 +124,16 @@ public sealed class TaskCardViewRenderingTests
         Assert.DoesNotContain("data-run-id=", html);
     }
 
+    [Fact]
+    public async Task Priority_RendersTheNumericValueNotTheRazorExpressionText()
+    {
+        var html = await RenderAsync(BuildTask(null));
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains(">P1<", rendered);
+        Assert.DoesNotContain("P@Task.Priority", rendered);
+    }
+
     private static TaskCard BuildTask(TaskRunEvidence? latestRun) => new(
         TaskId,
         "Wire the live board",
