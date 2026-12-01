@@ -1,3 +1,5 @@
+using AgentAtrium.Infrastructure.Processes;
+
 namespace AgentAtrium.Tests.Fixtures;
 
 public sealed class ToyRepoFixtureTests
@@ -61,6 +63,7 @@ public sealed class ToyRepoFixtureTests
             Path.Combine(repo.Path, OperatingSystem.IsWindows() ? "verify.cmd" : "verify.sh"),
             repo.VerifyCommand);
         Assert.True(File.Exists(repo.VerifyCommand));
+        Assert.Contains(repo.VerifyCommand, repo.VerifyCommandLine);
 
         var before = repo.RunVerify();
         Assert.False(before.Succeeded, before.ToString());
@@ -73,6 +76,30 @@ public sealed class ToyRepoFixtureTests
         Assert.True(after.Succeeded, after.ToString());
         Assert.Equal(0, after.ExitCode);
         Assert.Contains("verified", after.StandardOutput);
+    }
+
+    [Fact]
+    public async Task VerifyCommandLine_RunsThroughProcessCommandRunner()
+    {
+        using var repo = new ToyRepoFixture();
+        var runner = new ProcessCommandRunner();
+        var timeout = TimeSpan.FromSeconds(60);
+
+        var before = await runner.RunAsync(
+            repo.VerifyCommandLine, repo.Path, timeout, environment: null, CancellationToken.None);
+
+        Assert.False(before.Succeeded);
+        Assert.Equal(1, before.ExitCode);
+        Assert.Contains("missing verified.marker", before.Stderr);
+
+        repo.WriteFile("verified.marker", "verified\n");
+
+        var after = await runner.RunAsync(
+            repo.VerifyCommandLine, repo.Path, timeout, environment: null, CancellationToken.None);
+
+        Assert.True(after.Succeeded, after.ToString());
+        Assert.Equal(0, after.ExitCode);
+        Assert.Contains("verified", after.Stdout);
     }
 
     [Fact]

@@ -7,6 +7,11 @@ public sealed class Project
     public string RepoPath { get; set; } = string.Empty;
     public string DefaultBranch { get; set; } = "main";
     public string? SetupCommand { get; set; }
+
+    /// <summary>
+    /// Full shell command line the supervisor runs in the task worktree. Exit code 0 verifies the run.
+    /// It is a command line, not a bare script path.
+    /// </summary>
     public string? VerifyCommand { get; set; }
     public string? WorktreeRoot { get; set; }
     public decimal BudgetUsd { get; set; } = 25m;

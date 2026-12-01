@@ -1,6 +1,8 @@
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Processes;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.OpenCode;
+using AgentAtrium.Infrastructure.Processes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -56,6 +58,10 @@ public static class DependencyInjection
             });
 
         services.AddHostedService<DatabaseInitializer>();
+
+        services.AddSingleton(new CommandRunnerOptions());
+        services.AddSingleton<ICommandRunner, ProcessCommandRunner>();
+
         return services;
     }
 }

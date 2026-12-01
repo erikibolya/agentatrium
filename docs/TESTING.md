@@ -89,7 +89,20 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Toy repo fixture creates a temp repo on `dev` | `ToyRepoFixtureTests.CreatesRepositoryOnDevBranchWithInitialCommit` | ✅ |
 | Toy repo commits and tracks changes | `ToyRepoFixtureTests.Commit_StagesAndRecordsChange` | ✅ |
 | Toy verify command gates on `verified.marker` | `ToyRepoFixtureTests.VerifyCommand_FailsWithoutMarkerAndSucceedsWithMarker` | ✅ |
+| Toy verify command line runs through the runner | `ToyRepoFixtureTests.VerifyCommandLine_RunsThroughProcessCommandRunner` | ✅ |
 | Toy repo removes its temp directory | `ToyRepoFixtureTests.Dispose_RemovesTemporaryDirectory` | ✅ |
+| Command runner returns stdout and exit 0 | `ProcessCommandRunnerTests.RunAsync_ExitZero_CapturesStdoutWithoutThrowing` | ✅ |
+| Non-zero exit is returned with stderr | `ProcessCommandRunnerTests.RunAsync_NonZeroExit_IsReturnedWithCapturedStderr` | ✅ |
+| Timeout kills the live shell tree and sets `TimedOut` | `ProcessCommandRunnerTests.RunAsync_Timeout_KillsChildProcessAndSetsTimedOut` | ✅ |
+| Output is capped per stream with a truncation marker | `ProcessCommandRunnerTests.RunAsync_LargeStdoutAndStderr_TruncatesEachStreamWithMarker` | ✅ |
+| Working directory is honoured | `ProcessCommandRunnerTests.RunAsync_UsesWorkingDirectory` | ✅ |
+| Environment variables are merged | `ProcessCommandRunnerTests.RunAsync_MergesEnvironmentVariables` | ✅ |
+| Quoted arguments reach the shell intact | `ProcessCommandRunnerTests.RunAsync_QuotedArguments_ReachTheShellIntact` | ✅ |
+| Repository path with spaces runs the verify command | `ProcessCommandRunnerTests.RunAsync_RepositoryPathWithSpaces_RunsVerifyCommandLine` | ✅ |
+| Missing working directory throws a typed exception | `ProcessCommandRunnerTests.RunAsync_MissingWorkingDirectory_ThrowsTypedException` | ✅ |
+| Missing shell throws a typed exception | `ProcessCommandRunnerTests.RunAsync_MissingShell_ThrowsTypedException` | ✅ |
+| Caller cancellation throws promptly | `ProcessCommandRunnerTests.RunAsync_CallerCancellation_KillsProcessAndThrows` | ✅ |
+| Runner options use the documented defaults | `ProcessCommandRunnerTests.Options_UseContractDefaults` | ✅ |
 | Fake OpenCode server creates a session in the requested directory | `FakeOpenCodeServerTests.CreateSession_ReturnsRequestedDirectoryInDataEnvelope` | ✅ |
 | Fake OpenCode server rejects a top-level directory-only create | `FakeOpenCodeServerTests.CreateSession_RejectsTopLevelDirectoryOnly` | ✅ |
 | Fake OpenCode create rejects an unknown top-level property | `FakeOpenCodeServerTests.CreateSession_RejectsUnknownProperty` | ✅ |
@@ -185,7 +198,7 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 
 `tests/AgentAtrium.Tests/Fixtures/` holds the deterministic fixtures for the M2 supervisor:
 
-- `ToyRepoFixture` creates a disposable git repository on `dev` with local identity and signing config, one initial commit, and `verify.sh`/`verify.cmd` scripts that exit 0 only when `verified.marker` exists. Use `RunGit`, `WriteFile`, `Commit` and `RunVerify`.
+- `ToyRepoFixture` creates a disposable git repository on `dev` with local identity and signing config, one initial commit, and `verify.sh`/`verify.cmd` scripts that exit 0 only when `verified.marker` exists. Use `RunGit`, `WriteFile`, `Commit`, `RunVerify` or `VerifyCommandLine`. The optional constructor argument names the temp directory; pass a name with spaces to exercise shell quoting.
 - `FakeOpenCodeServer` runs Kestrel on a random loopback port and records every request. It serves the published v2 envelopes (`{ data: ... }`) for info, session create/get, agent, model, prompt, wait, messages, stats, diff, interrupt, active sessions and the session permission list. Request bodies are strict with the published `additionalProperties:false` rule: unknown top-level properties are rejected, create requires `location.directory`, agent rejects a `model`, prompt requires `text`, and model requires `Model.Ref`. It also rejects `order` combined with `cursor`. Modes: `Succeed`, `SucceedWithEdit`, `Fail` (502 SkillLoadError on prompt, 503 on wait), `Hang`, `WrongDirectory` and `PermissionAsked`. `MessagePageSize` exercises cursor following, `PromptStatusCode` selects 202/204, `PromptFailureStatusCode` selects 500/502, `PromptFailureTag` selects SkillLoadError vs a proxy 502, `WaitFailureBodyDelayMs` stalls a 503 body for timeout tests, `ReturnMalformedJson` exercises protocol errors, `InfoEndpointAvailable` and `HealthEndpointAvailable` exercise the health fallback, and `basePath` exercises BaseAddress prefixes. Use `CreateClient()` and `FindSession(id)` for assertions.
 
 Supervisor tests must use these fixtures rather than a real OpenCode server or the main checkout.
@@ -199,7 +212,7 @@ Supervisor tests must use these fixtures rather than a real OpenCode server or t
 | Create session | `session.create` `POST /api/session` | Body `{ location: { directory }, title }`; response `{ data: Session.Info }`; directory is `data.location.directory` |
 | Select agent | `session.switchAgent` `POST /api/session/{id}/agent` | Body `{ agent }` only; 204 |
 | Select model | `session.switchModel` `POST /api/session/{id}/model` | Body `{ model: { id, providerID, variant? } }`; 204 |
-| Prompt | `session.prompt` `POST /api/session/{id}/prompt` | Body `{ text }`; 200 is the published queued response; 202/204 are tolerated; 502 is SkillLoadError |
+| Prompt | `session.prompt` `POST /api/session/{id}/prompt` | Body `{ text }`; 200 is the published queued response; 202/204 are tolerated; 502 is SkillLoadError only when the body `_tag` is SkillLoadError |
 | Wait | `experimental.session.wait` `POST /api/experimental/session/{id}/wait` | 204 only, meaning the agent stopped/idle; 404 is SessionNotFound; idle is not success |
 | Messages | `session.message.list` `GET /api/session/{id}/message` | `{ data: Session.Message.Info[], cursor }`; assistant has `content[]`, user has `text`; first page `order=asc&limit=100`, later pages `limit=100&cursor=...` without `order`; follow `cursor.next` |
 | Stats | `experimental.session.stats` `GET /api/experimental/session/stats` | `{ data: SessionStats.Info }`; `sessions` is an integer and `tokens` is `TokenUsage.Info`; per-session cost/tokens and outcome come from `session.get` |
@@ -223,6 +236,16 @@ Failure mapping:
 - A `BaseAddress` path such as `http://host/opencode/` is preserved when resolving `/api/session`.
 
 The deadline tests use short (600 ms) deadlines and bounded outer tokens, so a regression cannot hang the suite.
+
+### Verify command contract
+
+- `Project.VerifyCommand` is a **full shell command line**, not a bare script path and not a shell invocation. The supervisor passes it to `ICommandRunner` with the task worktree as the working directory.
+- The runner adds the platform shell: `cmd.exe /d /c <commandLine>` on Windows, `/bin/sh -c <commandLine>` on Unix. Do not include `cmd.exe /c` or `/bin/sh -c` in the stored command. `WindowsShell` is cmd.exe-compatible only.
+- The command line is quoted for the target shell, not for `ProcessStartInfo`. `ToyRepoFixture.VerifyCommandLine` shows the platform form: `call "<path>"` on Windows, a bare `'<path>'` on Unix. On Unix the script needs the executable bit and a shebang; use `sh '<path>'` if it does not.
+- Exit 0 means verified. A non-zero exit is a normal `CommandResult`, not an exception; only an invalid working directory or a shell that cannot start throws `CommandExecutionException`. Invalid timeout values throw; an elapsed timeout returns `TimedOut = true`, partial output and possibly `ExitCode = -1`.
+- The run is bounded by a timeout that kills the live shell and its descendants while the shell is running. A background child that outlives the shell is not guaranteed to be killed; this is the **M2.7b** process-containment limitation, and the drain bound only prevents it from blocking the runner.
+- Each captured stream is capped at 64 KB by default and ends with `CommandResult.TruncationMarker` when truncated. A drain timeout preserves the partial output.
+- The child runs with an allow-listed environment, not the full host environment. This is environment filtering only: the child still has the app user's filesystem and network access, so it is not a sandbox.
 
 ## 4. Commands
 
@@ -278,5 +301,6 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | OpenCode run API | Supervisor starts a run | `location.directory`; `/agent` then `/model`; prompt 200/202/204; 204-only wait; messages cursor; aggregate stats + session cost; diff status; timeout interrupt |
 | Supervisor loop | Start a project loop | Queue drains; stop reason recorded |
 | Task prompt | Supervisor starts a run | Exact attempt 1 and retry prompts; 4 KB feedback tail; constraints present |
+| Verify command runner | Supervisor runs a project verify command in the worktree (planned; runner only today) | Exit code, captured streams, timeout and truncation are returned |
 | Approval | Click approve | Run resumes; approval row is approved |
 | Budget guard | Exhaust a task budget | Run stops; task blocked with reason |

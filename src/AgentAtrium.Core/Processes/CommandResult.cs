@@ -1,0 +1,23 @@
+namespace AgentAtrium.Core.Processes;
+
+/// <summary>Outcome of one shell command line execution.</summary>
+/// <param name="ExitCode">Exit code of the shell process. Non-zero is a normal result.</param>
+/// <param name="Stdout">Captured standard output, possibly capped and marked as truncated.</param>
+/// <param name="Stderr">Captured standard error, possibly capped and marked as truncated.</param>
+/// <param name="Duration">Wall-clock time from process start to the end of output capture.</param>
+/// <param name="TimedOut">True when the timeout expired and the process tree was killed.</param>
+/// <param name="Truncated">True when either stream exceeded the output cap.</param>
+public sealed record CommandResult(
+    int ExitCode,
+    string Stdout,
+    string Stderr,
+    TimeSpan Duration,
+    bool TimedOut,
+    bool Truncated)
+{
+    /// <summary>Appended once to each stream that exceeded the output cap.</summary>
+    public const string TruncationMarker = "\n…[truncated]";
+
+    /// <summary>True when the command exited zero and was not stopped by the timeout.</summary>
+    public bool Succeeded => ExitCode == 0 && !TimedOut;
+}
