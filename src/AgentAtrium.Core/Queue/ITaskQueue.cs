@@ -71,6 +71,20 @@ public interface ITaskQueue
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Returns the earliest <see cref="TaskItem.AvailableAt"/> among the project's
+    /// <see cref="WorkItemStatus.Ready"/> tasks, or <c>null</c> when the project has none.
+    /// </summary>
+    /// <remarks>
+    /// The supervisor uses this to tell an empty queue from a queue whose only task is held back by
+    /// a retry backoff. A returned time in the future means "wait"; a past time means another
+    /// claimant or a race took the task between the claim and this read. Only Ready rows are
+    /// considered: Running, Review, Blocked, Done and Cancelled are not queued work.
+    /// </remarks>
+    Task<DateTimeOffset?> GetNextReadyAtAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Reclaims tasks whose lease expired before <paramref name="now"/>. Only tasks that are still
     /// <see cref="WorkItemStatus.Running"/> and hold a lease are considered, so rows that never had
     /// one (for example demo seed data) are untouched. The orphaned active run is marked

@@ -307,6 +307,9 @@
     private static string ReasonLabel(LoopStopReason reason) => reason switch
     {
         LoopStopReason.QueueEmpty => "Queue empty",
+        LoopStopReason.BudgetExhausted => "Budget exhausted",
+        LoopStopReason.Deadline => "Deadline reached",
+        LoopStopReason.RepeatedFailure => "Repeated failures",
         LoopStopReason.PausedByHuman => "Paused by human",
         LoopStopReason.StoppedByHuman => "Stopped by human",
         _ => reason.ToString()

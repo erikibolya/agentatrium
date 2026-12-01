@@ -17,13 +17,17 @@ namespace AgentAtrium.Infrastructure.Data.Queue;
 /// claimants never receive the same row. Every mutation after the claim is guarded by
 /// <c>"LeaseOwner" = @owner</c>: a stale owner changes nothing.
 /// </remarks>
-public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) : ITaskQueue
+public sealed class DapperTaskQueue(
+    IDbContextFactory<AtriumDbContext> factory,
+    TimeProvider? time = null) : ITaskQueue
 {
     /// <summary>
     /// Delay before a task whose lease expired becomes claimable again. A fixed delay keeps the
     /// retry deterministic; the run itself carries the failure evidence.
     /// </summary>
     public static readonly TimeSpan RecoveryBackoff = TimeSpan.FromSeconds(30);
+
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
 
     private const int MaxOwnerLength = 200;
 
@@ -102,6 +106,13 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
           AND "Status" = 'Ready'
           AND "AvailableAt" <= @now
           AND "Attempts" < "MaxAttempts";
+        """;
+
+    private const string NextReadyAtSql = """
+        SELECT MIN("AvailableAt")
+        FROM "TaskItems"
+        WHERE "ProjectId" = @projectId
+          AND "Status" = 'Ready';
         """;
 
     private const string SelectExpiredSql = """
@@ -200,7 +211,7 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
             throw new ArgumentOutOfRangeException(nameof(lease), lease, "The lease must be positive.");
         }
 
-        var now = DateTimeOffset.UtcNow;
+        var now = _time.GetUtcNow();
         var leaseUntil = now + lease;
 
         return await InTransactionAsync(
@@ -340,8 +351,24 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
         return await db.Database.GetDbConnection().ExecuteScalarAsync<int>(
             new CommandDefinition(
                 CountReadySql,
-                new { projectId, now = DateTimeOffset.UtcNow },
+                new { projectId, now = _time.GetUtcNow() },
                 cancellationToken: cancellationToken));
+    }
+
+    /// <inheritdoc />
+    public async Task<DateTimeOffset?> GetNextReadyAtAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var nextReadyAt = await db.Database.GetDbConnection().ExecuteScalarAsync<DateTime?>(
+            new CommandDefinition(
+                NextReadyAtSql,
+                new { projectId },
+                cancellationToken: cancellationToken));
+
+        return AsUtc(nextReadyAt);
     }
 
     /// <inheritdoc />

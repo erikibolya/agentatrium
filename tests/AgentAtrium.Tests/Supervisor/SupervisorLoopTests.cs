@@ -1,6 +1,9 @@
+using System.Globalization;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using Microsoft.EntityFrameworkCore;
@@ -370,22 +373,555 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(LoopStatus.Stopped, row.Status);
     }
 
+    [Fact]
+    public async Task ExecuteOnce_WithOnlyARetryBackoffTask_ReturnsNoWorkAndKeepsTheLoopRunning()
+    {
+        await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddSeconds(30));
+        var source = new RecordingWorkSource();
+        var loop = CreateLoop(source, new ManualTimeProvider(Now));
+
+        var outcome = await loop.ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.Null(outcome.StopReason);
+        Assert.NotNull(outcome.NoWorkDetail);
+        Assert.Contains("retry backoff until 2026-12-01 09:30:30 UTC", outcome.NoWorkDetail);
+        Assert.Equal(1, source.Calls);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+        Assert.Null(row.StopReason);
+        Assert.Equal(ProjectLoopActors.Human, row.UpdatedBy);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_AfterTheRetryBackoffElapses_RunsTheRetryInsteadOfStopping()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddSeconds(30));
+        var time = new ManualTimeProvider(Now);
+        var source = new RecordingWorkSource();
+        var executor = new RecordingRunExecutor();
+        var lifecycle = new RecordingRunLifecycle();
+        var loop = CreateLoop(source, time, executor, lifecycle);
+
+        var waiting = await loop.ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, waiting.Kind);
+        Assert.NotNull(waiting.NoWorkDetail);
+        Assert.Empty(executor.Claims);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.ProjectLoops.SingleAsync();
+            Assert.Equal(LoopStatus.Running, row.Status);
+            Assert.Null(row.StopReason);
+        }
+
+        // The loop must not have stopped on the backoff; after AvailableAt the same task runs.
+        time.UtcNow = Now.AddSeconds(31);
+        source.Next = new WorkItem(
+            graph.Task.Id,
+            graph.Project.Id,
+            graph.Task.Title,
+            TestClaim.For(graph.Task));
+
+        var ran = await loop.ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.RanTask, ran.Kind);
+        Assert.Equal(source.Next, ran.Work);
+        Assert.Single(executor.Claims);
+        Assert.Single(lifecycle.Calls);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WhenAReadyTaskIsAlreadyDueButNotClaimed_ReturnsNoWorkInsteadOfStopping()
+    {
+        await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddMinutes(-1));
+        var source = new RecordingWorkSource();
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+
+        // A due Ready row that the source did not claim means another claimant or a race, not an
+        // empty queue. The loop must keep polling instead of stopping the project.
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.Null(outcome.NoWorkDetail);
+        Assert.Null(outcome.StopReason);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+        Assert.Null(row.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WhenTheDeadlinePassed_StopsWithDeadlineBeforeAskingForWork()
+    {
+        await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            deadlineAt: Now.AddMinutes(-1));
+        var source = new RecordingWorkSource();
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.Deadline, outcome.StopReason);
+        Assert.Contains("2026-12-01 09:29:00 UTC", outcome.StopDetail);
+        Assert.Equal(0, source.Calls);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, row.Status);
+        Assert.Equal(LoopStopReason.Deadline, row.StopReason);
+        Assert.Equal(outcome.StopDetail, row.StopDetail);
+        Assert.Equal(ProjectLoopActors.Supervisor, row.UpdatedBy);
+        Assert.Equal(Now, row.UpdatedAt);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WhenTheDeadlineIsInTheFuture_DoesNotStop()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            deadlineAt: Now.AddHours(1));
+        var claim = TestClaim.For(graph.Task);
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title, claim)
+        };
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+        Assert.Null(row.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithoutADeadline_DoesNotInventOne()
+    {
+        await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
+        var source = new RecordingWorkSource();
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+
+        // The queue-empty stop is the only reason; a missing deadline is never a deadline stop.
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.QueueEmpty, outcome.StopReason);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Null(row.DeadlineAt);
+        Assert.Equal(LoopStopReason.QueueEmpty, row.StopReason);
+    }
+
+    [Theory]
+    [InlineData("9.99", false)]
+    [InlineData("10.00", true)]
+    [InlineData("10.01", true)]
+    public async Task ExecuteOnce_ProjectBudgetGate_StopsAtAndAboveTheLimit(string totalSpent, bool stops)
+    {
+        var spent = decimal.Parse(totalSpent, CultureInfo.InvariantCulture);
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            budgetUsd: 10m,
+            addActiveRun: true);
+        await AddRunAsync(graph, RunStatus.Succeeded, 4m, Now.AddMinutes(-20), attempt: 1);
+        await AddRunAsync(graph, RunStatus.Failed, spent - 4m, Now.AddMinutes(-10), attempt: 2);
+
+        var source = new RecordingWorkSource();
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+
+        if (stops)
+        {
+            Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+            Assert.Equal(LoopStopReason.BudgetExhausted, outcome.StopReason);
+            Assert.Contains("project budget", outcome.StopDetail);
+            Assert.Equal(0, source.Calls);
+
+            await using var db = Database.CreateDbContext();
+            var row = await db.ProjectLoops.SingleAsync();
+            Assert.Equal(LoopStatus.Stopped, row.Status);
+            Assert.Equal(LoopStopReason.BudgetExhausted, row.StopReason);
+            Assert.Equal(outcome.StopDetail, row.StopDetail);
+            Assert.Equal(ProjectLoopActors.Supervisor, row.UpdatedBy);
+            Assert.Equal(Now, row.UpdatedAt);
+        }
+        else
+        {
+            Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+            Assert.Equal(1, source.Calls);
+
+            await using var db = Database.CreateDbContext();
+            var row = await db.ProjectLoops.SingleAsync();
+            Assert.Equal(LoopStatus.Running, row.Status);
+            Assert.Null(row.StopReason);
+        }
+    }
+
+    [Theory]
+    [InlineData("4.99", false)]
+    [InlineData("5.00", true)]
+    [InlineData("5.01", true)]
+    public async Task ExecuteOnce_DailyBudgetGate_StopsAtAndAboveTheLimit(string spentToday, bool stops)
+    {
+        var spent = decimal.Parse(spentToday, CultureInfo.InvariantCulture);
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            budgetUsd: 100m,
+            dailyBudgetUsd: 5m,
+            addActiveRun: true);
+        await AddRunAsync(graph, RunStatus.Succeeded, spent, Now.AddHours(-2), attempt: 1);
+
+        var source = new RecordingWorkSource();
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+
+        if (stops)
+        {
+            Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+            Assert.Equal(LoopStopReason.BudgetExhausted, outcome.StopReason);
+            Assert.Contains("daily budget", outcome.StopDetail);
+            Assert.Contains("today (UTC)", outcome.StopDetail);
+            Assert.Equal(0, source.Calls);
+        }
+        else
+        {
+            Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+            Assert.Equal(1, source.Calls);
+        }
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(stops ? LoopStatus.Stopped : LoopStatus.Running, row.Status);
+        Assert.Equal(stops ? LoopStopReason.BudgetExhausted : null, row.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_DailyBudgetGate_CountsOnlyRunsStartedTodayUtc()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            budgetUsd: 100m,
+            dailyBudgetUsd: 5m,
+            addActiveRun: true);
+        await AddRunAsync(graph, RunStatus.Succeeded, 10m, Now.AddDays(-1), attempt: 1);
+        await AddRunAsync(graph, RunStatus.Succeeded, 1m, Now.AddMinutes(-10), attempt: 2);
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        // Yesterday's $10 is project spend but not today's; only the $1 started today counts.
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithNoDailyBudget_IgnoresTodayCost()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            budgetUsd: 100m,
+            dailyBudgetUsd: null,
+            addActiveRun: true);
+        await AddRunAsync(graph, RunStatus.Succeeded, 50m, Now.AddHours(-2), attempt: 1);
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_BudgetGate_CountsOnlyTerminalRuns()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            budgetUsd: 10m);
+        await AddRunAsync(graph, RunStatus.Running, 100m, Now.AddMinutes(-1), attempt: 1);
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        // The expensive run has not ended, so it is not budget spend; the active run also keeps
+        // the queue-empty stop away until it finishes.
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithThreeLatestFailures_StopsWithRepeatedFailure()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
+        await AddRunsAsync(graph, RunStatus.Succeeded, RunStatus.Failed, RunStatus.Failed, RunStatus.Failed);
+        var source = new RecordingWorkSource();
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.RepeatedFailure, outcome.StopReason);
+        Assert.Contains("last 3 terminal runs", outcome.StopDetail);
+        Assert.Equal(0, source.Calls);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, row.Status);
+        Assert.Equal(LoopStopReason.RepeatedFailure, row.StopReason);
+        Assert.Equal(outcome.StopDetail, row.StopDetail);
+        Assert.Equal(ProjectLoopActors.Supervisor, row.UpdatedBy);
+        Assert.Equal(Now, row.UpdatedAt);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_TwoFailuresThenSuccessThenTwoFailures_DoesNotStop()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null, addActiveRun: true);
+        await AddRunsAsync(
+            graph,
+            RunStatus.Failed,
+            RunStatus.Failed,
+            RunStatus.Succeeded,
+            RunStatus.Failed,
+            RunStatus.Failed);
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        // The latest three terminal runs are Succeeded, Failed, Failed: the success resets the
+        // streak, so this is not a repeated failure.
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+        Assert.Null(row.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithFewerFailuresThanTheMaximum_DoesNotStop()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null, addActiveRun: true);
+        await AddRunsAsync(graph, RunStatus.Failed, RunStatus.Failed);
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithANonTerminalRunAfterTheFailures_SkipsItAndStops()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null, addActiveRun: true);
+        await AddRunsAsync(graph, RunStatus.Failed, RunStatus.Failed, RunStatus.Failed);
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        // The active run is newer than the three failures but is not terminal, so it is skipped
+        // and the failure streak still stops the loop.
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.RepeatedFailure, outcome.StopReason);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStopReason.RepeatedFailure, row.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithASuccessAfterTheFailures_ResetsTheStreak()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null, addActiveRun: true);
+        await AddRunsAsync(graph, RunStatus.Failed, RunStatus.Failed, RunStatus.Failed, RunStatus.Succeeded);
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+    }
+
+    [Theory]
+    [InlineData(RunStatus.Failed)]
+    [InlineData(RunStatus.TimedOut)]
+    [InlineData(RunStatus.Cancelled)]
+    public async Task ExecuteOnce_EveryFailureStatusCountsTowardTheStreak(RunStatus status)
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
+        await AddRunsAsync(graph, status, status, status);
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.RepeatedFailure, outcome.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithTheMaximumSetToOne_StopsAfterOneFailure()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
+        await AddRunsAsync(graph, RunStatus.Failed);
+        var options = new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            MaxConsecutiveFailures = 1
+        };
+
+        var outcome = await CreateLoop(
+                new RecordingWorkSource(),
+                new ManualTimeProvider(Now),
+                options: options)
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.RepeatedFailure, outcome.StopReason);
+        Assert.Contains("last 1 terminal runs", outcome.StopDetail);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_StopGates_DeadlineWinsOverBudgetAndFailures()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            deadlineAt: Now.AddMinutes(-1),
+            budgetUsd: 1m);
+        await AddRunsAsync(graph, RunStatus.Failed, RunStatus.Failed, RunStatus.Failed);
+        await using (var db = Database.CreateDbContext())
+        {
+            await db.Runs
+                .Where(run => run.TaskId == graph.Task.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(run => run.CostUsd, 1m));
+        }
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopStopReason.Deadline, outcome.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_StopGates_BudgetWinsOverRepeatedFailures()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            deadlineAt: Now.AddHours(1),
+            budgetUsd: 1m);
+        await AddRunsAsync(graph, RunStatus.Failed, RunStatus.Failed, RunStatus.Failed);
+        await using (var db = Database.CreateDbContext())
+        {
+            await db.Runs
+                .Where(run => run.TaskId == graph.Task.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(run => run.CostUsd, 1m));
+        }
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopStopReason.BudgetExhausted, outcome.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WhenTheStopLosesToAHumanPause_ReturnsIdleAndKeepsThePausedRow()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
+        var factory = Database.CreateFactory();
+        var time = new ManualTimeProvider(Now);
+        var store = new ProjectLoopStore(factory, time);
+        var source = new CallbackWorkSource(async () =>
+        {
+            // A human pauses after the loop read the Running row but before it decides to stop.
+            var paused = await store.PauseAsync(graph.Project.Id, ProjectLoopActors.Human, Now.AddSeconds(1));
+            Assert.True(paused.Succeeded);
+            return null;
+        });
+
+        var outcome = await CreateLoop(source, time).ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Idle, outcome.Kind);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Paused, row.Status);
+        Assert.Equal(LoopStopReason.PausedByHuman, row.StopReason);
+        Assert.Equal("Paused by human.", row.StopDetail);
+        Assert.Equal(ProjectLoopActors.Human, row.UpdatedBy);
+    }
+
     private SupervisorLoop CreateLoop(
         IWorkSource source,
         TimeProvider time,
         RecordingRunExecutor? executor = null,
         RecordingRunLifecycle? lifecycle = null,
-        SupervisorState? state = null)
+        SupervisorState? state = null,
+        SupervisorOptions? options = null,
+        ITaskQueue? queue = null)
     {
         var factory = Database.CreateFactory();
+        var supervisorOptions = options ?? new SupervisorOptions();
+        supervisorOptions.WorkerId = WorkerId;
+
         return new SupervisorLoop(
             factory,
             new ProjectLoopStore(factory, time),
+            queue ?? new DapperTaskQueue(factory, time),
             source,
             executor ?? new RecordingRunExecutor(),
             lifecycle ?? new RecordingRunLifecycle(),
             state ?? new SupervisorState(time),
-            Options.Create(new SupervisorOptions { WorkerId = WorkerId }),
+            Options.Create(supervisorOptions),
             time,
             NullLogger<SupervisorLoop>.Instance);
     }
@@ -393,20 +929,118 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
     private async Task<TaskGraph> SeedProjectWithLoopAsync(
         LoopStatus status,
         LoopStopReason? reason,
-        string? detail)
+        string? detail,
+        WorkItemStatus taskStatus = WorkItemStatus.Backlog,
+        DateTimeOffset? availableAt = null,
+        DateTimeOffset? deadlineAt = null,
+        decimal? budgetUsd = null,
+        decimal? dailyBudgetUsd = null,
+        bool addActiveRun = false)
     {
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
+        graph.Task.Status = taskStatus;
+        if (availableAt is { } available)
+        {
+            graph.Task.AvailableAt = available;
+        }
+
+        if (budgetUsd is { } budget)
+        {
+            graph.Project.BudgetUsd = budget;
+        }
+
+        if (dailyBudgetUsd is { } daily)
+        {
+            graph.Project.DailyBudgetUsd = daily;
+        }
+
         db.ProjectLoops.Add(new ProjectLoop
         {
             ProjectId = graph.Project.Id,
             Status = status,
             StopReason = reason,
             StopDetail = detail,
+            DeadlineAt = deadlineAt,
             UpdatedAt = Now.AddHours(-1),
             UpdatedBy = ProjectLoopActors.Human
         });
+
+        if (addActiveRun)
+        {
+            // A non-terminal run is skipped by the terminal-run queries. Attempt 100 keeps it out
+            // of the attempt sequence the test helpers use.
+            db.Runs.Add(new Run
+            {
+                TaskId = graph.Task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Running,
+                Attempt = 100,
+                StartedAt = Now.AddSeconds(-1)
+            });
+        }
+
         await db.SaveChangesAsync();
         return graph;
+    }
+
+    /// <summary>Adds terminal or active runs in the given oldest-to-newest order.</summary>
+    private async Task AddRunsAsync(TaskGraph graph, params RunStatus[] statuses)
+    {
+        await using var db = Database.CreateDbContext();
+
+        for (var index = 0; index < statuses.Length; index++)
+        {
+            var status = statuses[index];
+            var startedAt = Now.AddMinutes(-(statuses.Length - index + 1));
+
+            db.Runs.Add(new Run
+            {
+                TaskId = graph.Task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = status,
+                Attempt = index + 1,
+                StartedAt = startedAt,
+                EndedAt = IsTerminal(status) ? startedAt.AddSeconds(30) : null
+            });
+        }
+
+        await db.SaveChangesAsync();
+    }
+
+    private async Task AddRunAsync(
+        TaskGraph graph,
+        RunStatus status,
+        decimal costUsd,
+        DateTimeOffset startedAt,
+        int attempt)
+    {
+        await using var db = Database.CreateDbContext();
+        db.Runs.Add(new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = status,
+            Attempt = attempt,
+            StartedAt = startedAt,
+            EndedAt = IsTerminal(status) ? startedAt.AddMinutes(1) : null,
+            CostUsd = costUsd
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private static bool IsTerminal(RunStatus status) =>
+        status is RunStatus.Succeeded
+            or RunStatus.Failed
+            or RunStatus.TimedOut
+            or RunStatus.Cancelled;
+
+    /// <summary>Work source that runs a test action before answering.</summary>
+    private sealed class CallbackWorkSource(Func<Task<WorkItem?>> next) : IWorkSource
+    {
+        public Task<WorkItem?> TryGetNextAsync(
+            Guid projectId,
+            string workerId,
+            CancellationToken cancellationToken = default) => next();
     }
 }

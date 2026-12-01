@@ -11,7 +11,10 @@ public enum LoopOutcomeKind
     /// <summary>The work source returned a claim, the pipeline ran and the lifecycle applied its outcome.</summary>
     RanTask,
 
-    /// <summary>The queue is empty but at least one run is still active, so the loop keeps polling.</summary>
+    /// <summary>
+    /// Nothing ran, but the loop must keep polling: a run is still active, or a ready task is
+    /// waiting for its retry backoff. <see cref="LoopOutcome.NoWorkDetail"/> explains which.
+    /// </summary>
     NoWork,
 
     /// <summary>The loop stopped itself; <see cref="LoopOutcome.StopReason"/> says why.</summary>
@@ -32,7 +35,8 @@ public sealed record LoopOutcome
         RunOutcome? runOutcome,
         RunLifecycleResult? lifecycleResult,
         LoopStopReason? stopReason,
-        string? stopDetail)
+        string? stopDetail,
+        string? noWorkDetail)
     {
         Kind = kind;
         Work = work;
@@ -40,6 +44,7 @@ public sealed record LoopOutcome
         LifecycleResult = lifecycleResult;
         StopReason = stopReason;
         StopDetail = stopDetail;
+        NoWorkDetail = noWorkDetail;
     }
 
     public LoopOutcomeKind Kind { get; }
@@ -59,16 +64,29 @@ public sealed record LoopOutcome
     /// <summary>The human-readable detail persisted with <see cref="StopReason"/>.</summary>
     public string? StopDetail { get; }
 
-    public static LoopOutcome Idle { get; } = new(LoopOutcomeKind.Idle, null, null, null, null, null);
+    /// <summary>
+    /// Why a <see cref="LoopOutcomeKind.NoWork"/> tick is waiting: an active run or a retry
+    /// backoff. Null for every other outcome. This is a log/status hint, never durable state.
+    /// </summary>
+    public string? NoWorkDetail { get; }
 
-    public static LoopOutcome NoWork { get; } = new(LoopOutcomeKind.NoWork, null, null, null, null, null);
+    public static LoopOutcome Idle { get; } = new(LoopOutcomeKind.Idle, null, null, null, null, null, null);
+
+    public static LoopOutcome NoWork { get; } = new(LoopOutcomeKind.NoWork, null, null, null, null, null, null);
+
+    /// <summary>
+    /// A <see cref="LoopOutcomeKind.NoWork"/> tick that is waiting for a retry backoff. The loop
+    /// stays Running; the worker only projects the detail into its in-memory status.
+    /// </summary>
+    public static LoopOutcome WaitingForRetry(string detail) =>
+        new(LoopOutcomeKind.NoWork, null, null, null, null, null, detail);
 
     public static LoopOutcome RanTask(
         WorkItem work,
         RunOutcome runOutcome,
         RunLifecycleResult lifecycleResult) =>
-        new(LoopOutcomeKind.RanTask, work, runOutcome, lifecycleResult, null, null);
+        new(LoopOutcomeKind.RanTask, work, runOutcome, lifecycleResult, null, null, null);
 
     public static LoopOutcome Stopped(LoopStopReason reason, string? detail = null) =>
-        new(LoopOutcomeKind.Stopped, null, null, null, reason, detail);
+        new(LoopOutcomeKind.Stopped, null, null, null, reason, detail, null);
 }

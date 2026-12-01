@@ -7,8 +7,9 @@ namespace AgentAtrium.Supervisor;
 /// <remarks>
 /// The queue claim uses <see cref="LeaseSeconds"/>; the executor uses the run and verify timeouts
 /// and <see cref="RequireNonEmptyDiff"/>; the lifecycle uses <see cref="RetryBackoffSeconds"/> and
-/// <see cref="AutoCompleteReview"/>. <see cref="MaxLoopHours"/> and
-/// <see cref="MaxConsecutiveFailures"/> are the contract M2.12b still has to enforce.
+/// <see cref="AutoCompleteReview"/>. The supervisor loop uses <see cref="MaxLoopHours"/> through
+/// the durable deadline set by Start and <see cref="MaxConsecutiveFailures"/> for its repeated
+/// failure gate.
 /// </remarks>
 public sealed class SupervisorOptions
 {

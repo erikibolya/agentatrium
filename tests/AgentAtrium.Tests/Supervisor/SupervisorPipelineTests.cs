@@ -183,7 +183,7 @@ public sealed class SupervisorPipelineTests(PostgresFixture fixture) : DatabaseT
         // applies every outcome instead of stopping on the first failure.
         var seeded = await SeedAsync(repo, taskCount: 2, maxAttempts: 2);
         await StartLoopAsync(seeded.Project.Id);
-        var loop = CreateLoop(server, out _);
+        var loop = CreateLoop(server, out _, maxConsecutiveFailures: 10);
 
         using var timeout = new CancellationTokenSource(TestTimeout);
         var outcomes = new List<LoopOutcome>();
@@ -229,10 +229,90 @@ public sealed class SupervisorPipelineTests(PostgresFixture fixture) : DatabaseT
         Assert.Equal(LoopStopReason.QueueEmpty, loopRow.StopReason);
     }
 
-    private SupervisorLoop CreateLoop(FakeOpenCodeServer server, out SupervisorState state)
+    [Fact]
+    public async Task ExecuteOnce_WithTheDefaultThirtySecondBackoff_WaitsAndThenRunsTheRetry()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Fail);
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero));
+
+        var seeded = await SeedAsync(
+            repo,
+            taskCount: 1,
+            maxAttempts: 2,
+            clockNow: clock.GetUtcNow());
+        await StartLoopAsync(seeded.Project.Id, clock);
+        var loop = CreateLoop(server, out _, clock, retryBackoffSeconds: 30);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+
+        var first = await loop.ExecuteOnceAsync(timeout.Token);
+        Assert.Equal(LoopOutcomeKind.RanTask, first.Kind);
+        Assert.Equal(RunStatus.Failed, first.RunOutcome!.Status);
+        Assert.Equal(RunLifecycleAction.Retried, first.LifecycleResult!.Action);
+
+        // The failed task is Ready only after the default 30-second backoff. The loop must wait,
+        // not stop QueueEmpty as M2.16 found.
+        var waiting = await loop.ExecuteOnceAsync(timeout.Token);
+        Assert.Equal(LoopOutcomeKind.NoWork, waiting.Kind);
+        Assert.Contains("retry backoff", waiting.NoWorkDetail, StringComparison.OrdinalIgnoreCase);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.ProjectLoops
+                .AsNoTracking()
+                .SingleAsync(loopRow => loopRow.ProjectId == seeded.Project.Id);
+            Assert.Equal(LoopStatus.Running, row.Status);
+            Assert.Null(row.StopReason);
+
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(item => item.Id == seeded.Tasks[0].Id);
+            Assert.Equal(WorkItemStatus.Ready, task.Status);
+            Assert.Equal(clock.GetUtcNow().AddSeconds(30), task.AvailableAt);
+            Assert.Equal(1, task.Attempts);
+        }
+
+        // The task is not claimable before AvailableAt, even by another worker.
+        var probeQueue = new DapperTaskQueue(Database.CreateFactory(), clock);
+        Assert.Null(await probeQueue.TryClaimAsync(
+            seeded.Project.Id,
+            "probe-worker",
+            TimeSpan.FromMinutes(1),
+            timeout.Token));
+
+        server.Mode = FakeOpenCodeMode.SucceedWithEdit;
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "written by the retried run\n";
+        clock.Advance(TimeSpan.FromSeconds(31));
+
+        var retried = await loop.ExecuteOnceAsync(timeout.Token);
+        Assert.Equal(LoopOutcomeKind.RanTask, retried.Kind);
+        Assert.True(
+            retried.RunOutcome!.Status == RunStatus.Succeeded,
+            $"The retried run failed: {retried.RunOutcome.Status} {retried.RunOutcome.FailureReason} {retried.RunOutcome.Feedback}");
+        Assert.Equal(2, retried.Work!.Claim!.Attempt);
+
+        var drained = await loop.ExecuteOnceAsync(timeout.Token);
+        Assert.Equal(LoopOutcomeKind.Stopped, drained.Kind);
+        Assert.Equal(LoopStopReason.QueueEmpty, drained.StopReason);
+
+        await using var verify = Database.CreateDbContext();
+        var taskRow = await verify.TaskItems
+            .AsNoTracking()
+            .SingleAsync(item => item.Id == seeded.Tasks[0].Id);
+        Assert.Equal(WorkItemStatus.Done, taskRow.Status);
+        Assert.Equal(2, taskRow.Attempts);
+    }
+
+    private SupervisorLoop CreateLoop(
+        FakeOpenCodeServer server,
+        out SupervisorState state,
+        TimeProvider? clock = null,
+        int retryBackoffSeconds = 0,
+        int maxConsecutiveFailures = 3)
     {
         var factory = Database.CreateFactory();
-        var queue = new DapperTaskQueue(factory);
+        var time = clock ?? TimeProvider.System;
+        var queue = new DapperTaskQueue(factory, time);
         var options = Options.Create(new SupervisorOptions
         {
             WorkerId = WorkerId,
@@ -241,12 +321,11 @@ public sealed class SupervisorPipelineTests(PostgresFixture fixture) : DatabaseT
             RunTimeoutSeconds = 60,
             VerifyTimeoutSeconds = 60,
             MaxLoopHours = 1,
-            RetryBackoffSeconds = 0,
-            MaxConsecutiveFailures = 3,
+            RetryBackoffSeconds = retryBackoffSeconds,
+            MaxConsecutiveFailures = maxConsecutiveFailures,
             RequireNonEmptyDiff = true,
             AutoCompleteReview = true
         });
-        var time = TimeProvider.System;
         var events = new RunEventStore(factory, time);
         var openCode = new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance);
         var executor = new RunExecutor(
@@ -272,6 +351,7 @@ public sealed class SupervisorPipelineTests(PostgresFixture fixture) : DatabaseT
         return new SupervisorLoop(
             factory,
             new ProjectLoopStore(factory, time),
+            queue,
             new QueueWorkSource(queue, options),
             executor,
             lifecycle,
@@ -284,10 +364,11 @@ public sealed class SupervisorPipelineTests(PostgresFixture fixture) : DatabaseT
     private async Task<SeededPipeline> SeedAsync(
         ToyRepoFixture repo,
         int taskCount,
-        int maxAttempts = 3)
+        int maxAttempts = 3,
+        DateTimeOffset? clockNow = null)
     {
         var suffix = Guid.NewGuid().ToString("N");
-        var now = DateTimeOffset.UtcNow;
+        var now = clockNow ?? DateTimeOffset.UtcNow;
         var project = new Project
         {
             Name = "pipeline-project-" + suffix,
@@ -343,9 +424,9 @@ public sealed class SupervisorPipelineTests(PostgresFixture fixture) : DatabaseT
     }
 
     /// <summary>Starts the loop through the real human transition, as the board does.</summary>
-    private async Task StartLoopAsync(Guid projectId)
+    private async Task StartLoopAsync(Guid projectId, TimeProvider? clock = null)
     {
-        var time = TimeProvider.System;
+        var time = clock ?? TimeProvider.System;
         var store = new ProjectLoopStore(Database.CreateFactory(), time);
         var result = await store.StartAsync(projectId, "pipeline-test", time.GetUtcNow());
 

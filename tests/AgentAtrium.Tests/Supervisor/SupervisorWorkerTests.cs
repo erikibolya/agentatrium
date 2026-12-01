@@ -1,5 +1,6 @@
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using Microsoft.EntityFrameworkCore;
@@ -186,6 +187,60 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task ExecuteAsync_WhenATaskWaitsForRetryBackoff_KeepsRunningAndStillWakesOnPollAndSignal()
+    {
+        await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddSeconds(30));
+        var time = new ManualTimeProvider(Now);
+        var source = new ScriptedWorkSource(_ => null);
+        var state = new SupervisorState(time);
+        var events = new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
+        var signal = new SupervisorSignal(time);
+        var worker = CreateWorker(state, time, source, signal, events);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            await time.WaitForTimerAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+            time.Advance(TimeSpan.FromSeconds(2));
+            await source.WaitForCallsAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
+            await WaitForStatusAsync(events, state, "waiting for retry");
+
+            // The backoff wait is not a stop and does not spin; the next poll asks again.
+            await using (var db = Database.CreateDbContext())
+            {
+                var row = await db.ProjectLoops.SingleAsync();
+                Assert.Equal(LoopStatus.Running, row.Status);
+                Assert.Null(row.StopReason);
+            }
+
+            await Task.Delay(100);
+            Assert.Equal(1, source.Calls);
+
+            time.Advance(TimeSpan.FromSeconds(2));
+            await source.WaitForCallsAsync(2).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal("waiting for retry", state.Snapshot().Status);
+
+            // The control signal still wakes the worker while it waits for the backoff.
+            signal.Signal();
+            await source.WaitForCallsAsync(3).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal("waiting for retry", state.Snapshot().Status);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Null(loop.StopReason);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_StopsTheImmediateBurstAtTheBound()
     {
         var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
@@ -325,6 +380,7 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         var loop = new SupervisorLoop(
             factory,
             new ProjectLoopStore(factory, time),
+            new DapperTaskQueue(factory, time),
             source,
             executor ?? new RecordingRunExecutor(),
             lifecycle ?? new RecordingRunLifecycle(),
@@ -346,10 +402,20 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
     private static WorkItem ClaimedWork(TaskGraph graph) =>
         new(graph.Task.Id, graph.Project.Id, graph.Task.Title, TestClaim.For(graph.Task));
 
-    private async Task<TaskGraph> SeedProjectWithLoopAsync(LoopStatus status, bool withActiveRun = false)
+    private async Task<TaskGraph> SeedProjectWithLoopAsync(
+        LoopStatus status,
+        bool withActiveRun = false,
+        WorkItemStatus taskStatus = WorkItemStatus.Done,
+        DateTimeOffset? availableAt = null)
     {
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
+        graph.Task.Status = taskStatus;
+        if (availableAt is { } readyAt)
+        {
+            graph.Task.AvailableAt = readyAt;
+        }
+
         db.ProjectLoops.Add(new ProjectLoop
         {
             ProjectId = graph.Project.Id,

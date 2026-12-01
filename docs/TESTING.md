@@ -84,6 +84,10 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Requeue blocks instead of requeueing an exhausted task | `TaskQueueTests.Requeue_BlocksWhenTheAttemptBudgetIsExhausted` | ✅ |
 | Block records reason and detail and clears the lease | `TaskQueueTests.Block_RecordsTheReasonAndClearsTheLease` | ✅ |
 | `CountReadyAsync` counts only claimable tasks in the project | `TaskQueueTests.CountReady_CountsOnlyClaimableTasksInTheProject` | ✅ |
+| `GetNextReadyAtAsync` returns null when the project has no Ready task | `TaskQueueTests.GetNextReadyAt_WithoutAReadyTask_ReturnsNull` | ✅ |
+| `GetNextReadyAtAsync` returns the earliest `AvailableAt` across the project's Ready tasks | `TaskQueueTests.GetNextReadyAt_ReturnsTheEarliestAvailableAtOfTheProjectsReadyTasks` | ✅ |
+| `GetNextReadyAtAsync` ignores Running, Backlog, Review, Blocked, Done and Cancelled | `TaskQueueTests.GetNextReadyAt_IgnoresEveryOtherTaskStatus` | ✅ |
+| `GetNextReadyAtAsync` returns an already-due time instead of null | `TaskQueueTests.GetNextReadyAt_WithAReadyTaskInThePast_ReturnsThatTimeInsteadOfNull` | ✅ |
 | An expired lease is recovered, the orphan run fails and the task is requeued | `TaskQueueTests.RecoverExpired_ReclaimsTheTaskAndFailsTheOrphanRun` | ✅ |
 | Recovery expires pending approvals on the failed run | `TaskQueueTests.RecoverExpired_ExpiresPendingApprovalsOnTheFailedRun` | ✅ |
 | An expired lease with no attempts left blocks the task | `TaskQueueTests.RecoverExpired_BlocksTheTaskWhenAttemptsAreExhausted` | ✅ |
@@ -124,6 +128,20 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Starting, Running and WaitingForApproval runs all return `NoWork` and keep the loop running | `SupervisorLoopTests.ExecuteOnce_WithAnActiveRunAndNoWork_ReturnsNoWorkAndKeepsRunning` | ✅ |
 | Available work wins over an active run | `SupervisorLoopTests.ExecuteOnce_WithWorkAndAnActiveRun_ReturnsRanTask` | ✅ |
 | A running loop with only finished runs still stops with `QueueEmpty` | `SupervisorLoopTests.ExecuteOnce_WithOnlyFinishedRuns_StillStopsWithQueueEmpty` | ✅ |
+| A Ready task in retry backoff returns `NoWork`, keeps the row Running and does not stop with `QueueEmpty` | `SupervisorLoopTests.ExecuteOnce_WithOnlyARetryBackoffTask_ReturnsNoWorkAndKeepsTheLoopRunning` | ✅ |
+| After the backoff elapses the same loop claims and runs the retry instead of stopping | `SupervisorLoopTests.ExecuteOnce_AfterTheRetryBackoffElapses_RunsTheRetryInsteadOfStopping` | ✅ |
+| A due Ready row that the work source did not claim is a wait, not a stop | `SupervisorLoopTests.ExecuteOnce_WhenAReadyTaskIsAlreadyDueButNotClaimed_ReturnsNoWorkInsteadOfStopping` | ✅ |
+| A passed deadline stops with `Deadline` before any claim and persists reason/detail/actor/time | `SupervisorLoopTests.ExecuteOnce_WhenTheDeadlinePassed_StopsWithDeadlineBeforeAskingForWork` | ✅ |
+| A future deadline does not stop and a missing deadline is never invented | `SupervisorLoopTests.ExecuteOnce_WhenTheDeadlineIsInTheFuture_DoesNotStop` / `ExecuteOnce_WithoutADeadline_DoesNotInventOne` | ✅ |
+| Project budget below/equal/above the limit stops only at and above equality | `SupervisorLoopTests.ExecuteOnce_ProjectBudgetGate_StopsAtAndAboveTheLimit` | ✅ |
+| Daily budget below/equal/above the limit stops only at and above equality; it counts only the UTC day and a null daily budget is ignored | `SupervisorLoopTests.ExecuteOnce_DailyBudgetGate_StopsAtAndAboveTheLimit` / `ExecuteOnce_DailyBudgetGate_CountsOnlyRunsStartedTodayUtc` / `ExecuteOnce_WithNoDailyBudget_IgnoresTodayCost` | ✅ |
+| Budget gates count only terminal runs, not an active run's cost | `SupervisorLoopTests.ExecuteOnce_BudgetGate_CountsOnlyTerminalRuns` | ✅ |
+| Decimal budget boundaries are exact and equality is exhausted | `LoopBudgetCalculatorTests.ProjectBudget_StopsAtAndAboveTheLimit` / `DailyBudget_StopsAtAndAboveTheLimit` / `DecimalPrecision_IsNotRoundedToDouble` | ✅ |
+| The last `MaxConsecutiveFailures` terminal failures stop with `RepeatedFailure` | `SupervisorLoopTests.ExecuteOnce_WithThreeLatestFailures_StopsWithRepeatedFailure` / `ExecuteOnce_EveryFailureStatusCountsTowardTheStreak` | ✅ |
+| A success resets the failure streak, fewer failures than the maximum do not stop, and a non-terminal run is skipped | `SupervisorLoopTests.ExecuteOnce_TwoFailuresThenSuccessThenTwoFailures_DoesNotStop` / `ExecuteOnce_WithFewerFailuresThanTheMaximum_DoesNotStop` / `ExecuteOnce_WithASuccessAfterTheFailures_ResetsTheStreak` / `ExecuteOnce_WithANonTerminalRunAfterTheFailures_SkipsItAndStops` | ✅ |
+| A maximum of one failure stops after the first failure | `SupervisorLoopTests.ExecuteOnce_WithTheMaximumSetToOne_StopsAfterOneFailure` | ✅ |
+| Stop order is deadline, then budget, then repeated failure | `SupervisorLoopTests.ExecuteOnce_StopGates_DeadlineWinsOverBudgetAndFailures` / `ExecuteOnce_StopGates_BudgetWinsOverRepeatedFailures` | ✅ |
+| A stop that loses to a human pause returns `Idle` and keeps the paused row | `SupervisorLoopTests.ExecuteOnce_WhenTheStopLosesToAHumanPause_ReturnsIdleAndKeepsThePausedRow` | ✅ |
 | `QueueWorkSource` claims one ready task, maps task/project/title/owner/attempt/lease, and returns null when empty | `QueueWorkSourceTests.TryGetNext_ClaimsAReadyTaskAndMapsTheClaim` / `TryGetNext_WithAnEmptyProject_ReturnsNull` | ✅ |
 | Two `QueueWorkSource` claimants on one project receive five distinct claims and no duplicates | `QueueWorkSourceTests.TryGetNext_TwoSourcesOnTheSameProject_ReturnFiveDistinctClaims` | ✅ |
 | A worker tick records worker id, tick time and status, and clears the active task after the pipeline | `SupervisorWorkerTests.TickAsync_RunsThePipelineAndClearsTheActiveTaskAfterwards` | ✅ |
@@ -131,16 +149,18 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | The worker ticks on the poll interval and marks itself stopped on cancellation | `SupervisorWorkerTests.ExecuteAsync_TicksOnThePollIntervalAndMarksStoppedOnCancellation` | ✅ |
 | After a `RanTask` tick the worker ticks again immediately until the queue is empty, without a clock advance | `SupervisorWorkerTests.ExecuteAsync_AfterARanTask_TicksAgainImmediatelyUntilTheQueueIsEmpty` | ✅ |
 | NoWork waits for the next poll instead of spinning | `SupervisorWorkerTests.ExecuteAsync_WhenNoWorkAndAnActiveRunRemains_DoesNotSpin` | ✅ |
+| A backoff NoWork tick keeps the loop Running and the poll timer and control signal still wake the worker | `SupervisorWorkerTests.ExecuteAsync_WhenATaskWaitsForRetryBackoff_KeepsRunningAndStillWakesOnPollAndSignal` | ✅ |
 | The immediate burst stops at `MaxTicksPerWake` and resumes on the next poll | `SupervisorWorkerTests.ExecuteAsync_StopsTheImmediateBurstAtTheBound` | ✅ |
 | A control signal wakes the worker before the poll interval | `SupervisorWorkerTests.ExecuteAsync_SignalWakesTheWorkerImmediately` | ✅ |
 | A signal wakes a pending wait and is held when sent first | `SupervisorSignalTests.Signal_WakesAPendingWait` / `Signal_BeforeTheWait_IsHeldForTheNextCaller` | ✅ |
 | A signal wait times out on the injected clock and honours cancellation | `SupervisorSignalTests.Wait_WithoutASignal_TimesOutWhenTheClockAdvances` / `Wait_IsCancelledByTheCaller` | ✅ |
 | A supervisor event reaches every subscriber even when one throws | `SupervisorEventsTests.NotifyChanged_InvokesEverySubscriberEvenWhenOneThrows` | ✅ |
 | A throwing tick records `error` and the worker keeps polling | `SupervisorWorkerTests.ExecuteAsync_WhenATickThrows_RecordsErrorAndKeepsPolling` | ✅ |
-| Supervisor DI binds every option and registers the loop, signal, events, worker, queue work source, executor and lifecycle | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerQueueSourceAndPipelineSeams` / `AddAtriumSupervisor_BindsEveryOptionFromConfiguration` / `AddAtriumSupervisor_WithoutConfiguration_UsesTheDocumentedDefaults` | ✅ |
+| Supervisor DI binds every option and registers the loop, signal, events, worker, queue source, queue, executor and lifecycle | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerQueueSourceAndPipelineSeams` / `AddAtriumSupervisor_BindsEveryOptionFromConfiguration` / `AddAtriumSupervisor_WithoutConfiguration_UsesTheDocumentedDefaults` | ✅ |
 | A pre-registered `IWorkSource`/`IRunExecutor` wins over the production registration | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_WithPreRegisteredSeams_KeepsTheTestOverrides` | ✅ |
 | The M2 exit path drains five ready tasks with the real queue, worktree, OpenCode adapter, verify runner, executor and lifecycle | `SupervisorPipelineTests.ExecuteOnce_WithFiveReadyTasks_DrainsThemToDoneAndStopsQueueEmpty` | ✅ |
 | A failing task is retried and then blocked through the real loop, which keeps draining and stops only when nothing is claimable | `SupervisorPipelineTests.ExecuteOnce_WhenTheRunFails_AppliesTheLifecycleAndTheLoopKeepsDraining` | ✅ |
+| The default 30-second retry backoff makes the loop wait and then run the retry instead of stopping | `SupervisorPipelineTests.ExecuteOnce_WithTheDefaultThirtySecondBackoff_WaitsAndThenRunsTheRetry` | ✅ |
 | Invalid supervisor options fail validation at resolve and at host start | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RejectsInvalidOptions` / `AddAtriumSupervisor_HostStartValidatesOptions` | ✅ |
 | New run events use UUIDv7 ids | `RunEventIdTests.NewRunEvent_UsesAUuidVersion7Id` | ✅ |
 | Run event sink persists payload, UUIDv7 and strictly increasing injected timestamps | `RunEventStoreTests.Emit_PersistsUuidV7JsonPayloadAndMonotonicInjectedTimestamps` | ✅ |
@@ -188,6 +208,7 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Loop status returns queue depth, active task and live worker state | `LoopControlServiceTests.GetStatus_ReturnsQueueDepthActiveTaskAndLiveWorkerState` | ✅ |
 | Loop status for an unknown project returns a typed not-found error | `LoopControlServiceTests.GetStatus_ForAnUnknownProject_ReturnsANotFoundError` | ✅ |
 | Loop panel renders Start only for Stopped and shows the persisted stop reason | `LoopPanelRenderingTests.StoppedLoop_RendersStartOnlyAndThePersistedStopReason` | ✅ |
+| Loop panel renders the budget, deadline and repeated-failure stop labels and details | `LoopPanelRenderingTests.StoppedLoop_RendersEverySupervisorStopGateReason` | ✅ |
 | Loop panel renders Pause/Stop, queue depth, active task and a live worker for Running | `LoopPanelRenderingTests.RunningLoop_RendersPauseAndStopWithQueueActiveTaskAndLiveWorker` | ✅ |
 | Loop panel renders Resume/Stop and the pause reason for Paused | `LoopPanelRenderingTests.PausedLoop_RendersResumeAndStopAndThePauseReason` | ✅ |
 | Starting from the panel persists and renders the re-read Running state | `LoopPanelRenderingTests.StartAction_PersistsAndRendersTheReReadRunningState` | ✅ |
@@ -395,7 +416,7 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Supervisor runs the project verify command in the worktree | `RunExecutorTests.Execute_HappyPath_PersistsEveryCheckpointAndRetainsTheWorktree` / `Execute_VerifyFailure_KeepsTheWorktreeAndRecordsStderr` | ✅ |
 | Post-exit child containment (background child outlives the shell) | `ProcessCommandRunnerTests.RunAsync_PostExitBackgroundChild_DefaultKillsIt` / `RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell` / `RunAsync_UnixShell_IsASessionAndProcessGroupLeader` | ✅ |
 | Review rejection returns to Ready | — | ⏳ M3 |
-| Budget stop is persisted | — | ⏳ M4 |
+| Per-task budget caps and budget alerts | — | ⏳ M4 |
 | Office canvas mounts and destroys | — | ⏳ M1 |
 
 ### Runs view manual path (M2.15)

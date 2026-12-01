@@ -1,3 +1,4 @@
+using System.Globalization;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
@@ -8,9 +9,9 @@ using Microsoft.Extensions.Options;
 namespace AgentAtrium.Supervisor;
 
 /// <summary>
-/// One deterministic supervisor tick. The loop reads durable state, asks the work source for one
-/// claim, executes it through the run executor and applies the lifecycle; it never asks a model to
-/// keep going and never makes an external call of its own.
+/// One deterministic supervisor tick. The loop reads durable state, evaluates the stop gates, asks
+/// the work source for one claim, executes it through the run executor and applies the lifecycle;
+/// it never asks a model to keep going and never makes an external call of its own.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -28,19 +29,28 @@ namespace AgentAtrium.Supervisor;
 /// and cost. The loop only reports the resulting value.
 /// </para>
 /// <para>
-/// Budget, wall-clock and repeated-failure gates are intentionally absent; M2.12b owns them. All
-/// time comes from <see cref="TimeProvider"/>, so tests drive the loop with a manual clock.
+/// Before asking for work, a Running loop evaluates three stop gates in order: the
+/// <see cref="ProjectLoop.DeadlineAt"/> wall clock, the project and daily budgets, and the last
+/// <see cref="SupervisorOptions.MaxConsecutiveFailures"/> terminal runs. The first exhausted gate
+/// wins and is persisted once through <see cref="ProjectLoopStore.TryStopAsync"/> with the
+/// supervisor actor and a human-readable detail.
 /// </para>
 /// <para>
-/// M2.12b limitation: a task returned to <see cref="WorkItemStatus.Ready"/> with a retry backoff
-/// (<c>AvailableAt</c> in the future) is not claimable, so a queue with only such tasks looks empty
-/// and the loop stops with <see cref="LoopStopReason.QueueEmpty"/>. Until the budget/stop work
-/// lands, restart the loop after the backoff if that task should still run.
+/// A queue with only tasks held back by a retry backoff is not empty. When the work source returns
+/// nothing and no run is active, the loop asks <see cref="ITaskQueue.GetNextReadyAtAsync"/>: a
+/// future <see cref="TaskItem.AvailableAt"/> returns <see cref="LoopOutcome.NoWork"/> and leaves
+/// the loop Running, while no Ready row at all is the real queue-empty stop. A Ready row that is
+/// already due but was not claimed means another claimant or a race, which is also
+/// <see cref="LoopOutcome.NoWork"/>, not a stop.
+/// </para>
+/// <para>
+/// All time comes from <see cref="TimeProvider"/>, so tests drive the loop with a manual clock.
 /// </para>
 /// </remarks>
 public sealed class SupervisorLoop(
     IDbContextFactory<AtriumDbContext> factory,
     ProjectLoopStore loops,
+    ITaskQueue queue,
     IWorkSource workSource,
     IRunExecutor executor,
     IRunLifecycle lifecycle,
@@ -49,6 +59,23 @@ public sealed class SupervisorLoop(
     TimeProvider time,
     ILogger<SupervisorLoop> logger)
 {
+    /// <summary>Run statuses that have ended; only these count for budgets and failure streaks.</summary>
+    private static readonly RunStatus[] TerminalRunStatuses =
+    [
+        RunStatus.Succeeded,
+        RunStatus.Failed,
+        RunStatus.TimedOut,
+        RunStatus.Cancelled
+    ];
+
+    /// <summary>Terminal run statuses that break a success streak.</summary>
+    private static readonly RunStatus[] FailedRunStatuses =
+    [
+        RunStatus.Failed,
+        RunStatus.TimedOut,
+        RunStatus.Cancelled
+    ];
+
     /// <summary>
     /// Runs one tick of the project loop and returns what happened. The method is safe to call
     /// repeatedly: a paused or stopped loop stays untouched, and stopping an already stopped loop
@@ -75,11 +102,23 @@ public sealed class SupervisorLoop(
             return LoopOutcome.Idle;
         }
 
+        // Read the clock once per tick so the gates, the backoff comparison and the stop row agree.
+        var now = time.GetUtcNow();
         var workerId = options.Value.WorkerId;
 
-        // M2.12b adds the budget, wall-clock and repeated-failure gates here, before any work is
-        // claimed; they read ProjectLoop.DeadlineAt and the project/task budgets.
-        //
+        // Stop gates run for a Running loop, before any work is claimed. A human who paused or
+        // stopped the row is handled above; a gate stop is persisted exactly once below.
+        var decision = await EvaluateStopConditionsAsync(
+            projectId.Value,
+            loop,
+            now,
+            cancellationToken);
+
+        if (decision is not null)
+        {
+            return await StopAsync(projectId.Value, decision, now, cancellationToken);
+        }
+
         // The work source is consulted even when a run is active: the durable invariant is at most
         // one active run per task (ux_runs_active_task), not per project, so a project may execute
         // several tasks at once. The active-run check below only decides between "wait" and
@@ -123,30 +162,180 @@ public sealed class SupervisorLoop(
             return LoopOutcome.NoWork;
         }
 
+        // The claim source saw nothing. A Ready row only held back by AvailableAt is still work:
+        // wait for the backoff instead of turning the retry into a queue-empty stop.
+        var nextReadyAt = await queue.GetNextReadyAtAsync(projectId.Value, cancellationToken);
+        if (nextReadyAt is { } readyAt)
+        {
+            if (readyAt > now)
+            {
+                var waitDetail = $"Waiting for retry backoff until {FormatUtc(readyAt)}.";
+                logger.LogDebug(
+                    "Project {ProjectId} has a ready task waiting for its retry backoff until {AvailableAt}; polling again.",
+                    projectId,
+                    readyAt);
+                return LoopOutcome.WaitingForRetry(waitDetail);
+            }
+
+            // The row is due but was not claimed: another worker holds it or the claim raced this
+            // read. That is not an empty queue, so the loop keeps running.
+            logger.LogDebug(
+                "Project {ProjectId} has a ready task due at {AvailableAt}, but the work source returned nothing (another claimant or a race); polling again.",
+                projectId,
+                readyAt);
+            return LoopOutcome.NoWork;
+        }
+
         var detail = $"No ready task and no active run (worker '{workerId}').";
-        var stopped = await loops.TryStopAsync(
+        return await StopAsync(
             projectId.Value,
-            LoopStopReason.QueueEmpty,
-            detail,
-            time.GetUtcNow(),
+            new StopDecision(LoopStopReason.QueueEmpty, detail),
+            now,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Evaluates the stop gates in their fixed order: wall-clock deadline, project/daily budget,
+    /// then consecutive terminal failures. The first exhausted gate wins; a null result means the
+    /// loop may claim work.
+    /// </summary>
+    /// <remarks>
+    /// The budget and failure queries join runs through <c>TaskItems.ProjectId</c> and only count
+    /// terminal runs. <see cref="AgentInstance.CostToday"/> is deliberately not the source of
+    /// truth: it is a cache without a daily rollover. The budget math itself is the pure decimal
+    /// <see cref="LoopBudgetCalculator"/>.
+    /// </remarks>
+    private async Task<StopDecision?> EvaluateStopConditionsAsync(
+        Guid projectId,
+        ProjectLoop loop,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (loop.DeadlineAt is { } deadline && now >= deadline)
+        {
+            var detail = $"The loop deadline of {FormatUtc(deadline)} was reached at {FormatUtc(now)}.";
+            logger.LogDebug(
+                "Stop gate reached for project {ProjectId}: deadline {Deadline}.",
+                projectId,
+                deadline);
+            return new StopDecision(LoopStopReason.Deadline, detail);
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var budget = await db.Projects
+            .AsNoTracking()
+            .Where(project => project.Id == projectId)
+            .Select(project => new { project.BudgetUsd, project.DailyBudgetUsd })
+            .SingleOrDefaultAsync(cancellationToken);
+
+        decimal totalSpent = 0m;
+        decimal spentToday = 0m;
+
+        if (budget is not null)
+        {
+            var terminalRuns = db.Runs
+                .AsNoTracking()
+                .Where(run => run.Task.ProjectId == projectId
+                    && TerminalRunStatuses.Contains(run.Status));
+
+            totalSpent = await terminalRuns.SumAsync(run => run.CostUsd, cancellationToken);
+
+            if (budget.DailyBudgetUsd is not null)
+            {
+                var dayStart = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero);
+                var dayEnd = dayStart.AddDays(1);
+
+                spentToday = await terminalRuns
+                    .Where(run => run.StartedAt >= dayStart && run.StartedAt < dayEnd)
+                    .SumAsync(run => run.CostUsd, cancellationToken);
+            }
+
+            var budgetDecision = LoopBudgetCalculator.Evaluate(
+                totalSpent,
+                budget.BudgetUsd,
+                spentToday,
+                budget.DailyBudgetUsd);
+
+            if (budgetDecision.Exhausted)
+            {
+                logger.LogDebug(
+                    "Stop gate reached for project {ProjectId}: {Gate} budget exhausted ({Spent} of {Limit}).",
+                    projectId,
+                    budgetDecision.Gate,
+                    budgetDecision.SpentUsd,
+                    budgetDecision.LimitUsd);
+                return new StopDecision(LoopStopReason.BudgetExhausted, budgetDecision.Detail);
+            }
+        }
+
+        var maxFailures = options.Value.MaxConsecutiveFailures;
+        var recentStatuses = await db.Runs
+            .AsNoTracking()
+            .Where(run => run.Task.ProjectId == projectId
+                && TerminalRunStatuses.Contains(run.Status))
+            .OrderByDescending(run => run.EndedAt ?? run.StartedAt)
+            .ThenByDescending(run => run.Id)
+            .Take(maxFailures)
+            .Select(run => run.Status)
+            .ToListAsync(cancellationToken);
+
+        if (recentStatuses.Count >= maxFailures
+            && recentStatuses.All(status => FailedRunStatuses.Contains(status)))
+        {
+            var detail = $"The last {maxFailures} terminal runs for the project all failed.";
+            logger.LogDebug(
+                "Stop gate reached for project {ProjectId}: the last {FailureCount} terminal runs all failed.",
+                projectId,
+                maxFailures);
+            return new StopDecision(LoopStopReason.RepeatedFailure, detail);
+        }
+
+        logger.LogDebug(
+            "Stop gates open for project {ProjectId} at {Now}: spent {TotalSpent}, spent today {SpentToday}, terminal runs considered {TerminalCount}, failures in that streak {FailureCount}.",
+            projectId,
+            now,
+            totalSpent,
+            spentToday,
+            recentStatuses.Count,
+            recentStatuses.Count(status => FailedRunStatuses.Contains(status)));
+
+        return null;
+    }
+
+    /// <summary>
+    /// Persists one stop decision with the supervisor actor. A conditional-update loss means a
+    /// human changed the row first; their state wins and the tick returns
+    /// <see cref="LoopOutcome.Idle"/> instead of overwriting it.
+    /// </summary>
+    private async Task<LoopOutcome> StopAsync(
+        Guid projectId,
+        StopDecision decision,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var stopped = await loops.TryStopAsync(
+            projectId,
+            decision.Reason,
+            decision.Detail,
+            now,
             cancellationToken);
 
         if (!stopped)
         {
-            // A human paused or stopped the loop between the read and the update. Their state
-            // wins; the next tick returns Idle.
             logger.LogInformation(
-                "Project {ProjectId} loop changed before the queue-empty stop; leaving it untouched.",
-                projectId);
+                "Project {ProjectId} loop changed before the {Reason} stop; leaving it untouched.",
+                projectId,
+                decision.Reason);
             return LoopOutcome.Idle;
         }
 
         logger.LogInformation(
             "Project {ProjectId} loop stopped: {Reason}. {Detail}",
             projectId,
-            LoopStopReason.QueueEmpty,
-            detail);
-        return LoopOutcome.Stopped(LoopStopReason.QueueEmpty, detail);
+            decision.Reason,
+            decision.Detail);
+        return LoopOutcome.Stopped(decision.Reason, decision.Detail);
     }
 
     private async Task<LoopOutcome> RunClaimedTaskAsync(
@@ -222,4 +411,8 @@ public sealed class SupervisorLoop(
                         || run.Status == RunStatus.WaitingForApproval),
                 cancellationToken);
     }
+
+    /// <summary>Stable UTC text for persisted stop details and logs.</summary>
+    private static string FormatUtc(DateTimeOffset value) =>
+        value.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
 }

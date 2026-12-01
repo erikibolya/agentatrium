@@ -4,7 +4,7 @@
 
 AgentAtrium is a .NET/Blazor control room for a team of AI agents. Each agent has a role, a project and a desk. The board shows what is queued, what is running and what needs a human. The office view is the same state, drawn as a pixel floor. Underneath, OpenCode provides the agent runtime, sessions and tools.
 
-> Status: the supervisor loop is real. It claims ready tasks from PostgreSQL, runs them in retained git worktrees through OpenCode, verifies the result and applies the lifecycle; the board and office refresh live from the same persisted state. Budget enforcement and the reviewer gate are the next milestones.
+> Status: the supervisor loop is real. It claims ready tasks from PostgreSQL, runs them in retained git worktrees through OpenCode, verifies the result and applies the lifecycle; before each claim it enforces the loop deadline, the project and daily budgets and the consecutive-failure streak, and it waits for a retry backoff instead of treating it as an empty queue. The board and office refresh live from the same persisted state. The reviewer gate is the next milestone.
 
 ## Why
 

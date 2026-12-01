@@ -344,6 +344,65 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
+    public async Task GetNextReadyAt_WithoutAReadyTask_ReturnsNull()
+    {
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var backlog = TestData.NewTask(project, "backlog", status: WorkItemStatus.Backlog);
+        var running = TestData.NewTask(project, "running", status: WorkItemStatus.Running);
+        await SaveAsync(project, backlog, running);
+
+        Assert.Null(await Queue.GetNextReadyAtAsync(project.Id));
+    }
+
+    [Fact]
+    public async Task GetNextReadyAt_ReturnsTheEarliestAvailableAtOfTheProjectsReadyTasks()
+    {
+        var start = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var other = TestData.NewProject($"queue-other-{Guid.NewGuid():N}");
+        var later = TestData.NewTask(project, "later", availableAt: start.AddMinutes(30));
+        var earliest = TestData.NewTask(project, "earliest", availableAt: start.AddMinutes(5));
+        var middle = TestData.NewTask(project, "middle", availableAt: start.AddMinutes(10));
+        var anotherProject = TestData.NewTask(other, "another-project", availableAt: start);
+        await SaveAsync(project, later, earliest, middle);
+        await SaveAsync(other, anotherProject);
+
+        Assert.Equal(earliest.AvailableAt, await Queue.GetNextReadyAtAsync(project.Id));
+    }
+
+    [Fact]
+    public async Task GetNextReadyAt_IgnoresEveryOtherTaskStatus()
+    {
+        var start = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var ready = TestData.NewTask(project, "ready", availableAt: start.AddMinutes(10));
+        var running = TestData.NewTask(project, "running", status: WorkItemStatus.Running, availableAt: start);
+        var backlog = TestData.NewTask(project, "backlog", status: WorkItemStatus.Backlog, availableAt: start);
+        var review = TestData.NewTask(project, "review", status: WorkItemStatus.Review, availableAt: start);
+        var blocked = TestData.NewTask(project, "blocked", status: WorkItemStatus.Blocked, availableAt: start);
+        var done = TestData.NewTask(project, "done", status: WorkItemStatus.Done, availableAt: start);
+        var cancelled = TestData.NewTask(project, "cancelled", status: WorkItemStatus.Cancelled, availableAt: start);
+        await SaveAsync(project, ready, running, backlog, review, blocked, done, cancelled);
+
+        Assert.Equal(ready.AvailableAt, await Queue.GetNextReadyAtAsync(project.Id));
+    }
+
+    [Fact]
+    public async Task GetNextReadyAt_WithAReadyTaskInThePast_ReturnsThatTimeInsteadOfNull()
+    {
+        var start = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var overdue = TestData.NewTask(
+            project,
+            "overdue",
+            status: WorkItemStatus.Ready,
+            availableAt: start.AddHours(-1));
+        await SaveAsync(project, overdue);
+
+        Assert.Equal(overdue.AvailableAt, await Queue.GetNextReadyAtAsync(project.Id));
+    }
+
+    [Fact]
     public async Task RecoverExpired_ReclaimsTheTaskAndFailsTheOrphanRun()
     {
         var graph = await SeedGraphAsync();
