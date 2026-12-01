@@ -16,12 +16,14 @@
 - The app reaches Traefik on `websecure` with the `cloudflare` resolver and the existing
   `traefik_network`. Traefik terminates TLS and forwards HTTP to the app; explicit forwarded-header
   handling makes HTTPS redirection safe behind the proxy.
+- The Traefik router has a private-range IP allowlist as defense in depth for the LAN/VPN boundary.
 - The app and OpenCode mount the same preview clone at `/workspace`, so session directories,
   worktrees and commits line up.
 
-It does **not** prove production hardening. The image carries the .NET SDK so the seeded
-`dotnet test` verify command can run; production would use the ASP.NET runtime image and a
-separate, Docker-enabled verify runner.
+It does **not** prove production hardening. The image carries the .NET SDK so the preview can
+restore and build inside a run worktree; the preview verifies with `dotnet build` because the app
+container has no Docker socket. Production would use the ASP.NET runtime image and a separate,
+Docker-enabled runner for the full test verify.
 
 ## Why OpenCode is isolated
 
@@ -49,6 +51,25 @@ The auth file is a secret. Do not print it, copy it into the repository or attac
 
 Only the app joins `traefik_network`; the app, dedicated OpenCode and PostgreSQL share the private
 `agentatrium-preview` stack network.
+
+## Network allowlist
+
+The Traefik router also applies `agentatrium-preview-lan`, an `ipAllowList` middleware restricted
+to `192.168.0.0/16`, `10.0.0.0/8` and `172.16.0.0/12`. This is **defense in depth, not application
+authentication**: anyone inside those ranges can still control the unauthenticated app. Check the
+exact source range your VPN uses before relying on it; if Traefik sees a different range (or a
+proxy in front of it), update `traefik.http.middlewares.agentatrium-preview-lan.ipallowlist.sourcerange`
+and test from both a LAN/VPN client and an external one. If Cloudflare proxying is enabled in front
+of Traefik, Traefik sees Cloudflare egress addresses rather than the client; use DNS-only for this
+preview or configure Traefik's trusted forwarded-header IPs deliberately. The M5 auth boundary is
+still required.
+
+## Git identity for runs
+
+The app container sets a dedicated commit identity (`AgentAtrium <agentatrium@local>`) through
+`GIT_AUTHOR_*` and `GIT_COMMITTER_*`. Without it the supervisor's first real `git commit` fails
+because the container has no global git identity. This preview identity must not be the human's.
+If a different identity is required for preview commits, set all four env vars together.
 
 ## Prerequisites on Holly
 
@@ -132,6 +153,10 @@ The `stat` output is metadata only; never print the auth file contents.
    docker compose logs --tail=50 opencode app
    ```
 
+   The image healthcheck keeps a 30-second start period so the first migration can finish before
+   health probes count; leave it as is unless a large existing database needs longer. The app
+   only reports healthy after `/api/health` answers.
+
    On the first start the OpenCode data volume may be root-owned. If the `opencode` service logs a
    permission error, initialize it once and start again:
 
@@ -161,13 +186,20 @@ The `stat` output is metadata only; never print the auth file contents.
 
    | Setting | Value |
    |---|---|
-   | Project | `AgentAtrium` |
+   | Project | `AgentAtrium Preview` |
    | Repo path (container) | `/workspace` |
    | Repo path (host) | `/mnt/user/Development/repos/AgentAtrium-preview` |
    | Default branch | `dev` |
-   | Verify | `dotnet test AgentAtrium.slnx` |
+   | Verify | `dotnet build AgentAtrium.slnx` |
+   | Model | `anthropic/claude-sonnet-5-5` |
    | Agent name | `build` |
    | Demo data | disabled |
+
+   **Model.** The preview pins every seeded role to `anthropic/claude-sonnet-5-5`, which the
+   dedicated server exposes. The local Designer/QA defaults (`openai/gpt-5.4` and
+   `openai/gpt-5.4-mini`) are not in that server's model list. If the target server exposes
+   different models, override `AgentAtrium__Seed__Model` deliberately before the first seed; a
+   model the server does not expose fails at model selection during the run.
 
    **Agent name.** The dedicated server exposes only the built-in agents `build`, `general`,
    `explore` and `plan`. The seeded role names (`programmer`, `reviewer`, `qa`, …) do not exist
@@ -183,7 +215,9 @@ The `stat` output is metadata only; never print the auth file contents.
    fresh database with `IncludeDemoData=true` and never start the loop on it.
 
    A non-empty database is never reseeded, so changing `AgentAtrium__Seed__*` later does not edit
-   the existing project. Change the project and roles deliberately instead.
+   the existing project. Change the project and roles deliberately instead. Orchestrator-side
+   task SQL should use the preview project name `AgentAtrium Preview`, not the local/real
+   `AgentAtrium` project.
 
 9. **Worktree root.** Runs create linked worktrees under the preview clone:
 
@@ -204,12 +238,10 @@ The `stat` output is metadata only; never print the auth file contents.
     Once real tasks exist, the supervisor claims the highest-priority ready task, creates a
     worktree, opens an OpenCode session in it, prompts, waits, verifies and records the run.
 
-    > **Verify limitation:** the seeded command is `dotnet test AgentAtrium.slnx`. The AgentAtrium
-    > test suite uses Testcontainers for its PostgreSQL integration tests, so the app container
-    > needs a Docker-enabled verify runner for the full suite. Without one, runs end `VerifyFailed`
-    > even though the agent's work may be correct. For a UI-only preview, set
-    > `AgentAtrium__Seed__VerifyCommand=dotnet build AgentAtrium.slnx` **before the first seed**
-    > (or edit the project row). Do not mount the host Docker socket into this unauthenticated
+    > **Verify scope:** the preview verifies with `dotnet build AgentAtrium.slnx` because the app
+    > container has no Docker socket; the full `dotnet test` suite needs Testcontainers and a
+    > Docker-enabled runner, which is later work. The local default seed still uses
+    > `dotnet test AgentAtrium.slnx`. Do not mount the host Docker socket into this unauthenticated
     > preview app just to make tests pass.
 
 ## Auth and secrets

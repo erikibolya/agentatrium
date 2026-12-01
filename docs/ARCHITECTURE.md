@@ -250,12 +250,18 @@ authenticates to OpenCode with HTTP Basic auth. Only the app joins `traefik_netw
 OpenCode and PostgreSQL share the private stack network. Both app and OpenCode mount only the
 preview clone at `/workspace`, so worktree session directories match. The OpenCode service has no
 Docker socket, no `/mnt/user` mount and no shared config directory; only the model auth file is
-mounted read-only. The optional `AgentAtrium:Seed` section points every role at the server's
-built-in `build` agent (the per-role names do not exist there) and disables the demo tasks, runs and
-events so the preview starts with an idle team and a stopped loop. Traefik terminates TLS; the app
+mounted read-only. The Traefik router is restricted to private ranges by an IP allowlist as
+defense in depth, not application auth. The app uses a dedicated `AgentAtrium <agentatrium@local>`
+git identity for supervisor commits, and seeds the project as `AgentAtrium Preview` to keep it
+distinct from the local/real project. The optional `AgentAtrium:Seed` section points every role at
+the server's built-in `build` agent and pins `anthropic/claude-sonnet-5-5` (the local Designer/QA
+models are not on that server), and disables the demo tasks, runs and events so the preview starts
+with an idle team and a stopped loop. Traefik
+terminates TLS; the app
 handles `X-Forwarded-Proto` before HTTPS redirection. The image carries the .NET SDK because the
-seeded verify command is `dotnet test`; the full suite needs a Docker-enabled runner, so the
-preview is a UI and loop smoke test, not a CI replacement. The route
+preview verifies with `dotnet build` inside a run worktree; the app container has no Docker socket,
+so a full `dotnet test` verify needs a Docker-enabled runner later. The preview is a UI and loop
+smoke test, not a CI replacement. The route
 (`agent-atrium.ibolya.cz`, `websecure`, `cloudflare`, port 8080) is LAN/VPN-only and has no
 application auth. The real deployment is a Komodo stack; the compose file is a template and a
 rollback reference. See `deploy/preview/README.md`.

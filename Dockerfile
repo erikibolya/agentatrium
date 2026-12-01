@@ -3,7 +3,7 @@
 # AgentAtrium preview image.
 #
 # The runtime stage intentionally uses the .NET SDK image, not the ASP.NET runtime image:
-# the preview runs the seeded verify command (`dotnet test AgentAtrium.slnx`) inside the app
+# the preview runs the seeded verify command (`dotnet build AgentAtrium.slnx`) inside the app
 # container, so the SDK must be present. This is a preview trade-off; a production image should
 # use mcr.microsoft.com/dotnet/aspnet and a separate verify runner.
 
@@ -55,7 +55,7 @@ ENV DOTNET_RUNNING_IN_CONTAINER=true \
     ASPNETCORE_ENVIRONMENT=Production \
     HOME=/home/atrium
 
-# Reuse the packages restored in the build stage so `dotnet test` in a run worktree starts warm.
+# Reuse the packages restored in the build stage so a verify command in a run worktree starts warm.
 COPY --from=build --chown=atrium:atrium /root/.nuget/packages /home/atrium/.nuget/packages
 
 WORKDIR /app
@@ -64,10 +64,12 @@ COPY --from=build --chown=atrium:atrium /app/publish ./
 USER atrium
 EXPOSE 8080
 
+# DatabaseInitializer applies migrations on startup. Keep the start period so the first migration
+# can finish before health probes count; raise it only for a large existing database.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD curl --fail --silent --show-error http://127.0.0.1:8080/api/health || exit 1
 
-# tini reaps zombie processes from `dotnet test` / git children. Docker's `init: true` is an
+# tini reaps zombie processes from `dotnet` / git children. Docker's `init: true` is an
 # equivalent alternative, but not both: this entrypoint already is the init process.
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["dotnet", "AgentAtrium.Web.dll"]

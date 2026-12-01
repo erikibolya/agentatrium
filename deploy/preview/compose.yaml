@@ -4,7 +4,8 @@
 # This stack has NO application authentication. Anyone who can reach the Traefik route can
 # start the supervisor, which runs shell-capable agents. Keep the DNS record and route on the
 # LAN/VPN only; do not publish it to the internet. The M5 auth boundary (login, roles, audit)
-# must exist before this stack is exposed publicly.
+# must exist before this stack is exposed publicly. The Traefik IP allowlist below is defense in
+# depth for the LAN/VPN boundary, not application authentication.
 #
 # The OpenCode server is dedicated to this stack. It does NOT join the shared opencode
 # container or its network, has no Docker socket, no whole-/mnt/user mount and sees only the
@@ -35,11 +36,18 @@ services:
       # stack network. Traefik terminates TLS and forwards HTTP to this container.
       ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
 
+      # Dedicated identity for commits made by the supervisor. Do not use the human's identity;
+      # without these, the first run fails at `git commit` in the container.
+      GIT_AUTHOR_NAME: AgentAtrium
+      GIT_AUTHOR_EMAIL: agentatrium@local
+      GIT_COMMITTER_NAME: AgentAtrium
+      GIT_COMMITTER_EMAIL: agentatrium@local
+
       ConnectionStrings__Atrium: >-
         Host=postgres;Port=5432;Database=agentatrium;Username=atrium;Password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/preview/.env};Timeout=5
 
       # First-run seed. Existing projects are never edited by a later seed.
-      AgentAtrium__Seed__ProjectName: AgentAtrium
+      AgentAtrium__Seed__ProjectName: AgentAtrium Preview
       # Both the app and the dedicated opencode service mount the same preview clone here.
       AgentAtrium__Seed__RepoPath: /workspace
       AgentAtrium__Seed__DefaultBranch: dev
@@ -50,12 +58,14 @@ services:
       # Clean first start: no demo tasks, runs, events or fake active runs. The board is empty
       # until real tasks exist; this is deliberate for a deployment preview.
       AgentAtrium__Seed__IncludeDemoData: "false"
-      # The full suite needs Docker/Testcontainers for the PostgreSQL tests. Without a
-      # Docker-enabled verify runner inside this container, every run ends VerifyFailed.
-      # For a UI-only preview use `dotnet build AgentAtrium.slnx` instead.
-      AgentAtrium__Seed__VerifyCommand: dotnet test AgentAtrium.slnx
-      # Optional: override every seeded role, e.g. AgentAtrium__Seed__Model.
-      # AgentAtrium__Seed__Model: anthropic/claude-sonnet-5-5
+      # The app container has no Docker socket, so the Testcontainers PostgreSQL suite cannot run
+      # here. The preview verifies with a build; a full `dotnet test` verify needs a Docker-enabled
+      # runner, which is later work. The local default seed still uses `dotnet test`.
+      AgentAtrium__Seed__VerifyCommand: dotnet build AgentAtrium.slnx
+      # The dedicated server exposes anthropic/claude-sonnet-5-5 but not the local Designer/QA
+      # models (openai/gpt-5.4, openai/gpt-5.4-mini). Pin one available model for every role; a
+      # mismatch fails at model selection.
+      AgentAtrium__Seed__Model: anthropic/claude-sonnet-5-5
 
       OpenCode__BaseUrl: http://opencode:4096
       OpenCode__Username: opencode
@@ -78,6 +88,10 @@ services:
     labels:
       traefik.enable: "true"
       traefik.docker.network: traefik_network
+      # Defense in depth only: limit the unauthenticated preview to private ranges. This is NOT
+      # application auth. Check the exact client range if the VPN uses another network.
+      traefik.http.routers.agentatrium-preview.middlewares: agentatrium-preview-lan
+      traefik.http.middlewares.agentatrium-preview-lan.ipallowlist.sourcerange: 192.168.0.0/16,10.0.0.0/8,172.16.0.0/12
       traefik.http.routers.agentatrium-preview.rule: Host(`agent-atrium.ibolya.cz`)
       traefik.http.routers.agentatrium-preview.entrypoints: websecure
       traefik.http.routers.agentatrium-preview.tls: "true"
