@@ -14,6 +14,14 @@ public sealed record ReviewFindingResponse(
     string Severity,
     string Message);
 
+/// <summary>The verify evidence snapshotted by the reviewer.</summary>
+public sealed record ReviewVerifyResponse(
+    string? Command,
+    int? ExitCode,
+    int? DurationMs,
+    string? StdoutExcerpt,
+    string? StderrExcerpt);
+
 /// <summary>The persisted reviewer verdict.</summary>
 public sealed record ReviewEvidenceResponse(
     Guid ApprovalId,
@@ -27,6 +35,8 @@ public sealed record ReviewEvidenceResponse(
     string? ReviewerRole,
     string? SessionId,
     string? CommitSha,
+    string? DiffStat,
+    ReviewVerifyResponse? Verify,
     DateTimeOffset CreatedAt);
 
 /// <summary>The persisted human decision and its merge/prune outcome.</summary>
@@ -55,6 +65,7 @@ public sealed record ReviewResponse(
     string ProjectName,
     string DefaultBranch,
     bool CanDecide,
+    bool ReviewPending,
     ReviewEvidenceResponse? Reviewer,
     ReviewDecisionEvidenceResponse? Decision,
     string? Message)
@@ -69,6 +80,7 @@ public sealed record ReviewResponse(
             view.ProjectName,
             view.ProjectDefaultBranch,
             view.CanDecide,
+            view.ReviewPending,
             view.Reviewer is null
                 ? null
                 : new ReviewEvidenceResponse(
@@ -87,6 +99,15 @@ public sealed record ReviewResponse(
                     view.Reviewer.ReviewerRole,
                     view.Reviewer.SessionId,
                     view.Reviewer.CommitSha,
+                    view.Reviewer.DiffStat,
+                    view.Reviewer.Verify is null
+                        ? null
+                        : new ReviewVerifyResponse(
+                            view.Reviewer.Verify.Command,
+                            view.Reviewer.Verify.ExitCode,
+                            view.Reviewer.Verify.DurationMs,
+                            view.Reviewer.Verify.StdoutExcerpt,
+                            view.Reviewer.Verify.StderrExcerpt),
                     view.Reviewer.CreatedAt),
             view.Decision is null
                 ? null
@@ -191,6 +212,8 @@ public static class ReviewApi
             new ReviewErrorResponse("run_not_found", result.Message ?? "The run does not exist.")),
         ReviewDecisionError.Validation => Results.BadRequest(
             new ReviewErrorResponse("validation", result.Message ?? "The decision is invalid.")),
+        ReviewDecisionError.ReviewPending => Results.Conflict(
+            new ReviewErrorResponse("review_pending", result.Message ?? "The reviewer verdict is not recorded yet.")),
         ReviewDecisionError.InvalidState => Results.Conflict(
             new ReviewErrorResponse("invalid_state", result.Message ?? "The task is not in Review.")),
         ReviewDecisionError.Conflict => Results.Conflict(

@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;

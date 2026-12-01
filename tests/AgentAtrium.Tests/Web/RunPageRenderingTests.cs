@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Net;
 using System.Reflection;
 using AgentAtrium.Core.Domain;
@@ -467,6 +467,66 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.DoesNotContain("Approve and merge", rendered);
         Assert.DoesNotContain("data-testid=\"review-approve\"", html);
         Assert.DoesNotContain("data-testid=\"review-reject\"", html);
+    }
+
+    [Fact]
+    public async Task RunHistory_WithAReviewVerdict_RendersTheReviewColumnBadge()
+    {
+        var graph = await SeedGraphAsync();
+        var now = new DateTimeOffset(2026, 8, 1, 9, 0, 0, TimeSpan.Zero);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            task.Title = "History review task";
+            task.Status = WorkItemStatus.Review;
+
+            var run = new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 1,
+                CommitSha = "abcdef0123456789abcdef0123456789abcdef01",
+                BranchName = "atrium/history-review",
+                WorktreePath = "/tmp/atrium-worktrees/history-review",
+                StartedAt = now.AddMinutes(-5),
+                EndedAt = now
+            };
+
+            db.Runs.Add(run);
+            await db.SaveChangesAsync();
+
+            db.Approvals.Add(new Approval
+            {
+                RunId = run.Id,
+                Kind = ReviewSchema.ReviewKind,
+                PayloadJson = ReviewJson.Serialize(new ReviewApprovalPayload
+                {
+                    TaskId = task.Id,
+                    RunId = run.Id,
+                    Verdict = ReviewVerdict.Reject,
+                    Summary = "The test is missing.",
+                    Feedback = "Add the test.",
+                    Reviewer = new ReviewReviewerInfo { RoleName = "Reviewer", AgentName = "reviewer" },
+                    CommitSha = run.CommitSha,
+                    CreatedAt = now
+                }),
+                Status = ApprovalStatus.Rejected,
+                CreatedAt = now,
+                DecidedAt = now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var html = await RenderAsync<RunHistory>(new RecordingNavigationManager());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains(">Review</th>", html);
+        Assert.Contains("History review task", rendered);
+        Assert.Contains("data-testid=\"history-review-verdict\"", html);
+        Assert.Contains("data-review=\"Reject\"", html);
+        Assert.Contains("reviewer rejected", rendered, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

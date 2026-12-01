@@ -546,4 +546,13 @@ internal sealed class NoOpReviewGate : IReviewGate
         Calls++;
         return Task.FromResult(ReviewGateResult.Skipped);
     }
+
+    public Task<ReviewGateResult> ReviewAsync(
+        RunOutcome outcome,
+        Guid taskId,
+        CancellationToken cancellationToken = default)
+    {
+        Calls++;
+        return Task.FromResult(ReviewGateResult.Skipped);
+    }
 }

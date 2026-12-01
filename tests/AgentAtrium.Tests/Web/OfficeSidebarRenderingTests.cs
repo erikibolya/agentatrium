@@ -1,4 +1,4 @@
-﻿#pragma warning disable BL0006 // Test-only renderer walks the render tree directly.
+#pragma warning disable BL0006 // Test-only renderer walks the render tree directly.
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Supervisor;

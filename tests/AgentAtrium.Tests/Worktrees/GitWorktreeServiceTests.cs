@@ -866,6 +866,7 @@ public sealed class GitWorktreeServiceTests
 
         var parents = repo.RunGit("rev-list", "--parents", "-n", "1", "HEAD").StandardOutput.Trim();
         Assert.Equal(3, parents.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length);
+        Assert.Equal(sha, repo.RunGit("rev-parse", "HEAD^2").StandardOutput.Trim());
 
         // The worktree must be removed before its branch can be deleted; ReviewService does this
         // in that order and only after a successful merge.
@@ -998,6 +999,61 @@ public sealed class GitWorktreeServiceTests
         Assert.True(
             repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{handle.Branch}").Succeeded);
         AssertMainCheckoutClean(repo);
+    }
+
+    [Fact]
+    public async Task Merge_WhenTheMergeCommandTimesOut_AbortsAndLeavesTheCheckoutClean()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = new GitWorktreeService(
+            NullLogger<GitWorktreeService>.Instance,
+            TimeSpan.FromSeconds(1));
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "reviewed.txt"), "reviewed\n");
+        var sha = await service.CommitAllAsync(handle, "feat: reviewed work");
+
+        repo.WriteFile("main-only.txt", "main\n");
+        var mainCommit = repo.Commit("test: main change");
+        Assert.True(mainCommit.Succeeded, mainCommit.ToString());
+        var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+
+        WriteSlowMergeHook(repo);
+
+        var exception = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.MergeIntoDefaultBranchAsync(project, handle.Branch, sha));
+
+        Assert.Equal(WorktreeFailureReason.Timeout, exception.Reason);
+        Assert.True(
+            File.Exists(Path.Combine(repo.Path, ".git", "hook-ran")),
+            "The slow pre-merge-commit hook did not run; the timeout test would be vacuous.");
+        Assert.False(File.Exists(Path.Combine(repo.Path, ".git", "MERGE_HEAD")));
+        Assert.True(string.IsNullOrWhiteSpace(repo.RunGit("status", "--porcelain").StandardOutput));
+        Assert.Equal(mainHead, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.True(Directory.Exists(handle.Path), "The run worktree must stay after a failed merge.");
+    }
+
+    private static void WriteSlowMergeHook(ToyRepoFixture repo)
+    {
+        var hooks = Path.Combine(repo.Path, ".git", "hooks");
+        Directory.CreateDirectory(hooks);
+        var hook = Path.Combine(hooks, "pre-merge-commit");
+        File.WriteAllText(
+            hook,
+            "#!/bin/sh\n" +
+            "echo ran > \"$(git rev-parse --git-dir)/hook-ran\"\n" +
+            "sleep 10\n" +
+            "exit 0\n");
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(
+                hook,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        }
     }
 
     private static GitWorktreeService CreateService() => new(NullLogger<GitWorktreeService>.Instance);

@@ -56,4 +56,14 @@ public interface IReviewGate
         RunOutcome outcome,
         TaskClaim claim,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reviews a succeeded run by task id, without a live queue claim. The supervisor uses this
+    /// to recover a Review task whose process crashed before the verdict was written; the gate is
+    /// idempotent per run, so an existing approval is returned instead of starting a second session.
+    /// </summary>
+    Task<ReviewGateResult> ReviewAsync(
+        RunOutcome outcome,
+        Guid taskId,
+        CancellationToken cancellationToken = default);
 }

@@ -73,7 +73,7 @@ public sealed class ReviewService(
 
         return latestRunId == runId
             ? view
-            : view with { CanDecide = false };
+            : view with { CanDecide = false, IsLatestRun = false };
     }
 
     public async Task<ReviewDecisionResult> DecideAsync(
@@ -116,36 +116,61 @@ public sealed class ReviewService(
 
             // Idempotent repeat. The transition and merge are never re-applied. A previous prune
             // failure can still be retried here because the merge has already succeeded.
+            var retriedPrune = false;
             if (decision == ReviewDecisionKind.Approve &&
                 (!existingPayload.WorktreePruned || !existingPayload.BranchDeleted))
             {
-                var retry = await PruneAsync(context.Run, context.Task.Project, cancellationToken);
+                retriedPrune = true;
+                var retry = await PruneAsync(context.Run, context.Task.Project, CancellationToken.None);
                 existingPayload = existingPayload with
                 {
                     WorktreePruned = retry.WorktreePruned,
                     BranchDeleted = retry.BranchDeleted,
                     PruneError = retry.Error
                 };
-                await UpdateDecisionPayloadAsync(existingDecision.Id, existingPayload, cancellationToken);
+                await UpdateDecisionPayloadAsync(existingDecision.Id, existingPayload, CancellationToken.None);
 
                 if (retry.Error is not null)
                 {
                     await EmitSafeAsync(
                         context.Run.Id,
                         "review.prune_failed",
-                        new { decisionApprovalId = existingDecision.Id, error = retry.Error },
+                        new
+                        {
+                            decisionApprovalId = existingDecision.Id,
+                            error = retry.Error,
+                            retried = true
+                        },
+                        CancellationToken.None);
+                }
+                else
+                {
+                    await EmitSafeAsync(
+                        context.Run.Id,
+                        "review.pruned",
+                        new
+                        {
+                            taskId = context.Task.Id,
+                            decisionApprovalId = existingDecision.Id,
+                            worktreePath = context.Run.WorktreePath,
+                            branch = context.Run.BranchName,
+                            branchDeleted = retry.BranchDeleted,
+                            retried = true
+                        },
                         CancellationToken.None);
                 }
             }
 
             var reread = await GetAsync(runId, cancellationToken);
+            var message = !retriedPrune
+                ? "The decision was already applied; nothing changed."
+                : existingPayload.PruneError is null
+                    ? "The decision was already applied; the worktree and branch prune completed on retry."
+                    : "The decision was already applied, but the worktree prune still failed: " + existingPayload.PruneError;
+
             return reread is null
                 ? ReviewDecisionResult.Failure(ReviewDecisionError.Unexpected, "The decision was applied but the run could not be re-read.")
-                : ReviewDecisionResult.Success(
-                    reread,
-                    existingPayload.PruneError is null
-                        ? "The decision was already applied; nothing changed."
-                        : "The decision was already applied, but the worktree prune still failed: " + existingPayload.PruneError);
+                : ReviewDecisionResult.Success(reread, message);
         }
 
         if (context.Task.Status != WorkItemStatus.Review)
@@ -178,6 +203,16 @@ public sealed class ReviewService(
             return ReviewDecisionResult.Failure(
                 ReviewDecisionError.InvalidState,
                 $"Run {context.Run.Id} is {context.Run.Status}, not Succeeded; only a succeeded run can be reviewed.");
+        }
+
+        // The approval row is the durable review.completed marker. Until the gate writes it (or an
+        // error approval), a human must not decide: a rejection would miss the reviewer findings
+        // and an approval would miss the reviewer evidence.
+        if (approvals.Review is null)
+        {
+            return ReviewDecisionResult.Failure(
+                ReviewDecisionError.ReviewPending,
+                $"The reviewer verdict for run {context.Run.Id} is not recorded yet; wait for review.completed before deciding.");
         }
 
         if (string.IsNullOrWhiteSpace(context.Run.CommitSha) ||
@@ -425,15 +460,41 @@ public sealed class ReviewService(
         var run = context.Run;
         var task = context.Task;
 
-        var resolvedFeedback = ResolveRejectionFeedback(feedback, reviewerPayload);
-        if (string.IsNullOrWhiteSpace(resolvedFeedback))
+        var humanFeedback = feedback?.Trim() ?? string.Empty;
+        var reviewerFeedback = reviewerPayload?.Feedback?.Trim();
+        var reviewerSummary = reviewerPayload?.Summary?.Trim();
+        var reviewerFallback = !string.IsNullOrWhiteSpace(reviewerFeedback)
+            ? reviewerFeedback
+            : reviewerSummary;
+        var reviewerVerdict = reviewerPayload?.Verdict;
+
+        // A rejection after an approve/error must carry the human's own reason. Falling back to
+        // the reviewer's summary would relabel evidence as human feedback and hide why the human
+        // overrode the reviewer. A reviewer reject already supplies actionable feedback, so the
+        // human may reject with no extra text.
+        if (humanFeedback.Length == 0 && reviewerVerdict != ReviewVerdict.Reject)
         {
             return ReviewDecisionResult.Failure(
                 ReviewDecisionError.Validation,
-                "A rejection needs feedback or a reviewer summary so the next attempt knows what to change.");
+                "A rejection after a reviewer approve or reviewer error needs explicit human feedback.");
         }
 
-        var cappedFeedback = Cap(resolvedFeedback, FeedbackCapBytes);
+        if (humanFeedback.Length == 0 && string.IsNullOrWhiteSpace(reviewerFallback))
+        {
+            return ReviewDecisionResult.Failure(
+                ReviewDecisionError.Validation,
+                "A rejection needs human feedback or a non-empty reviewer verdict summary.");
+        }
+
+        var cappedHumanFeedback = humanFeedback.Length == 0
+            ? null
+            : Cap(humanFeedback, FeedbackCapBytes);
+        var detailFeedback = humanFeedback.Length > 0
+            ? humanFeedback
+            : reviewerFallback!;
+        var feedbackLabel = humanFeedback.Length > 0
+            ? "Human feedback: "
+            : "Reviewer feedback: ";
         var now = time.GetUtcNow();
         var block = task.Attempts >= task.MaxAttempts;
         var target = block ? WorkItemStatus.Blocked : WorkItemStatus.Ready;
@@ -443,8 +504,8 @@ public sealed class ReviewService(
         var stopReason = block ? TaskStopReason.MaxAttempts : (TaskStopReason?)null;
         var detail = Cap(
             block
-                ? $"Review rejected at attempt {task.Attempts} of {task.MaxAttempts}; the task is blocked and needs a human. {cappedFeedback}"
-                : $"Review rejected; the task returns to Ready for another attempt. {cappedFeedback}",
+                ? $"Review rejected at attempt {task.Attempts} of {task.MaxAttempts}; the task is blocked and needs a human. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
+                : $"Review rejected; the task returns to Ready for another attempt. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}",
             StopDetailCapBytes);
 
         var payload = BuildDecisionPayload(
@@ -453,7 +514,7 @@ public sealed class ReviewService(
             reviewerApproval,
             ReviewDecisionKind.Reject,
             actor,
-            cappedFeedback,
+            cappedHumanFeedback,
             merged: false,
             mergeCommitSha: null,
             defaultBranch: context.Task.Project.DefaultBranch,
@@ -518,13 +579,14 @@ public sealed class ReviewService(
                 actor,
                 reason = "review.rejected",
                 detail,
-                feedback = cappedFeedback,
+                feedback = cappedHumanFeedback,
+                reviewerFeedback,
+                reviewerSummary,
                 stopReason = stopReason?.ToString(),
                 availableAt = block ? (DateTimeOffset?)null : availableAt,
                 runId = run.Id,
                 decisionApprovalId = approvalId,
-                reviewerVerdict = reviewerPayload?.Verdict.ToString(),
-                reviewerSummary = reviewerPayload?.Summary
+                reviewerVerdict = reviewerPayload?.Verdict.ToString()
             },
             CancellationToken.None);
 
@@ -536,7 +598,9 @@ public sealed class ReviewService(
                 taskId = task.Id,
                 actor,
                 target = target.ToString(),
-                feedback = cappedFeedback,
+                feedback = cappedHumanFeedback,
+                reviewerFeedback,
+                reviewerSummary,
                 block,
                 decisionApprovalId = approvalId,
                 worktreePath = run.WorktreePath,
@@ -565,23 +629,6 @@ public sealed class ReviewService(
                 block
                     ? "The run was rejected and the task is blocked; the worktree was kept."
                     : "The run was rejected; the task returned to Ready with the feedback and the worktree was kept.");
-    }
-
-    private static string ResolveRejectionFeedback(
-        string? humanFeedback,
-        ReviewApprovalPayload? reviewerPayload)
-    {
-        if (!string.IsNullOrWhiteSpace(humanFeedback))
-        {
-            return humanFeedback.Trim();
-        }
-
-        if (!string.IsNullOrWhiteSpace(reviewerPayload?.Feedback))
-        {
-            return reviewerPayload.Feedback.Trim();
-        }
-
-        return reviewerPayload?.Summary?.Trim() ?? string.Empty;
     }
 
     private static ReviewDecisionPayload BuildDecisionPayload(
@@ -725,6 +772,7 @@ public sealed class ReviewService(
             context.Task.Project.DefaultBranch,
             context.Task.Status == WorkItemStatus.Review &&
             context.Run.Status == RunStatus.Succeeded &&
+            approvals.Review is not null &&
             approvals.Decision is null,
             approvals.Review is null ? null : ReviewEvidence.FromApproval(approvals.Review),
             approvals.Decision is null ? null : ReviewDecisionEvidence.FromApproval(approvals.Decision));

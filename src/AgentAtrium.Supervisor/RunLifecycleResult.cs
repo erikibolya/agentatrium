@@ -1,4 +1,4 @@
-﻿using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Domain;
 
 namespace AgentAtrium.Supervisor;
 

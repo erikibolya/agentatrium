@@ -12,6 +12,7 @@ using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
+using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -189,6 +190,224 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     [Fact]
+    public async Task ExecuteOnce_WhenTheReviewVerdictIsMissing_RecoversItWithoutANewBuilderRun()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+
+        var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-m3-recovery");
+        await StartLoopAsync(seeded.Project.Id);
+        var loop = CreateLoop(server, seeded, out _);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var first = await loop.ExecuteOnceAsync(timeout.Token);
+        Assert.Equal(ReviewGateOutcome.Approved, first.Review!.Outcome);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var approval = await db.Approvals.SingleAsync(row =>
+                row.RunId == first.RunOutcome!.RunId && row.Kind == ReviewSchema.ReviewKind);
+            db.Approvals.Remove(approval);
+            await db.SaveChangesAsync();
+        }
+
+        var recovered = await loop.ExecuteOnceAsync(timeout.Token);
+
+        Assert.Equal(LoopOutcomeKind.NoWork, recovered.Kind);
+        Assert.Contains("recovered", recovered.NoWorkDetail, StringComparison.OrdinalIgnoreCase);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = await db.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
+            Assert.Equal(
+                1,
+                await db.Approvals.CountAsync(row =>
+                    row.RunId == run.Id && row.Kind == ReviewSchema.ReviewKind));
+            Assert.Equal(
+                WorkItemStatus.Review,
+                (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id)).Status);
+            Assert.Equal(1, await db.Runs.CountAsync(row => row.TaskId == seeded.Task.Id));
+        }
+
+        Assert.Equal(3, server.Sessions.Count);
+        Assert.Equal(2, server.Sessions.Count(session =>
+            session.Title.StartsWith("Review:", StringComparison.Ordinal)));
+        Assert.Equal(1, server.Sessions.Count(session =>
+            !session.Title.StartsWith("Review:", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task ReviewGate_RejectVerdict_IsPersistedAsRejectedEvidence()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await DeleteReviewApprovalAsync(scenario.Run.Id);
+
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.ReplySelector = _ => """
+            {
+              "verdict": "reject",
+              "summary": "The change is missing a regression test.",
+              "findings": [
+                { "file": "reviewed-change.txt", "line": 1, "severity": "major", "message": "Add the regression test." }
+              ],
+              "feedback": "Add a test and re-run verify."
+            }
+            """;
+
+        var gate = CreateStandaloneGate(
+            new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance),
+            scenario,
+            reviewTimeoutSeconds: 30);
+        var result = await gate.ReviewAsync(
+            RunOutcome.FromRun(scenario.Run),
+            scenario.Task.Id);
+
+        Assert.Equal(ReviewGateOutcome.Rejected, result.Outcome);
+        Assert.Equal(ReviewVerdict.Reject, result.Verdict!.Verdict);
+        Assert.NotNull(result.ApprovalId);
+
+        await using var db = Database.CreateDbContext();
+        var approval = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.ReviewKind);
+        Assert.Equal(ApprovalStatus.Rejected, approval.Status);
+        var payload = ReviewJson.Deserialize<ReviewApprovalPayload>(approval.PayloadJson)!;
+        Assert.Equal(ReviewVerdict.Reject, payload.Verdict);
+        Assert.Single(payload.Findings);
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+    }
+
+    [Fact]
+    public async Task ReviewGate_Timeout_InterruptsTheReviewerAndRecordsATypedError()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await DeleteReviewApprovalAsync(scenario.Run.Id);
+
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        var api = new ReviewerWaitHangOpenCode(
+            new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance));
+        var gate = CreateStandaloneGate(api, scenario, reviewTimeoutSeconds: 1);
+
+        var result = await gate.ReviewAsync(
+            RunOutcome.FromRun(scenario.Run),
+            scenario.Task.Id);
+
+        Assert.Equal(ReviewGateOutcome.Error, result.Outcome);
+        Assert.Equal("ReviewTimeout", result.ErrorCode);
+
+        await using var db = Database.CreateDbContext();
+        var approval = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.ReviewKind);
+        Assert.Equal(ApprovalStatus.Pending, approval.Status);
+        Assert.Equal(
+            "ReviewTimeout",
+            ReviewJson.Deserialize<ReviewApprovalPayload>(approval.PayloadJson)!.ErrorCode);
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+        Assert.Contains(server.Requests, request =>
+            request.Method == "POST" &&
+            request.Path.EndsWith("/interrupt", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task HumanDecision_WhileTheReviewerIsRunning_IsReviewPending()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await DeleteReviewApprovalAsync(scenario.Run.Id);
+
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        var api = new ReviewerWaitBlockingOpenCode(
+            new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance));
+        var gate = CreateStandaloneGate(api, scenario, reviewTimeoutSeconds: 60);
+
+        using var confirmation = new CancellationTokenSource();
+        var reviewTask = gate.ReviewAsync(
+            RunOutcome.FromRun(scenario.Run),
+            scenario.Task.Id,
+            confirmation.Token);
+
+        await api.WaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var reviews = ReviewScenarioFactory.CreateService(Database, TimeProvider.System);
+        var decision = await reviews.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            AgentAtrium.Web.Services.ReviewService.HumanActor);
+
+        Assert.False(decision.Succeeded);
+        Assert.Equal(ReviewDecisionError.ReviewPending, decision.Error);
+
+        await confirmation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reviewTask);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            0,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id &&
+                (row.Kind == ReviewSchema.ReviewKind || row.Kind == ReviewSchema.DecisionKind)));
+    }
+
+    [Fact]
+    public async Task ReviewGate_CallerCancellation_InterruptsAndWritesNoApproval()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await DeleteReviewApprovalAsync(scenario.Run.Id);
+
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        var api = new ReviewerWaitBlockingOpenCode(
+            new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance));
+        var gate = CreateStandaloneGate(api, scenario, reviewTimeoutSeconds: 60);
+
+        using var cancellation = new CancellationTokenSource();
+        var task = gate.ReviewAsync(
+            RunOutcome.FromRun(scenario.Run),
+            scenario.Task.Id,
+            cancellation.Token);
+
+        await api.WaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await cancellation.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            0,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.ReviewKind));
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+        Assert.Contains(server.Requests, request =>
+            request.Method == "POST" &&
+            request.Path.EndsWith("/interrupt", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ExecuteOnce_MalformedReviewerOutput_RecordsATypedErrorAndNoApproval()
     {
         using var repo = new ToyRepoFixture();
@@ -325,6 +544,164 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
         Assert.False(options.AutoCompleteReview);
         Assert.Equal(900, options.ReviewTimeoutSeconds);
         Assert.Equal("Reviewer", options.ReviewerRoleName);
+    }
+
+    private ReviewGate CreateStandaloneGate(
+        IOpenCodeRunApi api,
+        ReviewScenario scenario,
+        int reviewTimeoutSeconds)
+    {
+        var factory = Database.CreateFactory();
+        var time = TimeProvider.System;
+        var options = Options.Create(new SupervisorOptions
+        {
+            ReviewTimeoutSeconds = reviewTimeoutSeconds,
+            ReviewerRoleName = "Reviewer"
+        });
+
+        return new ReviewGate(
+            factory,
+            api,
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            new RunEventStore(factory, time),
+            options,
+            time,
+            NullLogger<ReviewGate>.Instance);
+    }
+
+    private async Task DeleteReviewApprovalAsync(Guid runId)
+    {
+        await using var db = Database.CreateDbContext();
+        var approvals = await db.Approvals
+            .Where(row => row.RunId == runId && row.Kind == ReviewSchema.ReviewKind)
+            .ToListAsync();
+        db.Approvals.RemoveRange(approvals);
+        await db.SaveChangesAsync();
+    }
+
+    private sealed class ReviewerWaitHangOpenCode(IOpenCodeRunApi inner) : IOpenCodeRunApi
+    {
+        private readonly HashSet<string> _reviewerSessions = new(StringComparer.Ordinal);
+
+        public Task<OpenCodeCreatedSession> CreateSessionAsync(
+            string directory,
+            string title,
+            CancellationToken cancellationToken = default) =>
+            inner.CreateSessionAsync(directory, title, cancellationToken);
+
+        public Task SetAgentAsync(
+            string sessionId,
+            string agent,
+            OpenCodeModelRef? model,
+            CancellationToken cancellationToken = default) =>
+            inner.SetAgentAsync(sessionId, agent, model, cancellationToken);
+
+        public async Task PromptAsync(
+            string sessionId,
+            string text,
+            CancellationToken cancellationToken = default)
+        {
+            await inner.PromptAsync(sessionId, text, cancellationToken);
+            if (text.Contains("You are the Reviewer", StringComparison.Ordinal))
+            {
+                _reviewerSessions.Add(sessionId);
+            }
+        }
+
+        public Task WaitAsync(
+            string sessionId,
+            DateTimeOffset deadline,
+            CancellationToken cancellationToken = default) =>
+            _reviewerSessions.Contains(sessionId)
+                ? Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken)
+                : inner.WaitAsync(sessionId, deadline, cancellationToken);
+
+        public Task<OpenCodeMessages> GetMessagesAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetMessagesAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeStats> GetStatsAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetStatsAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeDiff> GetDiffAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetDiffAsync(sessionId, cancellationToken);
+
+        public Task InterruptAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.InterruptAsync(sessionId, cancellationToken);
+    }
+
+    private sealed class ReviewerWaitBlockingOpenCode(IOpenCodeRunApi inner) : IOpenCodeRunApi
+    {
+        private readonly HashSet<string> _reviewerSessions = new(StringComparer.Ordinal);
+
+        public TaskCompletionSource WaitStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<OpenCodeCreatedSession> CreateSessionAsync(
+            string directory,
+            string title,
+            CancellationToken cancellationToken = default) =>
+            inner.CreateSessionAsync(directory, title, cancellationToken);
+
+        public Task SetAgentAsync(
+            string sessionId,
+            string agent,
+            OpenCodeModelRef? model,
+            CancellationToken cancellationToken = default) =>
+            inner.SetAgentAsync(sessionId, agent, model, cancellationToken);
+
+        public async Task PromptAsync(
+            string sessionId,
+            string text,
+            CancellationToken cancellationToken = default)
+        {
+            await inner.PromptAsync(sessionId, text, cancellationToken);
+            if (text.Contains("You are the Reviewer", StringComparison.Ordinal))
+            {
+                _reviewerSessions.Add(sessionId);
+            }
+        }
+
+        public Task WaitAsync(
+            string sessionId,
+            DateTimeOffset deadline,
+            CancellationToken cancellationToken = default)
+        {
+            if (!_reviewerSessions.Contains(sessionId))
+            {
+                return inner.WaitAsync(sessionId, deadline, cancellationToken);
+            }
+
+            WaitStarted.TrySetResult();
+            return Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+
+        public Task<OpenCodeMessages> GetMessagesAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetMessagesAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeStats> GetStatsAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetStatsAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeDiff> GetDiffAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetDiffAsync(sessionId, cancellationToken);
+
+        public Task InterruptAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.InterruptAsync(sessionId, cancellationToken);
     }
 
     private SupervisorLoop CreateLoop(

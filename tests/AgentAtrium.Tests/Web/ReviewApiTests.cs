@@ -53,6 +53,9 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Single(read.Reviewer.Findings);
         Assert.Equal("Major", read.Reviewer.Findings[0].Severity);
         Assert.Equal(ReviewScenarioFactory.ChangeFile, read.Reviewer.Findings[0].File);
+        Assert.Equal(scenario.DiffStat, read.Reviewer.DiffStat);
+        Assert.NotNull(read.Reviewer.Verify);
+        Assert.Equal(0, read.Reviewer.Verify!.ExitCode);
         Assert.Null(read.Decision);
 
         var rejected = await host.Client.PostAsJsonAsync(
@@ -173,6 +176,75 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
         var error = await decision.Content.ReadFromJsonAsync<ReviewErrorResponse>();
         Assert.NotNull(error);
         Assert.Equal("run_not_found", error.Error);
+    }
+
+    [Fact]
+    public async Task PendingReviewerVerdict_ReturnsConflictAndNeverMerges()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await using (var db = Database.CreateDbContext())
+        {
+            var approval = await db.Approvals.SingleAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.ReviewKind);
+            db.Approvals.Remove(approval);
+            await db.SaveChangesAsync();
+        }
+
+        await using var host = await ReviewApiHost.StartAsync(Database);
+        var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+
+        var pending = await host.Client.GetFromJsonAsync<ReviewResponse>(
+            $"/api/runs/{scenario.Run.Id}/review");
+        Assert.NotNull(pending);
+        Assert.False(pending!.CanDecide);
+        Assert.True(pending.ReviewPending);
+        Assert.Null(pending.Reviewer);
+
+        var response = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{scenario.Run.Id}/review/decision",
+            new ReviewDecisionRequest("approve", null));
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<ReviewErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal("review_pending", error.Error);
+        Assert.Equal(mainHead, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.True(Directory.Exists(scenario.Handle.Path));
+    }
+
+    [Fact]
+    public async Task RejectAfterReviewerApproveWithoutHumanFeedback_ReturnsBadRequestAndKeepsReview()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            reviewerFeedback: "Ship it.");
+        await using var host = await ReviewApiHost.StartAsync(Database);
+
+        var response = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{scenario.Run.Id}/review/decision",
+            new ReviewDecisionRequest("reject", null));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<ReviewErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal("validation", error.Error);
+        Assert.Contains("explicit human feedback", error.Message, StringComparison.OrdinalIgnoreCase);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+        Assert.Equal(
+            0,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
     }
 
     [Fact]

@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;

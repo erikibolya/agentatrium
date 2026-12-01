@@ -89,8 +89,11 @@ AgentAtrium's own loop mirrors this process:
   kept. A prune failure after a merge is visible and retried by a repeated approve; it does not
   undo the merge.
 - Reject returns the task to `Ready` with feedback, or blocks it at the attempt budget. The
-  worktree is kept and the next prompt carries the reviewer findings and human feedback.
-- A second approve/reject is idempotent; a stale or conflicting decision is a 409/no-op.
+  worktree is kept and the next prompt carries the reviewer findings and human feedback. A human
+  reject after a reviewer approve/error needs explicit human feedback; only a reviewer reject may
+  reuse the reviewer's evidence, which stays labelled as reviewer feedback.
+- A second approve/reject is idempotent; a pending reviewer, stale run or conflicting decision is
+  a 409/no-op. A successful prune retry emits `review.pruned` and never re-merges.
 - The review and loop HTTP endpoints are unauthenticated local/LAN surfaces until the M5 auth
   boundary. Do not expose them publicly.
 

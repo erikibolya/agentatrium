@@ -397,10 +397,17 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         Assert.True(retry.Review!.Decision!.WorktreePruned);
         Assert.True(retry.Review.Decision.BranchDeleted);
         Assert.False(Directory.Exists(scenario.Handle.Path));
+        Assert.Contains("retry", retry.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(
             1,
             await db.Approvals.CountAsync(row =>
                 row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+        Assert.Contains(
+            await db.RunEvents.AsNoTracking()
+                .Where(row => row.RunId == scenario.Run.Id)
+                .Select(row => row.Type)
+                .ToListAsync(),
+            type => type == "review.pruned");
     }
 
     [Fact]
@@ -449,6 +456,160 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             0,
             await verify.Approvals.CountAsync(row =>
                 row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    [Fact]
+    public async Task Decide_WhileTheReviewVerdictIsPending_IsReviewPendingAndChangesNothing()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await using (var db = Database.CreateDbContext())
+        {
+            var approval = await db.Approvals.SingleAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.ReviewKind);
+            db.Approvals.Remove(approval);
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = ReviewScenarioFactory.CreateService(Database, clock);
+        var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReviewDecisionError.ReviewPending, result.Error);
+        Assert.Contains("review.completed", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(mainHead, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.True(Directory.Exists(scenario.Handle.Path));
+
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+        Assert.Equal(
+            0,
+            await verify.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    [Fact]
+    public async Task Reject_AfterReviewerApproveWithoutHumanFeedback_IsValidation()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            reviewerFeedback: "Ship it.");
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = ReviewScenarioFactory.CreateService(Database, clock);
+        var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Reject,
+            ReviewService.HumanActor,
+            "   ");
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReviewDecisionError.Validation, result.Error);
+        Assert.Contains("explicit human feedback", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(mainHead, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+        Assert.Equal(
+            0,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    [Fact]
+    public async Task Reject_AfterReviewerRejectWithoutHumanFeedback_KeepsReviewerEvidenceSeparate()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Reject,
+            reviewerFeedback: "The regression test is missing.");
+        var clock = new ManualTimeProvider(ClockNow);
+        var options = new SupervisorOptions
+        {
+            RetryBackoffSeconds = 0,
+            ReviewerRoleName = "Reviewer"
+        };
+        var service = ReviewScenarioFactory.CreateService(Database, clock, options: options);
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Reject,
+            ReviewService.HumanActor);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(WorkItemStatus.Ready, result.Review!.TaskStatus);
+
+        await using var db = Database.CreateDbContext();
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+        Assert.Null(payload.Feedback);
+        Assert.Equal("The regression test is missing.", payload.ReviewerFeedback);
+        Assert.Equal(ReviewVerdict.Reject, payload.ReviewerVerdict);
+
+        var transition = await db.RunEvents.AsNoTracking()
+            .SingleAsync(row => row.RunId == scenario.Run.Id && row.Type == ReviewService.TransitionedEventType);
+        using var transitionJson = System.Text.Json.JsonDocument.Parse(transition.PayloadJson);
+        Assert.False(transitionJson.RootElement.TryGetProperty("feedback", out var feedback) &&
+                     feedback.ValueKind == System.Text.Json.JsonValueKind.String);
+        Assert.Equal(
+            "The regression test is missing.",
+            transitionJson.RootElement.GetProperty("reviewerFeedback").GetString());
+
+        // The retry prompt labels the evidence as reviewer feedback, never as human feedback.
+        var factory = Database.CreateFactory();
+        var queue = new DapperTaskQueue(factory, clock);
+        var claim = await queue.TryClaimAsync(
+            scenario.Project.Id,
+            "retry-worker",
+            TimeSpan.FromMinutes(1));
+        Assert.NotNull(claim);
+
+        var executor = new RunExecutor(
+            factory,
+            queue,
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance),
+            new ProcessCommandRunner(),
+            new RunEventStore(factory, clock),
+            Options.Create(new SupervisorOptions
+            {
+                WorkerId = "retry-worker",
+                LeaseSeconds = 120,
+                RunTimeoutSeconds = 60,
+                VerifyTimeoutSeconds = 60,
+                RetryBackoffSeconds = 0,
+                RequireNonEmptyDiff = true
+            }),
+            clock,
+            NullLogger<RunExecutor>.Instance);
+
+        var retry = await executor.ExecuteAsync(claim!);
+        Assert.True(retry.Succeeded, $"{retry.Status} {retry.FailureReason} {retry.Feedback}");
+
+        var retryRun = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == retry.RunId!.Value);
+        Assert.Contains("Reviewer feedback: The regression test is missing.", retryRun.PromptText);
+        Assert.DoesNotContain("Human feedback:", retryRun.PromptText);
     }
 
     [Fact]

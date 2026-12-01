@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;

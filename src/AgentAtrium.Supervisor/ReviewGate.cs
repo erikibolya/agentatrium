@@ -46,26 +46,40 @@ public sealed class ReviewGate(
     internal const int ErrorCap = 2000;
     internal const int VerifyExcerptCap = 2000;
 
-    public async Task<ReviewGateResult> ReviewAsync(
+    public Task<ReviewGateResult> ReviewAsync(
         RunOutcome outcome,
         TaskClaim claim,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(outcome);
         ArgumentNullException.ThrowIfNull(claim);
+        return ReviewCoreAsync(outcome, claim.TaskId, cancellationToken);
+    }
+
+    public Task<ReviewGateResult> ReviewAsync(
+        RunOutcome outcome,
+        Guid taskId,
+        CancellationToken cancellationToken = default) =>
+        ReviewCoreAsync(outcome, taskId, cancellationToken);
+
+    private async Task<ReviewGateResult> ReviewCoreAsync(
+        RunOutcome outcome,
+        Guid taskId,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(outcome);
 
         if (!outcome.Succeeded || outcome.RunId is not { } runId)
         {
             return ReviewGateResult.Skipped;
         }
 
-        var context = await LoadContextAsync(runId, claim, cancellationToken);
+        var context = await LoadContextAsync(runId, taskId, cancellationToken);
         if (context is null)
         {
             logger.LogWarning(
                 "Run {RunId} for task {TaskId} no longer exists; the reviewer gate was skipped.",
                 runId,
-                claim.TaskId);
+                taskId);
             return ReviewGateResult.Skipped;
         }
 
@@ -425,7 +439,7 @@ public sealed class ReviewGate(
 
     private async Task<GateContext?> LoadContextAsync(
         Guid runId,
-        TaskClaim claim,
+        Guid taskId,
         CancellationToken cancellationToken)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
@@ -433,7 +447,7 @@ public sealed class ReviewGate(
         var run = await db.Runs
             .AsNoTracking()
             .SingleOrDefaultAsync(row => row.Id == runId, cancellationToken);
-        if (run is null || run.TaskId != claim.TaskId)
+        if (run is null || run.TaskId != taskId)
         {
             return null;
         }

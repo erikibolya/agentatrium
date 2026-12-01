@@ -1,4 +1,4 @@
-﻿using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;

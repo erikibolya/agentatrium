@@ -14,13 +14,29 @@ public sealed record ReviewView(
     string ProjectDefaultBranch,
     bool CanDecide,
     ReviewEvidence? Reviewer,
-    ReviewDecisionEvidence? Decision);
-
+    ReviewDecisionEvidence? Decision,
+    bool IsLatestRun = true)
+{
+    /// <summary>
+    /// The task is waiting for the reviewer verdict. The human decision is blocked until the gate
+    /// writes the durable approval (even an error approval).
+    /// </summary>
+    public bool ReviewPending =>
+        IsLatestRun &&
+        Reviewer is null &&
+        TaskStatus == WorkItemStatus.Review &&
+        RunStatus == RunStatus.Succeeded &&
+        Decision is null;
+}
 /// <summary>Typed failure modes of a review decision; the API maps them to status codes.</summary>
 public enum ReviewDecisionError
 {
     None,
     RunNotFound,
+
+    /// <summary>The reviewer verdict is not recorded yet; the review gate is still running or crashed.</summary>
+    ReviewPending,
+
     InvalidState,
     Conflict,
     MergeFailed,

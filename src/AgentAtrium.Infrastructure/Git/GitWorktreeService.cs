@@ -29,13 +29,26 @@ public sealed class GitWorktreeService : IWorktreeService
     private const string DefaultAtriumDirectoryName = ".atrium";
     private const string DefaultWorktreeRootName = "worktrees";
 
-    private static readonly TimeSpan CommandTimeout = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan DefaultCommandTimeout = TimeSpan.FromMinutes(2);
 
     private readonly ILogger<GitWorktreeService> _logger;
+    private readonly TimeSpan _commandTimeout;
 
     public GitWorktreeService(ILogger<GitWorktreeService> logger)
+        : this(logger, DefaultCommandTimeout)
     {
+    }
+
+    /// <summary>Test seam for a bounded merge that leaves a partially applied checkout.</summary>
+    internal GitWorktreeService(ILogger<GitWorktreeService> logger, TimeSpan commandTimeout)
+    {
+        if (commandTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(commandTimeout), "The command timeout must be positive.");
+        }
+
         _logger = logger;
+        _commandTimeout = commandTimeout;
     }
 
     public async Task<WorktreeHandle> ResolveHandleAsync(
@@ -814,19 +827,44 @@ public sealed class GitWorktreeService : IWorktreeService
             sourceTip,
             defaultBranch);
 
-        var merge = await RunGitAsync(
-            repositoryPath,
-            ["merge", "--no-ff", "--no-edit", "-m", mergeMessage, sourceBranch],
-            cancellationToken);
+        GitResult merge;
+        try
+        {
+            // Merge the verified commit, not the mutable branch name. A commit pushed to the branch
+            // between the tip check and the merge must never become part of the approved merge.
+            // The merge is deliberately non-cancellable: abandoning it mid-flight can leave the
+            // human's checkout with a partially applied index or MERGE_HEAD. The command still has
+            // its own bounded timeout; a timeout is cleaned up before the exception escapes.
+            merge = await RunGitAsync(
+                repositoryPath,
+                ["merge", "--no-ff", "--no-edit", "-m", mergeMessage, sourceTip],
+                CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is WorktreeException or OperationCanceledException)
+        {
+            var cleanup = await CleanupFailedMergeAsync(repositoryPath);
+            var reason = ex is WorktreeException worktreeFailure
+                ? worktreeFailure.Reason
+                : WorktreeFailureReason.MergeFailed;
+            var detail = ex is WorktreeException typed
+                ? typed.Message
+                : "The merge was cancelled.";
+
+            throw new WorktreeException(
+                reason,
+                $"The merge of '{sourceTip}' into '{defaultBranch}' did not complete; the checkout was restored. {detail}" +
+                (cleanup is null ? string.Empty : $" Cleanup also reported: {cleanup}"),
+                ex is WorktreeException withGit ? withGit.GitStderr : null,
+                ex is WorktreeException withOutput ? withOutput.GitStdout : null,
+                ex is WorktreeException withExit ? withExit.ExitCode : null,
+                ex);
+        }
 
         if (!merge.Succeeded)
         {
             // Never leave the human's checkout mid-merge. The run branch and its worktree stay
             // untouched so the conflict can be inspected or retried after a rebase.
-            var abort = await RunGitAsync(repositoryPath, ["merge", "--abort"], cancellationToken);
-            var abortError = abort.Succeeded
-                ? string.Empty
-                : $" The merge abort also failed: {abort.StandardError.Trim()}";
+            var cleanup = await CleanupFailedMergeAsync(repositoryPath);
 
             var conflict = merge.StandardError.Contains("CONFLICT", StringComparison.OrdinalIgnoreCase) ||
                            merge.StandardError.Contains("Automatic merge failed", StringComparison.OrdinalIgnoreCase) ||
@@ -836,14 +874,107 @@ public sealed class GitWorktreeService : IWorktreeService
                 conflict ? WorktreeFailureReason.MergeConflict : WorktreeFailureReason.MergeFailed,
                 (conflict
                     ? $"Merging '{sourceBranch}' into '{defaultBranch}' hit a conflict; the merge was aborted and the checkout was left clean."
-                    : $"Merging '{sourceBranch}' into '{defaultBranch}' failed.") + abortError,
+                    : $"Merging '{sourceBranch}' into '{defaultBranch}' failed; the checkout was restored.") +
+                (cleanup is null ? string.Empty : $" Cleanup also reported: {cleanup}"),
                 merge.StandardError,
                 merge.StandardOutput,
                 merge.ExitCode);
         }
 
-        var mergedHead = await ResolveRepositoryHeadAsync(repositoryPath, cancellationToken);
+        var mergedHead = await ResolveRepositoryHeadAsync(repositoryPath, CancellationToken.None);
         return new WorktreeMergeResult(WorktreeMergeKind.Merged, mergedHead, defaultBranch);
+    }
+
+    /// <summary>
+    /// Restores the main checkout after a failed, timed-out or cancelled merge. It aborts an
+    /// in-progress merge with a non-cancellable token, then resets and cleans only if the tracked
+    /// checkout is still dirty. The caller has already verified that the checkout was clean before
+    /// the merge, so a reset/clean cannot discard the human's own work.
+    /// </summary>
+    /// <returns>A cleanup diagnostic, or <see langword="null"/> when the checkout is clean.</returns>
+    private async Task<string?> CleanupFailedMergeAsync(string repositoryPath)
+    {
+        var problems = new List<string>();
+
+        var mergeHead = await RunGitAsync(
+            repositoryPath,
+            ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"],
+            CancellationToken.None,
+                DefaultCommandTimeout);
+
+        if (mergeHead.Succeeded)
+        {
+            var abort = await RunGitAsync(
+                repositoryPath,
+                ["merge", "--abort"],
+                CancellationToken.None,
+                DefaultCommandTimeout);
+            if (!abort.Succeeded)
+            {
+                problems.Add("git merge --abort failed: " + abort.StandardError.Trim());
+            }
+        }
+
+        var status = await RunGitAsync(
+            repositoryPath,
+            ["status", "--porcelain"],
+            CancellationToken.None,
+                DefaultCommandTimeout);
+        if (!status.Succeeded)
+        {
+            problems.Add("git status failed: " + status.StandardError.Trim());
+        }
+        else if (!string.IsNullOrWhiteSpace(status.StandardOutput))
+        {
+            // A killed merge can leave a staged tree without MERGE_HEAD. The checkout was clean
+            // before the merge, so resetting and cleaning only removes the failed merge's work.
+            var reset = await RunGitAsync(
+                repositoryPath,
+                ["reset", "--hard", "HEAD"],
+                CancellationToken.None,
+                DefaultCommandTimeout);
+            if (!reset.Succeeded)
+            {
+                problems.Add("git reset --hard HEAD failed: " + reset.StandardError.Trim());
+            }
+
+            var clean = await RunGitAsync(
+                repositoryPath,
+                ["clean", "-fd"],
+                CancellationToken.None,
+                DefaultCommandTimeout);
+            if (!clean.Succeeded)
+            {
+                problems.Add("git clean -fd failed: " + clean.StandardError.Trim());
+            }
+        }
+
+        var after = await RunGitAsync(
+            repositoryPath,
+            ["status", "--porcelain"],
+            CancellationToken.None,
+                DefaultCommandTimeout);
+        var mergeHeadAfter = await RunGitAsync(
+            repositoryPath,
+            ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"],
+            CancellationToken.None,
+                DefaultCommandTimeout);
+
+        if (mergeHeadAfter.Succeeded)
+        {
+            problems.Add("MERGE_HEAD is still present after cleanup.");
+        }
+
+        if (!after.Succeeded)
+        {
+            problems.Add("the final git status failed: " + after.StandardError.Trim());
+        }
+        else if (!string.IsNullOrWhiteSpace(after.StandardOutput))
+        {
+            problems.Add("the checkout is still dirty after cleanup: " + after.StandardOutput.Trim());
+        }
+
+        return problems.Count == 0 ? null : string.Join("; ", problems);
     }
 
     public async Task<bool> DeleteBranchAsync(
@@ -1322,8 +1453,10 @@ public sealed class GitWorktreeService : IWorktreeService
     private async Task<GitResult> RunGitAsync(
         string workingDirectory,
         IReadOnlyList<string> arguments,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? timeoutOverride = null)
     {
+        var commandTimeout = timeoutOverride ?? _commandTimeout;
         var startInfo = new ProcessStartInfo
         {
             FileName = GitExecutable,
@@ -1374,7 +1507,7 @@ public sealed class GitWorktreeService : IWorktreeService
         var standardError = process.StandardError.ReadToEndAsync();
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(CommandTimeout);
+        timeout.CancelAfter(commandTimeout);
 
         try
         {
@@ -1386,7 +1519,7 @@ public sealed class GitWorktreeService : IWorktreeService
             throw new WorktreeException(
                 WorktreeFailureReason.Timeout,
                 $"git {string.Join(' ', arguments)} timed out after " +
-                $"{CommandTimeout.TotalSeconds:0} seconds in '{workingDirectory}'.",
+                $"{commandTimeout.TotalSeconds:0} seconds in '{workingDirectory}'.",
                 partialError,
                 partialOutput);
         }

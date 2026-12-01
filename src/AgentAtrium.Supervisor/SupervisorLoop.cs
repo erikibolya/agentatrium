@@ -2,6 +2,7 @@ using System.Globalization;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -189,8 +190,49 @@ public sealed class SupervisorLoop(
             return LoopOutcome.NoWork;
         }
 
-        // A Review task is work waiting on a human, not an empty queue. Keeping the loop Running
-        // lets a rejection wake it into the retry instead of silently stopping the project.
+        // A Review task is work waiting on a human, not an empty queue. If its reviewer pass never
+        // wrote a verdict (a crash or a process restart), recover it here before waiting. The gate
+        // is idempotent per run, so an existing approval is never reviewed twice.
+        var recoverable = await FindReviewToRecoverAsync(projectId.Value, cancellationToken);
+        if (recoverable is not null)
+        {
+            logger.LogInformation(
+                "Recovering the missing reviewer verdict for run {RunId} task {TaskId}.",
+                recoverable.Id,
+                recoverable.TaskId);
+
+            try
+            {
+                var result = await reviewGate.ReviewAsync(
+                    RunOutcome.FromRun(recoverable),
+                    recoverable.TaskId,
+                    cancellationToken);
+                logger.LogInformation(
+                    "Recovered reviewer verdict for run {RunId}: {Outcome} ({ErrorCode}).",
+                    recoverable.Id,
+                    result.Outcome,
+                    result.ErrorCode);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(
+                    ex,
+                    "The reviewer recovery for run {RunId} task {TaskId} failed; the next tick will retry.",
+                    recoverable.Id,
+                    recoverable.TaskId);
+            }
+
+            return LoopOutcome.WaitingForReview(
+                "Recovered the missing reviewer verdict; waiting for a human review decision.");
+        }
+
+        // A Review task with a durable verdict (including a typed error) is work waiting on a
+        // human. Keeping the loop Running lets a rejection wake it into the retry instead of
+        // silently stopping the project.
         if (await HasReviewTaskAsync(projectId.Value, cancellationToken))
         {
             logger.LogDebug(
@@ -481,24 +523,90 @@ public sealed class SupervisorLoop(
     }
 
     /// <summary>
-    /// Whether the project has a task waiting for an actionable human review: the task is in
-    /// Review, one of its runs succeeded and no human decision is recorded yet. A stale or demo
-    /// Review row without a succeeded run is not a reason to hold the loop open.
+    /// Whether the project has an actionable review: the latest run of a Review task succeeded and
+    /// no human decision is recorded. A stale or demo Review row without a succeeded latest run is
+    /// not a reason to hold the loop open.
     /// </summary>
     private async Task<bool> HasReviewTaskAsync(Guid projectId, CancellationToken cancellationToken)
     {
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        return await db.TaskItems
-            .AsNoTracking()
-            .AnyAsync(
-                task => task.ProjectId == projectId &&
-                        task.Status == WorkItemStatus.Review &&
-                        task.Runs.Any(run =>
-                            run.Status == RunStatus.Succeeded &&
-                            !run.Approvals.Any(approval =>
-                                approval.Kind == ReviewSchema.DecisionKind)),
-                cancellationToken);
+        var candidates = await LoadReviewCandidatesAsync(projectId, cancellationToken);
+        return candidates.Any(candidate =>
+            candidate.LatestRunStatus == RunStatus.Succeeded &&
+            !candidate.HasDecision);
     }
+
+    /// <summary>
+    /// Finds the latest Succeeded run of a Review task with no durable reviewer approval. This is
+    /// the crash-recovery case: the executor committed and the lifecycle moved the task to Review,
+    /// but the process ended before the reviewer wrote <c>review.completed</c>.
+    /// </summary>
+    private async Task<Run?> FindReviewToRecoverAsync(
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        var candidates = await LoadReviewCandidatesAsync(projectId, cancellationToken);
+        var candidate = candidates.FirstOrDefault(row =>
+            row.LatestRunStatus == RunStatus.Succeeded &&
+            row.LatestRunId is not null &&
+            !row.HasReview &&
+            !row.HasDecision);
+
+        if (candidate?.LatestRunId is not { } runId)
+        {
+            return null;
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        return await db.Runs
+            .AsNoTracking()
+            .SingleOrDefaultAsync(run => run.Id == runId, cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<ReviewCandidate>> LoadReviewCandidatesAsync(
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var rows = await db.TaskItems
+            .AsNoTracking()
+            .Where(task => task.ProjectId == projectId && task.Status == WorkItemStatus.Review)
+            .Select(task => new
+            {
+                task.Id,
+                LatestRun = task.Runs
+                    .OrderByDescending(run => run.Attempt)
+                    .ThenByDescending(run => run.StartedAt)
+                    .ThenByDescending(run => run.Id)
+                    .Select(run => new
+                    {
+                        run.Id,
+                        run.Status,
+                        HasReview = run.Approvals.Any(approval =>
+                            approval.Kind == ReviewSchema.ReviewKind),
+                        HasDecision = run.Approvals.Any(approval =>
+                            approval.Kind == ReviewSchema.DecisionKind)
+                    })
+                    .FirstOrDefault()
+            })
+            .ToListAsync(cancellationToken);
+
+        return rows
+            .Select(row => new ReviewCandidate(
+                row.Id,
+                row.LatestRun?.Id,
+                row.LatestRun?.Status,
+                row.LatestRun?.HasReview ?? false,
+                row.LatestRun?.HasDecision ?? false))
+            .ToArray();
+    }
+
+    private sealed record ReviewCandidate(
+        Guid TaskId,
+        Guid? LatestRunId,
+        RunStatus? LatestRunStatus,
+        bool HasReview,
+        bool HasDecision);
 
     /// <summary>Stable UTC text for persisted stop details and logs.</summary>
     private static string FormatUtc(DateTimeOffset value) =>

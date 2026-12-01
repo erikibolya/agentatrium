@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Web.Components.Dashboard;
 using AgentAtrium.Web.Models;

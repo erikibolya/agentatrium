@@ -1,4 +1,4 @@
-﻿#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;

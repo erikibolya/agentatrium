@@ -72,6 +72,7 @@ public sealed record RunDetail(
     /// </summary>
     public bool CanDecide =>
         IsLatestRun &&
+        Review is not null &&
         TaskStatus == WorkItemStatus.Review &&
         Status == RunStatus.Succeeded &&
         Decision is null;

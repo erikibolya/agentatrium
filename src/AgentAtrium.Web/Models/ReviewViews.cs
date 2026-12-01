@@ -20,7 +20,8 @@ public sealed record ReviewEvidence(
     string? SessionId,
     string? CommitSha,
     string? DiffStat,
-    DateTimeOffset CreatedAt)
+    DateTimeOffset CreatedAt,
+    ReviewVerifyEvidence? Verify = null)
 {
     public bool IsError => Verdict == ReviewVerdict.Error;
 
@@ -55,7 +56,8 @@ public sealed record ReviewEvidence(
             payload.Reviewer.SessionId,
             payload.CommitSha,
             payload.DiffStat,
-            payload.CreatedAt == default ? createdAt : payload.CreatedAt);
+            payload.CreatedAt == default ? createdAt : payload.CreatedAt,
+            payload.Verify);
     }
 }
 

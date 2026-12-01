@@ -1,4 +1,4 @@
-﻿# AgentAtrium — testing
+# AgentAtrium — testing
 
 ## 1. Policy
 
@@ -597,6 +597,15 @@ builder and reviewer sessions return different answers.
   approval and no second session.
 - A `Review` task keeps the loop Running: the next tick returns `NoWork` with a review wait detail
   and the project loop row stays `Running` instead of stopping `QueueEmpty`.
+- A missing review approval (a crash during the reviewer session) is recovered by the next tick:
+  the gate runs again, writes the verdict and the loop returns the review wait; no second builder
+  run is created. A human decision on that task before the verdict exists is `ReviewPending`.
+- A reviewer reject verdict is persisted as `ApprovalStatus.Rejected` with its findings.
+- A human decision while the reviewer session is still running is `ReviewPending` and writes
+  neither a review nor a decision row; the gate is cancelled and interrupted after the assertion.
+- A hanging reviewer wait times out after `ReviewTimeoutSeconds`, interrupts the session and writes
+  a `ReviewTimeout` pending approval. Caller cancellation interrupts the session and rethrows
+  without writing an approval.
 - Malformed reviewer output: the gate records `ReviewGateOutcome.Error` / `MalformedVerdict`, an
   `ApprovalStatus.Pending` approval with `Verdict=Error` and the raw output, and a
   `review.completed` event with the error; the task stays `Review` and the run stays `Succeeded`.
@@ -616,10 +625,12 @@ a typed result with no `ReviewVerdictResult`.
 `ReviewPromptRendererTests` asserts the read-only constraint, schema, task/commit/diff/verify
 evidence, byte-identical output, bounded task/diff/verify text and required-field validation.
 
-`GitWorktreeServiceTests` adds the merge contract against real git: a `--no-ff` merge commit, an
-idempotent `AlreadyMerged` pass, refusal of `main`/`master`, stale commit, dirty checkout and wrong
-branch, a conflict aborted with a clean checkout and `MERGE_HEAD` absent, and `DeleteBranchAsync`
-using `-d` so an unmerged branch is refused.
+`GitWorktreeServiceTests` adds the merge contract against real git: a `--no-ff` merge commit whose
+second parent is the verified commit SHA, an idempotent `AlreadyMerged` pass, refusal of
+`main`/`master`, stale commit, dirty checkout and wrong branch, a conflict aborted with a clean
+checkout and `MERGE_HEAD` absent, and `DeleteBranchAsync` using `-d` so an unmerged branch is
+refused. A slow `pre-merge-commit` hook with a 1-second command timeout proves a killed merge is
+aborted/reset and leaves no `MERGE_HEAD`, no staged tree and the original HEAD.
 
 `ReviewDecisionServiceTests` uses a real toy repository, a real linked worktree with a committed
 change, a Succeeded run and a persisted reviewer verdict:
@@ -633,6 +644,13 @@ change, a Succeeded run and a persisted reviewer verdict:
   and `task.transitioned` / `review.rejected` carry the feedback. A second reject is idempotent.
   The next claim goes through the real queue and executor; its `Run.PromptText` contains the human
   feedback, `Reviewer verdict: Reject`, the reviewer summary and the reviewer feedback.
+- Reject feedback rules: a human reject with blank feedback after a reviewer approve or reviewer
+  error is `Validation` (API 400) and changes nothing. After a reviewer reject, blank human
+  feedback is allowed, but the decision payload leaves `Feedback` null and stores the reviewer
+  feedback separately; the next prompt says `Reviewer feedback:` and never relabels it as
+  `Human feedback`.
+- A pending reviewer verdict blocks the decision with `ReviewDecisionError.ReviewPending` (API 409
+  `review_pending`); a stale run and a non-Review task are also typed conflicts.
 - Reject at the attempt budget: `Blocked` with `TaskStopReason.MaxAttempts`, the stop detail and
   the worktree retained.
 - Merge conflict: the default branch moves with a conflicting file; approve returns
@@ -647,20 +665,30 @@ change, a Succeeded run and a persisted reviewer verdict:
   reviewer feedback/summary is `Validation`.
 
 `ReviewApiTests` runs the real HTTP mapping on loopback Kestrel: GET returns the persisted reviewer
-verdict/findings and `CanDecide`; POST reject returns the persisted `Ready` state and a second
-different decision is 409 `conflict`; POST approve returns the merged/pruned `Done` state and a
-second approve is 200 idempotent; an invalid decision is 400 `validation`; an unknown run is 404
-`run_not_found`; a non-Review task is 409 `invalid_state`; a merge conflict is 409 `merge_failed`
-with no HEAD movement.
+verdict/findings, `CanDecide` and `ReviewPending`; POST reject returns the persisted `Ready` state
+and a second different decision is 409 `conflict`; POST approve returns the merged/pruned `Done`
+state and a second approve is 200 idempotent; an invalid decision is 400 `validation`; a blank
+human reject after a reviewer approve is 400 `validation`; a pending reviewer is 409
+`review_pending`; an unknown run is 404 `run_not_found`; a non-Review task is 409 `invalid_state`;
+a merge conflict is 409 `merge_failed` with no HEAD movement.
 
 `RunPageRenderingTests` renders the run detail with a reviewer reject and findings: the verdict
-chip, summary, `file:line`, severities, feedback, `data-can-decide="true"`, the merge target and the
-Approve/Reject/feedback controls. A second test seeds a human approval with a merge commit and
-pruned worktree: it renders `approved by human`, the merge/prune evidence and no controls.
+chip, summary, `file:line`, severities, feedback, reviewer verify/diff evidence, `data-can-decide="true"`,
+the merge target and the Approve/Reject/feedback controls. A second test seeds a human approval with
+a merge commit and pruned worktree: it renders `approved by human`, the merge/prune evidence and no
+controls. Another test seeds a reviewer verdict on the history page and asserts the Review column
+badge (`data-testid="history-review-verdict"`, `data-review="Reject"`, `reviewer rejected`).
 `TaskCardViewRenderingTests` renders the board card review and decision badges.
 `OfficeSidebarRenderingTests` renders the persisted reviewer verdict on a latest task without
 inventing state. `DashboardServiceTests` proves the board snapshot projects the latest review and
 decision approvals from EF in SQL.
+
+`ReviewPanelRenderingTests` drives the real panel with `ComponentTestRenderer` and the real review
+service/PostgreSQL/git: Approve persists `Done` + merge/prune and a fresh render shows the decision
+with no controls; Reject persists `Ready` with feedback and renders the decision; a merge conflict
+shows the typed error and keeps the controls/Review state; a pending reviewer hides the controls
+and shows the pending message; a prune failure renders the Retry prune action. The RunHistory badge
+test covers the history column.
 
 ### Verify command contract
 
@@ -801,7 +829,12 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Worktree merge/prune | Human approves a review | `--no-ff` merge into `dev`; idempotent `AlreadyMerged`; refuses `main`/`master`, stale commit, dirty checkout and wrong branch; conflict aborted with a clean checkout; worktree removed before `branch -d` and only after the merge |
 | Review decision (approve) | Approve on the board/run page/API | Task `Review -> Done` with `CompletedAt`; one `review.decision` approval with actor/time/merge commit; worktree pruned and branch deleted; second approve idempotent, different decision 409/no-op |
 | Review decision (reject) | Reject with feedback | Task `Review -> Ready` at `now + backoff` (or `Blocked` at the attempt budget); lease cleared; worktree/branch kept; decision payload snapshots reviewer findings and human feedback; next prompt contains it; second reject idempotent |
+| Review decision (pending) | A human decides before the reviewer verdict exists | 409 `review_pending`; task stays Review; no decision; GET reports `ReviewPending`; a later supervisor tick recovers the missing verdict |
+| Review decision (feedback rule) | Reject with blank feedback after reviewer approve/error vs reviewer reject | Approve/error requires explicit human feedback (400); reviewer reject may use reviewer evidence, stored separately and labelled `Reviewer feedback` in the next prompt, never `Human feedback` |
 | Review decision (conflict/stale) | Merge conflict, stale run, non-Review task, invalid decision | Typed `MergeFailed`/`Conflict`/`InvalidState`/`Validation`; 409/400 on HTTP; task and checkout unchanged; no decision row or merge |
+| Review merge safety | A merge timeout/cancellation or a move of the source branch after the tip check | Non-cancellable merge/abort, clean checkout and no `MERGE_HEAD`; the verified commit SHA is merged; typed timeout/merge failure keeps the task in Review |
+| Review prune retry | A prune failed after a successful merge | Decision payload shows `worktreePruned=false`/`pruneError`; Retry prune (panel) or repeated approve retries with `CancellationToken.None`, emits `review.pruned` and keeps one decision row |
+| Review UI interaction | Approve/Reject/failed merge/pending/prune failure on the panel | Click-equivalent handlers persist the rows, a fresh render shows the decision/no controls, a failed merge shows the typed error and keeps the controls, pending hides them, prune failure shows Retry prune; the history Review column badge renders |
 | Review HTTP | GET/POST review endpoints | Persisted review/decision response, 404 unknown run, 409 invalid/stale/conflict/merge, 400 invalid decision, no auth (local/LAN only) |
 | Review UI | Board Review card, run detail and history, office sidebar | Reviewer verdict, summary, findings (`file:line`, severity), verify/commit, human decision and merge/prune evidence; Approve/Reject/feedback controls only when decidable; no optimistic success and no invented state |
 | Verify command runner | Supervisor verify step | Runner returns exit code, streams, timeout and truncation; the executor runs the command line in the run worktree and persists the result |
