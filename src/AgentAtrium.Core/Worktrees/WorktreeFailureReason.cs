@@ -9,6 +9,9 @@ public enum WorktreeFailureReason
     /// <summary>Neither <c>origin/&lt;DefaultBranch&gt;</c> nor the local default branch resolves.</summary>
     BaseRefNotFound,
 
+    /// <summary>The configured worktree root is invalid or points inside the repository's git directory.</summary>
+    InvalidWorktreeRoot,
+
     /// <summary>The worktree path already exists; it is never reused.</summary>
     DuplicatePath,
 

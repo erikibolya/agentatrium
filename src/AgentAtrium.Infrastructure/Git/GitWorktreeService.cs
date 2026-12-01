@@ -24,6 +24,8 @@ public sealed class GitWorktreeService : IWorktreeService
 {
     private const string GitExecutable = "git";
     private const string BranchPrefix = "atrium/";
+    private const string DefaultAtriumDirectoryName = ".atrium";
+    private const string DefaultWorktreeRootName = "worktrees";
 
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromMinutes(2);
 
@@ -44,12 +46,15 @@ public sealed class GitWorktreeService : IWorktreeService
         cancellationToken.ThrowIfCancellationRequested();
 
         var repositoryPath = ResolveRepositoryPath(project);
-        await EnsureRepositoryAsync(repositoryPath, cancellationToken);
+        var gitDirectory = await EnsureRepositoryAsync(repositoryPath, cancellationToken);
 
         var taskKey = task.Id.ToString("N");
         var branch = BranchPrefix + taskKey;
-        var worktreeRoot = ResolveWorktreeRoot(project, repositoryPath);
-        var worktreePath = Path.GetFullPath(Path.Combine(worktreeRoot, taskKey));
+        var worktreeRoot = ResolveWorktreeRoot(project, repositoryPath, gitDirectory);
+        var worktreePath = GetFullPath(
+            Path.Combine(worktreeRoot.Path, taskKey),
+            WorktreeFailureReason.InvalidWorktreeRoot,
+            "worktree path");
         var baseRef = await ResolveBaseRefAsync(repositoryPath, project.DefaultBranch, cancellationToken);
 
         // Git happily checks out into an existing empty directory. That would be a silent reuse
@@ -61,15 +66,20 @@ public sealed class GitWorktreeService : IWorktreeService
                 $"Worktree path '{worktreePath}' already exists and is empty; refusing to reuse it.");
         }
 
+        if (worktreeRoot.IsDefault)
+        {
+            EnsureDefaultRootIsIgnored(repositoryPath);
+        }
+
         try
         {
-            Directory.CreateDirectory(worktreeRoot);
+            Directory.CreateDirectory(worktreeRoot.Path);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             throw new WorktreeException(
-                WorktreeFailureReason.CommandFailed,
-                $"Could not create worktree root '{worktreeRoot}'.",
+                WorktreeFailureReason.InvalidWorktreeRoot,
+                $"Could not create worktree root '{worktreeRoot.Path}'.",
                 innerException: ex);
         }
 
@@ -192,6 +202,16 @@ public sealed class GitWorktreeService : IWorktreeService
         CancellationToken cancellationToken = default)
     {
         var worktreePath = RequireWorktreePath(handle);
+
+        // Check dirtiness before removal so a lock or permission failure is never misreported as
+        // dirty; whatever git reports for the removal itself is kept verbatim below.
+        if (!force && await IsDirtyCoreAsync(worktreePath, cancellationToken))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.DirtyWorktree,
+                $"Worktree '{worktreePath}' has uncommitted changes; use force to remove it.");
+        }
+
         var repositoryRoot = await ResolveRepositoryRootAsync(worktreePath, cancellationToken);
 
         var arguments = new List<string> { "worktree", "remove" };
@@ -214,14 +234,6 @@ public sealed class GitWorktreeService : IWorktreeService
             return;
         }
 
-        if (!force && await IsDirtyForRemovalAsync(worktreePath, cancellationToken))
-        {
-            throw Failure(
-                WorktreeFailureReason.DirtyWorktree,
-                $"Worktree '{worktreePath}' has uncommitted changes; use force to remove it",
-                remove);
-        }
-
         throw Failure(
             WorktreeFailureReason.CommandFailed,
             $"git worktree remove failed for '{worktreePath}'",
@@ -234,16 +246,65 @@ public sealed class GitWorktreeService : IWorktreeService
     {
         var worktreePath = RequireWorktreePath(handle);
 
-        var diff = await RunGitAsync(worktreePath, ["diff", "--stat"], cancellationToken);
+        // Stage first so untracked files count as part of the run diff. The caller records this
+        // before CommitAllAsync; after a commit the index matches HEAD and the stat is empty.
+        var add = await RunGitAsync(worktreePath, ["add", "-A"], cancellationToken);
+        if (!add.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git add failed in '{worktreePath}'",
+                add);
+        }
+
+        var diff = await RunGitAsync(worktreePath, ["diff", "--cached", "--stat"], cancellationToken);
         if (!diff.Succeeded)
         {
             throw Failure(
                 WorktreeFailureReason.CommandFailed,
-                $"git diff --stat failed in '{worktreePath}'",
+                $"git diff --cached --stat failed in '{worktreePath}'",
                 diff);
         }
 
         return diff.StandardOutput.Trim();
+    }
+
+    private static string GetFullPath(
+        string path,
+        WorktreeFailureReason reason,
+        string description)
+    {
+        try
+        {
+            return Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException)
+        {
+            throw new WorktreeException(
+                reason,
+                $"The {description} '{path}' is not a valid path.",
+                innerException: ex);
+        }
+    }
+
+    private static bool IsSameOrDescendant(string path, string ancestor)
+    {
+        var candidate = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(ancestor));
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        if (string.Equals(candidate, parent, comparison))
+        {
+            return true;
+        }
+
+        var prefix = parent.EndsWith(Path.DirectorySeparatorChar)
+            ? parent
+            : parent + Path.DirectorySeparatorChar;
+
+        return candidate.StartsWith(prefix, comparison);
     }
 
     private static string ResolveRepositoryPath(Project project)
@@ -255,20 +316,13 @@ public sealed class GitWorktreeService : IWorktreeService
                 "Project.RepoPath is required.");
         }
 
-        try
-        {
-            return Path.GetFullPath(project.RepoPath.Trim());
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            throw new WorktreeException(
-                WorktreeFailureReason.InvalidRepository,
-                $"Project.RepoPath '{project.RepoPath}' is not a valid path.",
-                innerException: ex);
-        }
+        return GetFullPath(
+            project.RepoPath.Trim(),
+            WorktreeFailureReason.InvalidRepository,
+            "repository path");
     }
 
-    private async Task EnsureRepositoryAsync(string repositoryPath, CancellationToken cancellationToken)
+    private async Task<string> EnsureRepositoryAsync(string repositoryPath, CancellationToken cancellationToken)
     {
         if (!Directory.Exists(repositoryPath))
         {
@@ -277,7 +331,11 @@ public sealed class GitWorktreeService : IWorktreeService
                 $"Repository path '{repositoryPath}' does not exist or is not a directory.");
         }
 
-        var revParse = await RunGitAsync(repositoryPath, ["rev-parse", "--git-dir"], cancellationToken);
+        var revParse = await RunGitAsync(
+            repositoryPath,
+            ["rev-parse", "--absolute-git-dir"],
+            cancellationToken);
+
         if (!revParse.Succeeded)
         {
             throw Failure(
@@ -285,20 +343,76 @@ public sealed class GitWorktreeService : IWorktreeService
                 $"'{repositoryPath}' is not a git repository",
                 revParse);
         }
+
+        var gitDirectory = revParse.StandardOutput.Trim();
+        if (gitDirectory.Length == 0)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidRepository,
+                $"Git reported no git directory for '{repositoryPath}'.");
+        }
+
+        return GetFullPath(
+            gitDirectory,
+            WorktreeFailureReason.InvalidRepository,
+            "git directory");
     }
 
-    private static string ResolveWorktreeRoot(Project project, string repositoryPath)
+    private static WorktreeRootSelection ResolveWorktreeRoot(
+        Project project,
+        string repositoryPath,
+        string gitDirectory)
     {
-        var root = string.IsNullOrWhiteSpace(project.WorktreeRoot)
-            ? Path.Combine(repositoryPath, ".atrium", "worktrees")
-            : project.WorktreeRoot.Trim();
+        var isDefault = string.IsNullOrWhiteSpace(project.WorktreeRoot);
+        var root = isDefault
+            ? Path.Combine(repositoryPath, DefaultAtriumDirectoryName, DefaultWorktreeRootName)
+            : project.WorktreeRoot!.Trim();
 
         if (!Path.IsPathRooted(root))
         {
             root = Path.Combine(repositoryPath, root);
         }
 
-        return Path.GetFullPath(root);
+        root = GetFullPath(
+            root,
+            WorktreeFailureReason.InvalidWorktreeRoot,
+            "worktree root");
+
+        // A root inside .git would put agent files next to git's own state and can corrupt it.
+        if (IsSameOrDescendant(root, gitDirectory) ||
+            IsSameOrDescendant(root, Path.Combine(repositoryPath, ".git")))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidWorktreeRoot,
+                $"Worktree root '{root}' is inside the repository git directory '{gitDirectory}'.");
+        }
+
+        return new WorktreeRootSelection(root, isDefault);
+    }
+
+    private static void EnsureDefaultRootIsIgnored(string repositoryPath)
+    {
+        var atriumDirectory = Path.Combine(repositoryPath, DefaultAtriumDirectoryName);
+        var ignoreFile = Path.Combine(atriumDirectory, ".gitignore");
+
+        try
+        {
+            Directory.CreateDirectory(atriumDirectory);
+
+            // Git ignores an untracked directory only if something inside ignores it. This file
+            // makes the default root self-ignoring without touching the project's own .gitignore.
+            if (!File.Exists(ignoreFile))
+            {
+                File.WriteAllText(ignoreFile, "*\n");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.CommandFailed,
+                $"Could not write '{ignoreFile}' so the default worktree root stays ignored.",
+                innerException: ex);
+        }
     }
 
     private async Task<BaseRefSelection> ResolveBaseRefAsync(
@@ -398,7 +512,10 @@ public sealed class GitWorktreeService : IWorktreeService
             var root = value["worktree ".Length..];
             if (!string.IsNullOrWhiteSpace(root))
             {
-                return Path.GetFullPath(root);
+                return GetFullPath(
+                    root,
+                    WorktreeFailureReason.InvalidRepository,
+                    "main worktree path");
             }
         }
 
@@ -427,21 +544,6 @@ public sealed class GitWorktreeService : IWorktreeService
         return !string.IsNullOrWhiteSpace(status.StandardOutput);
     }
 
-    private async Task<bool> IsDirtyForRemovalAsync(
-        string worktreePath,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await IsDirtyCoreAsync(worktreePath, cancellationToken);
-        }
-        catch (WorktreeException)
-        {
-            // The removal error is the better report; a status failure must not mask it.
-            return false;
-        }
-    }
-
     private static string RequireWorktreePath(WorktreeHandle handle)
     {
         ArgumentNullException.ThrowIfNull(handle);
@@ -458,7 +560,7 @@ public sealed class GitWorktreeService : IWorktreeService
         {
             path = Path.GetFullPath(handle.Path);
         }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException)
         {
             throw new WorktreeException(
                 WorktreeFailureReason.WorktreeNotFound,
@@ -502,6 +604,9 @@ public sealed class GitWorktreeService : IWorktreeService
         startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
         startInfo.Environment["GIT_PAGER"] = "cat";
         startInfo.Environment["GIT_OPTIONAL_LOCKS"] = "0";
+        // Pin diagnostics to English so typed failures and their stderr stay stable everywhere.
+        startInfo.Environment["LC_ALL"] = "C";
+        startInfo.Environment["LANG"] = "C";
 
         using var process = new Process { StartInfo = startInfo };
 
@@ -536,15 +641,17 @@ public sealed class GitWorktreeService : IWorktreeService
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            Kill(process);
+            var (partialOutput, partialError) = await StopAndDrainAsync(process, standardOutput, standardError);
             throw new WorktreeException(
                 WorktreeFailureReason.Timeout,
                 $"git {string.Join(' ', arguments)} timed out after " +
-                $"{CommandTimeout.TotalSeconds:0} seconds in '{workingDirectory}'.");
+                $"{CommandTimeout.TotalSeconds:0} seconds in '{workingDirectory}'.",
+                partialError,
+                partialOutput);
         }
         catch (OperationCanceledException)
         {
-            Kill(process);
+            await StopAndDrainAsync(process, standardOutput, standardError);
             throw;
         }
 
@@ -560,15 +667,47 @@ public sealed class GitWorktreeService : IWorktreeService
         return new GitResult(process.ExitCode, output, error);
     }
 
+    private static async Task<(string StandardOutput, string StandardError)> StopAndDrainAsync(
+        Process process,
+        Task<string> standardOutput,
+        Task<string> standardError)
+    {
+        Kill(process);
+
+        try
+        {
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception ex) when (ex is TimeoutException or InvalidOperationException or Win32Exception or NotSupportedException)
+        {
+            // The kill already happened; draining below is still best effort.
+        }
+
+        return (await TryReadOutputAsync(standardOutput), await TryReadOutputAsync(standardError));
+    }
+
+    private static async Task<string> TryReadOutputAsync(Task<string> output)
+    {
+        try
+        {
+            return await output.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception ex) when (ex is TimeoutException or IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
+        {
+            return string.Empty;
+        }
+    }
+
     private static void Kill(Process process)
     {
         try
         {
             process.Kill(entireProcessTree: true);
         }
-        catch (InvalidOperationException)
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or AggregateException)
         {
-            // The process ended between the timeout and the kill.
+            // The process ended between the timeout and the kill, or cannot be killed; draining
+            // below still collects whatever output was produced.
         }
     }
 
@@ -595,8 +734,20 @@ public sealed class GitWorktreeService : IWorktreeService
             return false;
         }
 
-        return !Directory.EnumerateFileSystemEntries(path).Any();
+        try
+        {
+            return !Directory.EnumerateFileSystemEntries(path).Any();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidWorktreeRoot,
+                $"Could not inspect worktree path '{path}'.",
+                innerException: ex);
+        }
     }
+
+    private readonly record struct WorktreeRootSelection(string Path, bool IsDefault);
 
     private readonly record struct BaseRefSelection(string Display, string Ref);
 

@@ -104,12 +104,15 @@ The supervisor's durable state is ordinary tables, not process memory:
 
 Every run gets one linked worktree. The contract is `IWorktreeService` in Core; `GitWorktreeService` in `Infrastructure/Git` is the only implementation.
 
-- Branch `atrium/<task-id:N>`, path `{WorktreeRoot}/<task-id:N>`. A null `Project.WorktreeRoot` means `<RepoPath>/.atrium/worktrees`; a relative root resolves against the repository.
+- Branch `atrium/<task-id:N>`, path `{WorktreeRoot}/<task-id:N>`. A null `Project.WorktreeRoot` means `<RepoPath>/.atrium/worktrees`; a relative root resolves against the repository. The default `.atrium` directory is self-ignoring (`<repo>/.atrium/.gitignore` contains `*`, written once), and AgentAtrium's own `.gitignore` also contains `.atrium/`, so creating a run worktree never dirties the main checkout.
+- The worktree root must not be inside the repository's git directory; that is a typed `InvalidWorktreeRoot`. Invalid roots and path failures are wrapped as `WorktreeException` instead of leaking `ArgumentException`, `IOException` or `UnauthorizedAccessException`.
 - Base ref is `origin/<DefaultBranch>` when that remote-tracking ref exists, otherwise the local default branch. The exact ref (`refs/remotes/origin/<branch>` or `refs/heads/<branch>`) is passed to git so a same-named tag cannot shadow it.
 - `git worktree add -b <branch> <path> <base>` runs once. An existing branch or path is a typed `WorktreeException` (`DuplicateBranch` or `DuplicatePath`); the exception keeps git's stderr whenever git ran. The service never reuses a checkout, and a pre-existing empty directory is rejected before git because git would otherwise check out into it silently.
-- Dirty means `git status --porcelain` is non-empty. `CommitAllAsync` runs `git add -A` and `git commit -m`; a clean worktree is `WorktreeFailureReason.NothingToCommit`, never a fabricated sha. `DiffStatAsync` is exactly `git diff --stat`.
-- `RemoveAsync` refuses a dirty worktree unless forced. It removes only the worktree and keeps the branch, so a reviewer, a retry or a later merge can still reach the commit.
-- Every git call uses `ProcessStartInfo.ArgumentList` with captured stdout/stderr, a two-minute timeout and `GIT_TERMINAL_PROMPT=0`. No shell string is composed, so paths with spaces and shell metacharacters stay single arguments. Failures carry a `WorktreeFailureReason` plus git stderr.
+- `CreateAsync` is a first-attempt operation. A failed run keeps its worktree and branch, so a retry must reuse them: the supervisor rebuilds a `WorktreeHandle` from `Run.WorktreePath` and `Run.BranchName` and calls the other operations. `BaseRef` is descriptive; operations use only the path. The supervisor must not call `CreateAsync` for a task that still has a worktree. If the worktree was removed but the branch was kept, the task is blocked with `WorktreeFailed` until a human removes the branch or otherwise resolves it.
+- Dirty means `git status --porcelain` is non-empty. `CommitAllAsync` runs `git add -A` and `git commit -m`; a clean worktree is `WorktreeFailureReason.NothingToCommit`, never a fabricated sha.
+- `DiffStatAsync` defines the run-diff basis as `git add -A` followed by `git diff --cached --stat`, so untracked and staged files are included. The supervisor records it **before** `CommitAllAsync`; after a commit the index matches `HEAD` and the stat is intentionally empty. The staging is a documented side effect.
+- `RemoveAsync` checks dirtiness before removing and refuses a dirty worktree unless forced. A lock or permission failure on a clean worktree is reported as `CommandFailed` with git's own stderr, never misclassified as dirty. Removal keeps the branch, so a reviewer, a retry or a later merge can still reach the commit.
+- Every git call uses `ProcessStartInfo.ArgumentList` with captured stdout/stderr, a two-minute timeout, `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`/`LANG=C` for stable diagnostics. No shell string is composed, so paths with spaces and shell metacharacters stay single arguments. A timeout kills the process tree, drains its output and reports `Timeout`. Failures carry a `WorktreeFailureReason` plus git stderr.
 - The service is stateless and registered as a singleton in `AddAtriumInfrastructure`.
 
 ## 4. Key decisions
@@ -134,7 +137,7 @@ The board is ordinary Razor components. The office is a TypeScript module that r
 
 ### ADR-005: One worktree per run
 
-Coding agents write files. Two agents in one checkout corrupt each other. Every run gets `atrium/<task-id>` in a dedicated worktree. The worktree is kept after a failure for inspection and removed after a merge. Removing a worktree keeps its branch, so the commit survives review and retry; the worktree itself is disposable. The M2.6 `IWorktreeService` enforces this policy and refuses to reuse an existing branch or path.
+Coding agents write files. Two agents in one checkout corrupt each other. Every run gets `atrium/<task-id>` in a dedicated worktree. The worktree is kept after a failure for inspection and removed after a merge. Removing a worktree keeps its branch, so the commit survives review and retry; the worktree itself is disposable. The M2.6 `IWorktreeService` enforces this policy, refuses to reuse an existing branch or path, and makes the default `.atrium` root self-ignoring so the main checkout stays clean.
 
 ### ADR-006: The loop is not a prompt
 
@@ -159,7 +162,7 @@ A prompt like "keep going until the tasks are done" is not a loop. It cannot enf
 - The app controls shell-capable agents. Treat it as an admin surface.
 - No public exposure without authentication. First deployment is local/LAN behind a reverse proxy with auth.
 - Provider credentials live in OpenCode. The app never reads or displays them.
-- Run worktrees are isolated from the main checkout. A later milestone adds a container per run.
+- Run worktrees are isolated from the main checkout; the default root is self-ignoring so orchestration never dirties the project. A later milestone adds a container per run.
 - Verify commands run as the app user. Environment allow-listing filters variables only; it is not a filesystem or network sandbox. Background children that outlive the shell are not contained until M2.7b.
 - Merge, deploy, delete and secret access require an explicit policy and, by default, a human approval.
 

@@ -27,6 +27,9 @@ yarn-error.log*
 .env.local
 appsettings.Local.json
 
+# AgentAtrium worktrees
+.atrium/
+
 # OS
 .DS_Store
 Thumbs.db

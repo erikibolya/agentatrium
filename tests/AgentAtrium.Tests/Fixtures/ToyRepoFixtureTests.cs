@@ -27,6 +27,8 @@ public sealed class ToyRepoFixtureTests
         Assert.Equal("tests@agentatrium.local", repo.RunGit("config", "--get", "user.email").StandardOutput.Trim());
         Assert.Equal("false", repo.RunGit("config", "--get", "commit.gpgsign").StandardOutput.Trim());
         Assert.Equal("false", repo.RunGit("config", "--get", "core.autocrlf").StandardOutput.Trim());
+        Assert.Equal("sha1", repo.ObjectFormat);
+        Assert.Equal("sha1", repo.RunGit("rev-parse", "--show-object-format").StandardOutput.Trim());
 
         Assert.True(File.Exists(Path.Combine(repo.Path, "verify.sh")));
         Assert.True(File.Exists(Path.Combine(repo.Path, "verify.cmd")));

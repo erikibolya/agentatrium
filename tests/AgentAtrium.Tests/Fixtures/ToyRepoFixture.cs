@@ -7,6 +7,8 @@ namespace AgentAtrium.Tests.Fixtures;
 /// Creates a disposable temporary git repository for supervisor tests.
 /// The repository starts on <see cref="BaseBranch"/> with one initial commit and an OS-specific
 /// verify script that succeeds only when <c>verified.marker</c> exists in the repository root.
+/// It is a SHA-1 repository by default (SHA-256 is available for hash-format tests) and git runs
+/// under the C locale, so messages and hashes are stable across machines.
 /// </summary>
 public sealed class ToyRepoFixture : IDisposable
 {
@@ -27,7 +29,8 @@ public sealed class ToyRepoFixture : IDisposable
     /// Optional final directory name. Tests that exercise shell quoting pass a name containing
     /// spaces; it must be a plain directory name, not a path.
     /// </param>
-    public ToyRepoFixture(string? repositoryName = null)
+    /// <param name="objectFormat">Git object format, <c>sha1</c> unless a test asks for <c>sha256</c>.</param>
+    public ToyRepoFixture(string? repositoryName = null, string objectFormat = "sha1")
     {
         if (repositoryName is not null)
         {
@@ -43,6 +46,12 @@ public sealed class ToyRepoFixture : IDisposable
             }
         }
 
+        if (string.IsNullOrWhiteSpace(objectFormat))
+        {
+            throw new ArgumentException("An object format is required.", nameof(objectFormat));
+        }
+
+        ObjectFormat = objectFormat;
         Path = System.IO.Path.Combine(
             System.IO.Path.GetTempPath(),
             "agentatrium-fixtures",
@@ -63,6 +72,9 @@ public sealed class ToyRepoFixture : IDisposable
 
     /// <summary>Absolute path of the repository root.</summary>
     public string Path { get; }
+
+    /// <summary>Git object format, <c>sha1</c> unless a test asks for <c>sha256</c>.</summary>
+    public string ObjectFormat { get; }
 
     /// <summary>
     /// The OS-specific verify script path. Run it through a shell (<c>cmd</c> on Windows,
@@ -194,7 +206,9 @@ public sealed class ToyRepoFixture : IDisposable
 
     private void Initialize()
     {
-        RequireSuccess(RunGit("init", "--initial-branch", BaseBranch), "git init");
+        RequireSuccess(
+            RunGit("init", "--initial-branch", BaseBranch, $"--object-format={ObjectFormat}"),
+            "git init");
         RequireSuccess(RunGit("config", "user.name", GitIdentityName), "git config user.name");
         RequireSuccess(RunGit("config", "user.email", GitIdentityEmail), "git config user.email");
         RequireSuccess(RunGit("config", "commit.gpgsign", "false"), "git config commit.gpgsign");
@@ -284,6 +298,8 @@ public sealed class ToyRepoFixture : IDisposable
         startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
         startInfo.Environment["GIT_PAGER"] = "cat";
         startInfo.Environment["GIT_OPTIONAL_LOCKS"] = "0";
+        startInfo.Environment["LC_ALL"] = "C";
+        startInfo.Environment["LANG"] = "C";
         if (includeGitDates)
         {
             startInfo.Environment["GIT_AUTHOR_DATE"] = FixedGitDate;

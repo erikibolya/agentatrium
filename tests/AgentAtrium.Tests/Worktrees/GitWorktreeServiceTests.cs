@@ -40,6 +40,44 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
+    public async Task Create_DefaultRoot_IsSelfIgnoringAndKeepsTheMainCheckoutClean()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+
+        var handle = await service.CreateAsync(project, task);
+
+        var ignoreFile = Path.Combine(repo.Path, ".atrium", ".gitignore");
+        Assert.Equal("*\n", await File.ReadAllTextAsync(ignoreFile));
+        AssertMainCheckoutClean(repo);
+
+        await service.RemoveAsync(handle, force: false);
+
+        Assert.True(File.Exists(ignoreFile));
+        AssertMainCheckoutClean(repo);
+    }
+
+    [Fact]
+    public async Task Create_DefaultRoot_DoesNotOverwriteAnExistingIgnoreFile()
+    {
+        using var repo = new ToyRepoFixture();
+        var atriumDirectory = Path.Combine(repo.Path, ".atrium");
+        Directory.CreateDirectory(atriumDirectory);
+        var ignoreFile = Path.Combine(atriumDirectory, ".gitignore");
+        const string content = "*\n# keep this line\n";
+        await File.WriteAllTextAsync(ignoreFile, content);
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+
+        await CreateService().CreateAsync(project, task);
+
+        Assert.Equal(content, await File.ReadAllTextAsync(ignoreFile));
+        AssertMainCheckoutClean(repo);
+    }
+
+    [Fact]
     public async Task Create_WhenTheWorktreeAlreadyExists_FailsTypedWithGitStderr()
     {
         using var repo = new ToyRepoFixture();
@@ -94,6 +132,24 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
+    public async Task Create_WhenAFileOccupiesTheWorktreePath_FailsTyped()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var path = ExpectedWorktreePath(repo, task);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await File.WriteAllTextAsync(path, "not a worktree\n");
+
+        var exception = await Assert.ThrowsAsync<WorktreeException>(
+            () => CreateService().CreateAsync(project, task));
+
+        Assert.Equal(WorktreeFailureReason.DuplicatePath, exception.Reason);
+        Assert.False(string.IsNullOrWhiteSpace(exception.GitStderr));
+        Assert.Equal("not a worktree\n", await File.ReadAllTextAsync(path));
+    }
+
+    [Fact]
     public async Task IsDirty_TracksWorkingTreeChanges()
     {
         using var repo = new ToyRepoFixture();
@@ -127,7 +183,7 @@ public sealed class GitWorktreeServiceTests
 
         var sha = await service.CommitAllAsync(handle, "feat: add app file");
 
-        Assert.Matches("^[0-9a-f]{40}$", sha);
+        AssertCommitSha(sha);
 
         var head = Git(repo, handle.Path, "rev-parse", "HEAD");
         Assert.True(head.Succeeded, head.ToString());
@@ -147,7 +203,25 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
-    public async Task Remove_DeletesTheWorktreeAndKeepsTheBranch()
+    public async Task CommitAll_WithASha256Repository_Returns64CharacterSha()
+    {
+        using var repo = new ToyRepoFixture(objectFormat: "sha256");
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "sha256.txt"), "sha256\n");
+        var sha = await service.CommitAllAsync(handle, "feat: commit in a sha256 repository");
+
+        Assert.Matches("^[0-9a-f]{64}$", sha);
+        var head = Git(repo, handle.Path, "rev-parse", "HEAD");
+        Assert.True(head.Succeeded, head.ToString());
+        Assert.Equal(sha, head.StandardOutput.Trim());
+    }
+
+    [Fact]
+    public async Task DiffStat_StagesUntrackedFilesAndReportsThem()
     {
         using var repo = new ToyRepoFixture();
         var project = CreateProject(repo);
@@ -155,12 +229,98 @@ public sealed class GitWorktreeServiceTests
         var service = CreateService();
         var handle = await service.CreateAsync(project, task);
 
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "untracked.txt"), "new\n");
+
+        var diff = await service.DiffStatAsync(handle);
+
+        Assert.Contains("untracked.txt", diff, StringComparison.Ordinal);
+        Assert.Contains("1 file changed", diff, StringComparison.Ordinal);
+
+        var status = Git(repo, handle.Path, "status", "--porcelain");
+        Assert.True(status.Succeeded, status.ToString());
+        Assert.Contains("untracked.txt", status.StandardOutput);
+        Assert.StartsWith("A", status.StandardOutput.Trim(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DiffStat_IncludesStagedChanges()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "staged.txt"), "staged\n");
+        var add = Git(repo, handle.Path, "add", "staged.txt");
+        Assert.True(add.Succeeded, add.ToString());
+
+        var diff = await service.DiffStatAsync(handle);
+
+        Assert.Contains("staged.txt", diff, StringComparison.Ordinal);
+        Assert.Contains("1 file changed", diff, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DiffStat_IsEmptyAfterCommit()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "committed.txt"), "committed\n");
+        AssertCommitSha(await service.CommitAllAsync(handle, "feat: commit before diff"));
+
+        Assert.Equal(string.Empty, await service.DiffStatAsync(handle));
+    }
+
+    [Fact]
+    public async Task Retry_ReusesTheKeptWorktreeAndBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var first = await service.CreateAsync(project, task);
+
+        await File.WriteAllTextAsync(Path.Combine(first.Path, "retry.txt"), "retry work\n");
+
+        // The supervisor persists Run.WorktreePath/BranchName and rebuilds the handle on retry.
+        var retry = new WorktreeHandle(first.Path, first.Branch, first.BaseRef);
+        Assert.True(await service.IsDirtyAsync(retry));
+
+        var sha = await service.CommitAllAsync(retry, "fix: retry work");
+        AssertCommitSha(sha);
+
+        var branch = Git(repo, first.Path, "rev-parse", "--abbrev-ref", "HEAD");
+        Assert.True(branch.Succeeded, branch.ToString());
+        Assert.Equal(first.Branch, branch.StandardOutput.Trim());
+
+        var duplicate = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.CreateAsync(project, task));
+        Assert.Equal(WorktreeFailureReason.DuplicatePath, duplicate.Reason);
+    }
+
+    [Fact]
+    public async Task Remove_DeletesTheWorktreeAndKeepsTheBranchTip()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "work.txt"), "work\n");
+        var sha = await service.CommitAllAsync(handle, "feat: work");
+
         await service.RemoveAsync(handle, force: false);
 
         Assert.False(Directory.Exists(handle.Path));
 
-        var branch = repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{handle.Branch}");
-        Assert.True(branch.Succeeded, branch.ToString());
+        var tip = repo.RunGit("rev-parse", $"refs/heads/{handle.Branch}");
+        Assert.True(tip.Succeeded, tip.ToString());
+        Assert.Equal(sha, tip.StandardOutput.Trim());
 
         var list = repo.RunGit("worktree", "list", "--porcelain");
         Assert.DoesNotContain(
@@ -183,7 +343,6 @@ public sealed class GitWorktreeServiceTests
             () => service.RemoveAsync(handle, force: false));
 
         Assert.Equal(WorktreeFailureReason.DirtyWorktree, exception.Reason);
-        Assert.False(string.IsNullOrWhiteSpace(exception.GitStderr));
         Assert.True(Directory.Exists(handle.Path));
 
         await service.RemoveAsync(handle, force: true);
@@ -194,21 +353,32 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
+    public async Task Remove_LockedWorktreeReportsCommandFailedWithGitStderr()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        var lockResult = repo.RunGit("worktree", "lock", handle.Path, "--reason", "test lock");
+        Assert.True(lockResult.Succeeded, lockResult.ToString());
+
+        var exception = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.RemoveAsync(handle, force: false));
+
+        Assert.Equal(WorktreeFailureReason.CommandFailed, exception.Reason);
+        Assert.Contains("locked", exception.GitStderr, StringComparison.OrdinalIgnoreCase);
+        Assert.True(Directory.Exists(handle.Path));
+    }
+
+    [Fact]
     public async Task Create_WithAnInvalidRepositoryPath_FailsTyped()
     {
-        var invalidPath = Path.Combine(
-            Path.GetTempPath(),
-            "agentatrium-worktree-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(invalidPath);
+        var invalidPath = CreateInvalidRepositoryPath();
 
         try
         {
-            var project = new Project
-            {
-                Name = "not a repository",
-                RepoPath = invalidPath,
-                DefaultBranch = ToyRepoFixture.BaseBranch
-            };
+            var project = CreateProjectForPath(invalidPath);
             var task = CreateTask(project);
 
             var exception = await Assert.ThrowsAsync<WorktreeException>(
@@ -227,7 +397,83 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
-    public async Task Create_WithSpacesInTheWorktreeRoot_Works()
+    public async Task Create_WithAnInvalidRepositoryPath_UsesEnglishStderrUnderADifferentLocale()
+    {
+        var invalidPath = CreateInvalidRepositoryPath();
+        var previousLcAll = Environment.GetEnvironmentVariable("LC_ALL");
+        var previousLang = Environment.GetEnvironmentVariable("LANG");
+
+        try
+        {
+            Environment.SetEnvironmentVariable("LC_ALL", "cs_CZ.UTF-8");
+            Environment.SetEnvironmentVariable("LANG", "cs_CZ.UTF-8");
+
+            var project = CreateProjectForPath(invalidPath);
+            var task = CreateTask(project);
+
+            var exception = await Assert.ThrowsAsync<WorktreeException>(
+                () => CreateService().CreateAsync(project, task));
+
+            Assert.Equal(WorktreeFailureReason.InvalidRepository, exception.Reason);
+            Assert.Contains(
+                "not a git repository",
+                exception.GitStderr,
+                StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LC_ALL", previousLcAll);
+            Environment.SetEnvironmentVariable("LANG", previousLang);
+            Directory.Delete(invalidPath, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Create_WithAnInvalidWorktreeRootPath_FailsTyped()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        project.WorktreeRoot = "bad\0root";
+        var task = CreateTask(project);
+
+        var exception = await Assert.ThrowsAsync<WorktreeException>(
+            () => CreateService().CreateAsync(project, task));
+
+        Assert.Equal(WorktreeFailureReason.InvalidWorktreeRoot, exception.Reason);
+    }
+
+    [Fact]
+    public async Task Create_WithAWorktreeRootInsideDotGit_FailsTyped()
+    {
+        using var repo = new ToyRepoFixture();
+        var root = Path.Combine(repo.Path, ".git", "atrium-worktrees");
+        var project = CreateProject(repo, root);
+        var task = CreateTask(project);
+
+        var exception = await Assert.ThrowsAsync<WorktreeException>(
+            () => CreateService().CreateAsync(project, task));
+
+        Assert.Equal(WorktreeFailureReason.InvalidWorktreeRoot, exception.Reason);
+        Assert.False(Directory.Exists(root));
+    }
+
+    [Fact]
+    public async Task Create_WithARelativeWorktreeRoot_ResolvesUnderTheRepository()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo, Path.Combine("custom-root", "worktrees"));
+        var task = CreateTask(project);
+
+        var handle = await CreateService().CreateAsync(project, task);
+
+        var expected = Path.GetFullPath(
+            Path.Combine(repo.Path, "custom-root", "worktrees", task.Id.ToString("N")));
+        Assert.Equal(expected, handle.Path);
+        Assert.True(Directory.Exists(handle.Path));
+    }
+
+    [Fact]
+    public async Task Create_WithSpacesInTheWorktreeRoot_WorksAndRemoves()
     {
         using var repo = new ToyRepoFixture();
         var project = CreateProject(repo, Path.Combine(repo.Path, "worktrees with spaces"));
@@ -241,12 +487,18 @@ public sealed class GitWorktreeServiceTests
 
         await File.WriteAllTextAsync(Path.Combine(handle.Path, "file with spaces.txt"), "ok\n");
         var sha = await service.CommitAllAsync(handle, "feat: write into a path with spaces");
-
-        Assert.Matches("^[0-9a-f]{40}$", sha);
+        AssertCommitSha(sha);
 
         var head = Git(repo, handle.Path, "rev-parse", "HEAD");
         Assert.True(head.Succeeded, head.ToString());
         Assert.Equal(sha, head.StandardOutput.Trim());
+
+        await service.RemoveAsync(handle, force: false);
+
+        Assert.False(Directory.Exists(handle.Path));
+        var tip = repo.RunGit("rev-parse", $"refs/heads/{handle.Branch}");
+        Assert.True(tip.Succeeded, tip.ToString());
+        Assert.Equal(sha, tip.StandardOutput.Trim());
     }
 
     [Fact]
@@ -279,32 +531,58 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
-    public async Task DiffStat_ReportsWorkingTreeChanges()
+    public async Task Create_WithAMissingBaseRef_FailsTyped()
     {
         using var repo = new ToyRepoFixture();
         var project = CreateProject(repo);
+        project.DefaultBranch = "missing-branch";
         var task = CreateTask(project);
+
+        var exception = await Assert.ThrowsAsync<WorktreeException>(
+            () => CreateService().CreateAsync(project, task));
+
+        Assert.Equal(WorktreeFailureReason.BaseRefNotFound, exception.Reason);
+        Assert.False(string.IsNullOrWhiteSpace(exception.GitStderr));
+        Assert.False(Directory.Exists(ExpectedWorktreePath(repo, task)));
+    }
+
+    [Fact]
+    public async Task Operations_WithAHandleForAMissingWorktree_FailTyped()
+    {
+        using var repo = new ToyRepoFixture();
         var service = CreateService();
-        var handle = await service.CreateAsync(project, task);
+        var handle = new WorktreeHandle(
+            Path.Combine(repo.Path, "missing-worktree"),
+            "atrium/missing",
+            ToyRepoFixture.BaseBranch);
 
-        Assert.Equal(string.Empty, await service.DiffStatAsync(handle));
+        var dirty = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.IsDirtyAsync(handle));
+        Assert.Equal(WorktreeFailureReason.WorktreeNotFound, dirty.Reason);
 
-        await File.AppendAllTextAsync(Path.Combine(handle.Path, "README.md"), "more\n");
+        var diff = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.DiffStatAsync(handle));
+        Assert.Equal(WorktreeFailureReason.WorktreeNotFound, diff.Reason);
 
-        var diff = await service.DiffStatAsync(handle);
-
-        Assert.Contains("README.md", diff, StringComparison.Ordinal);
-        Assert.Contains("1 file changed", diff, StringComparison.Ordinal);
+        var remove = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.RemoveAsync(handle, force: false));
+        Assert.Equal(WorktreeFailureReason.WorktreeNotFound, remove.Reason);
     }
 
     private static GitWorktreeService CreateService() => new(NullLogger<GitWorktreeService>.Instance);
 
-    private static Project CreateProject(ToyRepoFixture repo, string? worktreeRoot = null) => new()
+    private static Project CreateProject(ToyRepoFixture repo, string? worktreeRoot = null)
+    {
+        var project = CreateProjectForPath(repo.Path);
+        project.WorktreeRoot = worktreeRoot;
+        return project;
+    }
+
+    private static Project CreateProjectForPath(string repositoryPath) => new()
     {
         Name = "Toy repository",
-        RepoPath = repo.Path,
-        DefaultBranch = ToyRepoFixture.BaseBranch,
-        WorktreeRoot = worktreeRoot
+        RepoPath = repositoryPath,
+        DefaultBranch = ToyRepoFixture.BaseBranch
     };
 
     private static TaskItem CreateTask(Project project) => new()
@@ -317,6 +595,25 @@ public sealed class GitWorktreeServiceTests
     private static string ExpectedWorktreePath(ToyRepoFixture repo, TaskItem task) =>
         Path.GetFullPath(
             Path.Combine(repo.Path, ".atrium", "worktrees", task.Id.ToString("N")));
+
+    private static string CreateInvalidRepositoryPath()
+    {
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            "agentatrium-worktree-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static void AssertMainCheckoutClean(ToyRepoFixture repo)
+    {
+        var status = repo.RunGit("status", "--porcelain");
+        Assert.True(status.Succeeded, status.ToString());
+        Assert.Equal(string.Empty, status.StandardOutput.Trim());
+    }
+
+    private static void AssertCommitSha(string sha) =>
+        Assert.Matches("^([0-9a-f]{40}|[0-9a-f]{64})$", sha);
 
     private static CommandResult Git(
         ToyRepoFixture repo,
