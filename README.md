@@ -82,7 +82,7 @@ src/
   AgentAtrium.Web/             Blazor Server, components, dashboard
   AgentAtrium.Core/            domain entities, state machines, contracts
   AgentAtrium.Infrastructure/  EF Core, migrations, seed, OpenCode client
-  AgentAtrium.Supervisor/      supervisor state and background worker
+  AgentAtrium.Supervisor/      deterministic loop skeleton, state and background worker
 tests/
   AgentAtrium.Tests/           state machine and supervisor tests
 web/                           Tailwind input + PixiJS office

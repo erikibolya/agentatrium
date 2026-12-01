@@ -28,7 +28,7 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         var service = new DashboardService(
             Database.CreateFactory(),
             new OfflineOpenCodeClient(),
-            new SupervisorState(),
+            new SupervisorState(TimeProvider.System),
             NullLogger<DashboardService>.Instance);
 
         var snapshot = await service.GetSnapshotAsync();

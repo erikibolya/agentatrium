@@ -18,8 +18,8 @@ public sealed class ProjectLoopStoreTests(PostgresFixture fixture) : DatabaseTes
         }
 
         var factory = Database.CreateFactory();
-        var storeA = new ProjectLoopStore(factory);
-        var storeB = new ProjectLoopStore(factory);
+        var storeA = new ProjectLoopStore(factory, TimeProvider.System);
+        var storeB = new ProjectLoopStore(factory, TimeProvider.System);
 
         var results = await Task.WhenAll(
             Enumerable.Range(0, 8).Select(index => (index % 2 == 0 ? storeA : storeB)
@@ -44,7 +44,7 @@ public sealed class ProjectLoopStoreTests(PostgresFixture fixture) : DatabaseTes
             graph = await TestData.SeedTaskGraphAsync(db);
         }
 
-        var store = new ProjectLoopStore(Database.CreateFactory());
+        var store = new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System);
         await store.GetOrCreateAsync(graph.Project.Id);
 
         await using var connection = new NpgsqlConnection(Database.ConnectionString);
@@ -86,7 +86,7 @@ public sealed class ProjectLoopStoreTests(PostgresFixture fixture) : DatabaseTes
             await db.SaveChangesAsync();
         }
 
-        var store = new ProjectLoopStore(Database.CreateFactory());
+        var store = new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System);
         var loop = await store.GetOrCreateAsync(graph.Project.Id);
 
         Assert.Equal(existing.Id, loop.Id);
@@ -135,6 +135,123 @@ public sealed class ProjectLoopStoreTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal("VerifyFailed", reader.GetString(0));
         Assert.Equal("Paused", reader.GetString(1));
         Assert.Equal("PausedByHuman", reader.GetString(2));
+    }
+
+    [Fact]
+    public async Task TryStop_OnARunningLoop_PersistsReasonDetailActorAndTimeAndIsIdempotent()
+    {
+        TaskGraph graph;
+        await using (var db = Database.CreateDbContext())
+        {
+            graph = await TestData.SeedTaskGraphAsync(db);
+            db.ProjectLoops.Add(new ProjectLoop
+            {
+                ProjectId = graph.Project.Id,
+                Status = LoopStatus.Running,
+                UpdatedBy = ProjectLoopActors.Human
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var now = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+        var store = new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System);
+
+        var stopped = await store.TryStopAsync(
+            graph.Project.Id,
+            LoopStopReason.QueueEmpty,
+            "queue drained",
+            now);
+
+        Assert.True(stopped);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            var loop = await verify.ProjectLoops.SingleAsync();
+            Assert.Equal(LoopStatus.Stopped, loop.Status);
+            Assert.Equal(LoopStopReason.QueueEmpty, loop.StopReason);
+            Assert.Equal("queue drained", loop.StopDetail);
+            Assert.Equal(ProjectLoopActors.Supervisor, loop.UpdatedBy);
+            Assert.Equal(now, loop.UpdatedAt);
+        }
+
+        var stoppedAgain = await store.TryStopAsync(
+            graph.Project.Id,
+            LoopStopReason.QueueEmpty,
+            "queue drained again",
+            now.AddMinutes(1));
+
+        Assert.False(stoppedAgain);
+
+        await using var after = Database.CreateDbContext();
+        var unchanged = await after.ProjectLoops.SingleAsync();
+        Assert.Equal("queue drained", unchanged.StopDetail);
+        Assert.Equal(now, unchanged.UpdatedAt);
+    }
+
+    [Theory]
+    [InlineData(LoopStatus.Stopped, LoopStopReason.QueueEmpty)]
+    [InlineData(LoopStatus.Paused, LoopStopReason.PausedByHuman)]
+    public async Task TryStop_WhenTheLoopIsNotRunning_ReturnsFalseAndKeepsTheRow(
+        LoopStatus status,
+        LoopStopReason reason)
+    {
+        TaskGraph graph;
+        var now = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+        await using (var db = Database.CreateDbContext())
+        {
+            graph = await TestData.SeedTaskGraphAsync(db);
+            db.ProjectLoops.Add(new ProjectLoop
+            {
+                ProjectId = graph.Project.Id,
+                Status = status,
+                StopReason = reason,
+                StopDetail = "set by a human",
+                UpdatedAt = now.AddMinutes(-5),
+                UpdatedBy = ProjectLoopActors.Human
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var store = new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System);
+        var stopped = await store.TryStopAsync(
+            graph.Project.Id,
+            LoopStopReason.QueueEmpty,
+            "the supervisor must not override this",
+            now);
+
+        Assert.False(stopped);
+
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(status, loop.Status);
+        Assert.Equal(reason, loop.StopReason);
+        Assert.Equal("set by a human", loop.StopDetail);
+        Assert.Equal(ProjectLoopActors.Human, loop.UpdatedBy);
+        Assert.Equal(now.AddMinutes(-5), loop.UpdatedAt);
+    }
+
+    [Fact]
+    public async Task TryStop_WhenTheLoopRowDoesNotExist_ReturnsFalse()
+    {
+        TaskGraph graph;
+        await using (var db = Database.CreateDbContext())
+        {
+            graph = await TestData.SeedTaskGraphAsync(db);
+        }
+
+        var now = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+        var store = new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System);
+
+        var stopped = await store.TryStopAsync(
+            graph.Project.Id,
+            LoopStopReason.QueueEmpty,
+            "no row to stop",
+            now);
+
+        Assert.False(stopped);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(0, await verify.ProjectLoops.CountAsync());
     }
 
     [Fact]
