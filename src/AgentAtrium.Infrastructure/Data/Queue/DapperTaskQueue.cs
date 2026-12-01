@@ -112,7 +112,8 @@ public sealed class DapperTaskQueue(
         SELECT MIN("AvailableAt")
         FROM "TaskItems"
         WHERE "ProjectId" = @projectId
-          AND "Status" = 'Ready';
+          AND "Status" = 'Ready'
+          AND "Attempts" < "MaxAttempts";
         """;
 
     private const string SelectExpiredSql = """

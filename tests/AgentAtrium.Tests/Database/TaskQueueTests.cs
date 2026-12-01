@@ -371,7 +371,26 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
-    public async Task GetNextReadyAt_IgnoresEveryOtherTaskStatus()
+    public async Task GetNextReadyAt_IgnoresAReadyTaskThatExhaustedItsAttempts()
+    {
+        var start = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var exhausted = TestData.NewTask(
+            project,
+            "exhausted",
+            status: WorkItemStatus.Ready,
+            availableAt: start.AddHours(-1),
+            attempts: 3,
+            maxAttempts: 3);
+        await SaveAsync(project, exhausted);
+
+        // The claim requires Attempts < MaxAttempts, so this row can never be claimed and must not
+        // keep the supervisor waiting for a backoff that never arrives.
+        Assert.Null(await Queue.GetNextReadyAtAsync(project.Id));
+    }
+
+    [Fact]
+    public async Task GetNextReadyAt_IgnoresEveryOtherTaskStatusAndExhaustedReadyRows()
     {
         var start = new DateTimeOffset(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
         var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
@@ -382,7 +401,14 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         var blocked = TestData.NewTask(project, "blocked", status: WorkItemStatus.Blocked, availableAt: start);
         var done = TestData.NewTask(project, "done", status: WorkItemStatus.Done, availableAt: start);
         var cancelled = TestData.NewTask(project, "cancelled", status: WorkItemStatus.Cancelled, availableAt: start);
-        await SaveAsync(project, ready, running, backlog, review, blocked, done, cancelled);
+        var exhausted = TestData.NewTask(
+            project,
+            "exhausted",
+            status: WorkItemStatus.Ready,
+            availableAt: start.AddHours(-1),
+            attempts: 3,
+            maxAttempts: 3);
+        await SaveAsync(project, ready, running, backlog, review, blocked, done, cancelled, exhausted);
 
         Assert.Equal(ready.AvailableAt, await Queue.GetNextReadyAtAsync(project.Id));
     }

@@ -48,15 +48,34 @@ public static class LoopBudgetCalculator
     /// Evaluates the project and daily budgets.
     /// </summary>
     /// <param name="totalSpentUsd">Persisted cost of every terminal run in the project.</param>
-    /// <param name="projectBudgetUsd">The project-wide hard limit.</param>
+    /// <param name="projectBudgetUsd">The project-wide hard limit. Zero allows no spend; a negative value is invalid.</param>
     /// <param name="spentTodayUsd">Persisted cost of terminal runs started in the current UTC day.</param>
-    /// <param name="dailyBudgetUsd">The optional daily hard limit; null disables the daily gate.</param>
+    /// <param name="dailyBudgetUsd">
+    /// The optional daily hard limit; null disables the daily gate. Zero allows no spend today; a
+    /// negative value is invalid.
+    /// </param>
+    /// <remarks>
+    /// Policy for invalid data (there is no settings UI yet): a negative limit is treated as an
+    /// exhausted budget with an explicit "invalid" detail, so no run can start under a nonsensical
+    /// limit and the board can explain the stop. Zero is a valid hard "no spend" budget and is
+    /// exhausted at equality. The supervisor never throws from a budget check; a throw would turn
+    /// the tick into an endless worker retry.
+    /// </remarks>
     public static LoopBudgetDecision Evaluate(
         decimal totalSpentUsd,
         decimal projectBudgetUsd,
         decimal spentTodayUsd,
         decimal? dailyBudgetUsd)
     {
+        if (projectBudgetUsd < 0m)
+        {
+            return new LoopBudgetDecision(
+                LoopBudgetGate.Project,
+                totalSpentUsd,
+                projectBudgetUsd,
+                $"The project budget of ${Format(projectBudgetUsd)} is invalid (negative); no work may start.");
+        }
+
         if (totalSpentUsd >= projectBudgetUsd)
         {
             return new LoopBudgetDecision(
@@ -64,6 +83,15 @@ public static class LoopBudgetCalculator
                 totalSpentUsd,
                 projectBudgetUsd,
                 $"The project budget of ${Format(projectBudgetUsd)} is exhausted: ${Format(totalSpentUsd)} spent by terminal runs.");
+        }
+
+        if (dailyBudgetUsd is < 0m)
+        {
+            return new LoopBudgetDecision(
+                LoopBudgetGate.Daily,
+                spentTodayUsd,
+                dailyBudgetUsd,
+                $"The daily budget of ${Format(dailyBudgetUsd.Value)} is invalid (negative); no work may start.");
         }
 
         if (dailyBudgetUsd is { } daily && spentTodayUsd >= daily)

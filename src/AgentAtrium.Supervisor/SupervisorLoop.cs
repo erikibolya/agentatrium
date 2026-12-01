@@ -31,9 +31,10 @@ namespace AgentAtrium.Supervisor;
 /// <para>
 /// Before asking for work, a Running loop evaluates three stop gates in order: the
 /// <see cref="ProjectLoop.DeadlineAt"/> wall clock, the project and daily budgets, and the last
-/// <see cref="SupervisorOptions.MaxConsecutiveFailures"/> terminal runs. The first exhausted gate
-/// wins and is persisted once through <see cref="ProjectLoopStore.TryStopAsync"/> with the
-/// supervisor actor and a human-readable detail.
+/// <see cref="SupervisorOptions.MaxConsecutiveFailures"/> terminal runs that started at or after
+/// <see cref="ProjectLoop.StartedAt"/>. The first exhausted gate wins and is persisted once through
+/// <see cref="ProjectLoopStore.TryStopAsync"/> with the supervisor actor and a human-readable
+/// detail.
 /// </para>
 /// <para>
 /// A queue with only tasks held back by a retry backoff is not empty. When the work source returns
@@ -203,7 +204,11 @@ public sealed class SupervisorLoop(
     /// The budget and failure queries join runs through <c>TaskItems.ProjectId</c> and only count
     /// terminal runs. <see cref="AgentInstance.CostToday"/> is deliberately not the source of
     /// truth: it is a cache without a daily rollover. The budget math itself is the pure decimal
-    /// <see cref="LoopBudgetCalculator"/>.
+    /// <see cref="LoopBudgetCalculator"/>. The failure streak is scoped to
+    /// <see cref="ProjectLoop.StartedAt"/> so a human Start can retry after a
+    /// <see cref="LoopStopReason.RepeatedFailure"/> stop; a null start marker keeps the historical
+    /// unscoped behaviour. A non-positive <see cref="SupervisorOptions.MaxConsecutiveFailures"/>
+    /// disables the gate instead of stopping on an empty streak.
     /// </remarks>
     private async Task<StopDecision?> EvaluateStopConditionsAsync(
         Guid projectId,
@@ -270,10 +275,34 @@ public sealed class SupervisorLoop(
         }
 
         var maxFailures = options.Value.MaxConsecutiveFailures;
-        var recentStatuses = await db.Runs
+
+        // Options validation rejects a non-positive value, but a direct Options.Create (tests,
+        // host-only wiring) can bypass it. A zero Take would otherwise make the empty streak look
+        // like "all failures" and stop immediately, so disable the gate with a warning instead.
+        if (maxFailures <= 0)
+        {
+            logger.LogWarning(
+                "Supervisor:MaxConsecutiveFailures is {MaxConsecutiveFailures}; the repeated-failure gate is disabled for project {ProjectId}.",
+                maxFailures,
+                projectId);
+            return null;
+        }
+
+        // A human Start resets the streak by moving StartedAt forward; only runs that started at
+        // or after that marker belong to the current loop. Without a marker (legacy or hand-seeded
+        // rows) the whole terminal history is considered, which preserves the pre-M2.12b
+        // behaviour and can always be reset with Stop then Start.
+        var recentRuns = db.Runs
             .AsNoTracking()
             .Where(run => run.Task.ProjectId == projectId
-                && TerminalRunStatuses.Contains(run.Status))
+                && TerminalRunStatuses.Contains(run.Status));
+
+        if (loop.StartedAt is { } startedAt)
+        {
+            recentRuns = recentRuns.Where(run => run.StartedAt >= startedAt);
+        }
+
+        var recentStatuses = await recentRuns
             .OrderByDescending(run => run.EndedAt ?? run.StartedAt)
             .ThenByDescending(run => run.Id)
             .Take(maxFailures)

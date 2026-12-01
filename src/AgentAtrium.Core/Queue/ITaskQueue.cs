@@ -71,14 +71,16 @@ public interface ITaskQueue
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Returns the earliest <see cref="TaskItem.AvailableAt"/> among the project's
+    /// Returns the earliest <see cref="TaskItem.AvailableAt"/> among the project's claimable
     /// <see cref="WorkItemStatus.Ready"/> tasks, or <c>null</c> when the project has none.
     /// </summary>
     /// <remarks>
     /// The supervisor uses this to tell an empty queue from a queue whose only task is held back by
     /// a retry backoff. A returned time in the future means "wait"; a past time means another
-    /// claimant or a race took the task between the claim and this read. Only Ready rows are
-    /// considered: Running, Review, Blocked, Done and Cancelled are not queued work.
+    /// claimant or a race took the task between the claim and this read. The predicate mirrors the
+    /// claim: only Ready rows with <c>Attempts &lt; MaxAttempts</c> count, so a legacy exhausted
+    /// row cannot keep the loop waiting forever. Running, Review, Blocked, Done and Cancelled are
+    /// not queued work.
     /// </remarks>
     Task<DateTimeOffset?> GetNextReadyAtAsync(
         Guid projectId,

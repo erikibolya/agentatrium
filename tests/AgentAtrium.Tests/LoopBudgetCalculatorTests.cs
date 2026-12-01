@@ -35,6 +35,67 @@ public sealed class LoopBudgetCalculatorTests
         }
     }
 
+    [Fact]
+    public void ZeroProjectBudget_AllowsNoSpendAndIsExhausted()
+    {
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpentUsd: 0m,
+            projectBudgetUsd: 0m,
+            spentTodayUsd: 0m,
+            dailyBudgetUsd: null);
+
+        Assert.True(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.Project, decision.Gate);
+        Assert.Equal(0m, decision.SpentUsd);
+        Assert.Equal(0m, decision.LimitUsd);
+        Assert.Contains("exhausted", decision.Detail);
+    }
+
+    [Fact]
+    public void ZeroDailyBudget_AllowsNoSpendTodayAndIsExhausted()
+    {
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpentUsd: 0m,
+            projectBudgetUsd: 10m,
+            spentTodayUsd: 0m,
+            dailyBudgetUsd: 0m);
+
+        Assert.True(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.Daily, decision.Gate);
+        Assert.Equal(0m, decision.SpentUsd);
+        Assert.Equal(0m, decision.LimitUsd);
+    }
+
+    [Fact]
+    public void NegativeProjectBudget_IsInvalidAndTreatedAsExhausted()
+    {
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpentUsd: 0m,
+            projectBudgetUsd: -1m,
+            spentTodayUsd: 0m,
+            dailyBudgetUsd: null);
+
+        Assert.True(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.Project, decision.Gate);
+        Assert.Equal(-1m, decision.LimitUsd);
+        Assert.Contains("invalid (negative)", decision.Detail);
+    }
+
+    [Fact]
+    public void NegativeDailyBudget_IsInvalidAndTreatedAsExhausted()
+    {
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpentUsd: 0m,
+            projectBudgetUsd: 10m,
+            spentTodayUsd: 0m,
+            dailyBudgetUsd: -5m);
+
+        Assert.True(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.Daily, decision.Gate);
+        Assert.Equal(-5m, decision.LimitUsd);
+        Assert.Contains("invalid (negative)", decision.Detail);
+    }
+
     [Theory]
     [InlineData("4.99", false)]
     [InlineData("5.00", true)]

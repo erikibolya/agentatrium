@@ -470,6 +470,33 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task ExecuteOnce_WithOnlyAnExhaustedReadyTask_StopsWithQueueEmpty()
+    {
+        // The M2 migration lifts Attempts to the highest run attempt. A legacy Ready row at its
+        // limit is not claimable, so it must not look like a retry backoff that never arrives.
+        await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddMinutes(-1),
+            attempts: 3,
+            maxAttempts: 3);
+        var source = new RecordingWorkSource();
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.QueueEmpty, outcome.StopReason);
+        Assert.Equal(1, source.Calls);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, row.Status);
+        Assert.Equal(LoopStopReason.QueueEmpty, row.StopReason);
+    }
+
+    [Fact]
     public async Task ExecuteOnce_WhenTheDeadlinePassed_StopsWithDeadlineBeforeAskingForWork()
     {
         await SeedProjectWithLoopAsync(
@@ -583,6 +610,30 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         }
     }
 
+    [Fact]
+    public async Task ExecuteOnce_WithANegativeProjectBudget_StopsWithAnInvalidBudgetDetail()
+    {
+        await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            budgetUsd: -1m);
+        var source = new RecordingWorkSource();
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.BudgetExhausted, outcome.StopReason);
+        Assert.Contains("invalid (negative)", outcome.StopDetail);
+        Assert.Equal(0, source.Calls);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, row.Status);
+        Assert.Equal(LoopStopReason.BudgetExhausted, row.StopReason);
+        Assert.Equal(outcome.StopDetail, row.StopDetail);
+    }
+
     [Theory]
     [InlineData("4.99", false)]
     [InlineData("5.00", true)]
@@ -688,6 +739,48 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         await using var db = Database.CreateDbContext();
         var row = await db.ProjectLoops.SingleAsync();
         Assert.Equal(LoopStatus.Running, row.Status);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_IgnoresAnotherProjectsSpendAndFailures()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            budgetUsd: 10m,
+            addActiveRun: true);
+
+        TaskGraph other;
+        await using (var db = Database.CreateDbContext())
+        {
+            await db.Projects
+                .Where(project => project.Id == graph.Project.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(
+                    project => project.CreatedAt,
+                    Now.AddHours(-2)));
+
+            other = await TestData.SeedTaskGraphAsync(db);
+            other.Project.CreatedAt = Now.AddHours(-1);
+            await db.SaveChangesAsync();
+        }
+
+        // The other project is expensive and its last three terminal runs all failed. None of it
+        // may trigger this project's budget or repeated-failure gate.
+        await AddRunAsync(other, RunStatus.Failed, 100m, Now.AddMinutes(-30), attempt: 1);
+        await AddRunAsync(other, RunStatus.Failed, 100m, Now.AddMinutes(-20), attempt: 2);
+        await AddRunAsync(other, RunStatus.Failed, 100m, Now.AddMinutes(-10), attempt: 3);
+
+        var source = new RecordingWorkSource();
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now)).ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.Equal(1, source.Calls);
+
+        await using var verify = Database.CreateDbContext();
+        var row = await verify.ProjectLoops.SingleAsync(loopRow => loopRow.ProjectId == graph.Project.Id);
+        Assert.Equal(LoopStatus.Running, row.Status);
+        Assert.Null(row.StopReason);
     }
 
     [Fact]
@@ -827,6 +920,88 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Contains("last 1 terminal runs", outcome.StopDetail);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task ExecuteOnce_WithANonPositiveMaximum_DisablesTheFailureGateInsteadOfStopping(
+        int maxConsecutiveFailures)
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null, addActiveRun: true);
+        await AddRunsAsync(graph, RunStatus.Failed, RunStatus.Failed, RunStatus.Failed);
+        var options = new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            MaxConsecutiveFailures = maxConsecutiveFailures
+        };
+
+        var outcome = await CreateLoop(
+                new RecordingWorkSource(),
+                new ManualTimeProvider(Now),
+                options: options)
+            .ExecuteOnceAsync();
+
+        // Options validation rejects this in the host, but a direct Options.Create must not turn
+        // an empty Take(0) streak into an immediate RepeatedFailure stop.
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.NotEqual(LoopStopReason.RepeatedFailure, outcome.StopReason);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+        Assert.Null(row.StopReason);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_AfterRepeatedFailureAndHumanRestart_DoesNotStopOnTheOldStreak()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            startedAt: Now.AddHours(-1));
+        await AddRunsAsync(graph, RunStatus.Failed, RunStatus.Failed, RunStatus.Failed);
+
+        var time = new ManualTimeProvider(Now);
+        var factory = Database.CreateFactory();
+        var store = new ProjectLoopStore(factory, time);
+        var source = new RecordingWorkSource();
+        var loop = CreateLoop(source, time);
+
+        var stopped = await loop.ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Stopped, stopped.Kind);
+        Assert.Equal(LoopStopReason.RepeatedFailure, stopped.StopReason);
+        Assert.Equal(0, source.Calls);
+
+        // A human restart sets a new StartedAt. The old failures remain durable history but are
+        // before the new marker, so the restarted loop must be allowed to claim work.
+        var restartAt = Now.AddMinutes(10);
+        var restarted = await store.StartAsync(graph.Project.Id, ProjectLoopActors.Human, restartAt);
+        Assert.True(restarted.Succeeded);
+        Assert.Equal(restartAt, restarted.Loop.StartedAt);
+
+        time.UtcNow = restartAt;
+        source.Next = new WorkItem(
+            graph.Task.Id,
+            graph.Project.Id,
+            graph.Task.Title,
+            TestClaim.For(graph.Task));
+
+        var outcome = await loop.ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Equal(1, source.Calls);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+        Assert.Null(row.StopReason);
+        Assert.Equal(restartAt, row.StartedAt);
+        Assert.Equal(
+            3,
+            await db.Runs.CountAsync(run => run.Task.ProjectId == graph.Project.Id && run.StartedAt < restartAt));
+    }
+
     [Fact]
     public async Task ExecuteOnce_StopGates_DeadlineWinsOverBudgetAndFailures()
     {
@@ -935,11 +1110,16 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         DateTimeOffset? deadlineAt = null,
         decimal? budgetUsd = null,
         decimal? dailyBudgetUsd = null,
-        bool addActiveRun = false)
+        bool addActiveRun = false,
+        DateTimeOffset? startedAt = null,
+        int attempts = 0,
+        int maxAttempts = 3)
     {
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
         graph.Task.Status = taskStatus;
+        graph.Task.Attempts = attempts;
+        graph.Task.MaxAttempts = maxAttempts;
         if (availableAt is { } available)
         {
             graph.Task.AvailableAt = available;
@@ -961,6 +1141,8 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
             Status = status,
             StopReason = reason,
             StopDetail = detail,
+            StartedAt = startedAt
+                ?? (status is LoopStatus.Running or LoopStatus.Paused ? Now.AddHours(-1) : null),
             DeadlineAt = deadlineAt,
             UpdatedAt = Now.AddHours(-1),
             UpdatedBy = ProjectLoopActors.Human

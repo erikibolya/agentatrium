@@ -84,9 +84,9 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Requeue blocks instead of requeueing an exhausted task | `TaskQueueTests.Requeue_BlocksWhenTheAttemptBudgetIsExhausted` | ✅ |
 | Block records reason and detail and clears the lease | `TaskQueueTests.Block_RecordsTheReasonAndClearsTheLease` | ✅ |
 | `CountReadyAsync` counts only claimable tasks in the project | `TaskQueueTests.CountReady_CountsOnlyClaimableTasksInTheProject` | ✅ |
-| `GetNextReadyAtAsync` returns null when the project has no Ready task | `TaskQueueTests.GetNextReadyAt_WithoutAReadyTask_ReturnsNull` | ✅ |
+| `GetNextReadyAtAsync` returns null when the project has no claimable Ready task | `TaskQueueTests.GetNextReadyAt_WithoutAReadyTask_ReturnsNull` / `GetNextReadyAt_IgnoresAReadyTaskThatExhaustedItsAttempts` | ✅ |
 | `GetNextReadyAtAsync` returns the earliest `AvailableAt` across the project's Ready tasks | `TaskQueueTests.GetNextReadyAt_ReturnsTheEarliestAvailableAtOfTheProjectsReadyTasks` | ✅ |
-| `GetNextReadyAtAsync` ignores Running, Backlog, Review, Blocked, Done and Cancelled | `TaskQueueTests.GetNextReadyAt_IgnoresEveryOtherTaskStatus` | ✅ |
+| `GetNextReadyAtAsync` ignores Running, Backlog, Review, Blocked, Done, Cancelled and exhausted Ready rows | `TaskQueueTests.GetNextReadyAt_IgnoresEveryOtherTaskStatusAndExhaustedReadyRows` | ✅ |
 | `GetNextReadyAtAsync` returns an already-due time instead of null | `TaskQueueTests.GetNextReadyAt_WithAReadyTaskInThePast_ReturnsThatTimeInsteadOfNull` | ✅ |
 | An expired lease is recovered, the orphan run fails and the task is requeued | `TaskQueueTests.RecoverExpired_ReclaimsTheTaskAndFailsTheOrphanRun` | ✅ |
 | Recovery expires pending approvals on the failed run | `TaskQueueTests.RecoverExpired_ExpiresPendingApprovalsOnTheFailedRun` | ✅ |
@@ -131,15 +131,20 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | A Ready task in retry backoff returns `NoWork`, keeps the row Running and does not stop with `QueueEmpty` | `SupervisorLoopTests.ExecuteOnce_WithOnlyARetryBackoffTask_ReturnsNoWorkAndKeepsTheLoopRunning` | ✅ |
 | After the backoff elapses the same loop claims and runs the retry instead of stopping | `SupervisorLoopTests.ExecuteOnce_AfterTheRetryBackoffElapses_RunsTheRetryInsteadOfStopping` | ✅ |
 | A due Ready row that the work source did not claim is a wait, not a stop | `SupervisorLoopTests.ExecuteOnce_WhenAReadyTaskIsAlreadyDueButNotClaimed_ReturnsNoWorkInsteadOfStopping` | ✅ |
+| An exhausted legacy Ready row is ignored and the loop still reaches `QueueEmpty` | `SupervisorLoopTests.ExecuteOnce_WithOnlyAnExhaustedReadyTask_StopsWithQueueEmpty` | ✅ |
 | A passed deadline stops with `Deadline` before any claim and persists reason/detail/actor/time | `SupervisorLoopTests.ExecuteOnce_WhenTheDeadlinePassed_StopsWithDeadlineBeforeAskingForWork` | ✅ |
 | A future deadline does not stop and a missing deadline is never invented | `SupervisorLoopTests.ExecuteOnce_WhenTheDeadlineIsInTheFuture_DoesNotStop` / `ExecuteOnce_WithoutADeadline_DoesNotInventOne` | ✅ |
 | Project budget below/equal/above the limit stops only at and above equality | `SupervisorLoopTests.ExecuteOnce_ProjectBudgetGate_StopsAtAndAboveTheLimit` | ✅ |
+| Zero is a no-spend budget and a negative budget is invalid and stops with a detail | `SupervisorLoopTests.ExecuteOnce_WithANegativeProjectBudget_StopsWithAnInvalidBudgetDetail` / `LoopBudgetCalculatorTests.ZeroProjectBudget_AllowsNoSpendAndIsExhausted` / `NegativeProjectBudget_IsInvalidAndTreatedAsExhausted` / `NegativeDailyBudget_IsInvalidAndTreatedAsExhausted` | ✅ |
 | Daily budget below/equal/above the limit stops only at and above equality; it counts only the UTC day and a null daily budget is ignored | `SupervisorLoopTests.ExecuteOnce_DailyBudgetGate_StopsAtAndAboveTheLimit` / `ExecuteOnce_DailyBudgetGate_CountsOnlyRunsStartedTodayUtc` / `ExecuteOnce_WithNoDailyBudget_IgnoresTodayCost` | ✅ |
 | Budget gates count only terminal runs, not an active run's cost | `SupervisorLoopTests.ExecuteOnce_BudgetGate_CountsOnlyTerminalRuns` | ✅ |
+| Another project's spend and failures do not trigger this project's gates | `SupervisorLoopTests.ExecuteOnce_IgnoresAnotherProjectsSpendAndFailures` | ✅ |
 | Decimal budget boundaries are exact and equality is exhausted | `LoopBudgetCalculatorTests.ProjectBudget_StopsAtAndAboveTheLimit` / `DailyBudget_StopsAtAndAboveTheLimit` / `DecimalPrecision_IsNotRoundedToDouble` | ✅ |
 | The last `MaxConsecutiveFailures` terminal failures stop with `RepeatedFailure` | `SupervisorLoopTests.ExecuteOnce_WithThreeLatestFailures_StopsWithRepeatedFailure` / `ExecuteOnce_EveryFailureStatusCountsTowardTheStreak` | ✅ |
+| The failure streak is scoped to `ProjectLoop.StartedAt`, so a human Start can retry after a repeated-failure stop | `SupervisorLoopTests.ExecuteOnce_AfterRepeatedFailureAndHumanRestart_DoesNotStopOnTheOldStreak` | ✅ |
 | A success resets the failure streak, fewer failures than the maximum do not stop, and a non-terminal run is skipped | `SupervisorLoopTests.ExecuteOnce_TwoFailuresThenSuccessThenTwoFailures_DoesNotStop` / `ExecuteOnce_WithFewerFailuresThanTheMaximum_DoesNotStop` / `ExecuteOnce_WithASuccessAfterTheFailures_ResetsTheStreak` / `ExecuteOnce_WithANonTerminalRunAfterTheFailures_SkipsItAndStops` | ✅ |
 | A maximum of one failure stops after the first failure | `SupervisorLoopTests.ExecuteOnce_WithTheMaximumSetToOne_StopsAfterOneFailure` | ✅ |
+| A non-positive maximum from direct construction disables the gate instead of stopping on an empty streak | `SupervisorLoopTests.ExecuteOnce_WithANonPositiveMaximum_DisablesTheFailureGateInsteadOfStopping` | ✅ |
 | Stop order is deadline, then budget, then repeated failure | `SupervisorLoopTests.ExecuteOnce_StopGates_DeadlineWinsOverBudgetAndFailures` / `ExecuteOnce_StopGates_BudgetWinsOverRepeatedFailures` | ✅ |
 | A stop that loses to a human pause returns `Idle` and keeps the paused row | `SupervisorLoopTests.ExecuteOnce_WhenTheStopLosesToAHumanPause_ReturnsIdleAndKeepsThePausedRow` | ✅ |
 | `QueueWorkSource` claims one ready task, maps task/project/title/owner/attempt/lease, and returns null when empty | `QueueWorkSourceTests.TryGetNext_ClaimsAReadyTaskAndMapsTheClaim` / `TryGetNext_WithAnEmptyProject_ReturnsNull` | ✅ |
