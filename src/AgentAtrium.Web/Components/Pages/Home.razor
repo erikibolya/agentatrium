@@ -37,7 +37,7 @@ else
                 <nav class="hidden items-center gap-1 rounded-xl border border-white/10 bg-white/[0.02] p-1 md:flex">
                     <button class='@TabClass("board")' @onclick='() => _view = "board"'>Board</button>
                     <button class='@TabClass("office")' @onclick='() => _view = "office"'>Office</button>
-                    <button class="rounded-lg px-3 py-1.5 text-[11px] font-medium text-slate-600" disabled title="Next milestone">Runs</button>
+                    <a href="/runs" class="rounded-lg px-3 py-1.5 text-[11px] font-medium text-slate-500 transition hover:text-slate-200">Runs</a>
                 </nav>
             </div>
             <div class="flex items-center gap-2 sm:gap-3">
@@ -84,7 +84,7 @@ else
                         @foreach (var teamAgent in Snapshot.Agents)
                         {
                             <button class="@AgentRowClass(teamAgent)" @onclick="() => SelectAgent(teamAgent.Id)">
-                                <AgentAvatar Initials="teamAgent.Initials" Color="teamAgent.Color" Size="30" />
+                                <AgentAvatar Initials="@teamAgent.Initials" Color="@teamAgent.Color" Size="30" />
                                 <span class="min-w-0 flex-1 text-left">
                                     <span class="block truncate text-xs font-medium text-white">@teamAgent.Name</span>
                                     <span class="block truncate text-[10px] text-slate-500">@teamAgent.Role</span>
@@ -194,7 +194,7 @@ else
                     <div class="border-b border-white/10 p-5">
                         <div class="flex items-start justify-between gap-3">
                             <div class="flex min-w-0 items-center gap-3">
-                                <AgentAvatar Initials="selectedAgent.Initials" Color="selectedAgent.Color" Size="44" />
+                                <AgentAvatar Initials="@selectedAgent.Initials" Color="@selectedAgent.Color" Size="44" />
                                 <div class="min-w-0">
                                     <p class="truncate text-sm font-semibold text-white">@selectedAgent.Name</p>
                                     <p class="truncate text-[10px] uppercase tracking-[0.18em] text-slate-500">@selectedAgent.Role</p>

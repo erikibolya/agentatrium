@@ -1,0 +1,116 @@
+using System.Globalization;
+using AgentAtrium.Core.Domain;
+
+namespace AgentAtrium.Web.Models;
+
+/// <summary>One row of the read-only run history. Every value comes from persisted state.</summary>
+public sealed record RunListItem(
+    Guid Id,
+    string TaskTitle,
+    string AgentName,
+    string AgentInitials,
+    string AgentColor,
+    int Attempt,
+    RunStatus Status,
+    DateTimeOffset StartedAt,
+    DateTimeOffset? EndedAt,
+    TimeSpan? Duration,
+    decimal CostUsd,
+    string? FailureReason);
+
+/// <summary>One persisted <see cref="RunEvent"/>, ordered by creation time and id.</summary>
+public sealed record RunEventLine(
+    Guid Id,
+    string Type,
+    string PayloadJson,
+    DateTimeOffset CreatedAt);
+
+/// <summary>A single run with its task, agent, evidence and event timeline.</summary>
+public sealed record RunDetail(
+    Guid Id,
+    string TaskTitle,
+    string TaskDescription,
+    string AcceptanceCriteria,
+    string ProjectName,
+    string AgentName,
+    string AgentInitials,
+    string AgentColor,
+    int Attempt,
+    RunStatus Status,
+    string? OpenCodeSessionId,
+    string? PromptText,
+    string? Summary,
+    string? DiffStat,
+    string? CommitSha,
+    string? WorktreePath,
+    string? BranchName,
+    string? VerifyCommand,
+    int? VerifyExitCode,
+    string? VerifyStdout,
+    string? VerifyStderr,
+    int? VerifyDurationMs,
+    string? FailureReason,
+    string? Feedback,
+    DateTimeOffset StartedAt,
+    DateTimeOffset? EndedAt,
+    TimeSpan? Duration,
+    decimal CostUsd,
+    long Tokens,
+    IReadOnlyList<RunEventLine> Events);
+
+/// <summary>Display formatting shared by the run history list and detail page.</summary>
+public static class RunDisplay
+{
+    public const string Missing = "—";
+
+    public static string Text(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? Missing : value;
+
+    public static string ShortId(Guid id) => id.ToString("N")[..8];
+
+    public static string Timestamp(DateTimeOffset? value) => value is null
+        ? Missing
+        : value.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
+    public static string Duration(TimeSpan? value)
+    {
+        if (value is null)
+        {
+            return Missing;
+        }
+
+        var duration = value.Value;
+        if (duration < TimeSpan.Zero)
+        {
+            return Missing;
+        }
+
+        if (duration.TotalHours >= 1)
+        {
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"{(int)duration.TotalHours}h {duration.Minutes:00}m {duration.Seconds:00}s");
+        }
+
+        if (duration.TotalMinutes >= 1)
+        {
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"{duration.Minutes}m {duration.Seconds:00}s");
+        }
+
+        return duration.TotalSeconds >= 1
+            ? string.Create(CultureInfo.InvariantCulture, $"{(int)duration.TotalSeconds}s")
+            : string.Create(CultureInfo.InvariantCulture, $"{duration.Milliseconds}ms");
+    }
+
+    public static string Milliseconds(int? value) => value is null
+        ? Missing
+        : string.Create(CultureInfo.InvariantCulture, $"{value.Value} ms");
+
+    public static string Cost(decimal value) =>
+        string.Create(CultureInfo.InvariantCulture, $"${value:0.00}");
+
+    public static string Tokens(long value) =>
+        value.ToString("N0", CultureInfo.InvariantCulture);
+}

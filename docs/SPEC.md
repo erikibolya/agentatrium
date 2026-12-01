@@ -256,10 +256,11 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - Click a desk: same detail panel as the board.
 - The office is read-only until the supervisor milestone.
 
-### Runs (M3+)
+### Runs (M2.15 read-only history, M3+ actions)
 
-- Every run with its event timeline, diff, verification output, review verdict and cost.
-- Replay a finished run.
+- Read-only history at `/runs`: every persisted run newest first, with status, task, agent, attempt, started/ended, duration, cost and failure reason. An empty database shows an empty state; no demo rows are invented.
+- Detail at `/runs/{id:guid}`: task description and acceptance criteria, project, agent, attempt, session id, prompt, summary, diff stat, commit, worktree/branch, verify command/exit/stdout/stderr/duration, failure/feedback and the persisted `RunEvents` timeline ordered by `(CreatedAt, Id)`. Missing values render as `—`; an unknown run id uses the NotFound page.
+- M3+ actions: review verdict, merge approval and replay of a finished run. The read-only pages do not render disabled controls for them.
 
 ### Settings (M3+)
 
