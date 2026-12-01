@@ -1,6 +1,7 @@
 using System.Globalization;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -55,6 +56,7 @@ public sealed class SupervisorLoop(
     IWorkSource workSource,
     IRunExecutor executor,
     IRunLifecycle lifecycle,
+    IReviewGate reviewGate,
     SupervisorState state,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
@@ -185,6 +187,16 @@ public sealed class SupervisorLoop(
                 projectId,
                 readyAt);
             return LoopOutcome.NoWork;
+        }
+
+        // A Review task is work waiting on a human, not an empty queue. Keeping the loop Running
+        // lets a rejection wake it into the retry instead of silently stopping the project.
+        if (await HasReviewTaskAsync(projectId.Value, cancellationToken))
+        {
+            logger.LogDebug(
+                "Project {ProjectId} has a task in Review; the loop stays Running for the human decision.",
+                projectId);
+            return LoopOutcome.WaitingForReview("Waiting for a human review decision.");
         }
 
         var detail = $"No ready task and no active run (worker '{workerId}').";
@@ -389,16 +401,51 @@ public sealed class SupervisorLoop(
             var runOutcome = await executor.ExecuteAsync(claim, cancellationToken);
             var lifecycleResult = await lifecycle.ApplyAsync(runOutcome, claim, cancellationToken);
 
+            // The temporary auto-complete policy is the only path that skips the reviewer. In the
+            // normal gate the lifecycle leaves the task in Review and the reviewer runs here, in
+            // the run's retained worktree, before the human sees the card.
+            var review = ReviewGateResult.Skipped;
+            if (lifecycleResult.Action == RunLifecycleAction.ReviewPending && runOutcome.Succeeded)
+            {
+                try
+                {
+                    review = await reviewGate.ReviewAsync(runOutcome, claim, cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // A reviewer infrastructure failure must not take the loop down or invent an
+                    // approval. The task stays in Review and the failure is visible in the log;
+                    // the gate normally records its own typed error before returning.
+                    logger.LogError(
+                        ex,
+                        "The reviewer gate for run {RunId} task {TaskId} threw; the task stays in Review without a new verdict.",
+                        runOutcome.RunId,
+                        claim.TaskId);
+                    review = new ReviewGateResult(
+                        ReviewGateOutcome.Error,
+                        null,
+                        null,
+                        "ReviewGateException",
+                        ex.GetType().Name + ": " + ex.Message,
+                        null);
+                }
+            }
+
             logger.LogInformation(
-                "Task {TaskId} attempt {Attempt} finished the pipeline: run {RunId} is {RunStatus} ({FailureReason}), lifecycle {Action}.",
+                "Task {TaskId} attempt {Attempt} finished the pipeline: run {RunId} is {RunStatus} ({FailureReason}), lifecycle {Action}, review {Review}.",
                 work.TaskId,
                 claim.Attempt,
                 runOutcome.RunId?.ToString() ?? "none",
                 runOutcome.Status?.ToString() ?? "not started",
                 runOutcome.FailureReason,
-                lifecycleResult.Action);
+                lifecycleResult.Action,
+                review.Outcome);
 
-            return LoopOutcome.RanTask(work, runOutcome, lifecycleResult);
+            return LoopOutcome.RanTask(work, runOutcome, lifecycleResult, review);
         }
         finally
         {
@@ -430,6 +477,26 @@ public sealed class SupervisorLoop(
                     && (run.Status == RunStatus.Starting
                         || run.Status == RunStatus.Running
                         || run.Status == RunStatus.WaitingForApproval),
+                cancellationToken);
+    }
+
+    /// <summary>
+    /// Whether the project has a task waiting for an actionable human review: the task is in
+    /// Review, one of its runs succeeded and no human decision is recorded yet. A stale or demo
+    /// Review row without a succeeded run is not a reason to hold the loop open.
+    /// </summary>
+    private async Task<bool> HasReviewTaskAsync(Guid projectId, CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        return await db.TaskItems
+            .AsNoTracking()
+            .AnyAsync(
+                task => task.ProjectId == projectId &&
+                        task.Status == WorkItemStatus.Review &&
+                        task.Runs.Any(run =>
+                            run.Status == RunStatus.Succeeded &&
+                            !run.Approvals.Any(approval =>
+                                approval.Kind == ReviewSchema.DecisionKind)),
                 cancellationToken);
     }
 

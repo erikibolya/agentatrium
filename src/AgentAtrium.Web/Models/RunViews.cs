@@ -16,7 +16,9 @@ public sealed record RunListItem(
     DateTimeOffset? EndedAt,
     TimeSpan? Duration,
     decimal CostUsd,
-    string? FailureReason);
+    string? FailureReason,
+    ReviewEvidence? Review = null,
+    ReviewDecisionEvidence? Decision = null);
 
 /// <summary>One persisted <see cref="RunEvent"/>, ordered by creation time and id.</summary>
 public sealed record RunEventLine(
@@ -56,7 +58,24 @@ public sealed record RunDetail(
     TimeSpan? Duration,
     decimal CostUsd,
     long Tokens,
-    IReadOnlyList<RunEventLine> Events);
+    IReadOnlyList<RunEventLine> Events,
+    WorkItemStatus? TaskStatus = null,
+    string? ProjectDefaultBranch = null,
+    ReviewEvidence? Review = null,
+    ReviewDecisionEvidence? Decision = null,
+    bool IsLatestRun = true)
+{
+    /// <summary>
+    /// A human may decide only while the task is still in Review, the run is Succeeded, this run is
+    /// the newest attempt and no human decision is persisted. The panel re-reads after an action,
+    /// so this is not optimistic.
+    /// </summary>
+    public bool CanDecide =>
+        IsLatestRun &&
+        TaskStatus == WorkItemStatus.Review &&
+        Status == RunStatus.Succeeded &&
+        Decision is null;
+}
 
 /// <summary>Display formatting shared by the run history list and detail page.</summary>
 public static class RunDisplay

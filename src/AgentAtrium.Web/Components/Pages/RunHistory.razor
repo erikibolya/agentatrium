@@ -12,7 +12,7 @@
                 <div>
                     <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300/80">History / Runs</p>
                     <h1 class="mt-2 text-2xl font-semibold tracking-tight text-white lg:text-3xl">Run history</h1>
-                    <p class="mt-2 max-w-2xl text-sm leading-6 text-slate-400">Every persisted attempt, newest first. This view reads the database only; replay, review verdicts and approvals arrive with a later milestone.</p>
+                    <p class="mt-2 max-w-2xl text-sm leading-6 text-slate-400">Every persisted attempt, newest first. This view reads the database only; the reviewer verdict and the human decision come from persisted <span class="font-mono text-slate-300">Approvals</span> rows. Replay arrives with a later milestone.</p>
                 </div>
                 @if (_runs is { } runs)
                 {
@@ -47,6 +47,7 @@
                             <th scope="col" class="px-4 py-3 font-medium">Agent</th>
                             <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Attempt</th>
                             <th scope="col" class="px-4 py-3 font-medium">Status</th>
+                            <th scope="col" class="px-4 py-3 font-medium">Review</th>
                             <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Started</th>
                             <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Ended</th>
                             <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Duration</th>
@@ -72,6 +73,24 @@
                                 </td>
                                 <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-400">#@run.Attempt</td>
                                 <td class="whitespace-nowrap px-4 py-3"><RunStatusPill Status="run.Status" /></td>
+                                <td class="whitespace-nowrap px-4 py-3">
+                                    @if (run.Decision is { } decision)
+                                    {
+                                        <span data-testid="history-review-decision"
+                                              data-decision="@decision.Decision"
+                                              class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.08em] @decision.DecisionTone">@decision.DecisionLabel</span>
+                                    }
+                                    else if (run.Review is { } review)
+                                    {
+                                        <span data-testid="history-review-verdict"
+                                              data-review="@review.Verdict"
+                                              class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.08em] @review.VerdictTone">@review.VerdictLabel</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="font-mono text-[10px] text-slate-600">@RunDisplay.Missing</span>
+                                    }
+                                </td>
                                 <td class="whitespace-nowrap px-4 py-3 font-mono text-[10px] text-slate-400">@RunDisplay.Timestamp(run.StartedAt)</td>
                                 <td class="whitespace-nowrap px-4 py-3 font-mono text-[10px] text-slate-400">@RunDisplay.Timestamp(run.EndedAt)</td>
                                 <td class="whitespace-nowrap px-4 py-3 font-mono text-[10px] text-slate-400">@RunDisplay.Duration(run.Duration)</td>

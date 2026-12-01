@@ -305,6 +305,8 @@ else
                                 <h3 class="mt-4 font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Feedback</h3>
                                 <p class="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-slate-300">@RunDisplay.Text(detail.Feedback)</p>
 
+                                <ReviewPanel Detail="detail" OnDecided="OnReviewDecidedAsync" />
+
                                 <h3 class="mt-4 font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Timeline</h3>
                                 @if (detail.Events.Count == 0)
                                 {
@@ -610,7 +612,20 @@ else
 
         if (latestRunId == _loadedRunId)
         {
-            return;
+            // The run id does not change when a review verdict or a human decision is recorded.
+            // Reload the sidebar when those approval ids moved, so another tab's decision is not
+            // hidden behind a stale run detail.
+            var latest = snapshot.Tasks
+                .FirstOrDefault(task => task.Id == selectedTaskId)?
+                .LatestRun;
+            var reviewChanged =
+                latest?.Review?.ApprovalId != _runDetail?.Review?.ApprovalId ||
+                latest?.Decision?.ApprovalId != _runDetail?.Decision?.ApprovalId;
+
+            if (!reviewChanged)
+            {
+                return;
+            }
         }
 
         if (latestRunId is { } runId)
@@ -696,6 +711,24 @@ else
         _runDetail = null;
         _loadedRunId = null;
         _runDetailError = null;
+    }
+
+    /// <summary>
+    /// Re-reads the board and the selected run after a review decision. The run id does not change
+    /// when the task moves to Done or Ready, so the cached run detail is cleared explicitly.
+    /// </summary>
+    private async Task OnReviewDecidedAsync()
+    {
+        await RefreshAsync();
+
+        if (_selectedTaskId is { } taskId &&
+            _snapshot?.Tasks.FirstOrDefault(task => task.Id == taskId)?.LatestRun is { } latestRun)
+        {
+            _loadedRunId = null;
+            await LoadRunDetailAsync(latestRun.Id);
+        }
+
+        StateHasChanged();
     }
 
     private void ClearBoard()

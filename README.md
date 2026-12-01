@@ -4,7 +4,7 @@
 
 AgentAtrium is a .NET/Blazor control room for a team of AI agents. Each agent has a role, a project and a desk. The board shows what is queued, what is running and what needs a human. The office view is the same state, drawn as a pixel floor. Underneath, OpenCode provides the agent runtime, sessions and tools.
 
-> Status: the supervisor loop is real. It claims ready tasks from PostgreSQL, runs them in retained git worktrees through OpenCode, verifies the result and applies the lifecycle; before each claim it enforces the loop deadline, the project and daily budgets and the consecutive-failure streak, and it waits for a retry backoff instead of treating it as an empty queue. Expired leases are recovered on startup and on a periodic timer, even while a loop is stopped, so a crash cannot leave a task Running forever. The board and the full-bleed pixel office refresh live from the same persisted state; a failed read pauses both views and keeps the last good snapshot. Run evidence links to `/runs/{id}`. The reviewer gate is the next milestone.
+> Status: the supervisor loop and the review gate are real. The supervisor claims ready tasks from PostgreSQL, runs them in retained git worktrees through OpenCode, verifies the result and leaves the task in Review with a read-only reviewer verdict stored on an `Approval` row. A human approves the run on the board or run page: AgentAtrium merges the run branch into the project default branch with `--no-ff`, moves the task to Done and only then prunes the worktree and branch. A reject returns the task to Ready (or Blocked at the attempt budget) with the reviewer findings and human feedback in the next prompt. The merge never targets `main`/`master`; a conflict is aborted and typed. Before each claim the supervisor enforces the loop deadline, the project and daily budgets and the consecutive-failure streak, and it waits for a retry backoff instead of treating it as an empty queue. Expired leases are recovered on startup and on a periodic timer, even while a loop is stopped. The board and the full-bleed pixel office refresh live from the same persisted state; a failed read pauses both views and keeps the last good snapshot. Run evidence and review decisions link to `/runs/{id}`.
 
 ## Why
 
@@ -75,6 +75,15 @@ OpenCode__BaseUrl=http://127.0.0.1:4096 dotnet run --project src/AgentAtrium.Web
 
 The header shows `OpenCode live` when the health endpoint answers. The board and office re-read the persisted snapshot every three seconds and show the time of the last successful read; the office hides the board sidebars and gives the floor its own sidebar and toolbar. The run history at `/runs` lists every persisted run with its evidence. If the server requires HTTP Basic auth, set `OpenCode__Username` (default `opencode`) and `OpenCode__Password`. An empty password sends no `Authorization` header, so unauthenticated local servers keep working. Read the password from the environment or a secret file — never commit it to `appsettings.json`.
 
+### Review and merge
+
+A successful run stays in Review. The supervisor starts one read-only reviewer session in the run worktree with the project's `Reviewer` role; the verdict, summary, findings and verify/diff evidence are stored on an `Approval` row and shown on the board, the run page and the office sidebar. The reviewer's approval is evidence, not the decision: a human approves or rejects on the board or `/runs/{id}`.
+
+- **Approve** merges the run branch into `Project.DefaultBranch` with `--no-ff`, moves the task to Done and then removes the worktree and deletes the merged branch. It refuses `main`/`master`, a dirty or wrong-branch checkout, a stale commit and a conflict (the conflict is aborted and left clean). A prune failure is visible and retried by a repeated approve; it never undoes the merge.
+- **Reject** returns the task to Ready with the reviewer/human feedback, or blocks it at the attempt budget. The worktree is kept and the next prompt contains the reviewer findings and the human feedback.
+
+The review endpoints are `GET /api/runs/{runId}/review` and `POST /api/runs/{runId}/review/decision`. Like the loop API they are unauthenticated and intended for a local/LAN control surface only; do not expose them publicly before the M5 auth boundary.
+
 ### Preview deployment
 
 `deploy/preview/` contains a LAN/VPN-only preview compose template for Holly and an exact runbook. It runs a dedicated, isolated OpenCode service (never the shared container), and it has **no application authentication**: do not publish it publicly before the M5 auth boundary. The real deployment is a Komodo stack.
@@ -100,10 +109,10 @@ docs/
 
 - **M0 — skeleton** (done): solution, Blazor shell, Postgres, seed, board, office canvas, CI.
 - **M1 — live observer**: OpenCode session discovery, event stream, real tool calls, reconnect.
-- **M2 — supervisor** (in progress): queue claim, worktree per task, run, verify, retry; budget and repeated-failure stop gates remain.
-- **M3 — review gate**: read-only reviewer, structured verdict, human approval for merge.
-- **M4 — budgets and safety**: per-task/project/day caps, sandbox, kill switch.
-- **M5 — operations**: runs replay, notifications, auth, Docker/Holly deployment.
+- **M2 — supervisor** (done): queue claim, worktree per task, run, verify, retry, budgets, stop gates and lease recovery.
+- **M3 — review gate** (done): read-only reviewer, structured verdict, human approve/reject, local merge into the default branch, worktree pruning and rejection feedback.
+- **M4 — budgets and safety**: per-task budget caps, sandbox, kill-switch hardening.
+- **M5 — operations**: runs replay, notifications, auth boundary, remote PR/CI merge policy, Docker/Holly deployment.
 
 ## Design credit
 

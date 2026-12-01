@@ -1,0 +1,572 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Runs;
+using AgentAtrium.Core.Worktrees;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Infrastructure.OpenCode;
+using AgentAtrium.Infrastructure.Processes;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Fixtures;
+using AgentAtrium.Web.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Tests.Supervisor;
+
+/// <summary>
+/// The M3 review gate: a successful run stays in Review, a read-only reviewer session records a
+/// structured verdict, and no reviewer approval can auto-complete the task. These tests use the
+/// real queue, executor, lifecycle, reviewer gate, git worktree service and a scripted OpenCode
+/// server against PostgreSQL.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    private const string WorkerId = "review-gate-worker";
+    private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(120);
+
+    private const string ApproveJson = """
+        {
+          "verdict": "approve",
+          "summary": "The acceptance criteria are met and verify passed.",
+          "findings": [
+            { "file": "verified.marker", "line": 1, "severity": "nit", "message": "The marker is a fixture artifact." }
+          ],
+          "feedback": "The work is ready for the human merge decision."
+        }
+        """;
+
+    [Fact]
+    public async Task ExecuteOnce_Success_LeavesTheTaskInReviewAndPersistsTheReviewerVerdict()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+
+        var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-m3-approve");
+        await StartLoopAsync(seeded.Project.Id);
+        var loop = CreateLoop(server, seeded, out var state);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await loop.ExecuteOnceAsync(timeout.Token);
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.True(outcome.RunOutcome!.Succeeded);
+        Assert.Equal(RunLifecycleAction.ReviewPending, outcome.LifecycleResult!.Action);
+        Assert.NotNull(outcome.Review);
+        Assert.Equal(ReviewGateOutcome.Approved, outcome.Review!.Outcome);
+        Assert.NotNull(outcome.Review.ApprovalId);
+        Assert.Equal(ReviewVerdict.Approve, outcome.Review.Verdict!.Verdict);
+
+        await using var db = Database.CreateDbContext();
+
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+        Assert.Null(task.CompletedAt);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+
+        var run = await db.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
+        Assert.Equal(RunStatus.Succeeded, run.Status);
+        Assert.NotNull(run.CommitSha);
+        Assert.False(string.IsNullOrWhiteSpace(run.DiffStat));
+        Assert.True(Directory.Exists(run.WorktreePath), "The review worktree must be retained.");
+
+        var approval = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == run.Id && row.Kind == ReviewSchema.ReviewKind);
+        Assert.Equal(ApprovalStatus.Approved, approval.Status);
+        Assert.NotNull(approval.DecidedAt);
+
+        var payload = ReviewJson.Deserialize<ReviewApprovalPayload>(approval.PayloadJson);
+        Assert.NotNull(payload);
+        Assert.Equal(ReviewVerdict.Approve, payload.Verdict);
+        Assert.Equal(run.CommitSha, payload.CommitSha);
+        Assert.Equal(run.BranchName, payload.BranchName);
+        Assert.Equal(run.WorktreePath, payload.WorktreePath);
+        Assert.Equal(run.VerifyExitCode, payload.Verify!.ExitCode);
+        Assert.True(payload.Reviewer.ReadOnly);
+        Assert.Equal("reviewer", payload.Reviewer.AgentName);
+        Assert.Single(payload.Findings);
+
+        var events = await db.RunEvents
+            .AsNoTracking()
+            .Where(row => row.RunId == run.Id)
+            .Select(row => row.Type)
+            .ToListAsync();
+        Assert.Contains(RunLifecycle.ReviewPendingEventType, events);
+        Assert.Contains(ReviewGate.CompletedEventType, events);
+        Assert.DoesNotContain(RunLifecycle.TransitionedEventType, events);
+        Assert.DoesNotContain("review.merged", events);
+
+        // Two sessions: the builder and the reviewer. The reviewer ran in the run worktree and
+        // selected the read-only role from the project's Reviewer role definition.
+        Assert.Equal(2, server.Sessions.Count);
+        var reviewerSession = Assert.Single(server.Sessions, session =>
+            session.Title.StartsWith("Review:", StringComparison.Ordinal));
+        Assert.Equal(run.WorktreePath, reviewerSession.RequestedDirectory);
+        Assert.Equal("reviewer", reviewerSession.Agent);
+        Assert.Contains("You are the Reviewer", reviewerSession.Prompt);
+        Assert.Contains("read-only", reviewerSession.Prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(run.CommitSha, reviewerSession.Prompt);
+        Assert.Contains("verified", reviewerSession.Prompt, StringComparison.OrdinalIgnoreCase);
+
+        // A second pass is idempotent: no new approval, no new session, no task change.
+        var gate = CreateReviewGate(server, seeded);
+        var storedRun = RunOutcome.FromRun(run);
+        var claim = new TaskClaim(task, task.Attempts, WorkerId, DateTimeOffset.UtcNow.AddMinutes(1));
+        var second = await gate.ReviewAsync(storedRun, claim, timeout.Token);
+
+        Assert.Equal(ReviewGateOutcome.Approved, second.Outcome);
+        Assert.Equal(approval.Id, second.ApprovalId);
+        Assert.Equal(2, server.Sessions.Count);
+        Assert.Equal(
+            1,
+            await db.Approvals.CountAsync(row => row.RunId == run.Id && row.Kind == ReviewSchema.ReviewKind));
+
+        var waiting = await loop.ExecuteOnceAsync(timeout.Token);
+        Assert.Equal(LoopOutcomeKind.NoWork, waiting.Kind);
+        Assert.Contains("review", waiting.NoWorkDetail, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(state.Snapshot().ActiveTaskId);
+
+        var loopRow = await db.ProjectLoops.AsNoTracking().SingleAsync(row => row.ProjectId == seeded.Project.Id);
+        Assert.Equal(LoopStatus.Running, loopRow.Status);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_ReviewerApproves_ThenHumanApproves_MergesAndPrunes()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+
+        var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-m3-end-to-end");
+        await StartLoopAsync(seeded.Project.Id);
+        var loop = CreateLoop(server, seeded, out _);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await loop.ExecuteOnceAsync(timeout.Token);
+        Assert.Equal(ReviewGateOutcome.Approved, outcome.Review!.Outcome);
+
+        await using var db = Database.CreateDbContext();
+        var run = await db.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
+        var worktreePath = run.WorktreePath!;
+
+        var decision = ReviewScenarioFactory.CreateService(Database, TimeProvider.System);
+        var result = await decision.DecideAsync(
+            run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(WorkItemStatus.Done, result.Review!.TaskStatus);
+        Assert.True(result.Review.Decision!.Merged);
+        Assert.True(result.Review.Decision.WorktreePruned);
+        Assert.True(result.Review.Decision.BranchDeleted);
+
+        Assert.True(File.Exists(Path.Combine(repo.Path, "verified.marker")));
+        Assert.False(Directory.Exists(worktreePath));
+        Assert.False(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{run.BranchName}").Succeeded);
+
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, task.Status);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_MalformedReviewerOutput_RecordsATypedErrorAndNoApproval()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? "I looked at it and it seems fine. Ship it."
+                : "Fake builder completed the task.";
+
+        var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-m3-malformed");
+        await StartLoopAsync(seeded.Project.Id);
+        var loop = CreateLoop(server, seeded, out _);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await loop.ExecuteOnceAsync(timeout.Token);
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Equal(RunLifecycleAction.ReviewPending, outcome.LifecycleResult!.Action);
+        Assert.NotNull(outcome.Review);
+        Assert.Equal(ReviewGateOutcome.Error, outcome.Review!.Outcome);
+        Assert.Equal("MalformedVerdict", outcome.Review.ErrorCode);
+
+        await using var db = Database.CreateDbContext();
+        var run = await db.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+        Assert.Equal(RunStatus.Succeeded, run.Status);
+
+        var approval = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == run.Id && row.Kind == ReviewSchema.ReviewKind);
+        Assert.Equal(ApprovalStatus.Pending, approval.Status);
+        Assert.Null(approval.DecidedAt);
+
+        var payload = ReviewJson.Deserialize<ReviewApprovalPayload>(approval.PayloadJson);
+        Assert.NotNull(payload);
+        Assert.Equal(ReviewVerdict.Error, payload.Verdict);
+        Assert.Equal("MalformedVerdict", payload.ErrorCode);
+        Assert.Contains("JSON", payload.Error);
+        Assert.False(string.IsNullOrWhiteSpace(payload.RawOutput));
+
+        var completed = await db.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == run.Id && row.Type == ReviewGate.CompletedEventType)
+            .Select(row => row.PayloadJson)
+            .SingleAsync();
+        Assert.Contains("error", completed, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("approved", completed, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_ReviewerThatWritesTheWorktree_InvalidatesTheVerdict()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+
+        var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-m3-writes");
+        var worktrees = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var handle = await worktrees.ResolveHandleAsync(seeded.Project, seeded.Task);
+        var api = new ReviewEditingOpenCode(
+            new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance),
+            handle.Path);
+
+        await StartLoopAsync(seeded.Project.Id);
+        var loop = CreateLoop(server, seeded, out _, openCode: api);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await loop.ExecuteOnceAsync(timeout.Token);
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Equal(ReviewGateOutcome.Error, outcome.Review!.Outcome);
+        Assert.Equal("ReviewerModifiedWorktree", outcome.Review.ErrorCode);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+
+        var run = await db.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
+        var approval = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == run.Id && row.Kind == ReviewSchema.ReviewKind);
+        Assert.Equal(ApprovalStatus.Pending, approval.Status);
+        Assert.Equal(
+            "ReviewerModifiedWorktree",
+            ReviewJson.Deserialize<ReviewApprovalPayload>(approval.PayloadJson)!.ErrorCode);
+        Assert.True(Directory.Exists(run.WorktreePath), "The worktree must stay for inspection.");
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithoutAReviewerRole_RecordsATypedErrorAndKeepsTheTaskInReview()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+
+        var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-that-does-not-exist");
+        await using (var deleteDb = Database.CreateDbContext())
+        {
+            var reviewerRole = await deleteDb.Roles.SingleAsync(row => row.Id == seeded.ReviewerRole.Id);
+            deleteDb.Roles.Remove(reviewerRole);
+            await deleteDb.SaveChangesAsync();
+        }
+
+        await StartLoopAsync(seeded.Project.Id);
+        var loop = CreateLoop(server, seeded, out _);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await loop.ExecuteOnceAsync(timeout.Token);
+
+        Assert.Equal(ReviewGateOutcome.Error, outcome.Review!.Outcome);
+        Assert.Equal("ReviewerRoleMissing", outcome.Review.ErrorCode);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id)).Status);
+        Assert.Single(server.Sessions);
+
+        var run = await db.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
+        var approval = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == run.Id && row.Kind == ReviewSchema.ReviewKind);
+        Assert.Equal(ApprovalStatus.Pending, approval.Status);
+    }
+
+    [Fact]
+    public async Task DefaultOptions_UseTheReviewGateInsteadOfAutoComplete()
+    {
+        var options = new SupervisorOptions();
+        Assert.False(options.AutoCompleteReview);
+        Assert.Equal(900, options.ReviewTimeoutSeconds);
+        Assert.Equal("Reviewer", options.ReviewerRoleName);
+    }
+
+    private SupervisorLoop CreateLoop(
+        FakeOpenCodeServer server,
+        SeededReview seeded,
+        out SupervisorState state,
+        IOpenCodeRunApi? openCode = null)
+    {
+        var factory = Database.CreateFactory();
+        var time = TimeProvider.System;
+        var queue = new DapperTaskQueue(factory, time);
+        var options = Options.Create(new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            PollIntervalSeconds = 1,
+            LeaseSeconds = 120,
+            RunTimeoutSeconds = 60,
+            VerifyTimeoutSeconds = 60,
+            MaxLoopHours = 1,
+            RetryBackoffSeconds = 0,
+            MaxConsecutiveFailures = 10,
+            RequireNonEmptyDiff = true,
+            AutoCompleteReview = false,
+            ReviewTimeoutSeconds = 60,
+            ReviewerRoleName = seeded.ReviewerRole.Name
+        });
+
+        var events = new RunEventStore(factory, time);
+        var worktrees = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var api = openCode ?? new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance);
+        var executor = new RunExecutor(
+            factory,
+            queue,
+            worktrees,
+            api,
+            new ProcessCommandRunner(),
+            events,
+            options,
+            time,
+            NullLogger<RunExecutor>.Instance);
+        var lifecycle = new RunLifecycle(
+            factory,
+            queue,
+            events,
+            options,
+            time,
+            NullLogger<RunLifecycle>.Instance);
+        var gate = new ReviewGate(
+            factory,
+            api,
+            worktrees,
+            events,
+            options,
+            time,
+            NullLogger<ReviewGate>.Instance);
+
+        state = new SupervisorState(time);
+
+        return new SupervisorLoop(
+            factory,
+            new ProjectLoopStore(factory, time),
+            queue,
+            new QueueWorkSource(queue, options),
+            executor,
+            lifecycle,
+            gate,
+            state,
+            options,
+            time,
+            NullLogger<SupervisorLoop>.Instance);
+    }
+
+    private ReviewGate CreateReviewGate(FakeOpenCodeServer server, SeededReview seeded)
+    {
+        var factory = Database.CreateFactory();
+        var time = TimeProvider.System;
+        var options = Options.Create(new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            ReviewTimeoutSeconds = 60,
+            ReviewerRoleName = seeded.ReviewerRole.Name
+        });
+
+        return new ReviewGate(
+            factory,
+            new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance),
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            new RunEventStore(factory, time),
+            options,
+            time,
+            NullLogger<ReviewGate>.Instance);
+    }
+
+    private async Task<SeededReview> SeedAsync(
+        ToyRepoFixture repo,
+        string reviewerRoleName,
+        int maxAttempts = 3)
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow;
+
+        var project = new Project
+        {
+            Name = "review-project-" + suffix,
+            RepoPath = repo.Path,
+            DefaultBranch = ToyRepoFixture.BaseBranch,
+            VerifyCommand = repo.WorktreeVerifyCommandLine,
+            CreatedAt = now
+        };
+
+        var programmer = new Role
+        {
+            Name = "programmer-" + suffix,
+            AgentName = "build",
+            Model = "fake/fake-model",
+            SystemPrompt = "Build one task.",
+            PermissionsJson = """{"edit":"allow","shell":"ask","subagent":"deny"}"""
+        };
+
+        var reviewer = new Role
+        {
+            Name = reviewerRoleName,
+            AgentName = "reviewer",
+            Model = "fake/fake-model",
+            SystemPrompt = "Review the diff. Read only.",
+            PermissionsJson = """{"edit":"deny","shell":"deny","subagent":"deny"}"""
+        };
+
+        var agent = new AgentInstance
+        {
+            Project = project,
+            Role = programmer,
+            DisplayName = "Review Builder",
+            Initials = "RB",
+            Color = "#67e8f9",
+            DeskIndex = 0
+        };
+
+        var task = new TaskItem
+        {
+            Project = project,
+            Role = programmer,
+            Title = "Build the reviewed change",
+            Description = "Write verified.marker so the toy verify command passes.",
+            AcceptanceCriteria = "The verify command exits zero and the change is committed.",
+            Status = WorkItemStatus.Ready,
+            Priority = 1,
+            MaxAttempts = maxAttempts,
+            CreatedAt = now,
+            AvailableAt = now.AddMinutes(-1)
+        };
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.AddRange(project, programmer, reviewer, agent, task);
+            await db.SaveChangesAsync();
+        }
+
+        return new SeededReview(project, programmer, reviewer, agent, task);
+    }
+
+    private async Task StartLoopAsync(Guid projectId)
+    {
+        var store = new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System);
+        var result = await store.StartAsync(projectId, "review-gate-test", TimeProvider.System.GetUtcNow());
+        Assert.True(result.Succeeded, $"the loop did not start: {result.Outcome}");
+    }
+
+    private static HttpClient CreateClient(FakeOpenCodeServer server)
+    {
+        var client = server.CreateClient();
+        client.Timeout = Timeout.InfiniteTimeSpan;
+        return client;
+    }
+
+    private sealed record SeededReview(
+        Project Project,
+        Role Programmer,
+        Role ReviewerRole,
+        AgentInstance Agent,
+        TaskItem Task);
+
+    /// <summary>
+    /// Decorator that writes a file into the reviewer's worktree when the reviewer prompt is sent.
+    /// The real gate must notice the dirty checkout and reject the verdict.
+    /// </summary>
+    private sealed class ReviewEditingOpenCode(IOpenCodeRunApi inner, string worktreePath) : IOpenCodeRunApi
+    {
+        public Task<OpenCodeCreatedSession> CreateSessionAsync(
+            string directory,
+            string title,
+            CancellationToken cancellationToken = default) =>
+            inner.CreateSessionAsync(directory, title, cancellationToken);
+
+        public Task SetAgentAsync(
+            string sessionId,
+            string agent,
+            OpenCodeModelRef? model,
+            CancellationToken cancellationToken = default) =>
+            inner.SetAgentAsync(sessionId, agent, model, cancellationToken);
+
+        public async Task PromptAsync(
+            string sessionId,
+            string text,
+            CancellationToken cancellationToken = default)
+        {
+            await inner.PromptAsync(sessionId, text, cancellationToken);
+
+            if (text.Contains("You are the Reviewer", StringComparison.Ordinal))
+            {
+                Directory.CreateDirectory(worktreePath);
+                await File.WriteAllTextAsync(
+                    Path.Combine(worktreePath, "reviewer-wrote-this.txt"),
+                    "a reviewer must not edit\n",
+                    cancellationToken);
+            }
+        }
+
+        public Task WaitAsync(
+            string sessionId,
+            DateTimeOffset deadline,
+            CancellationToken cancellationToken = default) =>
+            inner.WaitAsync(sessionId, deadline, cancellationToken);
+
+        public Task<OpenCodeMessages> GetMessagesAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetMessagesAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeStats> GetStatsAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetStatsAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeDiff> GetDiffAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetDiffAsync(sessionId, cancellationToken);
+
+        public Task InterruptAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.InterruptAsync(sessionId, cancellationToken);
+    }
+}

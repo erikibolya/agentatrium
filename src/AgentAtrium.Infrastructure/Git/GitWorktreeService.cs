@@ -683,6 +683,229 @@ public sealed class GitWorktreeService : IWorktreeService
         return sha;
     }
 
+    public async Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
+        Project project,
+        string sourceBranch,
+        string expectedCommitSha,
+        string? message = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceBranch);
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedCommitSha);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var repositoryPath = ResolveRepositoryPath(project);
+        await EnsureRepositoryAsync(repositoryPath, cancellationToken);
+
+        var defaultBranch = project.DefaultBranch?.Trim();
+        if (string.IsNullOrEmpty(defaultBranch))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidRepository,
+                "Project.DefaultBranch is required to merge a reviewed run.");
+        }
+
+        // AgentAtrium never auto-merges to a release branch. A human still owns main/master.
+        if (IsProtectedBranch(defaultBranch))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.ProtectedBranch,
+                $"Project default branch '{defaultBranch}' is protected; AgentAtrium never auto-merges to main or master.");
+        }
+
+        if (string.Equals(defaultBranch, sourceBranch, StringComparison.Ordinal))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.MergeFailed,
+                $"The source branch '{sourceBranch}' is already the default branch.");
+        }
+
+        var head = await RunGitAsync(
+            repositoryPath,
+            ["rev-parse", "--abbrev-ref", "HEAD"],
+            cancellationToken);
+        if (!head.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.InvalidRepository,
+                $"Could not read the checked-out branch of '{repositoryPath}'",
+                head);
+        }
+
+        var currentBranch = head.StandardOutput.Trim();
+        if (!string.Equals(currentBranch, defaultBranch, StringComparison.Ordinal))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.WrongBranch,
+                $"The project checkout '{repositoryPath}' is on '{currentBranch}', not the default branch '{defaultBranch}'. Check out the default branch before approving the merge.");
+        }
+
+        var status = await RunGitAsync(repositoryPath, ["status", "--porcelain"], cancellationToken);
+        if (!status.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git status failed in '{repositoryPath}'",
+                status);
+        }
+
+        if (!string.IsNullOrWhiteSpace(status.StandardOutput))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.DirtyRepository,
+                $"The project checkout '{repositoryPath}' has uncommitted changes; the merge was not attempted.");
+        }
+
+        var source = await RunGitAsync(
+            repositoryPath,
+            ["rev-parse", "--verify", "--quiet", $"refs/heads/{sourceBranch}"],
+            cancellationToken);
+        if (!source.Succeeded)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.BranchNotFound,
+                $"Run branch '{sourceBranch}' does not exist in '{repositoryPath}'.");
+        }
+
+        var sourceTip = source.StandardOutput.Trim();
+        if (!string.Equals(sourceTip, expectedCommitSha.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.StaleCommit,
+                $"Run branch '{sourceBranch}' is at '{sourceTip}', not the approved commit '{expectedCommitSha}'. The review is stale; do not merge.");
+        }
+
+        var ancestor = await RunGitAsync(
+            repositoryPath,
+            ["merge-base", "--is-ancestor", sourceTip, "HEAD"],
+            cancellationToken);
+
+        if (ancestor.Succeeded)
+        {
+            var alreadyHead = await ResolveRepositoryHeadAsync(repositoryPath, cancellationToken);
+            _logger.LogInformation(
+                "Run branch {Branch} at {Commit} is already merged into {DefaultBranch} at {Head}; nothing moved.",
+                sourceBranch,
+                sourceTip,
+                defaultBranch,
+                alreadyHead);
+
+            return new WorktreeMergeResult(WorktreeMergeKind.AlreadyMerged, alreadyHead, defaultBranch);
+        }
+
+        if (ancestor.ExitCode != 1)
+        {
+            // Exit code 1 is the documented "not an ancestor" answer. Anything else is a real git
+            // failure and must not be read as a clean merge.
+            throw Failure(
+                WorktreeFailureReason.MergeFailed,
+                $"git merge-base --is-ancestor failed for '{sourceBranch}'",
+                ancestor);
+        }
+
+        var mergeMessage = string.IsNullOrWhiteSpace(message)
+            ? $"chore: merge reviewed run {sourceBranch}"
+            : message.Trim();
+
+        _logger.LogInformation(
+            "Merging reviewed run branch {Branch} at {Commit} into {DefaultBranch}",
+            sourceBranch,
+            sourceTip,
+            defaultBranch);
+
+        var merge = await RunGitAsync(
+            repositoryPath,
+            ["merge", "--no-ff", "--no-edit", "-m", mergeMessage, sourceBranch],
+            cancellationToken);
+
+        if (!merge.Succeeded)
+        {
+            // Never leave the human's checkout mid-merge. The run branch and its worktree stay
+            // untouched so the conflict can be inspected or retried after a rebase.
+            var abort = await RunGitAsync(repositoryPath, ["merge", "--abort"], cancellationToken);
+            var abortError = abort.Succeeded
+                ? string.Empty
+                : $" The merge abort also failed: {abort.StandardError.Trim()}";
+
+            var conflict = merge.StandardError.Contains("CONFLICT", StringComparison.OrdinalIgnoreCase) ||
+                           merge.StandardError.Contains("Automatic merge failed", StringComparison.OrdinalIgnoreCase) ||
+                           merge.StandardOutput.Contains("CONFLICT", StringComparison.OrdinalIgnoreCase);
+
+            throw new WorktreeException(
+                conflict ? WorktreeFailureReason.MergeConflict : WorktreeFailureReason.MergeFailed,
+                (conflict
+                    ? $"Merging '{sourceBranch}' into '{defaultBranch}' hit a conflict; the merge was aborted and the checkout was left clean."
+                    : $"Merging '{sourceBranch}' into '{defaultBranch}' failed.") + abortError,
+                merge.StandardError,
+                merge.StandardOutput,
+                merge.ExitCode);
+        }
+
+        var mergedHead = await ResolveRepositoryHeadAsync(repositoryPath, cancellationToken);
+        return new WorktreeMergeResult(WorktreeMergeKind.Merged, mergedHead, defaultBranch);
+    }
+
+    public async Task<bool> DeleteBranchAsync(
+        Project project,
+        string branch,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var repositoryPath = ResolveRepositoryPath(project);
+        await EnsureRepositoryAsync(repositoryPath, cancellationToken);
+
+        if (!await BranchExistsAsync(repositoryPath, branch, cancellationToken))
+        {
+            return false;
+        }
+
+        // -d refuses an unmerged branch. A reviewed branch is merged first, so this is a safety
+        // net: a bug or a stale decision can never discard unmerged work.
+        var delete = await RunGitAsync(repositoryPath, ["branch", "-d", branch], cancellationToken);
+        if (!delete.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git branch -d '{branch}' failed",
+                delete);
+        }
+
+        _logger.LogInformation("Deleted merged run branch {Branch} in {RepositoryPath}", branch, repositoryPath);
+        return true;
+    }
+
+    private async Task<string> ResolveRepositoryHeadAsync(
+        string repositoryPath,
+        CancellationToken cancellationToken)
+    {
+        var head = await RunGitAsync(repositoryPath, ["rev-parse", "HEAD"], cancellationToken);
+        if (!head.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git rev-parse HEAD failed in '{repositoryPath}'",
+                head);
+        }
+
+        var sha = head.StandardOutput.Trim();
+        if (sha.Length == 0)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.CommandFailed,
+                $"git rev-parse HEAD returned no commit id in '{repositoryPath}'.");
+        }
+
+        return sha;
+    }
+
+    private static bool IsProtectedBranch(string branch) =>
+        string.Equals(branch, "main", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(branch, "master", StringComparison.OrdinalIgnoreCase);
+
     private async Task<WorktreeContext> ResolveContextAsync(
         Project project,
         TaskItem task,

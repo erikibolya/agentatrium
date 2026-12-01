@@ -223,10 +223,12 @@
                 </section>
             </div>
 
+            <ReviewPanel Detail="_detail" OnDecided="ReloadAsync" />
+
             <section class="mt-4 rounded-3xl border border-lime-300/20 bg-lime-300/[0.04] p-5">
-                <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-lime-200/80">Next milestone</p>
-                <h2 class="mt-2 text-sm font-semibold text-white">Replay, review verdict and approvals are not available yet.</h2>
-                <p class="mt-2 max-w-3xl text-xs leading-5 text-slate-400">This page is read-only and reflects persisted state only. Replaying a finished run, recording a reviewer verdict and approving a merge arrive with the M3 review gate; no control here pretends they exist.</p>
+                <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-lime-200/80">Review gate</p>
+                <h2 class="mt-2 text-sm font-semibold text-white">The reviewer verdict and the human decision are persisted above.</h2>
+                <p class="mt-2 max-w-3xl text-xs leading-5 text-slate-400">This page reads the durable <code class="font-mono text-slate-300">Approvals</code> rows and the task status. Approving merges the run branch into the project default branch and prunes the worktree after a successful merge; rejecting keeps the worktree and returns the task to the queue with the feedback. AgentAtrium never auto-merges main or master, and a failed merge leaves the task in Review.</p>
             </section>
         }
     </main>
@@ -259,6 +261,13 @@
         {
             Navigation.NavigateTo("/not-found");
         }
+    }
+
+    /// <summary>Re-reads the run and its review approvals after a decision; never optimistic.</summary>
+    private async Task ReloadAsync()
+    {
+        _detail = await RunQuery.GetAsync(Id);
+        StateHasChanged();
     }
 
     private static string ExitTone(int? exitCode) => exitCode switch

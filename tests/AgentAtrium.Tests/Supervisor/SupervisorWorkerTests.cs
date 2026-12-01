@@ -1,4 +1,4 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
@@ -390,6 +390,7 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             source,
             executor ?? new RecordingRunExecutor(),
             lifecycle ?? new RecordingRunLifecycle(),
+            new NoOpReviewGate(),
             state,
             supervisorOptions,
             time,

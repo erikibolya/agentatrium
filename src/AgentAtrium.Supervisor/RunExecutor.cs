@@ -6,6 +6,7 @@ using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Prompts;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
@@ -193,6 +194,7 @@ public sealed class RunExecutor(
     {
         var settings = options.Value;
         var previous = await LoadPreviousRunAsync(claim, cancellationToken);
+        var previousReview = await LoadPreviousReviewFeedbackAsync(claim, cancellationToken);
 
         var worktree = await EnsureWorktreeAsync(run, project, claim.Task, execution, cancellationToken);
         if (worktree.Outcome is not null)
@@ -211,7 +213,7 @@ public sealed class RunExecutor(
                 "The task lease could not be renewed before the OpenCode session started.");
         }
 
-        var prompt = RenderPrompt(project, claim.Task, handle, claim.Attempt, previous);
+        var prompt = RenderPrompt(project, claim.Task, handle, claim.Attempt, previous, previousReview);
         if (prompt.Error is not null)
         {
             return await FailAsync(execution,
@@ -706,6 +708,86 @@ public sealed class RunExecutor(
             .FirstOrDefaultAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Returns the most recent human rejection for this task, formatted for the retry prompt. The
+    /// feedback lives on the durable <c>review.decision</c> approval, so the executor does not need
+    /// a new task or run column and a rejected task always carries the reviewer's evidence into its
+    /// next attempt. A task with no rejection returns <see langword="null"/>.
+    /// </summary>
+    private async Task<string?> LoadPreviousReviewFeedbackAsync(
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var rejection = await db.Approvals
+            .AsNoTracking()
+            .Where(row => row.Kind == ReviewSchema.DecisionKind &&
+                          row.Status == ApprovalStatus.Rejected &&
+                          row.Run.TaskId == claim.TaskId)
+            .OrderByDescending(row => row.CreatedAt)
+            .ThenByDescending(row => row.Id)
+            .Select(row => row.PayloadJson)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (string.IsNullOrWhiteSpace(rejection))
+        {
+            return null;
+        }
+
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(rejection);
+        if (payload is null)
+        {
+            return "The previous attempt was rejected at review. The rejection evidence could not be read.";
+        }
+
+        var lines = new List<string>
+        {
+            "The previous attempt was rejected at review and must be revised."
+        };
+
+        if (!string.IsNullOrWhiteSpace(payload.Feedback))
+        {
+            lines.Add("Human feedback: " + payload.Feedback.Trim());
+        }
+
+        if (payload.ReviewerVerdict is { } verdict)
+        {
+            lines.Add("Reviewer verdict: " + verdict);
+        }
+
+        if (!string.IsNullOrWhiteSpace(payload.ReviewerSummary))
+        {
+            lines.Add("Reviewer summary: " + payload.ReviewerSummary.Trim());
+        }
+
+        if (payload.ReviewerFindings.Count > 0)
+        {
+            lines.Add("Reviewer findings:");
+            foreach (var finding in payload.ReviewerFindings.Take(10))
+            {
+                var message = finding.Message.Length <= 300
+                    ? finding.Message
+                    : finding.Message[..300] + "…";
+                lines.Add($"- [{finding.Severity}] {finding.Location} — {message}");
+            }
+
+            if (payload.ReviewerFindings.Count > 10)
+            {
+                lines.Add($"- …and {payload.ReviewerFindings.Count - 10} more finding(s); see the run review.");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(payload.ReviewerFeedback))
+        {
+            lines.Add("Reviewer feedback: " + payload.ReviewerFeedback.Trim());
+        }
+
+        // Keep the whole block under the builder prompt's 4 KB feedback tail so the human feedback
+        // and the verdict survive instead of being cut from the front.
+        return CapText(string.Join("\n", lines), FeedbackCapBytes - 512);
+    }
+
     private async Task<WorktreeResult> EnsureWorktreeAsync(
         Run run,
         Project project,
@@ -788,7 +870,8 @@ public sealed class RunExecutor(
         TaskItem task,
         WorktreeHandle handle,
         int attempt,
-        Run? previous)
+        Run? previous,
+        string? previousReviewFeedback)
     {
         try
         {
@@ -803,8 +886,10 @@ public sealed class RunExecutor(
                 AcceptanceCriteria = task.AcceptanceCriteria,
                 VerifyCommand = project.VerifyCommand,
                 Attempt = attempt,
-                PreviousFailureReason = previous?.FailureReason,
-                PreviousFeedback = previous?.Feedback
+                PreviousFailureReason = previousReviewFeedback is null
+                    ? previous?.FailureReason
+                    : "ReviewRejected",
+                PreviousFeedback = previousReviewFeedback ?? previous?.Feedback
             });
 
             return new PromptResult(text, null);

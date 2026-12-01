@@ -1,0 +1,580 @@
+using System.Text.Json;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Worktrees;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Infrastructure.OpenCode;
+using AgentAtrium.Infrastructure.Processes;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Fixtures;
+using AgentAtrium.Tests.Supervisor;
+using AgentAtrium.Web.Models;
+using AgentAtrium.Web.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// The human review decision against real git and PostgreSQL: approve merges then prunes; reject
+/// returns the task to the queue with feedback and keeps the worktree; merge conflicts and prune
+/// failures are typed and visible; a second decision is idempotent or a conflict, never a double
+/// merge or double transition.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    private static readonly DateTimeOffset ClockNow =
+        new(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task Approve_MergesIntoTheDefaultBranchTransitionsToDoneAndPrunes()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = ReviewScenarioFactory.CreateService(Database, clock);
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.NotNull(result.Review);
+        Assert.Equal(WorkItemStatus.Done, result.Review!.TaskStatus);
+        Assert.NotNull(result.Review.Decision);
+        Assert.Equal(ReviewDecisionKind.Approve, result.Review.Decision!.Decision);
+        Assert.True(result.Review.Decision.Merged);
+        Assert.True(result.Review.Decision.WorktreePruned);
+        Assert.True(result.Review.Decision.BranchDeleted);
+        Assert.Null(result.Review.Decision.PruneError);
+        Assert.Equal(ToyRepoFixture.BaseBranch, result.Review.Decision.DefaultBranch);
+
+        await using var db = Database.CreateDbContext();
+
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, task.Status);
+        Assert.NotNull(task.CompletedAt);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+        Assert.Equal(ApprovalStatus.Approved, decision.Status);
+        Assert.NotNull(decision.DecidedAt);
+
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson);
+        Assert.NotNull(payload);
+        Assert.Equal(ReviewDecisionKind.Approve, payload.Decision);
+        Assert.Equal("human", payload.Actor);
+        Assert.True(payload.Merged);
+        Assert.False(string.IsNullOrWhiteSpace(payload.MergeCommitSha));
+        Assert.Equal(scenario.CommitSha, payload.CommitSha);
+        Assert.Equal(scenario.Handle.Branch, payload.BranchName);
+        Assert.True(payload.WorktreePruned);
+        Assert.True(payload.BranchDeleted);
+
+        // Real git: the change is on the default branch in a merge commit, the worktree is gone
+        // and the branch is gone.
+        Assert.True(File.Exists(Path.Combine(repo.Path, ReviewScenarioFactory.ChangeFile)));
+        Assert.False(Directory.Exists(scenario.Handle.Path), "The worktree must be pruned after the merge.");
+        Assert.False(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{scenario.Handle.Branch}").Succeeded,
+            "The merged branch must be deleted.");
+
+        var parents = repo.RunGit("rev-list", "--parents", "-n", "1", "HEAD").StandardOutput.Trim();
+        Assert.Equal(3, parents.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length);
+
+        var events = await db.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == scenario.Run.Id)
+            .Select(row => row.Type)
+            .ToListAsync();
+        Assert.Contains(ReviewService.TransitionedEventType, events);
+        Assert.Contains("review.merged", events);
+        Assert.Contains("review.pruned", events);
+        Assert.DoesNotContain("review.prune_failed", events);
+
+        // Idempotent second approve: no second merge, no second transition, no second approval.
+        var headAfter = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        var second = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.True(second.Succeeded, second.Message);
+        Assert.Equal(headAfter, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.Equal(
+            1,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+
+        // A different decision after the first is a conflict, not a second transition.
+        var conflicting = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Reject,
+            ReviewService.HumanActor,
+            "too late");
+
+        Assert.False(conflicting.Succeeded);
+        Assert.Equal(ReviewDecisionError.Conflict, conflicting.Error);
+        Assert.Equal(
+            WorkItemStatus.Done,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+    }
+
+    [Fact]
+    public async Task Reject_ReturnsToReadyWithFeedbackKeepsTheWorktreeAndTheNextPromptCarriesIt()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Reject,
+            reviewerFeedback: "The regression test is missing.");
+        var clock = new ManualTimeProvider(ClockNow);
+        var options = new SupervisorOptions
+        {
+            RetryBackoffSeconds = 30,
+            ReviewerRoleName = "Reviewer"
+        };
+        var service = ReviewScenarioFactory.CreateService(Database, clock, options: options);
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Reject,
+            ReviewService.HumanActor,
+            "Add the missing regression test.");
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.NotNull(result.Review);
+        Assert.Equal(WorkItemStatus.Ready, result.Review!.TaskStatus);
+        Assert.Equal(ReviewDecisionKind.Reject, result.Review.Decision!.Decision);
+        Assert.False(result.Review.Decision.Merged);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(clock.GetUtcNow().AddSeconds(30), task.AvailableAt);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+        Assert.Null(task.StartedAt);
+
+        Assert.True(Directory.Exists(scenario.Handle.Path), "A rejected worktree must be kept.");
+        Assert.True(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{scenario.Handle.Branch}").Succeeded,
+            "A rejected branch must be kept.");
+
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+        Assert.Equal(ApprovalStatus.Rejected, decision.Status);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+        Assert.Equal("Add the missing regression test.", payload.Feedback);
+        Assert.Equal(ReviewVerdict.Reject, payload.ReviewerVerdict);
+        Assert.Equal("The regression test is missing.", payload.ReviewerFeedback);
+        Assert.Single(payload.ReviewerFindings);
+
+        var events = await db.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == scenario.Run.Id)
+            .Select(row => new { row.Type, row.PayloadJson })
+            .ToListAsync();
+        Assert.Contains(events, row => row.Type == ReviewService.TransitionedEventType);
+        Assert.Contains(events, row => row.Type == "review.rejected");
+        Assert.Contains(
+            events,
+            row => row.Type == ReviewService.TransitionedEventType &&
+                   row.PayloadJson.Contains("Add the missing regression test.", StringComparison.Ordinal));
+
+        // A second reject is idempotent: one decision, no second transition.
+        var second = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Reject,
+            ReviewService.HumanActor,
+            "ignored");
+        Assert.True(second.Succeeded, second.Message);
+        Assert.Equal(
+            1,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+
+        // The next attempt claims the Ready task and its persisted prompt carries the rejection
+        // evidence. This uses the real queue, worktree reuse, executor and fake OpenCode.
+        clock.Advance(TimeSpan.FromSeconds(31));
+        var factory = Database.CreateFactory();
+        var queue = new DapperTaskQueue(factory, clock);
+        var claim = await queue.TryClaimAsync(
+            scenario.Project.Id,
+            "retry-worker",
+            TimeSpan.FromMinutes(1));
+        Assert.NotNull(claim);
+        Assert.Equal(2, claim!.Attempt);
+
+        var executor = new RunExecutor(
+            factory,
+            queue,
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance),
+            new ProcessCommandRunner(),
+            new RunEventStore(factory, clock),
+            Options.Create(new SupervisorOptions
+            {
+                WorkerId = "retry-worker",
+                LeaseSeconds = 120,
+                RunTimeoutSeconds = 60,
+                VerifyTimeoutSeconds = 60,
+                RetryBackoffSeconds = 30,
+                RequireNonEmptyDiff = true
+            }),
+            clock,
+            NullLogger<RunExecutor>.Instance);
+
+        var retry = await executor.ExecuteAsync(claim);
+        Assert.True(retry.Succeeded, $"{retry.Status} {retry.FailureReason} {retry.Feedback}");
+        Assert.NotNull(retry.RunId);
+        var retryRun = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == retry.RunId!.Value);
+        Assert.Equal(2, retryRun.Attempt);
+        Assert.Contains("Add the missing regression test.", retryRun.PromptText);
+        Assert.Contains("Reviewer verdict: Reject", retryRun.PromptText);
+        Assert.Contains("The regression test is missing.", retryRun.PromptText);
+    }
+
+    [Fact]
+    public async Task Reject_AtTheAttemptBudget_BlocksTheTaskAndKeepsTheWorktree()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            attempts: 3,
+            maxAttempts: 3,
+            reviewerVerdict: ReviewVerdict.Reject,
+            reviewerFeedback: "The work is still incomplete.");
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = ReviewScenarioFactory.CreateService(Database, clock);
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Reject,
+            ReviewService.HumanActor,
+            "The attempt budget is exhausted.");
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(WorkItemStatus.Blocked, result.Review!.TaskStatus);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.MaxAttempts, task.StopReason);
+        Assert.Contains("The attempt budget is exhausted.", task.StopDetail);
+        Assert.True(Directory.Exists(scenario.Handle.Path));
+
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+        Assert.Equal(ApprovalStatus.Rejected, decision.Status);
+    }
+
+    [Fact]
+    public async Task Approve_WithAMergeConflict_IsTypedAndLeavesTheTaskInReviewAndTheCheckoutClean()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            includeConflictFile: true);
+
+        // Move the default branch after the run branch was created, with a conflicting version.
+        repo.WriteFile(ReviewScenarioFactory.ConflictFile, "the main branch version\n");
+        var mainCommit = repo.Commit("test: conflicting main change");
+        Assert.True(mainCommit.Succeeded, mainCommit.ToString());
+        var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = ReviewScenarioFactory.CreateService(Database, clock);
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReviewDecisionError.MergeFailed, result.Error);
+        Assert.Contains("conflict", result.Message!, StringComparison.OrdinalIgnoreCase);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+        Assert.Equal(
+            0,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+
+        Assert.True(Directory.Exists(scenario.Handle.Path), "A failed merge must keep the worktree.");
+        Assert.True(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{scenario.Handle.Branch}").Succeeded,
+            "A failed merge must keep the branch.");
+
+        Assert.Equal(mainHead, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.Equal(
+            ToyRepoFixture.BaseBranch,
+            repo.RunGit("rev-parse", "--abbrev-ref", "HEAD").StandardOutput.Trim());
+        Assert.True(string.IsNullOrWhiteSpace(repo.RunGit("status", "--porcelain").StandardOutput));
+        Assert.False(File.Exists(Path.Combine(repo.Path, ".git", "MERGE_HEAD")));
+
+        var events = await db.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == scenario.Run.Id)
+            .Select(row => row.Type)
+            .ToListAsync();
+        Assert.Contains("review.merge_failed", events);
+    }
+
+    [Fact]
+    public async Task Approve_WhenPruneFails_StillRecordsTheMergeAndLeavesTheFailureVisible()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var clock = new ManualTimeProvider(ClockNow);
+        var real = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var dirtying = new DirtyingAfterMergeWorktreeService(real, scenario.Handle.Path);
+        var service = ReviewScenarioFactory.CreateService(Database, clock, dirtying);
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal(WorkItemStatus.Done, result.Review!.TaskStatus);
+        Assert.False(result.Review.Decision!.WorktreePruned);
+        Assert.False(result.Review.Decision.BranchDeleted);
+        Assert.Contains("DirtyWorktree", result.Review.Decision.PruneError);
+        Assert.Contains("prune", result.Message!, StringComparison.OrdinalIgnoreCase);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, task.Status);
+
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+        Assert.True(payload.Merged);
+        Assert.False(payload.WorktreePruned);
+        Assert.Contains("DirtyWorktree", payload.PruneError);
+
+        Assert.True(File.Exists(Path.Combine(repo.Path, ReviewScenarioFactory.ChangeFile)));
+        Assert.True(Directory.Exists(scenario.Handle.Path));
+        Assert.True(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{scenario.Handle.Branch}").Succeeded);
+
+        var events = await db.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == scenario.Run.Id)
+            .Select(row => row.Type)
+            .ToListAsync();
+        Assert.Contains("review.prune_failed", events);
+        Assert.DoesNotContain("review.pruned", events);
+
+        // The retry of the same approve finishes the prune now that the checkout is clean again.
+        File.Delete(Path.Combine(scenario.Handle.Path, DirtyingAfterMergeWorktreeService.BlockerFile));
+        var retry = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.True(retry.Succeeded, retry.Message);
+        Assert.True(retry.Review!.Decision!.WorktreePruned);
+        Assert.True(retry.Review.Decision.BranchDeleted);
+        Assert.False(Directory.Exists(scenario.Handle.Path));
+        Assert.Equal(
+            1,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    [Fact]
+    public async Task Decide_WhenANewerRunExistsForTheTask_IsAConflictAndNeverMergesTheOldRun()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = ReviewScenarioFactory.CreateService(Database, clock);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(row => row.Id == scenario.Task.Id);
+            task.Attempts = 2;
+            db.Runs.Add(new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = scenario.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 2,
+                WorktreePath = scenario.Handle.Path,
+                BranchName = scenario.Handle.Branch,
+                CommitSha = scenario.CommitSha,
+                StartedAt = ClockNow.AddMinutes(1),
+                EndedAt = ClockNow.AddMinutes(2)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReviewDecisionError.Conflict, result.Error);
+        Assert.Contains("newer run", result.Message!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(mainHead, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(
+            0,
+            await verify.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    [Fact]
+    public async Task Decide_WhenTheTaskIsNotInReview_IsTypedAndChangesNothing()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            taskStatus: WorkItemStatus.Running,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = ReviewScenarioFactory.CreateService(Database, clock);
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReviewDecisionError.InvalidState, result.Error);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            WorkItemStatus.Running,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+        Assert.Equal(
+            0,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+        Assert.True(Directory.Exists(scenario.Handle.Path));
+    }
+
+    [Fact]
+    public async Task Decide_WithoutFeedbackOrReviewerEvidence_IsValidation()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            reviewerFeedback: string.Empty,
+            reviewerSummary: string.Empty);
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = ReviewScenarioFactory.CreateService(Database, clock);
+
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Reject,
+            ReviewService.HumanActor,
+            "   ");
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReviewDecisionError.Validation, result.Error);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+    }
+
+    private static HttpClient CreateClient(FakeOpenCodeServer server)
+    {
+        var client = server.CreateClient();
+        client.Timeout = Timeout.InfiniteTimeSpan;
+        return client;
+    }
+
+    /// <summary>Makes the worktree dirty right after a successful merge so the real prune is refused.</summary>
+    private sealed class DirtyingAfterMergeWorktreeService(IWorktreeService inner, string worktreePath)
+        : IWorktreeService
+    {
+        public const string BlockerFile = "prune-blocker.txt";
+
+        public Task<WorktreeHandle> ResolveHandleAsync(Project project, TaskItem task, CancellationToken cancellationToken = default) =>
+            inner.ResolveHandleAsync(project, task, cancellationToken);
+
+        public Task<WorktreeHandle> CreateAsync(Project project, TaskItem task, CancellationToken cancellationToken = default) =>
+            inner.CreateAsync(project, task, cancellationToken);
+
+        public Task<WorktreeHandle> EnsureAsync(Project project, TaskItem task, CancellationToken cancellationToken = default) =>
+            inner.EnsureAsync(project, task, cancellationToken);
+
+        public Task<WorktreeEnsureResult> EnsureWithResultAsync(Project project, TaskItem task, CancellationToken cancellationToken = default) =>
+            inner.EnsureWithResultAsync(project, task, cancellationToken);
+
+        public Task<bool> IsDirtyAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
+            inner.IsDirtyAsync(handle, cancellationToken);
+
+        public Task<string> CommitAllAsync(WorktreeHandle handle, string message, CancellationToken cancellationToken = default) =>
+            inner.CommitAllAsync(handle, message, cancellationToken);
+
+        public Task RemoveAsync(WorktreeHandle handle, bool force, CancellationToken cancellationToken = default) =>
+            inner.RemoveAsync(handle, force, cancellationToken);
+
+        public Task<string> DiffStatAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
+            inner.DiffStatAsync(handle, cancellationToken);
+
+        public Task<string> DiffStatAgainstBaseAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
+            inner.DiffStatAgainstBaseAsync(handle, cancellationToken);
+
+        public Task<string> ResolveHeadAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
+            inner.ResolveHeadAsync(handle, cancellationToken);
+
+        public async Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
+            Project project,
+            string sourceBranch,
+            string expectedCommitSha,
+            string? message = null,
+            CancellationToken cancellationToken = default)
+        {
+            var result = await inner.MergeIntoDefaultBranchAsync(
+                project,
+                sourceBranch,
+                expectedCommitSha,
+                message,
+                cancellationToken);
+
+            await File.WriteAllTextAsync(
+                Path.Combine(worktreePath, BlockerFile),
+                "uncommitted reviewer artifact\n",
+                cancellationToken);
+            return result;
+        }
+
+        public Task<bool> DeleteBranchAsync(Project project, string branch, CancellationToken cancellationToken = default) =>
+            inner.DeleteBranchAsync(project, branch, cancellationToken);
+    }
+}

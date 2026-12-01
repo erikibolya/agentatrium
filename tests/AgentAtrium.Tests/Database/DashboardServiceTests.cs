@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Text.RegularExpressions;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Services;
@@ -39,6 +40,87 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal([1, 1, 2, 3], snapshot.Tasks.Select(task => task.Priority).ToArray());
         Assert.All(snapshot.Tasks, task => Assert.NotEqual(default, task.CreatedAt));
         Assert.All(snapshot.Tasks, task => Assert.Null(task.LatestRun));
+    }
+
+    [Fact]
+    public async Task GetSnapshot_ProjectsTheLatestReviewVerdictAndHumanDecisionOnTheTaskCard()
+    {
+        var graph = await SeedGraphAsync();
+        var now = new DateTimeOffset(2026, 7, 1, 9, 0, 0, TimeSpan.Zero);
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Succeeded,
+            Attempt = 1,
+            CommitSha = "abcdef0123456789abcdef0123456789abcdef01",
+            BranchName = "atrium/dashboard-review",
+            WorktreePath = "/tmp/atrium-worktrees/dashboard-review",
+            DiffStat = "reviewed.txt | 1 +",
+            StartedAt = now.AddMinutes(-5),
+            EndedAt = now
+        };
+        var reviewPayload = new ReviewApprovalPayload
+        {
+            TaskId = graph.Task.Id,
+            RunId = run.Id,
+            Verdict = ReviewVerdict.Reject,
+            Summary = "The test is missing.",
+            Feedback = "Add the test.",
+            Reviewer = new ReviewReviewerInfo { RoleName = "Reviewer", AgentName = "reviewer" },
+            CommitSha = run.CommitSha,
+            CreatedAt = now
+        };
+        var decisionPayload = new ReviewDecisionPayload
+        {
+            TaskId = graph.Task.Id,
+            RunId = run.Id,
+            Decision = ReviewDecisionKind.Reject,
+            Actor = "human",
+            Feedback = "Add the test.",
+            ReviewerVerdict = ReviewVerdict.Reject,
+            ReviewerSummary = "The test is missing.",
+            DecidedAt = now.AddMinutes(1)
+        };
+
+        await using (var db = Database.CreateDbContext())
+        {
+            graph.Task.Status = WorkItemStatus.Review;
+            db.Runs.Add(run);
+            db.Approvals.AddRange(
+                new Approval
+                {
+                    RunId = run.Id,
+                    Kind = ReviewSchema.ReviewKind,
+                    PayloadJson = ReviewJson.Serialize(reviewPayload),
+                    Status = ApprovalStatus.Rejected,
+                    CreatedAt = now,
+                    DecidedAt = now
+                },
+                new Approval
+                {
+                    RunId = run.Id,
+                    Kind = ReviewSchema.DecisionKind,
+                    PayloadJson = ReviewJson.Serialize(decisionPayload),
+                    Status = ApprovalStatus.Rejected,
+                    CreatedAt = now.AddMinutes(1),
+                    DecidedAt = now.AddMinutes(1)
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var snapshot = await CreateService().GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        var task = Assert.Single(snapshot.Tasks);
+        Assert.NotNull(task.LatestRun);
+        Assert.NotNull(task.LatestRun!.Review);
+        Assert.Equal(ReviewVerdict.Reject, task.LatestRun.Review!.Verdict);
+        Assert.Equal("The test is missing.", task.LatestRun.Review.Summary);
+        Assert.NotNull(task.LatestRun.Decision);
+        Assert.Equal(ReviewDecisionKind.Reject, task.LatestRun.Decision!.Decision);
+        Assert.Equal("human", task.LatestRun.Decision.Actor);
+        Assert.Equal("Add the test.", task.LatestRun.Decision.Feedback);
     }
 
     [Fact]

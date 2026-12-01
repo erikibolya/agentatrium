@@ -46,6 +46,28 @@
             {
                 <p data-testid="failure-reason" class="mt-1 break-words text-[10px] leading-4 text-red-200/90">@run.FailureReason</p>
             }
+
+            @if (run.Decision is { } decision)
+            {
+                <div class="mt-1.5 flex items-center justify-between gap-2">
+                    <span data-testid="review-decision-badge"
+                          data-decision="@decision.Decision"
+                          class="inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] @decision.DecisionTone">@decision.DecisionLabel</span>
+                    @if (run.Review is { } decidedReview)
+                    {
+                        <span class="truncate font-mono text-[9px] text-slate-500" title="@decidedReview.Summary">@decidedReview.VerdictLabel</span>
+                    }
+                </div>
+            }
+            else if (run.Review is { } review)
+            {
+                <div class="mt-1.5 flex items-center justify-between gap-2">
+                    <span data-testid="review-badge"
+                          data-review="@review.Verdict"
+                          class="inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] @review.VerdictTone">@review.VerdictLabel</span>
+                    <span class="truncate font-mono text-[9px] text-slate-500" title="@review.Summary">@review.Findings.Count finding@(review.Findings.Count == 1 ? "" : "s")</span>
+                </div>
+            }
         </div>
     }
     else

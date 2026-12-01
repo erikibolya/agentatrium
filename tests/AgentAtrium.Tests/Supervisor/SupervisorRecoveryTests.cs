@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
@@ -432,6 +432,7 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
             source,
             executor ?? new RecordingRunExecutor(),
             new RecordingRunLifecycle(),
+            new NoOpReviewGate(),
             state,
             options,
             time,

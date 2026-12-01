@@ -76,6 +76,24 @@ Rules:
 - CI must be green before a merge to `dev`.
 - `main` merges and releases always need an explicit human yes.
 
+### Review gate and merge policy (M3)
+
+AgentAtrium's own loop mirrors this process:
+
+- A verified run stays in `Review`; the supervisor starts a read-only reviewer session in the run
+  worktree. The reviewer verdict is evidence, not the task decision.
+- A human approves or rejects on the board or run page. Approve merges the run branch into the
+  project default branch and prunes the worktree/branch only after a successful merge. AgentAtrium
+  never auto-merges `main`/`master`, and it refuses a dirty or wrong-branch checkout.
+- A merge conflict is typed, aborted and visible; the task stays in `Review` and the worktree is
+  kept. A prune failure after a merge is visible and retried by a repeated approve; it does not
+  undo the merge.
+- Reject returns the task to `Ready` with feedback, or blocks it at the attempt budget. The
+  worktree is kept and the next prompt carries the reviewer findings and human feedback.
+- A second approve/reject is idempotent; a stale or conflicting decision is a 409/no-op.
+- The review and loop HTTP endpoints are unauthenticated local/LAN surfaces until the M5 auth
+  boundary. Do not expose them publicly.
+
 ## 5. Task card
 
 Every task starts as a card. Keep it short enough to read in one screen.
@@ -144,7 +162,8 @@ Risks:
 Open questions:
 ```
 
-The Reviewer reports in this shape:
+The Reviewer reports in this shape. The machine-readable reviewer returns the JSON below; the
+human-facing report keeps the same meaning:
 
 ```md
 Verdict: APPROVE | REQUEST_CHANGES | BLOCK
@@ -154,6 +173,23 @@ Findings:
 Tests run:
 Residual risk:
 ```
+
+The reviewer JSON stored on the `Approvals` row (`Kind="review"`, `schema="review/v1"`):
+
+```json
+{
+  "verdict": "approve | reject",
+  "summary": "one short paragraph with the decision and the evidence",
+  "findings": [
+    { "file": "relative/path", "line": 42, "severity": "blocker | major | minor | nit", "message": "what is wrong and what must change" }
+  ],
+  "feedback": "actionable feedback for the next attempt; required when verdict is reject"
+}
+```
+
+A malformed verdict is a typed reviewer error, not an approval. The task stays in Review and a
+human still decides. The human decision is stored as `Kind="review.decision"` with the actor,
+time, feedback, reviewer evidence snapshot and merge/prune outcome.
 
 The CI Watcher reports only:
 

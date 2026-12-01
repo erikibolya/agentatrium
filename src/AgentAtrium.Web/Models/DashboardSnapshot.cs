@@ -55,4 +55,6 @@ public sealed record TaskRunEvidence(
     string? BranchName,
     decimal CostUsd,
     DateTimeOffset StartedAt,
-    DateTimeOffset? EndedAt);
+    DateTimeOffset? EndedAt,
+    ReviewEvidence? Review = null,
+    ReviewDecisionEvidence? Decision = null);

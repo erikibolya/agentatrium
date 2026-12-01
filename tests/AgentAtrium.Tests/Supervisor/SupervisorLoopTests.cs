@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
@@ -1095,6 +1095,7 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
             source,
             executor ?? new RecordingRunExecutor(),
             lifecycle ?? new RecordingRunLifecycle(),
+            new NoOpReviewGate(),
             state ?? new SupervisorState(time),
             Options.Create(supervisorOptions),
             time,

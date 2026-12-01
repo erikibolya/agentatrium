@@ -160,6 +160,13 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
     /// <summary>Text returned by the assistant message.</summary>
     public string AssistantReply { get; set; } = "Fake agent completed the task.";
 
+    /// <summary>
+    /// Optional per-prompt reply selector. It receives the prompt text and returns the assistant
+    /// text for that session, which lets one fake server serve a builder and a reviewer with
+    /// different scripted answers. Null keeps <see cref="AssistantReply"/>.
+    /// </summary>
+    public Func<string?, string>? ReplySelector { get; set; }
+
     /// <summary>Error text returned by the scripted failure modes.</summary>
     public string FailureMessage { get; set; } = "Scripted OpenCode failure.";
 
@@ -666,7 +673,7 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
                 break;
         }
 
-        session.Complete(AssistantReply);
+        session.Complete(ReplySelector?.Invoke(session.Prompt) ?? AssistantReply);
         return Results.NoContent();
     }
 
@@ -1242,6 +1249,17 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
                 lock (_gate)
                 {
                     return _editedContent;
+                }
+            }
+        }
+
+        public string? Prompt
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _prompt;
                 }
             }
         }

@@ -1467,6 +1467,20 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             WorktreeHandle handle,
             CancellationToken cancellationToken = default) =>
             Inner.ResolveHeadAsync(handle, cancellationToken);
+
+        public virtual Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
+            Project project,
+            string sourceBranch,
+            string expectedCommitSha,
+            string? message = null,
+            CancellationToken cancellationToken = default) =>
+            Inner.MergeIntoDefaultBranchAsync(project, sourceBranch, expectedCommitSha, message, cancellationToken);
+
+        public virtual Task<bool> DeleteBranchAsync(
+            Project project,
+            string branch,
+            CancellationToken cancellationToken = default) =>
+            Inner.DeleteBranchAsync(project, branch, cancellationToken);
     }
 
     private sealed class BlockingCommitWorktreeService(IWorktreeService inner)

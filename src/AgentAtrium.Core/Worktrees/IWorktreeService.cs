@@ -127,4 +127,38 @@ public interface IWorktreeService
     Task<string> ResolveHeadAsync(
         WorktreeHandle handle,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Merges <paramref name="sourceBranch"/> into the project's default branch with a merge
+    /// commit (<c>--no-ff</c>) in the project's main checkout. It refuses <c>main</c>/<c>master</c>,
+    /// a checkout on another branch, a dirty checkout, a missing branch and a branch tip that no
+    /// longer equals <paramref name="expectedCommitSha"/>. A conflict is aborted so the main
+    /// checkout stays usable, and is reported as a typed <see cref="WorktreeException"/>.
+    /// </summary>
+    /// <exception cref="WorktreeException">
+    /// <see cref="WorktreeFailureReason.ProtectedBranch"/>,
+    /// <see cref="WorktreeFailureReason.WrongBranch"/>,
+    /// <see cref="WorktreeFailureReason.DirtyRepository"/>,
+    /// <see cref="WorktreeFailureReason.BranchNotFound"/>,
+    /// <see cref="WorktreeFailureReason.StaleCommit"/>,
+    /// <see cref="WorktreeFailureReason.MergeConflict"/> or
+    /// <see cref="WorktreeFailureReason.MergeFailed"/>.
+    /// </exception>
+    Task<WorktreeMergeResult> MergeIntoDefaultBranchAsync(
+        Project project,
+        string sourceBranch,
+        string expectedCommitSha,
+        string? message = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deletes the run branch after a successful merge. Returns <c>true</c> when it was deleted and
+    /// <c>false</c> when it was already gone. It uses <c>git branch -d</c>, so unmerged work is
+    /// never discarded.
+    /// </summary>
+    /// <exception cref="WorktreeException">The branch is checked out or git refused the deletion.</exception>
+    Task<bool> DeleteBranchAsync(
+        Project project,
+        string branch,
+        CancellationToken cancellationToken = default);
 }

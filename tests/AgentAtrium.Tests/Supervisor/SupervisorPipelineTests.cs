@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Runs;
@@ -324,6 +324,8 @@ public sealed class SupervisorPipelineTests(PostgresFixture fixture) : DatabaseT
             RetryBackoffSeconds = retryBackoffSeconds,
             MaxConsecutiveFailures = maxConsecutiveFailures,
             RequireNonEmptyDiff = true,
+            // The M2 exit test explicitly exercises the legacy auto-complete policy. The M3
+            // default is false; the reviewer gate is covered by ReviewGateTests.
             AutoCompleteReview = true
         });
         var events = new RunEventStore(factory, time);
@@ -355,6 +357,7 @@ public sealed class SupervisorPipelineTests(PostgresFixture fixture) : DatabaseT
             new QueueWorkSource(queue, options),
             executor,
             lifecycle,
+            new NoOpReviewGate(),
             state,
             options,
             time,

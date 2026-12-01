@@ -1,0 +1,299 @@
+using System.Net;
+using System.Net.Http.Json;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Runs;
+using AgentAtrium.Core.Worktrees;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Fixtures;
+using AgentAtrium.Web.Api;
+using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// Drives the review HTTP surface on a loopback Kestrel host. Assertions compare the response with
+/// the durable rows and the real git checkout; an invalid or stale transition returns 409 and
+/// changes nothing.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    [Fact]
+    public async Task GetAndReject_ReturnThePersistedReviewAndASecondDifferentDecisionIsAConflict()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Reject,
+            reviewerFeedback: "The regression test is missing.");
+        await using var host = await ReviewApiHost.StartAsync(Database);
+
+        var read = await host.Client.GetFromJsonAsync<ReviewResponse>(
+            $"/api/runs/{scenario.Run.Id}/review");
+        Assert.NotNull(read);
+        Assert.Equal("Review", read.TaskStatus);
+        Assert.Equal("Succeeded", read.RunStatus);
+        Assert.True(read.CanDecide);
+        Assert.NotNull(read.Reviewer);
+        Assert.Equal("Reject", read.Reviewer!.Verdict);
+        Assert.Equal("The regression test is missing.", read.Reviewer.Feedback);
+        Assert.Single(read.Reviewer.Findings);
+        Assert.Equal("Major", read.Reviewer.Findings[0].Severity);
+        Assert.Equal(ReviewScenarioFactory.ChangeFile, read.Reviewer.Findings[0].File);
+        Assert.Null(read.Decision);
+
+        var rejected = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{scenario.Run.Id}/review/decision",
+            new ReviewDecisionRequest("reject", "Add the missing regression test."));
+        Assert.Equal(HttpStatusCode.OK, rejected.StatusCode);
+        var rejectedBody = await rejected.Content.ReadFromJsonAsync<ReviewResponse>();
+        Assert.NotNull(rejectedBody);
+        Assert.Equal("Ready", rejectedBody.TaskStatus);
+        Assert.Equal("Reject", rejectedBody.Decision!.Decision);
+        Assert.Equal("human", rejectedBody.Decision.Actor);
+        Assert.False(rejectedBody.CanDecide);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(
+            1,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+
+        var conflicting = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{scenario.Run.Id}/review/decision",
+            new ReviewDecisionRequest("approve", null));
+        Assert.Equal(HttpStatusCode.Conflict, conflicting.StatusCode);
+        var error = await conflicting.Content.ReadFromJsonAsync<ReviewErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal("conflict", error.Error);
+        Assert.Contains("reject", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Approve_MergesPrunesAndASecondApproveIsIdempotent()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await using var host = await ReviewApiHost.StartAsync(Database);
+
+        var response = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{scenario.Run.Id}/review/decision",
+            new ReviewDecisionRequest("approve", null));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<ReviewResponse>();
+        Assert.NotNull(body);
+        Assert.Equal("Done", body.TaskStatus);
+        Assert.Equal("Approve", body.Decision!.Decision);
+        Assert.True(body.Decision.Merged);
+        Assert.True(body.Decision.WorktreePruned);
+        Assert.True(body.Decision.BranchDeleted);
+        Assert.Equal(ToyRepoFixture.BaseBranch, body.Decision.DefaultBranch);
+        Assert.False(body.CanDecide);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            WorkItemStatus.Done,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+        Assert.True(File.Exists(Path.Combine(repo.Path, ReviewScenarioFactory.ChangeFile)));
+        Assert.False(Directory.Exists(scenario.Handle.Path));
+
+        var head = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        var second = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{scenario.Run.Id}/review/decision",
+            new ReviewDecisionRequest("approve", null));
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        Assert.Equal(head, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.Equal(
+            1,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    [Fact]
+    public async Task InvalidDecision_ReturnsBadRequestAndKeepsTheTask()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await using var host = await ReviewApiHost.StartAsync(Database);
+
+        var response = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{scenario.Run.Id}/review/decision",
+            new ReviewDecisionRequest("maybe", null));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<ReviewErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal("validation", error.Error);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+        Assert.Equal(
+            0,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    [Fact]
+    public async Task UnknownRun_ReturnsNotFoundForBothReadAndDecision()
+    {
+        await using var host = await ReviewApiHost.StartAsync(Database);
+        var runId = Guid.NewGuid();
+
+        var read = await host.Client.GetAsync($"/api/runs/{runId}/review");
+        Assert.Equal(HttpStatusCode.NotFound, read.StatusCode);
+
+        var decision = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{runId}/review/decision",
+            new ReviewDecisionRequest("approve", null));
+        Assert.Equal(HttpStatusCode.NotFound, decision.StatusCode);
+        var error = await decision.Content.ReadFromJsonAsync<ReviewErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal("run_not_found", error.Error);
+    }
+
+    [Fact]
+    public async Task StaleTask_ReturnsConflictAndNeverMerges()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            taskStatus: WorkItemStatus.Running,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await using var host = await ReviewApiHost.StartAsync(Database);
+
+        var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        var response = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{scenario.Run.Id}/review/decision",
+            new ReviewDecisionRequest("approve", null));
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<ReviewErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal("invalid_state", error.Error);
+        Assert.Equal(mainHead, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.True(Directory.Exists(scenario.Handle.Path));
+    }
+
+    [Fact]
+    public async Task MergeConflict_ReturnsConflictAndLeavesTheTaskInReview()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            includeConflictFile: true);
+        repo.WriteFile(ReviewScenarioFactory.ConflictFile, "the main branch version\n");
+        var conflictingCommit = repo.Commit("test: conflicting main change");
+        Assert.True(conflictingCommit.Succeeded, conflictingCommit.ToString());
+        var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        await using var host = await ReviewApiHost.StartAsync(Database);
+
+        var response = await host.Client.PostAsJsonAsync(
+            $"/api/runs/{scenario.Run.Id}/review/decision",
+            new ReviewDecisionRequest("approve", null));
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<ReviewErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal("merge_failed", error.Error);
+        Assert.Contains("conflict", error.Message, StringComparison.OrdinalIgnoreCase);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+        Assert.Equal(mainHead, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.True(string.IsNullOrWhiteSpace(repo.RunGit("status", "--porcelain").StandardOutput));
+        Assert.True(Directory.Exists(scenario.Handle.Path));
+    }
+
+    private sealed class ReviewApiHost : IAsyncDisposable
+    {
+        private readonly WebApplication _app;
+        private readonly HttpClient _client;
+
+        private ReviewApiHost(WebApplication app, HttpClient client)
+        {
+            _app = app;
+            _client = client;
+        }
+
+        public HttpClient Client => _client;
+
+        public static async Task<ReviewApiHost> StartAsync(DatabaseHarness database)
+        {
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+            {
+                EnvironmentName = "Development"
+            });
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+
+            var factory = database.CreateFactory();
+            var time = TimeProvider.System;
+
+            builder.Services.AddRouting();
+            builder.Services.AddLogging();
+            builder.Services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
+            builder.Services.AddSingleton(time);
+            builder.Services.AddSingleton<IWorktreeService>(
+                new GitWorktreeService(NullLogger<GitWorktreeService>.Instance));
+            builder.Services.AddSingleton<IRunEventSink>(new RunEventStore(factory, time));
+            builder.Services.AddSingleton(new SupervisorSignal(time));
+            builder.Services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+            builder.Services.AddSingleton<IOptions<SupervisorOptions>>(Options.Create(new SupervisorOptions
+            {
+                RetryBackoffSeconds = 0,
+                ReviewerRoleName = "Reviewer"
+            }));
+            builder.Services.AddScoped<ReviewService>();
+            builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());
+
+            var app = builder.Build();
+            app.MapReviewApi();
+            await app.StartAsync();
+
+            var address = app.Services
+                .GetRequiredService<IServer>()
+                .Features
+                .Get<IServerAddressesFeature>()!
+                .Addresses
+                .Single();
+
+            var client = new HttpClient { BaseAddress = new Uri(address) };
+            return new ReviewApiHost(app, client);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _client.Dispose();
+            await _app.StopAsync();
+            await _app.DisposeAsync();
+        }
+    }
+}

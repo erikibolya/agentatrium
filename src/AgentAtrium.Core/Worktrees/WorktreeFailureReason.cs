@@ -37,5 +37,26 @@ public enum WorktreeFailureReason
     /// A stale worktree registration is locked and git cannot prune it. A human must unlock or
     /// remove it with <c>git worktree unlock</c>/<c>git worktree remove</c> before retrying.
     /// </summary>
-    LockedWorktree
+    LockedWorktree,
+
+    /// <summary>The project default branch is <c>main</c>/<c>master</c>; AgentAtrium never auto-merges there.</summary>
+    ProtectedBranch,
+
+    /// <summary>The repository's main checkout is not on the project default branch.</summary>
+    WrongBranch,
+
+    /// <summary>The repository's main checkout has uncommitted changes; merging would mix them in.</summary>
+    DirtyRepository,
+
+    /// <summary>The run branch does not exist in the project repository.</summary>
+    BranchNotFound,
+
+    /// <summary>The run branch tip no longer matches the commit the human approved.</summary>
+    StaleCommit,
+
+    /// <summary>Git reported a merge conflict. The merge was aborted and the checkout kept clean.</summary>
+    MergeConflict,
+
+    /// <summary>Git failed to merge for a reason other than a conflict.</summary>
+    MergeFailed
 }

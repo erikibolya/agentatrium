@@ -79,10 +79,13 @@ Backlog -> Ready -> Running -> Review -> Done
 
 Rules:
 
-- A run cannot move a task directly to `Done`: the executor's only transition is `Running -> Review`. M2's temporary policy completes a verified run from `Review` to `Done` (`Supervisor:AutoCompleteReview`, default true); M3 replaces it with a reviewer gate.
-- A retry returns the task to `Ready` and records the attempt and feedback.
+- A run cannot move a task directly to `Done`: the executor's only transition is `Running -> Review`.
+- A successful run stays in `Review`. The supervisor starts a read-only reviewer session in the retained worktree and stores its structured verdict as evidence on an `Approval` row (`Kind="review"`). The reviewer's approval is not the task decision.
+- A human approves or rejects the reviewed run. Approve moves `Review -> Done`, merges the run branch into the project default branch and only then prunes the worktree/branch. Reject returns the task to `Ready` with the reviewer and human feedback (or to `Blocked` at the attempt budget) and keeps the worktree.
+- A retry returns the task to `Ready` and records the attempt and feedback. The next prompt carries the previous review feedback.
 - `Attempts >= MaxAttempts` forces `Blocked` and requires a human.
-- Every transition is persisted with a timestamp and an actor (supervisor, human, runner).
+- Every transition is persisted with a timestamp and an actor (supervisor, human, runner). The task row has no actor column; the durable `Approval` payload and the `task.transitioned` event carry the actor.
+- A task in `Review` is not an empty queue. The supervisor keeps the loop `Running` while any task waits for review, so a rejection can wake the retry instead of leaving the project stopped.
 
 ## 7. Run lifecycle
 
@@ -124,18 +127,17 @@ while not stopped:
   wait_for_idle(session) with timeout
   collect_result(run)                       # summary, diff, usage, todos
   verify = run_verify_command(project, worktree)
-  review = run_reviewer(task, worktree)     # read-only reviewer session
-
-  if verify.ok and review.approved:
-    mark_review_or_done(task)
-    open_pr_or_merge(worktree)              # policy per project
-  else:
-    retry_or_block(task, verify.feedback + review.feedback)
+  commit = commit_remaining_work(worktree)
+  mark_review(task)                         # Running -> Review, run Succeeded
+  review = run_reviewer(task, worktree)     # read-only reviewer session + typed verdict
+  record_review_evidence(review)            # Approval Kind="review", review.completed
+  # The task stays in Review. A human decides outside the loop:
+  #   approve -> merge branch -> Done -> prune; reject -> Ready/Blocked with feedback.
 ```
 
 ### Stop conditions
 
-- The project has no claimable Ready task at all and no run is active.
+- The project has no claimable Ready task at all, no run is active and no task is waiting in `Review`.
 - The project budget or the optional daily budget is exhausted.
 - The loop deadline is reached.
 - The last `MaxConsecutiveFailures` terminal runs that started since the current Start are all failures.
@@ -145,6 +147,8 @@ while not stopped:
 A ready task held back by a retry backoff is **not** an empty queue. The loop asks the queue for the earliest `AvailableAt` across claimable Ready rows (status Ready and `Attempts < MaxAttempts`, the same predicate as the claim), returns `NoWork` while it is in the future and keeps polling; the next claim after the backoff runs the retry instead of stopping the project. A Ready row that is already due but was not claimed (another worker or a race) is also a wait, not a stop. A Ready row at or above its attempt limit is unclaimable and is ignored, so legacy or hand-repaired data cannot hold the loop in a backoff wait forever.
 
 The queue-empty decision is a snapshot, not a reservation. With more than one supervisor, another worker can claim or requeue the last Ready row between the `GetNextReadyAtAsync` read and `TryStopAsync`; the stop is still written and the Ready task waits for the next Start. Queue invariants are not violated, and the intended deployment is one worker per project. Budget and deadline checks are likewise per tick rather than atomic with a claim.
+
+A task in `Review` is also not an empty queue. When nothing is claimable, no run is active and no retry backoff is pending, the loop checks for a Review task in the project. If one exists it returns `NoWork` with a "waiting for a human review decision" detail and leaves the loop `Running`; the human decision (approve or reject) is outside the loop, and a rejection's signal wakes the worker into the retry. The loop stops `QueueEmpty` only when there is no claimable Ready task, no active run, no retry backoff and no Review task.
 
 Lease recovery is part of the supervisor, not a manual repair. On worker startup, before the first claim, and then every `Supervisor:RecoveryIntervalSeconds` (default 60), the worker calls `ITaskQueue.RecoverExpiredAsync` for the supervised project (the loop's project selection: the oldest project). The recovery timer is independent of `ProjectLoops`: it runs while the loop is Running, Paused or Stopped, because an expired lease left by a crashed worker must not keep a task Running forever just because a human stopped the loop. It never claims work and never touches another project. A failed attempt is logged, reported in `SupervisorState` as the latest recovery error and retried on the next interval; it does not stop the worker or the host. Recovery itself is the queue transaction in section 10: the orphan run becomes `Failed`/`LeaseExpired` with a `run.failed` event, its pending approvals expire, and the task returns to `Ready` after the 30-second recovery backoff (or is blocked at the attempt limit). A live lease and a Running row without a lease are untouched. The recovered task is claimable on the next tick after its backoff, as a new attempt with no duplicate run.
 
@@ -158,6 +162,26 @@ A task that leaves the queue for a reason other than success is persisted in `Ta
 
 Human loop transitions are durable and conditional: Start is allowed only from Stopped, Pause only from Running, Resume only from Paused, and Stop from Running or Paused. Start sets the deadline from `Supervisor:MaxLoopHours`; Pause keeps it; Resume shifts it forward by the paused duration so time spent paused does not consume the loop's wall-clock budget. Every transition records the actor and time, and a concurrent transition is reported as a conflict rather than overwritten.
 
+### Review gate (M3)
+
+After a verified, committed run, `RunLifecycle` leaves the task in `Review` and records the durable `review.pending` marker with the run's agent cost. `Supervisor:AutoCompleteReview` defaults to `false`; setting it to `true` is an explicit emergency/legacy auto-complete mode for gated tests, not the product path.
+
+The supervisor then runs one reviewer pass in the run's retained worktree:
+
+- **Role.** The reviewer role is the project role named `Supervisor:ReviewerRoleName` (default `Reviewer`). The seed ships it with `edit:"deny"` and `shell:"deny"`. A missing role, a blank `AgentName` or an invalid model is a typed review error; no session is started, no approval is fabricated, and the task stays in `Review`.
+- **Read-only intent.** The prompt forbids editing, committing, merging, rebasing, tagging, pushing and running write commands. The gate also records `HEAD` and the dirty state before the session and checks both after it. A changed worktree or `HEAD` is a typed `ReviewerModifiedWorktree` error and the verdict is discarded.
+- **Evidence.** The reviewer sees the task, acceptance criteria, attempt, commit, branch, worktree, diff stat, agent summary, verify command/exit/duration/stdout/stderr excerpts and the structured-verdict schema. The prompt is deterministic and bounded: task text 8 KB, diff 4 KB, verify output 2 KB per stream, run summary 2 KB.
+- **Verdict.** The model must return one JSON object: `verdict` (`approve`/`reject`), `summary`, `findings[{file,line,severity,message}]` and `feedback`. `severity` is `blocker`, `major`, `minor` or `nit`. The parser accepts one fenced block or the first object, caps 100 findings, and rejects missing/invalid fields. A malformed answer, an OpenCode failure, a timeout or an oversized answer is stored as a typed `error` verdict with `ApprovalStatus.Pending`; it is never converted to an approval.
+- **Storage.** The verdict is one `Approvals` row with `Kind="review"` and a JSON payload (`schema:"review/v1"`) carrying the verdict, summary, findings, feedback, reviewer role/agent/model/session, commit/branch/worktree, diff stat, verify evidence, error code/message and cost. `review.completed` is emitted on the run. The payload has no schema migration; the existing `Approvals.PayloadJson` jsonb column is the store.
+- **Human decision.** The reviewer verdict is evidence. The task stays in `Review` even when the reviewer approves. A human decision is one `Approvals` row with `Kind="review.decision"`, `Status=Approved|Rejected`, actor `human`, timestamp and a `review.decision/v1` payload that snapshots the reviewer verdict, feedback and findings plus the merge/prune outcome.
+- **Approve.** The run branch is merged into `Project.DefaultBranch` in the project's main checkout with `--no-ff`. The merge refuses `main`/`master`, a checkout on another branch, a dirty checkout, a missing branch and a branch tip that no longer equals the approved commit. A conflict is aborted and reported as a typed `MergeConflict`; the task stays in `Review`, the worktree/branch stay and the main checkout is left clean. Only after a successful merge does the service move `Review -> Done` in a conditional transaction with the decision row, then remove the worktree and delete the merged branch. A prune failure after the merge is recorded in the decision payload as `worktreePruned=false` + `pruneError` and emitted as `review.prune_failed`; the task stays `Done` because the merge is the truth, and a repeated approve retries only the prune.
+- **Reject.** The human feedback (or the reviewer feedback/summary when the human leaves it blank) is required and capped at 4 KB. Below the attempt budget the task returns to `Ready` at `now + Supervisor:RetryBackoffSeconds` with the lease cleared; at `Attempts >= MaxAttempts` it becomes `Blocked` with `TaskStopReason.MaxAttempts`. The worktree and branch are kept for inspection and the retry. The transition and `review.rejected` events carry the feedback, and `SupervisorSignal` wakes the loop. The executor loads the latest rejected `review.decision` payload when it renders the next prompt, so the reviewer findings, reviewer feedback and human feedback are all present in the next attempt.
+- **Idempotence.** A second identical decision returns the persisted state without a second merge, prune or transition; only a still-unfinished prune is retried. A different decision after the first, a stale run that is no longer the newest attempt for the task, or a task that is no longer in `Review` is a typed conflict and changes nothing.
+- **Loop behaviour.** A `Review` task is not an empty queue. The supervisor returns `NoWork` with a "waiting for a human review decision" detail and keeps the project loop `Running`; the deadline, budget and repeated-failure gates still apply. A reject wakes the loop so the retry can run; a human Stop/Pause still wins.
+- **Auth boundary.** `GET/POST /api/runs/{runId}/review[/decision]` are unauthenticated like the loop API. They are a local/LAN control surface and must not be exposed publicly before the M5 auth boundary.
+
+Residual M3 risks: the merge is a local git merge in the project's main checkout, not a PR/CI gate; there is no force push and no merge to `main`/`master`; a merge that commits before its decision row is written can leave merged code with the task still in `Review` (a retry re-checks `AlreadyMerged` and completes the decision), and a crash after the merge and task transition but before the prune leaves the worktree for the retried approve. Reviewer session cost is recorded in the approval payload but is not added to a run or to the project budget (the budget gate sums terminal runs only). Reviewer permissions depend on the OpenCode role configuration; the worktree check is the fallback, not an OS sandbox.
+
 ### Definition of done
 
 A task is done only when:
@@ -165,20 +189,19 @@ A task is done only when:
 1. The agent reports completion.
 2. The project's verify command exits 0 in the worktree.
 3. The diff is non-empty and within the task's scope.
-4. A read-only reviewer approves against the acceptance criteria.
-5. Merge or deploy follows the project policy (human gate where required).
+4. A read-only reviewer returns a structured verdict for the run, and a human approves the review.
+5. Merge follows the project policy: a local merge into the project default branch, never `main`/`master`; the worktree is pruned only after the merge succeeds.
 
 The run executor owns exactly one task transition: after a verified commit it moves the task
-`Running -> Review` in the same lease-guarded transaction that marks the run `Succeeded`. M2.11's
-`RunLifecycle` owns every transition after that: the temporary `Review -> Done` completion
-(`Supervisor:AutoCompleteReview`, default true for M2), the failure/retry/block transition, and the
-review verdicts that M3 adds in `Review`. A failure returns the task to `Ready` with
-`RetryBackoffSeconds` until `Attempts >= MaxAttempts`, then blocks with a mapped `TaskStopReason`
-(`HumanBlocked` for configuration failures). The lifecycle also updates the run's agent instance
-(`Idle` for a retry or a completed review, `Error` for a block) and adds the persisted run cost
-exactly once. The task's worktree and branch are retained after the run, success or failure, until
-M3 removes the checkout after review/merge. The worktree is the review artifact; the executor never
-deletes it.
+`Running -> Review` in the same lease-guarded transaction that marks the run `Succeeded`. The
+reviewer gate then records its verdict on an `Approval` row and the task stays in `Review`. The
+human decision service owns the later transitions: `Review -> Done` with the merge, or
+`Review -> Ready|Blocked` with the feedback. A failure before review returns the task to `Ready`
+with `RetryBackoffSeconds` until `Attempts >= MaxAttempts`, then blocks with a mapped
+`TaskStopReason` (`HumanBlocked` for configuration failures). The lifecycle also updates the run's
+agent instance (`Idle` for a retry or a completed review, `Error` for a block) and adds the
+persisted run cost exactly once. The task's worktree and branch are retained after the run, success
+or failure, until the human approval merges and prunes them; a rejection keeps them for the retry.
 
 ## 9. OpenCode integration
 
@@ -221,7 +244,7 @@ Core tables:
 | `Runs` | `Id`, `TaskId`, `AgentInstanceId`, `OpenCodeSessionId`, `Status`, `Attempt`, `WorktreePath`, `BranchName`, `CommitSha`, `PromptText`, `UsageJson`, `DiffStat`, `VerifyCommand`, `VerifyExitCode`, `VerifyStdout`, `VerifyStderr`, `VerifyDurationMs`, `FailureReason`, `Feedback`, `StartedAt`, `EndedAt`, `CostUsd`, `Tokens`, `Summary` |
 | `RunEvents` | `Id` (UUIDv7), `RunId`, `Type`, `PayloadJson`, `CreatedAt` |
 | `ProjectLoops` | `Id`, `ProjectId` (unique), `Status`, `StopReason`, `StopDetail`, `StartedAt`, `DeadlineAt`, `UpdatedAt`, `UpdatedBy`, `LastHeartbeatAt` |
-| `Approvals` | `Id`, `RunId`, `Kind`, `PayloadJson`, `Status`, `CreatedAt`, `DecidedAt` |
+| `Approvals` | `Id`, `RunId`, `Kind`, `PayloadJson`, `Status`, `CreatedAt`, `DecidedAt` — also stores the reviewer verdict (`Kind="review"`) and the human decision (`Kind="review.decision"`) without a schema change |
 
 Queue claim (Postgres):
 
@@ -298,11 +321,13 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - `/office-preview` is a standalone preview of the same `PixelOfficeView` with the same `IDashboardService` read policy, empty state and paused last-good behaviour. It is a documented alias/preview route, not a second office implementation.
 - Limitations: the floor has eight interactive desk positions; agents beyond that range stay visible in the sidebar but are not drawn on the canvas. The sidebar is hidden below the `lg` breakpoint. Wider viewports constrain the 16:9 scene by height and pillarbox it with side margins; taller/narrower viewports letterbox it with top and bottom margins.
 
-### Runs (M2.15 read-only history, M3+ actions)
+### Runs (M2.15 read-only history, M3 review actions)
 
-- Read-only history at `/runs`: every persisted run newest first, with status, task, agent, attempt, started/ended, duration, cost and failure reason. An empty database shows an empty state; no demo rows are invented.
-- Detail at `/runs/{id:guid}`: task description and acceptance criteria, project, agent, attempt, session id, prompt, summary, diff stat, commit, worktree/branch, verify command/exit/stdout/stderr/duration, failure/feedback and the persisted `RunEvents` timeline ordered by `(CreatedAt, Id)`. Missing values render as `—`; an unknown run id uses the NotFound page.
-- M3+ actions: review verdict, merge approval and replay of a finished run. The read-only pages do not render disabled controls for them.
+- Read-only history at `/runs`: every persisted run newest first, with status, task, agent, attempt, started/ended, duration, cost, failure reason and the reviewer verdict/human decision badge. An empty database shows an empty state; no demo rows are invented.
+- Detail at `/runs/{id:guid}`: task description and acceptance criteria, project, agent, attempt, session id, prompt, summary, diff stat, commit, worktree/branch, verify command/exit/stdout/stderr/duration, failure/feedback, reviewer verdict with findings, the human decision with merge/prune evidence and the persisted `RunEvents` timeline ordered by `(CreatedAt, Id)`. Missing values render as `—`; an unknown run id uses the NotFound page.
+- Review panel: reviewer verdict, summary, findings (`file:line`, severity, message), reviewer feedback, reviewer/session/commit and error code when the reviewer failed; the human decision with actor/time, merged commit/default branch, worktree pruned and branch deleted states, and a visible prune error. Approve/Reject controls appear only while the task is `Review`, the run is `Succeeded` and no human decision exists. The panel re-reads after every action and never shows an optimistic success.
+- The board Review column and card show the reviewer verdict and decision badge with the finding count; the office sidebar shows the same persisted review state. Selecting a card opens the review panel in the run-detail sidebar.
+- M3+ remaining action: replaying a finished run. The read-only pages do not render disabled controls for it.
 
 ### Settings (M3+)
 
@@ -311,10 +336,10 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 
 ## 12. Safety and budgets
 
-- One git worktree per task run. Never let two coding agents share a checkout. The run worktree and branch are retained until review/merge; M3 prunes them after the merge decision.
-- No autonomous merge, deploy or destructive command without a project policy and, by default, a human gate.
+- One git worktree per task run. Never let two coding agents share a checkout. The run worktree and branch are retained until review/merge; the human approve path prunes them only after a successful merge into the project default branch, and a reject keeps them for the retry.
+- No autonomous merge, deploy or destructive command without a project policy and, by default, a human gate. M3's merge is a human action. It never auto-merges `main`/`master`, refuses a dirty or wrong-branch checkout, aborts a conflict and leaves the checkout clean.
 - Provider keys stay in OpenCode's configuration. AgentAtrium never stores them.
-- The app is a control surface for shell-capable agents. Do not expose it publicly without auth. LAN/VPN first. The loop control API (`/api/loop/...`) is unauthenticated in M2 and follows the same rule.
+- The app is a control surface for shell-capable agents. Do not expose it publicly without auth. LAN/VPN first. The loop control API (`/api/loop/...`) and the review API (`/api/runs/{id}/review...`) are unauthenticated in M3 and follow the same rule.
 - Budgets: project and per-day hard stops are enforced by the supervisor before each claim. The project gate sums the persisted cost of terminal runs; the daily gate sums terminal runs started in the current UTC day. Both stop at or above the configured limit, use decimal arithmetic and persist `BudgetExhausted` with the limit and spend. Zero is a valid no-spend limit; a negative limit is invalid and is treated as an exhausted budget stop with an explicit detail. Per-task budgets and budget alerts are later work.
 - The M2.17 preview (`agent-atrium.ibolya.cz`) is an explicitly temporary LAN/VPN-only exception: no app auth, no public route. The M5 auth boundary is required before any public exposure. The stack is managed by Komodo in the real deployment. It runs a dedicated, isolated OpenCode server with only the preview clone visible and a read-only model auth file; never the shared OpenCode container or its config directory.
 - Kill switch: Stop detaches the supervisor, cancels the run and leaves the worktree for inspection.
@@ -326,17 +351,17 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 | **M0** | Solution, Blazor shell, Postgres, seed, board, office canvas, CI | Build green, tests green, dashboard renders |
 | **M1** | OpenCode observer: sessions, events, tool calls, reconnect | A live session appears and updates without refresh |
 | **M2** | Supervisor: claim, worktree, run, verify, retry, stop | Five seeded tasks drain to Done on a toy repo |
-| **M3** | Review gate + approvals + runs view | Rejected work returns with feedback; a human can approve a merge |
+| **M3** | Review gate + human approvals + runs review actions | A successful run stays in Review with a persisted reviewer verdict; a human approves a local merge into the default branch and the worktree is pruned, or rejects with feedback that reaches the next prompt; a conflict/prune failure is typed and visible |
 | **M4** | Budgets, sandbox, kill switch, notifications | A budget stop is recorded and visible |
 | **M5** | Auth, Docker/Holly, replay, polish | Deployed behind auth with a documented runbook |
 
 ## 14. Testing
 
-- Unit: state machines, prompt rendering, event normalization, budget math.
-- Integration: Postgres via Testcontainers, EF migrations, queue claim with `SKIP LOCKED`.
-- Contract: a fake OpenCode server that streams recorded events.
-- E2E: create a task, start the loop, assert the task reaches Done, assert the diff and the run log.
-- UI: board renders the seeded states; office canvas mounts and destroys cleanly; clicking a card selects the agent.
+- Unit: state machines, prompt rendering (builder and reviewer), event normalization, budget math, reviewer verdict parsing.
+- Integration: Postgres via Testcontainers, EF migrations, queue claim with `SKIP LOCKED`, review approval persistence, merge and prune against real git.
+- Contract: a fake OpenCode server that streams recorded events and returns a scripted reviewer verdict.
+- E2E: create a task, start the loop, assert the task reaches Review with a reviewer verdict; approve and assert the merge/prune; reject and assert the next prompt.
+- UI: board renders the seeded states and review badges; office canvas mounts and destroys cleanly; the run detail renders the reviewer verdict, findings and the approve/reject controls.
 
 See `docs/TESTING.md` for the current inventory.
 

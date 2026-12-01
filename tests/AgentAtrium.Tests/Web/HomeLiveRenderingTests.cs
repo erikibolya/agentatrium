@@ -1,4 +1,4 @@
-#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+﻿#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
@@ -643,6 +643,7 @@ public sealed class HomeLiveRenderingTests
         services.AddSingleton(new ProjectLoopStore(factory, TimeProvider.System));
         services.AddSingleton<ITaskQueue>(new DapperTaskQueue(factory));
         services.AddSingleton<LoopControlService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
     }
 
     private sealed class UnusedDbContextFactory : IDbContextFactory<AtriumDbContext>
