@@ -38,6 +38,7 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
             ["high-old", "high-new", "middle", "low"],
             snapshot.Tasks.Select(task => task.Title).ToArray());
         Assert.Equal([1, 1, 2, 3], snapshot.Tasks.Select(task => task.Priority).ToArray());
+        Assert.All(snapshot.Tasks, task => Assert.NotEqual(default, task.CreatedAt));
     }
 
     private sealed class OfflineOpenCodeClient : IOpenCodeClient

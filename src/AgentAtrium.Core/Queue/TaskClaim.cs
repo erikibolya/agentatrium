@@ -8,8 +8,9 @@ namespace AgentAtrium.Core.Queue;
 /// detached from any DbContext; mutate it through the queue, not through this snapshot.
 /// </summary>
 /// <param name="Task">The claimed task, already in <see cref="WorkItemStatus.Running"/> with the incremented attempt.</param>
-/// <param name="Attempt">The attempt number the claim starts. The first claim is 1.</param>
 /// <param name="LeaseOwner">The owner string that guards renew, release, requeue and block.</param>
+/// <param name="Attempt">The attempt number the claim starts. The first claim is 1. The attempt is
+/// part of the guard, so a claim left over from an earlier attempt cannot move the task.</param>
 /// <param name="LeaseUntil">When the lease expires unless it is renewed.</param>
 public sealed record TaskClaim(
     TaskItem Task,

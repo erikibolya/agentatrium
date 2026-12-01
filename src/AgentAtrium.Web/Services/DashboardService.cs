@@ -66,8 +66,6 @@ public sealed class DashboardService(
             .Include(t => t.Runs)
             .ThenInclude(r => r.Agent)
             .Where(t => t.ProjectId == project.Id)
-            .OrderBy(t => t.Priority)
-            .ThenBy(t => t.CreatedAt)
             .ToListAsync(cancellationToken);
 
         var agentCards = agents
@@ -84,8 +82,8 @@ public sealed class DashboardService(
                 a.CostToday))
             .ToList();
 
-        var taskCards = tasks
-            .Select(t =>
+        var taskCards = BoardOrdering.Sort(
+            tasks.Select(t =>
             {
                 var latestAgent = t.Runs
                     .OrderByDescending(r => r.StartedAt)
@@ -102,9 +100,9 @@ public sealed class DashboardService(
                     latestAgent?.Initials,
                     latestAgent?.Color,
                     t.StartedAt,
-                    t.Description);
-            })
-            .ToList();
+                    t.Description,
+                    t.CreatedAt);
+            }));
 
         return new DashboardSnapshot(
             project.Name,

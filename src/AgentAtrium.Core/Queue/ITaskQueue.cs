@@ -6,9 +6,10 @@ namespace AgentAtrium.Core.Queue;
 /// The durable task queue the supervisor claims from.
 /// </summary>
 /// <remarks>
-/// Every mutation after a claim is owner-guarded: a caller that no longer holds the lease cannot
-/// move the task. Implementations must be safe for concurrent claimants; a task is leased to
-/// exactly one owner until it is released, requeued, blocked or its lease expires.
+/// Every mutation after a claim is guarded by the lease owner and the attempt number: a caller
+/// that no longer holds the lease, or that holds an older claim of the same task, cannot move it.
+/// Implementations must be safe for concurrent claimants; a task is leased to exactly one owner
+/// until it is released, requeued, blocked or its lease expires.
 /// </remarks>
 public interface ITaskQueue
 {
@@ -24,24 +25,30 @@ public interface ITaskQueue
         TimeSpan lease,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Extends the lease of a task the caller still owns.</summary>
-    /// <returns><c>false</c> when the owner no longer holds the task; the lease is then untouched.</returns>
+    /// <summary>Extends the lease of a task the caller still owns at the same attempt.</summary>
+    /// <returns><c>false</c> when the owner or attempt no longer matches; the lease is then untouched.</returns>
     Task<bool> RenewAsync(
         TaskClaim claim,
         DateTimeOffset until,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Returns a claimed task to <see cref="WorkItemStatus.Ready"/> and clears the lease.</summary>
-    /// <returns><c>false</c> when the owner no longer holds the task.</returns>
+    /// <summary>
+    /// Returns a claimed task to <see cref="WorkItemStatus.Ready"/> and clears the lease and the
+    /// start time. When the attempt budget is already exhausted, the task is blocked with
+    /// <see cref="TaskStopReason.MaxAttempts"/> instead: it could not be claimed again.
+    /// </summary>
+    /// <returns><c>false</c> when the owner or attempt no longer matches.</returns>
     Task<bool> ReleaseAsync(
         TaskClaim claim,
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Returns a claimed task to <see cref="WorkItemStatus.Ready"/>, clears the lease and holds it
-    /// back until <paramref name="availableAt"/> (the retry backoff).
+    /// Returns a claimed task to <see cref="WorkItemStatus.Ready"/>, clears the lease and the start
+    /// time, and holds it back until <paramref name="availableAt"/> (the retry backoff). When the
+    /// attempt budget is already exhausted, the task is blocked with
+    /// <see cref="TaskStopReason.MaxAttempts"/> instead: it could not be claimed again.
     /// </summary>
-    /// <returns><c>false</c> when the owner no longer holds the task.</returns>
+    /// <returns><c>false</c> when the owner or attempt no longer matches.</returns>
     Task<bool> RequeueAsync(
         TaskClaim claim,
         DateTimeOffset availableAt,
@@ -51,7 +58,7 @@ public interface ITaskQueue
     /// Moves a claimed task to <see cref="WorkItemStatus.Blocked"/>, clears the lease and records
     /// why it left the queue.
     /// </summary>
-    /// <returns><c>false</c> when the owner no longer holds the task.</returns>
+    /// <returns><c>false</c> when the owner or attempt no longer matches.</returns>
     Task<bool> BlockAsync(
         TaskClaim claim,
         TaskStopReason reason,
@@ -67,8 +74,9 @@ public interface ITaskQueue
     /// Reclaims tasks whose lease expired before <paramref name="now"/>. Only tasks that are still
     /// <see cref="WorkItemStatus.Running"/> and hold a lease are considered, so rows that never had
     /// one (for example demo seed data) are untouched. The orphaned active run is marked
-    /// <see cref="RunStatus.Failed"/>; the task is requeued with a backoff, or blocked with
-    /// <see cref="TaskStopReason.MaxAttempts"/> when it has no attempts left.
+    /// <see cref="RunStatus.Failed"/>, its pending approvals are expired, and the task is requeued
+    /// with a backoff, or blocked with <see cref="TaskStopReason.MaxAttempts"/> when it has no
+    /// attempts left.
     /// </summary>
     /// <returns>The number of expired leases recovered.</returns>
     Task<int> RecoverExpiredAsync(

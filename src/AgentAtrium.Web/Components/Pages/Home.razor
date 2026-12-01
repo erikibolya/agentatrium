@@ -319,11 +319,9 @@ else
     }
 
     private IReadOnlyList<TaskCard> TasksFor(WorkItemStatus status) =>
-        _snapshot?.Tasks
-            .Where(t => t.Status == status)
-            .OrderBy(t => t.Priority)
-            .ThenBy(t => t.StartedAt)
-            .ToList() ?? [];
+        _snapshot is null
+            ? []
+            : BoardOrdering.Sort(_snapshot.Tasks.Where(t => t.Status == status));
 
     private bool IsTaskSelected(TaskCard task) =>
         SelectedAgent is not null && task.AgentName == SelectedAgent.Name;

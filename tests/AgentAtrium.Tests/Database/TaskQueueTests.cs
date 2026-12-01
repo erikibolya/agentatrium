@@ -3,6 +3,7 @@ using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace AgentAtrium.Tests.Database;
 
@@ -70,6 +71,43 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         var owners = stored.Select(task => task.LeaseOwner!).OrderBy(owner => owner).ToArray();
         Assert.Equal(["worker-a", "worker-b"], owners);
         Assert.All(stored, task => Assert.Equal(1, task.Attempts));
+    }
+
+    [Fact]
+    public async Task TryClaim_SkipsRowsLockedByAnotherTransactionWithoutBlocking()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var locked = TestData.NewTask(project, "locked", priority: 1, createdAt: now.AddMinutes(-2));
+        var next = TestData.NewTask(project, "next", priority: 2, createdAt: now.AddMinutes(-1));
+        await SaveAsync(project, locked, next);
+
+        // Hold a row lock on the highest-priority candidate. Without SKIP LOCKED the claim would
+        // wait for this transaction and the timeout below would fail the test.
+        await using var connection = new NpgsqlConnection(Database.ConnectionString);
+        await connection.OpenAsync();
+        await using var lockTransaction = await connection.BeginTransactionAsync();
+        await using (var lockCommand = new NpgsqlCommand(
+            """
+            SELECT "Id" FROM "TaskItems" WHERE "Id" = @id FOR UPDATE
+            """,
+            connection,
+            lockTransaction))
+        {
+            lockCommand.Parameters.AddWithValue("id", locked.Id);
+            Assert.Equal(locked.Id, (Guid)(await lockCommand.ExecuteScalarAsync())!);
+        }
+
+        var claim = await Queue
+            .TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10))
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.NotNull(claim);
+        Assert.Equal(next.Id, claim.TaskId);
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(locked.Id)).Status);
+        Assert.Equal(WorkItemStatus.Running, (await ReadTaskAsync(next.Id)).Status);
+
+        await lockTransaction.RollbackAsync();
     }
 
     [Fact]
@@ -165,6 +203,30 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
+    public async Task StaleAttempt_CannotMutateANewerClaimByTheSameOwner()
+    {
+        var graph = await SeedGraphAsync();
+        var first = await ClaimAsync(graph);
+        Assert.True(await Queue.ReleaseAsync(first));
+
+        var second = await Queue.TryClaimAsync(graph.Project.Id, "worker-1", TimeSpan.FromMinutes(10));
+        Assert.NotNull(second);
+        Assert.Equal(2, second.Attempt);
+
+        Assert.False(await Queue.RenewAsync(first, DateTimeOffset.UtcNow.AddHours(1)));
+        Assert.False(await Queue.ReleaseAsync(first));
+        Assert.False(await Queue.RequeueAsync(first, DateTimeOffset.UtcNow.AddMinutes(5)));
+        Assert.False(await Queue.BlockAsync(first, TaskStopReason.HumanBlocked, "stale attempt"));
+
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Running, stored.Status);
+        Assert.Equal(2, stored.Attempts);
+        Assert.Equal("worker-1", stored.LeaseOwner);
+        Assert.Equal(second.LeaseUntil, stored.LeaseUntil!.Value, TimeSpan.FromMilliseconds(1));
+        Assert.Null(stored.StopReason);
+    }
+
+    [Fact]
     public async Task Release_ReturnsTheTaskToReadyAndClearsTheLease()
     {
         var graph = await SeedGraphAsync();
@@ -176,11 +238,31 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal(WorkItemStatus.Ready, stored.Status);
         Assert.Null(stored.LeaseOwner);
         Assert.Null(stored.LeaseUntil);
+        Assert.Null(stored.StartedAt);
 
         var reclaimed = await Queue.TryClaimAsync(graph.Project.Id, "worker-2", TimeSpan.FromMinutes(10));
         Assert.NotNull(reclaimed);
         Assert.Equal(graph.Task.Id, reclaimed.TaskId);
         Assert.Equal(2, reclaimed.Attempt);
+    }
+
+    [Fact]
+    public async Task Release_BlocksWhenTheAttemptBudgetIsExhausted()
+    {
+        var graph = await SeedGraphAsync(attempts: 2, maxAttempts: 3);
+        var claim = await ClaimAsync(graph);
+        Assert.Equal(3, claim.Attempt);
+
+        Assert.True(await Queue.ReleaseAsync(claim));
+
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, stored.Status);
+        Assert.Equal(TaskStopReason.MaxAttempts, stored.StopReason);
+        Assert.Contains("3 of 3", stored.StopDetail, StringComparison.Ordinal);
+        Assert.Null(stored.LeaseOwner);
+        Assert.Null(stored.LeaseUntil);
+        Assert.Equal(0, await Queue.CountReadyAsync(graph.Project.Id));
+        Assert.Null(await Queue.TryClaimAsync(graph.Project.Id, "worker-2", TimeSpan.FromMinutes(10)));
     }
 
     [Fact]
@@ -196,6 +278,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal(WorkItemStatus.Ready, stored.Status);
         Assert.Null(stored.LeaseOwner);
         Assert.Null(stored.LeaseUntil);
+        Assert.Null(stored.StartedAt);
         Assert.Equal(availableAt, stored.AvailableAt, TimeSpan.FromMilliseconds(1));
 
         Assert.Null(await Queue.TryClaimAsync(graph.Project.Id, "worker-2", TimeSpan.FromMinutes(10)));
@@ -205,6 +288,24 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         var reclaimed = await Queue.TryClaimAsync(graph.Project.Id, "worker-2", TimeSpan.FromMinutes(10));
         Assert.NotNull(reclaimed);
         Assert.Equal(2, reclaimed.Attempt);
+    }
+
+    [Fact]
+    public async Task Requeue_BlocksWhenTheAttemptBudgetIsExhausted()
+    {
+        var graph = await SeedGraphAsync(attempts: 2, maxAttempts: 3);
+        var claim = await ClaimAsync(graph);
+        Assert.Equal(3, claim.Attempt);
+
+        Assert.True(await Queue.RequeueAsync(claim, DateTimeOffset.UtcNow.AddMinutes(5)));
+
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, stored.Status);
+        Assert.Equal(TaskStopReason.MaxAttempts, stored.StopReason);
+        Assert.Contains("3 of 3", stored.StopDetail, StringComparison.Ordinal);
+        Assert.Null(stored.LeaseOwner);
+        Assert.Null(stored.LeaseUntil);
+        Assert.Equal(0, await Queue.CountReadyAsync(graph.Project.Id));
     }
 
     [Fact]
@@ -260,6 +361,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Null(stored.LeaseUntil);
         Assert.Equal(now + DapperTaskQueue.RecoveryBackoff, stored.AvailableAt, TimeSpan.FromMilliseconds(1));
         Assert.Null(stored.StopReason);
+        Assert.Null(stored.StartedAt);
 
         var run = await ReadRunAsync(graph.Task.Id);
         Assert.Equal(RunStatus.Failed, run.Status);
@@ -273,6 +375,54 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         var reclaimed = await Queue.TryClaimAsync(graph.Project.Id, "worker-2", TimeSpan.FromMinutes(10));
         Assert.NotNull(reclaimed);
         Assert.Equal(2, reclaimed.Attempt);
+    }
+
+    [Fact]
+    public async Task RecoverExpired_ExpiresPendingApprovalsOnTheFailedRun()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+        var run = await AddActiveRunAsync(graph, claim.Attempt, RunStatus.WaitingForApproval);
+
+        Guid pendingId;
+        Guid approvedId;
+        var decidedAt = DateTimeOffset.UtcNow.AddMinutes(-5);
+        await using (var db = Database.CreateDbContext())
+        {
+            var pending = new Approval
+            {
+                RunId = run.Id,
+                Status = ApprovalStatus.Pending
+            };
+            var approved = new Approval
+            {
+                RunId = run.Id,
+                Status = ApprovalStatus.Approved,
+                DecidedAt = decidedAt
+            };
+            db.Approvals.AddRange(pending, approved);
+            await db.SaveChangesAsync();
+            pendingId = pending.Id;
+            approvedId = approved.Id;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var recovered = await Queue.RecoverExpiredAsync(graph.Project.Id, now);
+
+        Assert.Equal(1, recovered);
+        await using var verify = Database.CreateDbContext();
+        var pendingStored = await verify.Approvals.AsNoTracking().SingleAsync(a => a.Id == pendingId);
+        Assert.Equal(ApprovalStatus.Expired, pendingStored.Status);
+        Assert.NotNull(pendingStored.DecidedAt);
+        Assert.Equal(now, pendingStored.DecidedAt.Value, TimeSpan.FromMilliseconds(1));
+
+        var approvedStored = await verify.Approvals.AsNoTracking().SingleAsync(a => a.Id == approvedId);
+        Assert.Equal(ApprovalStatus.Approved, approvedStored.Status);
+        Assert.Equal(decidedAt, approvedStored.DecidedAt!.Value, TimeSpan.FromMilliseconds(1));
+
+        var runStored = await verify.Runs.AsNoTracking().SingleAsync(r => r.Id == run.Id);
+        Assert.Equal(RunStatus.Failed, runStored.Status);
     }
 
     [Fact]
@@ -424,19 +574,24 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
             .ExecuteUpdateAsync(setters => setters.SetProperty(task => task.LeaseUntil, DateTimeOffset.UtcNow.AddMinutes(-1)));
     }
 
-    private async Task AddActiveRunAsync(TaskGraph graph, int attempt)
+    private async Task<Run> AddActiveRunAsync(
+        TaskGraph graph,
+        int attempt,
+        RunStatus status = RunStatus.Running)
     {
         await using var db = Database.CreateDbContext();
-        db.Runs.Add(new Run
+        var run = new Run
         {
             TaskId = graph.Task.Id,
             AgentInstanceId = graph.Agent.Id,
             OpenCodeSessionId = $"ses_test_{Guid.NewGuid():N}",
-            Status = RunStatus.Running,
+            Status = status,
             Attempt = attempt,
             WorktreePath = "/tmp/agentatrium-tests/worktree",
             BranchName = "feat/test"
-        });
+        };
+        db.Runs.Add(run);
         await db.SaveChangesAsync();
+        return run;
     }
 }

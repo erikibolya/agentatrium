@@ -53,6 +53,7 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
         SET "LeaseUntil" = @leaseUntil
         WHERE "Id" = @taskId
           AND "LeaseOwner" = @owner
+          AND "Attempts" = @attempt
           AND "Status" = 'Running';
         """;
 
@@ -60,9 +61,11 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
         UPDATE "TaskItems"
         SET "Status" = 'Ready',
             "LeaseOwner" = NULL,
-            "LeaseUntil" = NULL
+            "LeaseUntil" = NULL,
+            "StartedAt" = NULL
         WHERE "Id" = @taskId
           AND "LeaseOwner" = @owner
+          AND "Attempts" = @attempt
           AND "Status" = 'Running';
         """;
 
@@ -71,9 +74,11 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
         SET "Status" = 'Ready',
             "LeaseOwner" = NULL,
             "LeaseUntil" = NULL,
+            "StartedAt" = NULL,
             "AvailableAt" = @availableAt
         WHERE "Id" = @taskId
           AND "LeaseOwner" = @owner
+          AND "Attempts" = @attempt
           AND "Status" = 'Running';
         """;
 
@@ -86,6 +91,7 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
             "StopDetail" = @detail
         WHERE "Id" = @taskId
           AND "LeaseOwner" = @owner
+          AND "Attempts" = @attempt
           AND "Status" = 'Running';
         """;
 
@@ -120,7 +126,16 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
                 ELSE "Summary" || E'\n\n' || @summary
             END
         WHERE "TaskId" = @taskId
-          AND "Status" IN ('Starting', 'Running', 'WaitingForApproval');
+          AND "Status" IN ('Starting', 'Running', 'WaitingForApproval')
+        RETURNING "Id";
+        """;
+
+    private const string ExpirePendingApprovalsSql = """
+        UPDATE "Approvals"
+        SET "Status" = 'Expired',
+            "DecidedAt" = @now
+        WHERE "RunId" = @runId
+          AND "Status" = 'Pending';
         """;
 
     private const string RequeueExpiredSql = """
@@ -128,6 +143,7 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
         SET "Status" = 'Ready',
             "LeaseOwner" = NULL,
             "LeaseUntil" = NULL,
+            "StartedAt" = NULL,
             "AvailableAt" = @availableAt
         WHERE "Id" = @taskId
           AND "Status" = 'Running';
@@ -204,7 +220,13 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
 
         var rows = await ExecuteAsync(
             RenewSql,
-            new { taskId = claim.TaskId, owner = claim.LeaseOwner, leaseUntil = until },
+            new
+            {
+                taskId = claim.TaskId,
+                owner = claim.LeaseOwner,
+                attempt = claim.Attempt,
+                leaseUntil = until
+            },
             cancellationToken);
 
         return rows == 1;
@@ -217,9 +239,18 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
     {
         ArgumentNullException.ThrowIfNull(claim);
 
+        if (claim.Attempt >= claim.Task.MaxAttempts)
+        {
+            return await BlockAsync(
+                claim,
+                TaskStopReason.MaxAttempts,
+                ExhaustedDetail(claim),
+                cancellationToken);
+        }
+
         var rows = await ExecuteAsync(
             ReleaseSql,
-            new { taskId = claim.TaskId, owner = claim.LeaseOwner },
+            new { taskId = claim.TaskId, owner = claim.LeaseOwner, attempt = claim.Attempt },
             cancellationToken);
 
         return rows == 1;
@@ -233,9 +264,24 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
     {
         ArgumentNullException.ThrowIfNull(claim);
 
+        if (claim.Attempt >= claim.Task.MaxAttempts)
+        {
+            return await BlockAsync(
+                claim,
+                TaskStopReason.MaxAttempts,
+                ExhaustedDetail(claim),
+                cancellationToken);
+        }
+
         var rows = await ExecuteAsync(
             RequeueSql,
-            new { taskId = claim.TaskId, owner = claim.LeaseOwner, availableAt },
+            new
+            {
+                taskId = claim.TaskId,
+                owner = claim.LeaseOwner,
+                attempt = claim.Attempt,
+                availableAt
+            },
             cancellationToken);
 
         return rows == 1;
@@ -256,6 +302,7 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
             {
                 taskId = claim.TaskId,
                 owner = claim.LeaseOwner,
+                attempt = claim.Attempt,
                 reason = reason.ToString(),
                 detail
             },
@@ -296,7 +343,7 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
 
                 foreach (var task in expired)
                 {
-                    await connection.ExecuteAsync(
+                    var failedRunIds = (await connection.QueryAsync<Guid>(
                         new CommandDefinition(
                             FailOrphanRunsSql,
                             new
@@ -306,7 +353,20 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
                                 summary = "The supervisor lease expired before the run finished; the task was recovered."
                             },
                             transaction,
-                            cancellationToken: cancellationToken));
+                            cancellationToken: cancellationToken))).ToList();
+
+                    if (failedRunIds.Count > 0)
+                    {
+                        foreach (var runId in failedRunIds)
+                        {
+                            await connection.ExecuteAsync(
+                                new CommandDefinition(
+                                    ExpirePendingApprovalsSql,
+                                    new { runId, now },
+                                    transaction,
+                                    cancellationToken: cancellationToken));
+                        }
+                    }
 
                     if (task.Attempts >= task.MaxAttempts)
                     {
@@ -374,6 +434,9 @@ public sealed class DapperTaskQueue(IDbContextFactory<AtriumDbContext> factory) 
 
     private static DateTimeOffset? AsUtc(DateTime? value) =>
         value is { } present ? AsUtc(present) : null;
+
+    private static string ExhaustedDetail(TaskClaim claim) =>
+        $"The attempt budget is exhausted after {claim.Attempt} of {claim.Task.MaxAttempts} attempts; the task was blocked instead of returned to the queue.";
 
     /// <summary>
     /// The columns the queue needs from <c>RETURNING *</c>. Dapper ignores the rest. Timestamps
