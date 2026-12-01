@@ -31,5 +31,11 @@ public enum WorktreeFailureReason
     CommandFailed,
 
     /// <summary>Git did not finish within the command timeout.</summary>
-    Timeout
+    Timeout,
+
+    /// <summary>
+    /// A stale worktree registration is locked and git cannot prune it. A human must unlock or
+    /// remove it with <c>git worktree unlock</c>/<c>git worktree remove</c> before retrying.
+    /// </summary>
+    LockedWorktree
 }

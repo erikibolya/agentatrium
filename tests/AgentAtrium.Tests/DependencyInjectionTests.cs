@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure;
 using AgentAtrium.Infrastructure.Data;
@@ -44,6 +45,16 @@ public sealed class DependencyInjectionTests
         services.AddAtriumInfrastructure(configuration);
 
         return services.BuildServiceProvider();
+    }
+
+    [Fact]
+    public void AddAtriumInfrastructure_RegistersTheRunEventSink()
+    {
+        using var provider = BuildProvider();
+        var sink = provider.GetService<IRunEventSink>();
+
+        Assert.IsType<AgentAtrium.Infrastructure.Data.RunEventStore>(sink);
+        Assert.Same(sink, provider.GetService<IRunEventSink>());
     }
 
     [Fact]

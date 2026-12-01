@@ -1,0 +1,66 @@
+namespace AgentAtrium.Core.Domain;
+
+/// <summary>
+/// Why a supervisor run did not succeed. Persisted as <see cref="Run.FailureReason"/> using the
+/// enum name, so the value survives a schema round trip and is readable in SQL.
+/// </summary>
+/// <remarks>
+/// <see cref="None"/> means no failure: the run either succeeded or has not finished yet.
+/// <see cref="ActiveRunExists"/> and the resolution reasons are returned without a run row when
+/// the executor could not start one; M2.11 treats <see cref="ActiveRunExists"/> as "back off or
+/// requeue", not as a terminal task failure.
+/// Unknown persisted strings map to <see cref="Unexpected"/> in <c>RunOutcome.FromRun</c>, so a
+/// legacy or future reason is never silently reported as success.
+/// </remarks>
+public enum RunFailureReason
+{
+    None,
+
+    /// <summary>The worktree could not be created or reused.</summary>
+    WorktreeFailed,
+
+    /// <summary>OpenCode created the session in a directory other than the worktree.</summary>
+    SessionDirectory,
+
+    /// <summary>OpenCode failed, returned a failed idle outcome or could not be collected.</summary>
+    OpenCodeFailed,
+
+    /// <summary>The session did not become idle within <c>Supervisor:RunTimeoutSeconds</c>.</summary>
+    Timeout,
+
+    /// <summary>The run produced no diff and <c>Supervisor:RequireNonEmptyDiff</c> is enabled.</summary>
+    EmptyDiff,
+
+    /// <summary>The project verify command exited non-zero, timed out or is not configured.</summary>
+    VerifyFailed,
+
+    /// <summary>The task lease was lost before the run finished.</summary>
+    LeaseLost,
+
+    /// <summary>
+    /// The queue recovered an expired lease and marked the orphaned run failed. This reason is
+    /// written by <c>ITaskQueue.RecoverExpiredAsync</c> rather than by the run executor.
+    /// </summary>
+    LeaseExpired,
+
+    /// <summary>
+    /// The M2 migration closed an older active run for the same task. This value exists only in
+    /// migrated data; the executor never writes it.
+    /// </summary>
+    SupersededByMigration,
+
+    /// <summary>Another non-terminal run already exists for the task.</summary>
+    ActiveRunExists,
+
+    /// <summary>No agent instance exists for the task's project and role.</summary>
+    AgentMissing,
+
+    /// <summary>The claimed task's project does not exist.</summary>
+    ProjectMissing,
+
+    /// <summary>The task or role prompt fields are missing, blank or invalid.</summary>
+    PromptFailed,
+
+    /// <summary>An unexpected error stopped the run; the worktree was kept for inspection.</summary>
+    Unexpected
+}

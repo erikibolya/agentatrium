@@ -45,8 +45,10 @@ public interface IOpenCodeRunApi
     /// <summary>
     /// Waits for <c>POST /api/experimental/session/{id}/wait</c> to return 204, which means the
     /// agent stopped and the session is idle. It does not mean the run succeeded.
-    /// A 404 means the session does not exist. On deadline expiry the session is interrupted once
-    /// and <see cref="OpenCodeTimeoutException"/> is thrown.
+    /// A 404 means the session does not exist. On deadline expiry
+    /// <see cref="OpenCodeTimeoutException"/> is thrown; interrupt ownership belongs to the
+    /// supervisor, which calls <see cref="InterruptAsync"/> exactly once on its terminal failure
+    /// paths. This adapter never interrupts implicitly.
     /// </summary>
     Task WaitAsync(
         string sessionId,

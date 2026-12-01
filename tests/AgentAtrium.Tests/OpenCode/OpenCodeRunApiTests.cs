@@ -371,7 +371,7 @@ public sealed class OpenCodeRunApiTests
     }
 
     [Fact]
-    public async Task Wait_TimeoutWhileReadingA503Body_StillInterrupts()
+    public async Task Wait_TimeoutWhileReadingA503Body_LeavesInterruptToTheSupervisor()
     {
         await using var server = await FakeOpenCodeServer.StartAsync();
         using var client = server.CreateClient();
@@ -390,11 +390,11 @@ public sealed class OpenCodeRunApiTests
             await Assert.ThrowsAsync<OpenCodeTimeoutException>(() =>
                 api.WaitAsync(created.Id, DateTimeOffset.UtcNow.AddMilliseconds(600), timeout.Token));
 
-            Assert.Single(
+            Assert.DoesNotContain(
                 server.Requests,
                 request => request.Method == "POST" &&
                            request.Path == $"/api/session/{created.Id}/interrupt");
-            Assert.Equal("interrupted", server.FindSession(created.Id)!.Status);
+            Assert.Equal("running", server.FindSession(created.Id)!.Status);
         }
         finally
         {
@@ -403,7 +403,7 @@ public sealed class OpenCodeRunApiTests
     }
 
     [Fact]
-    public async Task Wait_Timeout_InterruptsExactlyOnce()
+    public async Task Wait_Timeout_DoesNotInterrupt()
     {
         await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Hang);
         using var client = server.CreateClient();
@@ -426,11 +426,11 @@ public sealed class OpenCodeRunApiTests
             Assert.Equal(deadline, exception.Deadline);
             Assert.InRange(stopwatch.Elapsed, TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(5));
 
-            Assert.Single(
+            Assert.DoesNotContain(
                 server.Requests,
                 request => request.Method == "POST" &&
                            request.Path == $"/api/session/{created.Id}/interrupt");
-            Assert.Equal("interrupted", server.FindSession(created.Id)!.Status);
+            Assert.Equal("running", server.FindSession(created.Id)!.Status);
         }
         finally
         {

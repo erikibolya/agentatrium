@@ -16,8 +16,10 @@ namespace AgentAtrium.Infrastructure.Git;
 /// <remarks>
 /// One worktree per task: the branch is <c>atrium/&lt;task-id&gt;</c> and the path is
 /// <c>{WorktreeRoot}/&lt;task-id&gt;</c>, defaulting to
-/// <c>&lt;RepoPath&gt;/.atrium/worktrees</c>. Existing branches and paths are never reused; the
-/// caller gets a typed <see cref="WorktreeException"/> with git's stderr so it can record the
+/// <c>&lt;RepoPath&gt;/.atrium/worktrees</c>. <see cref="CreateAsync"/> is the first-attempt
+/// operation and refuses an existing branch or path; <see cref="EnsureAsync"/> adopts its own
+/// deterministic worktree, recreates it from a kept branch, or creates it when neither exists.
+/// The caller gets a typed <see cref="WorktreeException"/> with git's stderr so it can record the
 /// reason and leave the checkout for inspection. Removing a worktree keeps its branch.
 /// </remarks>
 public sealed class GitWorktreeService : IWorktreeService
@@ -36,6 +38,27 @@ public sealed class GitWorktreeService : IWorktreeService
         _logger = logger;
     }
 
+    public async Task<WorktreeHandle> ResolveHandleAsync(
+        Project project,
+        TaskItem task,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(task);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var context = await ResolveContextAsync(project, task, cancellationToken);
+
+        // The default root is self-ignoring; writing the ignore file is idempotent and keeps the
+        // main checkout clean even before git runs.
+        if (context.WorktreeRoot.IsDefault)
+        {
+            EnsureDefaultRootIsIgnored(context.RepositoryPath);
+        }
+
+        return new WorktreeHandle(context.Path, context.Branch, context.BaseRef.Display);
+    }
+
     public async Task<WorktreeHandle> CreateAsync(
         Project project,
         TaskItem task,
@@ -45,82 +68,416 @@ public sealed class GitWorktreeService : IWorktreeService
         ArgumentNullException.ThrowIfNull(task);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var repositoryPath = ResolveRepositoryPath(project);
-        var gitDirectory = await EnsureRepositoryAsync(repositoryPath, cancellationToken);
-
-        var taskKey = task.Id.ToString("N");
-        var branch = BranchPrefix + taskKey;
-        var worktreeRoot = ResolveWorktreeRoot(project, repositoryPath, gitDirectory);
-        var worktreePath = GetFullPath(
-            Path.Combine(worktreeRoot.Path, taskKey),
-            WorktreeFailureReason.InvalidWorktreeRoot,
-            "worktree path");
-        var baseRef = await ResolveBaseRefAsync(repositoryPath, project.DefaultBranch, cancellationToken);
+        var context = await ResolveContextAsync(project, task, cancellationToken);
 
         // Git happily checks out into an existing empty directory. That would be a silent reuse
         // of a path the supervisor does not control, so refuse it before git gets the chance.
-        if (IsExistingEmptyDirectory(worktreePath))
+        if (IsExistingEmptyDirectory(context.Path))
         {
             throw new WorktreeException(
                 WorktreeFailureReason.DuplicatePath,
-                $"Worktree path '{worktreePath}' already exists and is empty; refusing to reuse it.");
+                $"Worktree path '{context.Path}' already exists and is empty; refusing to reuse it.");
         }
 
-        if (worktreeRoot.IsDefault)
+        if (context.WorktreeRoot.IsDefault)
         {
-            EnsureDefaultRootIsIgnored(repositoryPath);
+            EnsureDefaultRootIsIgnored(context.RepositoryPath);
         }
 
-        try
-        {
-            Directory.CreateDirectory(worktreeRoot.Path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            throw new WorktreeException(
-                WorktreeFailureReason.InvalidWorktreeRoot,
-                $"Could not create worktree root '{worktreeRoot.Path}'.",
-                innerException: ex);
-        }
+        EnsureWorktreeRoot(context.WorktreeRoot);
 
         _logger.LogInformation(
             "Creating worktree {WorktreePath} on {Branch} from {BaseRef}",
-            worktreePath,
-            branch,
-            baseRef.Display);
+            context.Path,
+            context.Branch,
+            context.BaseRef.Display);
 
         var add = await RunGitAsync(
-            repositoryPath,
-            ["worktree", "add", "-b", branch, worktreePath, baseRef.Ref],
+            context.RepositoryPath,
+            ["worktree", "add", "-b", context.Branch, context.Path, context.BaseRef.Ref],
             cancellationToken);
 
         if (!add.Succeeded)
         {
             // Classify by the state on disk instead of git's localized message. A path that
             // exists is the strongest signal: a previous checkout may still hold files.
-            if (Directory.Exists(worktreePath) || File.Exists(worktreePath))
+            if (Directory.Exists(context.Path) || File.Exists(context.Path))
             {
                 throw Failure(
                     WorktreeFailureReason.DuplicatePath,
-                    $"Worktree path '{worktreePath}' already exists; refusing to reuse it",
+                    $"Worktree path '{context.Path}' already exists; refusing to reuse it",
                     add);
             }
 
-            if (await BranchExistsAsync(repositoryPath, branch, cancellationToken))
+            if (await BranchExistsAsync(context.RepositoryPath, context.Branch, cancellationToken))
             {
                 throw Failure(
                     WorktreeFailureReason.DuplicateBranch,
-                    $"Branch '{branch}' already exists; refusing to reuse it",
+                    $"Branch '{context.Branch}' already exists; refusing to reuse it",
                     add);
             }
 
             throw Failure(
                 WorktreeFailureReason.CommandFailed,
-                $"git worktree add failed for '{worktreePath}'",
+                $"git worktree add failed for '{context.Path}'",
                 add);
         }
 
-        return new WorktreeHandle(worktreePath, branch, baseRef.Display);
+        return new WorktreeHandle(context.Path, context.Branch, context.BaseRef.Display);
+    }
+
+    public async Task<WorktreeHandle> EnsureAsync(
+        Project project,
+        TaskItem task,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await EnsureWithResultAsync(project, task, cancellationToken);
+        return result.Handle;
+    }
+
+    public async Task<WorktreeEnsureResult> EnsureWithResultAsync(
+        Project project,
+        TaskItem task,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(task);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var context = await ResolveContextAsync(project, task, cancellationToken);
+
+        if (context.WorktreeRoot.IsDefault)
+        {
+            EnsureDefaultRootIsIgnored(context.RepositoryPath);
+        }
+
+        // A worktree can be registered under an old WorktreeRoot. The project repository is the
+        // source of truth for its own worktrees, so adopt the registered path instead of creating
+        // a second checkout. Stale registrations are pruned by the lookup.
+        var registered = await FindWorktreeForBranchAsync(
+            context.RepositoryPath,
+            context.Branch,
+            cancellationToken);
+
+        if (registered is not null)
+        {
+            var registeredPath = GetFullPath(
+                registered,
+                WorktreeFailureReason.InvalidWorktreeRoot,
+                "registered worktree path");
+
+            _logger.LogInformation(
+                "Adopting registered worktree {WorktreePath} on {Branch}",
+                registeredPath,
+                context.Branch);
+            return new WorktreeEnsureResult(
+                new WorktreeHandle(registeredPath, context.Branch, context.BaseRef.Display),
+                WorktreeEnsureKind.Adopted);
+        }
+
+        if (File.Exists(context.Path))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.DuplicatePath,
+                $"Worktree path '{context.Path}' is a file, not a worktree.");
+        }
+
+        if (Directory.Exists(context.Path))
+        {
+            // A plain directory inside the main checkout still lets `git rev-parse` succeed by
+            // walking up. Compare --show-toplevel with the path so only a real linked worktree
+            // root is adopted.
+            var topLevel = await RunGitAsync(
+                context.Path,
+                ["rev-parse", "--show-toplevel"],
+                cancellationToken);
+
+            var isWorktreeRoot = topLevel.Succeeded &&
+                                 WorktreePathComparer.AreEquivalent(
+                                     topLevel.StandardOutput.Trim(),
+                                     context.Path);
+
+            if (isWorktreeRoot)
+            {
+                await EnsureBelongsToRepositoryAsync(context, context.Path, cancellationToken);
+
+                var branch = await RunGitAsync(
+                    context.Path,
+                    ["rev-parse", "--abbrev-ref", "HEAD"],
+                    cancellationToken);
+
+                if (!branch.Succeeded)
+                {
+                    throw Failure(
+                        WorktreeFailureReason.InvalidRepository,
+                        $"Could not read the branch of worktree '{context.Path}'",
+                        branch);
+                }
+
+                var current = branch.StandardOutput.Trim();
+                if (string.Equals(current, context.Branch, StringComparison.Ordinal))
+                {
+                    _logger.LogInformation(
+                        "Adopting existing worktree {WorktreePath} on {Branch}",
+                        context.Path,
+                        context.Branch);
+                    return new WorktreeEnsureResult(
+                        new WorktreeHandle(context.Path, context.Branch, context.BaseRef.Display),
+                        WorktreeEnsureKind.Adopted);
+                }
+
+                throw new WorktreeException(
+                    WorktreeFailureReason.DuplicatePath,
+                    $"Worktree path '{context.Path}' is on branch '{current}', not '{context.Branch}'.");
+            }
+
+            if (!IsExistingEmptyDirectory(context.Path))
+            {
+                throw Failure(
+                    WorktreeFailureReason.InvalidRepository,
+                    $"Worktree path '{context.Path}' exists but is not a usable git worktree",
+                    topLevel);
+            }
+
+            // An empty directory is safe to reuse only for the deterministic task path.
+            TryDeleteEmptyDirectory(context.Path);
+
+            if (await BranchExistsAsync(context.RepositoryPath, context.Branch, cancellationToken))
+            {
+                return new WorktreeEnsureResult(
+                    await AddExistingBranchAsync(context, cancellationToken),
+                    WorktreeEnsureKind.Recreated);
+            }
+
+            return new WorktreeEnsureResult(
+                await CreateAsync(project, task, cancellationToken),
+                WorktreeEnsureKind.Created);
+        }
+
+        if (await BranchExistsAsync(context.RepositoryPath, context.Branch, cancellationToken))
+        {
+            return new WorktreeEnsureResult(
+                await AddExistingBranchAsync(context, cancellationToken),
+                WorktreeEnsureKind.Recreated);
+        }
+
+        return new WorktreeEnsureResult(
+            await CreateAsync(project, task, cancellationToken),
+            WorktreeEnsureKind.Created);
+    }
+
+    private async Task<string?> FindWorktreeForBranchAsync(
+        string repositoryPath,
+        string branch,
+        CancellationToken cancellationToken)
+    {
+        var list = await RunGitAsync(
+            repositoryPath,
+            ["worktree", "list", "--porcelain"],
+            cancellationToken);
+
+        if (!list.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git worktree list failed in '{repositoryPath}'",
+                list);
+        }
+
+        var branchRef = "refs/heads/" + branch;
+        string? match = null;
+        var stale = false;
+
+        foreach (var block in list.StandardOutput.Split(
+                     "\n\n",
+                     StringSplitOptions.RemoveEmptyEntries))
+        {
+            string? path = null;
+            string? foundBranch = null;
+            var locked = false;
+
+            foreach (var rawLine in block.Split('\n'))
+            {
+                var line = rawLine.TrimEnd('\r');
+                if (line.StartsWith("worktree ", StringComparison.Ordinal))
+                {
+                    path = line["worktree ".Length..];
+                }
+                else if (line.StartsWith("branch ", StringComparison.Ordinal))
+                {
+                    foundBranch = line["branch ".Length..];
+                }
+                else if (string.Equals(line, "locked", StringComparison.Ordinal) ||
+                         line.StartsWith("locked ", StringComparison.Ordinal))
+                {
+                    locked = true;
+                }
+            }
+
+            if (path is null ||
+                !string.Equals(foundBranch, branchRef, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var candidatePath = GetFullPath(
+                path,
+                WorktreeFailureReason.InvalidRepository,
+                "registered worktree path");
+
+            // The main checkout is never a run worktree, even if a human left it on the task
+            // branch. A real run worktree is linked, so its --git-dir differs from its common dir.
+            if (WorktreePathComparer.AreEquivalent(candidatePath, repositoryPath))
+            {
+                continue;
+            }
+
+            if (Directory.Exists(candidatePath))
+            {
+                if (!await IsLinkedWorktreeAsync(candidatePath, cancellationToken))
+                {
+                    continue;
+                }
+
+                match = candidatePath;
+                break;
+            }
+
+            if (locked)
+            {
+                throw new WorktreeException(
+                    WorktreeFailureReason.LockedWorktree,
+                    $"Worktree registration '{candidatePath}' is locked but its directory is missing. Run 'git worktree unlock \"{candidatePath}\"' (or remove the registration) before retrying.");
+            }
+
+            stale = true;
+        }
+
+        if (stale)
+        {
+            // Remove worktree metadata whose directory vanished. The branch itself is kept.
+            var prune = await RunGitAsync(
+                repositoryPath,
+                ["worktree", "prune"],
+                cancellationToken);
+
+            if (!prune.Succeeded)
+            {
+                throw Failure(
+                    WorktreeFailureReason.CommandFailed,
+                    $"git worktree prune failed in '{repositoryPath}'",
+                    prune);
+            }
+        }
+
+        return match;
+    }
+
+    private async Task<bool> IsLinkedWorktreeAsync(
+        string worktreePath,
+        CancellationToken cancellationToken)
+    {
+        var gitDirectory = await ResolveGitDirectoryAsync(
+            worktreePath,
+            "--git-dir",
+            cancellationToken);
+        var commonDirectory = await ResolveGitDirectoryAsync(
+            worktreePath,
+            "--git-common-dir",
+            cancellationToken);
+
+        return gitDirectory is not null &&
+               commonDirectory is not null &&
+               !WorktreePathComparer.AreEquivalent(gitDirectory, commonDirectory);
+    }
+
+    private async Task<string?> ResolveGitDirectoryAsync(
+        string worktreePath,
+        string option,
+        CancellationToken cancellationToken)
+    {
+        var result = await RunGitAsync(worktreePath, ["rev-parse", option], cancellationToken);
+        if (!result.Succeeded)
+        {
+            return null;
+        }
+
+        var reported = result.StandardOutput.Trim();
+        return Path.IsPathRooted(reported)
+            ? Path.GetFullPath(reported)
+            : Path.GetFullPath(Path.Combine(worktreePath, reported));
+    }
+
+    private async Task EnsureBelongsToRepositoryAsync(
+        WorktreeContext context,
+        string worktreePath,
+        CancellationToken cancellationToken)
+    {
+        var common = await RunGitAsync(
+            worktreePath,
+            ["rev-parse", "--git-common-dir"],
+            cancellationToken);
+
+        if (!common.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.InvalidRepository,
+                $"Could not resolve the repository of worktree '{worktreePath}'",
+                common);
+        }
+
+        var reported = common.StandardOutput.Trim();
+        var commonDirectory = Path.IsPathRooted(reported)
+            ? GetFullPath(
+                reported,
+                WorktreeFailureReason.InvalidRepository,
+                "git common directory")
+            : GetFullPath(
+                Path.Combine(worktreePath, reported),
+                WorktreeFailureReason.InvalidRepository,
+                "git common directory");
+
+        if (!WorktreePathComparer.AreEquivalent(commonDirectory, context.GitCommonDirectory))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidRepository,
+                $"Worktree '{worktreePath}' belongs to repository '{commonDirectory}', not '{context.GitCommonDirectory}'.");
+        }
+    }
+
+    private async Task<WorktreeHandle> AddExistingBranchAsync(
+        WorktreeContext context,
+        CancellationToken cancellationToken)
+    {
+        EnsureWorktreeRoot(context.WorktreeRoot);
+
+        _logger.LogInformation(
+            "Recreating worktree {WorktreePath} from kept branch {Branch}",
+            context.Path,
+            context.Branch);
+
+        var add = await RunGitAsync(
+            context.RepositoryPath,
+            ["worktree", "add", context.Path, context.Branch],
+            cancellationToken);
+
+        if (!add.Succeeded)
+        {
+            if (Directory.Exists(context.Path) || File.Exists(context.Path))
+            {
+                throw Failure(
+                    WorktreeFailureReason.DuplicatePath,
+                    $"Worktree path '{context.Path}' appeared while recreating it",
+                    add);
+            }
+
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git worktree add from kept branch '{context.Branch}' failed",
+                add);
+        }
+
+        return new WorktreeHandle(context.Path, context.Branch, context.BaseRef.Display);
     }
 
     public async Task<bool> IsDirtyAsync(
@@ -267,6 +624,167 @@ public sealed class GitWorktreeService : IWorktreeService
         }
 
         return diff.StandardOutput.Trim();
+    }
+
+    public async Task<string> DiffStatAgainstBaseAsync(
+        WorktreeHandle handle,
+        CancellationToken cancellationToken = default)
+    {
+        var worktreePath = RequireWorktreePath(handle);
+
+        if (string.IsNullOrWhiteSpace(handle.BaseRef))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidRepository,
+                "The worktree handle has no base ref.");
+        }
+
+        // Three dots compare HEAD with the merge base, so a base branch that moved after the
+        // worktree was created does not turn the base branch's own commits into run evidence.
+        var diff = await RunGitAsync(
+            worktreePath,
+            ["diff", "--stat", $"{handle.BaseRef}...HEAD"],
+            cancellationToken);
+
+        if (!diff.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git diff --stat {handle.BaseRef}...HEAD failed in '{worktreePath}'",
+                diff);
+        }
+
+        return diff.StandardOutput.Trim();
+    }
+
+    public async Task<string> ResolveHeadAsync(
+        WorktreeHandle handle,
+        CancellationToken cancellationToken = default)
+    {
+        var worktreePath = RequireWorktreePath(handle);
+
+        var head = await RunGitAsync(worktreePath, ["rev-parse", "HEAD"], cancellationToken);
+        if (!head.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git rev-parse HEAD failed in '{worktreePath}'",
+                head);
+        }
+
+        var sha = head.StandardOutput.Trim();
+        if (sha.Length == 0)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.CommandFailed,
+                $"git rev-parse HEAD returned no commit id in '{worktreePath}'.");
+        }
+
+        return sha;
+    }
+
+    private async Task<WorktreeContext> ResolveContextAsync(
+        Project project,
+        TaskItem task,
+        CancellationToken cancellationToken)
+    {
+        var repositoryPath = ResolveRepositoryPath(project);
+        var gitDirectory = await EnsureRepositoryAsync(repositoryPath, cancellationToken);
+        var gitCommonDirectory = await ResolveGitCommonDirectoryAsync(
+            repositoryPath,
+            cancellationToken);
+
+        var taskKey = task.Id.ToString("N");
+        var branch = BranchPrefix + taskKey;
+        var worktreeRoot = ResolveWorktreeRoot(project, repositoryPath, gitDirectory);
+        var worktreePath = GetFullPath(
+            Path.Combine(worktreeRoot.Path, taskKey),
+            WorktreeFailureReason.InvalidWorktreeRoot,
+            "worktree path");
+
+        if (worktreePath.Length > 1024)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidWorktreeRoot,
+                $"Worktree path '{worktreePath}' exceeds the 1024-character Run.WorktreePath limit.");
+        }
+
+        if (branch.Length > 255)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidRepository,
+                $"Branch '{branch}' exceeds the 255-character Run.BranchName limit.");
+        }
+
+        var baseRef = await ResolveBaseRefAsync(repositoryPath, project.DefaultBranch, cancellationToken);
+
+        return new WorktreeContext(
+            repositoryPath,
+            gitDirectory,
+            gitCommonDirectory,
+            worktreeRoot,
+            worktreePath,
+            branch,
+            baseRef);
+    }
+
+    private async Task<string> ResolveGitCommonDirectoryAsync(
+        string repositoryPath,
+        CancellationToken cancellationToken)
+    {
+        var common = await RunGitAsync(
+            repositoryPath,
+            ["rev-parse", "--git-common-dir"],
+            cancellationToken);
+
+        if (!common.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.InvalidRepository,
+                $"Could not resolve the git common directory of '{repositoryPath}'",
+                common);
+        }
+
+        var reported = common.StandardOutput.Trim();
+        return Path.IsPathRooted(reported)
+            ? GetFullPath(
+                reported,
+                WorktreeFailureReason.InvalidRepository,
+                "git common directory")
+            : GetFullPath(
+                Path.Combine(repositoryPath, reported),
+                WorktreeFailureReason.InvalidRepository,
+                "git common directory");
+    }
+
+    private static void EnsureWorktreeRoot(WorktreeRootSelection worktreeRoot)
+    {
+        try
+        {
+            Directory.CreateDirectory(worktreeRoot.Path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidWorktreeRoot,
+                $"Could not create worktree root '{worktreeRoot.Path}'.",
+                innerException: ex);
+        }
+    }
+
+    private static void TryDeleteEmptyDirectory(string path)
+    {
+        try
+        {
+            Directory.Delete(path, recursive: false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidWorktreeRoot,
+                $"Could not remove the empty worktree directory '{path}'.",
+                innerException: ex);
+        }
     }
 
     private static string GetFullPath(
@@ -750,6 +1268,15 @@ public sealed class GitWorktreeService : IWorktreeService
     private readonly record struct WorktreeRootSelection(string Path, bool IsDefault);
 
     private readonly record struct BaseRefSelection(string Display, string Ref);
+
+    private sealed record WorktreeContext(
+        string RepositoryPath,
+        string GitDirectory,
+        string GitCommonDirectory,
+        WorktreeRootSelection WorktreeRoot,
+        string Path,
+        string Branch,
+        BaseRefSelection BaseRef);
 
     private readonly record struct GitResult(int ExitCode, string StandardOutput, string StandardError)
     {

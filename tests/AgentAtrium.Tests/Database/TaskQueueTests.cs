@@ -378,6 +378,36 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
+    public async Task RecoverExpired_WhenTheLatestRunSucceeded_TransitionsToReviewAndNeverRequeues()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+        await AddActiveRunAsync(graph, claim.Attempt, RunStatus.Succeeded);
+
+        var recovered = await Queue.RecoverExpiredAsync(
+            graph.Project.Id,
+            DateTimeOffset.UtcNow);
+
+        Assert.Equal(1, recovered);
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, stored.Status);
+        Assert.Null(stored.LeaseOwner);
+        Assert.Null(stored.LeaseUntil);
+        Assert.Null(stored.StopReason);
+        Assert.Null(stored.StopDetail);
+        Assert.NotNull(stored.StartedAt);
+
+        Assert.Null(await Queue.TryClaimAsync(
+            graph.Project.Id,
+            "worker-2",
+            TimeSpan.FromMinutes(10)));
+
+        var run = await ReadRunAsync(graph.Task.Id);
+        Assert.Equal(RunStatus.Succeeded, run.Status);
+    }
+
+    [Fact]
     public async Task RecoverExpired_ExpiresPendingApprovalsOnTheFailedRun()
     {
         var graph = await SeedGraphAsync();

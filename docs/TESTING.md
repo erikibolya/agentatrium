@@ -131,6 +131,8 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Supervisor DI binds every option and registers the loop, signal, events, worker and empty work source | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerAndTheEmptyWorkSource` / `AddAtriumSupervisor_BindsEveryOptionFromConfiguration` / `AddAtriumSupervisor_WithoutConfiguration_UsesTheDocumentedDefaults` | ✅ |
 | Invalid supervisor options fail validation at resolve and at host start | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RejectsInvalidOptions` / `AddAtriumSupervisor_HostStartValidatesOptions` | ✅ |
 | New run events use UUIDv7 ids | `RunEventIdTests.NewRunEvent_UsesAUuidVersion7Id` | ✅ |
+| Run event sink persists payload, UUIDv7 and strictly increasing injected timestamps | `RunEventStoreTests.Emit_PersistsUuidV7JsonPayloadAndMonotonicInjectedTimestamps` | ✅ |
+| Run outcome maps queue/migration reasons and unknown values | `RunOutcomeTests.FromRun_*` | ✅ |
 | Run evidence fields round-trip non-null through Postgres | `RunEvidenceTests.RunEvidenceFields_RoundTripThroughPostgres` | ✅ |
 | Run history lists persisted runs newest first with task, agent, attempt, status, duration, cost and failure | `RunQueryServiceTests.List_ReturnsNewestFirstWithTaskAgentAttemptStatusDurationAndFailure` | ✅ |
 | Run detail maps every evidence field and orders events by `(CreatedAt, Id)` | `RunQueryServiceTests.Get_ReturnsEveryEvidenceFieldAndOrdersEventsByCreatedAtThenId` | ✅ |
@@ -161,7 +163,50 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Loop HTTP endpoints return the same state as the persisted row | `LoopApiTests.StartPauseResumeStop_ReturnsTheSameStateAsTheDatabase` | ✅ |
 | An invalid loop HTTP transition returns 409 and leaves the row untouched | `LoopApiTests.InvalidTransition_ReturnsConflictAndKeepsThePersistedRow` | ✅ |
 | Unknown loop HTTP projects return 404 for reads and actions | `LoopApiTests.UnknownProject_ReturnsNotFoundForReadsAndActions` | ✅ |
+| Run executor happy path | `RunExecutorTests.Execute_HappyPath_PersistsEveryCheckpointAndRetainsTheWorktree` | ✅ |
+| Run executor verify failure keeps evidence | `RunExecutorTests.Execute_VerifyFailure_KeepsTheWorktreeAndRecordsStderr` | ✅ |
+| Run executor timeout interrupts once | `RunExecutorTests.Execute_Timeout_InterruptsOnceAndKeepsPartialEvidence` | ✅ |
+| Run executor rejects a wrong session directory | `RunExecutorTests.Execute_WrongSessionDirectory_FailsBeforePromptingAndKeepsTheWorktree` | ✅ |
+| Run executor rejects an empty diff before verify | `RunExecutorTests.Execute_EmptyDiff_FailsBeforeVerify` | ✅ |
+| Run executor rejects success without a verify command before creating a run | `RunExecutorTests.Execute_WithoutVerifyCommand_FailsBeforeCreatingARun` | ✅ |
+| Run executor records the resolved worktree handle on a collision | `RunExecutorTests.Execute_WorktreeCreateFailure_PersistsTheResolvedHandleAndFails` | ✅ |
+| Run executor never removes the worktree after a lease loss before the terminal write | `RunExecutorTests.Execute_HeartbeatLossBeforeTerminal_KeepsTheWorktree` | ✅ |
+| Run executor success CAS loses to an expired lease | `RunExecutorTests.Execute_SuccessCasLosesToExpiredLease_KeepsTheWorktreeAndNeverSucceeds` | ✅ |
+| Run executor retains the worktree after success | `RunExecutorTests.Execute_HappyPath_PersistsEveryCheckpointAndRetainsTheWorktree` | ✅ |
+| Run executor does not resurrect a recovery-failed run | `RunExecutorTests.Execute_RecoveryRace_DoesNotResurrectTheRun` | ✅ |
+| Run executor does not resurrect a run recovered before `Running` | `RunExecutorTests.Execute_RecoveryBeforeRunning_DoesNotResurrectTheRun` | ✅ |
+| Queue recovery never requeues a task whose latest run succeeded | `TaskQueueTests.RecoverExpired_WhenTheLatestRunSucceeded_TransitionsToReviewAndNeverRequeues` | ✅ |
+| Run executor interrupts once on caller cancellation | `RunExecutorTests.Execute_CallerCancellation_InterruptsOnceAndKeepsTheWorktree` | ✅ |
+| Run executor interrupts once on heartbeat loss during the prompt | `RunExecutorTests.Execute_HeartbeatLeaseLossDuringPrompt_InterruptsOnceAndFails` | ✅ |
+| Run executor interrupts once on a wait failure | `RunExecutorTests.Execute_WaitFailure_InterruptsOnceAndFailsOpenCode` | ✅ |
+| Run executor records a failed interrupt without hiding the original failure | `RunExecutorTests.Execute_FailedInterrupt_KeepsTheOriginalFailureAndRecordsTheFailure` | ✅ |
+| Run executor tolerates a failed event sink | `RunExecutorTests.Execute_WhenTheEventSinkFails_StillPersistsTheTerminalRun` | ✅ |
+| Run executor initial lease loss | `RunExecutorTests.Execute_InitialLeaseLoss_FailsWithoutStartingASession` | ✅ |
+| Run executor heartbeat lease loss | `RunExecutorTests.Execute_HeartbeatLeaseLoss_AbortsTheHangingSession` | ✅ |
+| Run executor rejects a second active run | `RunExecutorTests.Execute_ActiveRunExists_ReturnsTypedOutcomeWithoutASecondRun` | ✅ |
+| Run executor fails an OpenCode idle error | `RunExecutorTests.Execute_FailedIdleOutcome_FailsWithOpenCodeFailed` | ✅ |
+| Run executor rejects an over-limit session id | `RunExecutorTests.Execute_OverLimitSessionId_IsRejectedInsteadOfTruncated` | ✅ |
+| Run executor maps an unexpected exception to `Unexpected` | `RunExecutorTests.Execute_UnexpectedException_MarksFailedUnexpectedAndKeepsTheWorktree` | ✅ |
+| Run executor resolution failures | `RunExecutorTests.Execute_MissingProject_ReturnsTypedOutcomeWithoutARun` / `Execute_MissingAgent_ReturnsTypedOutcomeWithoutARun` / `Execute_BlankPromptField_ReturnsPromptFailedWithoutARun` / `Execute_InvalidModel_ReturnsPromptFailedWithoutARunOrSession` | ✅ |
+| Run executor records committed agent work | `RunExecutorTests.Execute_CommittedAgentWork_IsRecordedFromTheBaseToHeadDiff` | ✅ |
+| Run executor reuses a kept worktree on retry | `RunExecutorTests.Execute_Retry_ReusesTheKeptWorktreeAndRendersPreviousFeedback` | ✅ |
+| Run executor adopts a worktree created before evidence was persisted | `RunExecutorTests.Execute_Retry_AdoptsAWorktreeThatWasCreatedButNotRecorded` | ✅ |
+| Run executor recreates a worktree from its kept branch | `RunExecutorTests.Execute_Retry_RecreatesTheWorktreeFromItsKeptBranch` | ✅ |
+| Run executor resolves the origin base on retry when the local default is missing | `RunExecutorTests.Execute_Retry_UsesTheOriginBaseWhenTheLocalDefaultBranchIsMissing` | ✅ |
+| Model reference parser | `OpenCodeModelRefParserTests.TryParse_*` / `Parse_InvalidReference_ThrowsFormatException` | ✅ |
+| Worktree base..HEAD diff and HEAD resolution | `GitWorktreeServiceTests.DiffStatAgainstBase_SeesWorkCommittedByTheAgent` / `DiffStatAgainstBase_WhenTheBranchIsCleanAtBase_ReturnsEmpty` | ✅ |
+| Worktree Ensure adopts an existing checkout and recreates a kept branch | `GitWorktreeServiceTests.Ensure_AdoptsAnExistingWorktreeOnTheTaskBranch` / `Ensure_RecreatesTheWorktreeFromAKeptBranch` | ✅ |
+| Worktree Ensure adopts an old-root worktree and prunes stale registrations | `GitWorktreeServiceTests.Ensure_AdoptsAWorktreeFromAnOldWorktreeRoot` / `Ensure_PrunesAStaleRegistrationAndRecreatesAtTheNewRoot` | ✅ |
+| Worktree Ensure rejects a checkout from another repository | `GitWorktreeServiceTests.Ensure_RejectsAWorktreeFromAnotherRepository` | ✅ |
+| Worktree Ensure never adopts the main checkout on the task branch | `GitWorktreeServiceTests.Ensure_NeverAdoptsTheMainCheckoutOnTheTaskBranch` | ✅ |
+| Worktree Ensure reports a locked stale registration | `GitWorktreeServiceTests.Ensure_ReportsLockedStaleRegistrationAsActionableFailure` | ✅ |
+| Worktree Ensure accepts a linked project path via common-dir comparison | `GitWorktreeServiceTests.Ensure_AcceptsAValidWorktreeWhenTheProjectPathIsItselfLinked` | ✅ |
+| Run executor rejects a stale claim after Review without inserting a run | `RunExecutorTests.Execute_StaleClaimAfterReview_CreatesNoRunOrWorktree` | ✅ |
+| Worktree resolve uses origin when the local default branch is missing | `GitWorktreeServiceTests.ResolveHandle_UsesOriginDefaultWhenTheLocalDefaultIsMissing` | ✅ |
+| Worktree/session path comparison normalizes separators | `WorktreePathComparerTests.AreEquivalent_*` | ✅ |
 | Infrastructure registration exposes the project loop store | `DependencyInjectionTests.AddAtriumInfrastructure_RegistersProjectLoopStore` | ✅ |
+| Infrastructure registration exposes the run event sink | `DependencyInjectionTests.AddAtriumInfrastructure_RegistersTheRunEventSink` | ✅ |
+| Supervisor registration exposes the transient run executor | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerAndTheEmptyWorkSource` | ✅ |
 | Reset removes an inserted project | `DatabaseResetTests.ResetAsync_RemovesInsertedProject` | ✅ |
 | Reset empties every table in the EF model | `DatabaseResetTests.ResetAsync_EmptiesEveryTableInTheModel` | ✅ |
 | Same collection shares one fixture, container and database, sequentially | `SharedCollectionTestsA` / `SharedCollectionTestsB` | ✅ |
@@ -260,8 +305,8 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Run API wait returns on 204 without interrupting | `OpenCodeRunApiTests.Wait_ReturnsAfterNoContentWithoutInterrupting` | ✅ |
 | Run API wait maps 404 to the published SessionNotFound body | `OpenCodeRunApiTests.Wait_SessionNotFound_ThrowsProtocolWithPublishedBody` | ✅ |
 | Run API wait maps 503 to unavailable | `OpenCodeRunApiTests.Wait_503_ThrowsUnavailable` | ✅ |
-| Run API wait timeout is typed and interrupts exactly once | `OpenCodeRunApiTests.Wait_Timeout_InterruptsExactlyOnce` | ✅ |
-| Run API wait timeout while reading a 503 body still interrupts | `OpenCodeRunApiTests.Wait_TimeoutWhileReadingA503Body_StillInterrupts` | ✅ |
+| Run API wait timeout is typed and leaves interrupt ownership to the executor | `OpenCodeRunApiTests.Wait_Timeout_DoesNotInterrupt` | ✅ |
+| Run API timeout while reading a 503 body does not interrupt | `OpenCodeRunApiTests.Wait_TimeoutWhileReadingA503Body_LeavesInterruptToTheSupervisor` | ✅ |
 | Run API wait does not interrupt when the deadline was already passed | `OpenCodeRunApiTests.Wait_DeadlineAlreadyPassed_DoesNotInterrupt` | ✅ |
 | Run API reads assistant content[] and user text from the message envelope | `OpenCodeRunApiTests.Messages_ReadsPublishedEnvelopeAndFiltersAssistantContent` | ✅ |
 | Run API follows `cursor.next` without `order` on later pages | `OpenCodeRunApiTests.Messages_FollowsCursor` | ✅ |
@@ -314,7 +359,7 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Event stream DI uses an infinite request timeout | `OpenCodeEventStreamClientTests.AddAtriumInfrastructure_RegistersEventStreamWithInfiniteTimeout` | ✅ |
 | Event projection into agent state | — | ⏳ M1 |
 | Supervisor drains a toy queue | — | ⏳ M2 |
-| Supervisor runs the project verify command in the worktree | — | ⏳ M2 |
+| Supervisor runs the project verify command in the worktree | `RunExecutorTests.Execute_HappyPath_PersistsEveryCheckpointAndRetainsTheWorktree` / `Execute_VerifyFailure_KeepsTheWorktreeAndRecordsStderr` | ✅ |
 | Post-exit child containment (background child outlives the shell) | `ProcessCommandRunnerTests.RunAsync_PostExitBackgroundChild_DefaultKillsIt` / `RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell` / `RunAsync_UnixShell_IsASessionAndProcessGroupLeader` | ✅ |
 | Review rejection returns to Ready | — | ⏳ M3 |
 | Budget stop is persisted | — | ⏳ M4 |
@@ -352,7 +397,7 @@ into the HTML. It does not start Kestrel.
 
 - `ToyRepoFixture` creates a disposable SHA-1 git repository on `dev` with local identity and signing config, one initial commit, and `verify.sh`/`verify.cmd` scripts that exit 0 only when `verified.marker` exists. Git runs under `LC_ALL=C`/`LANG=C`. Use `RunGit`, `WriteFile`, `Commit`, `RunVerify` or `VerifyCommandLine`. The optional constructor argument names the temp directory; pass a name with spaces to exercise shell quoting.
 - `GitWorktreeServiceTests` exercise the real git binary against `ToyRepoFixture`; no fake git layer. They cover branch/path/base creation, self-ignoring default roots, duplicate refusal, dirty detection, commit shas, the staged diff basis, retry reuse, removal and lock handling, typed root failures, locale stability and paths with spaces.
-- `FakeOpenCodeServer` runs Kestrel on a random loopback port and records every request. It serves the published v2 envelopes (`{ data: ... }`) for info, session create/get, agent, model, prompt, wait, messages, stats, diff, interrupt, active sessions and the session permission list. Request bodies are strict with the published `additionalProperties:false` rule: unknown top-level properties are rejected, create requires `location.directory`, agent rejects a `model`, prompt requires `text`, and model requires `Model.Ref`. It also rejects `order` combined with `cursor`. Modes: `Succeed`, `SucceedWithEdit`, `Fail` (502 SkillLoadError on prompt, 503 on wait), `Hang`, `WrongDirectory` and `PermissionAsked`. `MessagePageSize` exercises cursor following, `PromptStatusCode` selects 202/204, `PromptFailureStatusCode` selects 500/502, `PromptFailureTag` selects SkillLoadError vs a proxy 502, `WaitFailureBodyDelayMs` stalls a 503 body for timeout tests, `ReturnMalformedJson` exercises protocol errors, `InfoEndpointAvailable` and `HealthEndpointAvailable` exercise the health fallback, and `basePath` exercises BaseAddress prefixes. Use `CreateClient()` and `FindSession(id)` for assertions.
+- `FakeOpenCodeServer` runs Kestrel on a random loopback port and records every request. It serves the published v2 envelopes (`{ data: ... }`) for info, session create/get, agent, model, prompt, wait, messages, stats, diff, interrupt, active sessions and the session permission list. Request bodies are strict with the published `additionalProperties:false` rule: unknown top-level properties are rejected, create requires `location.directory`, agent rejects a `model`, prompt requires `text`, and model requires `Model.Ref`. It also rejects `order` combined with `cursor`. Modes: `Succeed`, `SucceedWithEdit`, `Fail` (502 SkillLoadError on prompt, 503 on wait), `WaitFailed` (successful prompt, 503 wait), `IdleFailed` (successful prompt, 204 with failed idle), `Hang`, `WrongDirectory` and `PermissionAsked`. `InterruptFailureStatusCode` forces a failed interrupt response. `MessagePageSize` exercises cursor following, `PromptStatusCode` selects 202/204, `PromptFailureStatusCode` selects 500/502, `PromptFailureTag` selects SkillLoadError vs a proxy 502, `WaitFailureBodyDelayMs` stalls a 503 body for timeout tests, `ReturnMalformedJson` exercises protocol errors, `InfoEndpointAvailable` and `HealthEndpointAvailable` exercise the health fallback, and `basePath` exercises BaseAddress prefixes. Use `CreateClient()` and `FindSession(id)` for assertions.
 
 Supervisor tests must use these fixtures rather than a real OpenCode server or the main checkout.
 
@@ -378,7 +423,7 @@ real timer.
 | Messages | `session.message.list` `GET /api/session/{id}/message` | `{ data: Session.Message.Info[], cursor }`; assistant has `content[]`, user has `text`; first page `order=asc&limit=100`, later pages `limit=100&cursor=...` without `order`; follow `cursor.next` |
 | Stats | `experimental.session.stats` `GET /api/experimental/session/stats` | `{ data: SessionStats.Info }`; `sessions` is an integer and `tokens` is `TokenUsage.Info`; per-session cost/tokens and outcome come from `session.get` |
 | Diff | `session.diff` `GET /api/session/{id}/diff` | `{ data: FileDiff.Info[] }`; every item requires `file`, `patch`, `additions`, `deletions`, `status`; counts are `long` because the schema allows 2^53 |
-| Interrupt | `session.interrupt` `POST /api/session/{id}/interrupt` | 200 `{ interrupted: bool }`; used once when an in-flight wait times out |
+| Interrupt | `session.interrupt` `POST /api/session/{id}/interrupt` | 200 `{ interrupted: bool }`; the executor owns the single call on terminal failure paths, not `WaitAsync` |
 | Active sessions | `session.active` `GET /api/session/active` | `{ data: { "ses_x": { "type": "running" } } }`; only `running` entries |
 | Health | `server.info` `GET /api/info` | Primary health path; `/global/health` is only a legacy fallback |
 
@@ -391,21 +436,53 @@ Failure mapping:
 - Prompt HTTP 502 is a protocol failure only when the body `_tag` is `SkillLoadError`; a proxy 502 without that tag raises `OpenCodeUnavailableException` and is retryable.
 - Other 5xx, 408, 429 and transport failures raise `OpenCodeUnavailableException`.
 - Unexpected 4xx, missing envelopes, missing required fields, malformed JSON and wrong response shapes raise `OpenCodeProtocolException`; the raw body is logged and kept on the exception.
-- Deadline expiry raises `OpenCodeTimeoutException`. The session is interrupted once unless a valid 204 was received; a timeout while a non-204 body is still being read still interrupts the in-flight session. A deadline that has already passed never sends an interrupt.
+- Deadline expiry raises `OpenCodeTimeoutException` and never sends an interrupt itself. Interrupt ownership is in the executor: it calls `InterruptAsync` exactly once on every terminal failure path after a session exists and records `session.interrupt { attempted, succeeded, error }`. A failed interrupt does not replace the original run failure. A deadline that has already passed never starts a wait.
 - Unknown response fields are ignored, but bare arrays, `{ info, parts }` messages, per-session stats arrays and status/outcome liveness shapes are rejected.
 - Create and prompt do not send the optional client id, so a blind retry can create a duplicate session or message; the supervisor must record the session id first.
 - A `BaseAddress` path such as `http://host/opencode/` is preserved when resolving `/api/session`.
 
 The deadline tests use short (600 ms) deadlines and bounded outer tokens, so a regression cannot hang the suite.
 
+### Run executor (M2.10)
+
+`RunExecutorTests` is the integration proof for the real pipeline. Each test creates a disposable `ToyRepoFixture`, uses the shared PostgreSQL collection, starts the in-process `FakeOpenCodeServer`, and drives the real `OpenCodeRunApi`, `GitWorktreeService`, `ProcessCommandRunner` and `RunEventStore` through `RunExecutor.ExecuteAsync`.
+
+- Happy path: `DapperTaskQueue.TryClaimAsync` takes the real Postgres claim; `SucceedWithEdit` writes `verified.marker`; the run is `Succeeded`, the task moves `Running -> Review` with its lease cleared, the branch keeps the commit, the worktree is retained with that commit, cost/tokens/usage/diff/verify fields are persisted, the agent remains untouched, and the event order is exactly `run.started`, `worktree.created`, `prompt.rendered`, `session.created`, `prompt.sent`, `verify.completed`, `run.succeeded`, `worktree.retained`.
+- Verify failure: the agent edits a non-marker file; verify exits 1; the run is `Failed`/`VerifyFailed`, the worktree and branch are kept, and `Run.VerifyStderr`/`Feedback` contain the script's stderr.
+- Timeout: `Hang` with `RunTimeoutSeconds = 1`; exactly one interrupt request is recorded with `session.interrupt.succeeded = true`, the run is `TimedOut`/`Timeout`, partial messages/stats/usage survive, and the worktree is kept.
+- Wrong directory: `WrongDirectory`; the run is `Failed`/`SessionDirectory`, the session id is persisted, no prompt request is sent, the session is interrupted once and the worktree is kept.
+- Empty diff: `Succeed` without an edit; the run is `Failed`/`EmptyDiff` before the verify command can run.
+- Missing verify command: a project without `VerifyCommand` returns `VerifyFailed` **before a run or worktree exists**; M2 never reports success without verification.
+- Worktree collision: a file at the deterministic path produces `Failed`/`WorktreeFailed` after the path and branch are persisted for recovery.
+- Lease loss: a scripted queue returns `false` on the initial renewal, on the heartbeat during wait, and during commit; all are `Failed`/`LeaseLost`, no task transition is written, and the worktree is retained.
+- Lease-guarded success: the task `Running -> Review` update and run `Running -> Succeeded` update commit in one transaction only while the exact claim lease is live. An expired lease makes the CAS fail, leaves no Succeeded row, records `Failed`/`LeaseLost`, keeps the worktree and leaves the task Running for recovery.
+- Retention: success emits `worktree.retained` and leaves the worktree/branch in place with the commit; failure paths leave them for inspection. The executor has no removal or cleanup event; M3 prunes after review/merge.
+- Recovery race: a wrapper marks the active run `Failed`/`LeaseExpired` just before the executor's success update or before `Starting -> Running`; the conditional update matches zero rows, the executor returns the stored `LeaseExpired` outcome, interrupts the session once, emits no `run.succeeded`, and retains the worktree.
+- Queue recovery guard: when the latest run is Succeeded, `RecoverExpiredAsync` moves the expired task to Review, clears its lease and never requeues it. The unique active-run index makes a Succeeded latest run with an older active run unrepresentable; if manual data ever violates that, the success branch still never requeues and leaves reconciliation to an operator.
+- M2.11 contract: the executor owns the successful `Running -> Review` transition inside the lease-guarded transaction. M2.11/M2.12 own review verdicts, `Review -> Done/Ready/Blocked`, failure/retry transitions and agent state. The worktree remains for M3 review/merge.
+- Worktree retention: the executor never invokes `RemoveAsync`; `worktree.retained` is the success event. M3's pruner removes the checkout after review/merge.
+- Caller cancellation, heartbeat loss during the prompt and wait failure: all interrupt exactly once, keep the worktree, and record `session.interrupt`; a forced interrupt failure keeps the original `EmptyDiff` failure and records `succeeded = false`.
+- Event sink failure: every event write throws, yet the run still becomes `Succeeded`; the event timeline is empty and the run row is the primary evidence.
+- Active run: a pre-inserted active run makes the executor return `ActiveRunExists` with no second active row; M2.11 must treat it as backoff/requeue, not a terminal task failure.
+- OpenCode failure: `IdleFailed` returns 204 with a failed idle message; the run is `Failed`/`OpenCodeFailed`.
+- Resolution failures: a missing project, a missing agent, blank title/description/criteria, a blank role agent and an invalid model return typed outcomes without a run row.
+- Committed work: a test `IOpenCodeRunApi` wrapper commits inside the worktree before idle, so the working-tree stat is empty and `DiffStatAgainstBaseAsync` supplies `Run.DiffStat`.
+- Retry: a previous failed run's worktree is reused (`worktree.reused`, no `worktree.created`), a crash before path evidence is adopted, and a branch whose worktree was removed is recreated (`worktree.recreated`). An origin-only base is resolved for the committed-work diff. A registered worktree under an old `WorktreeRoot` is adopted; a stale registration is pruned and recreated at the new root; a worktree from another repository is rejected with `InvalidRepository`.
+- Wait failure: a 503 while the agent may still run interrupts once and persists the partial transcript/stats/diff before `OpenCodeFailed`.
+- Session id contract: an id over the 200-character column is rejected as `OpenCodeFailed` rather than truncated, so a later interrupt has the exact id.
+- Every event row uses UUIDv7 and strictly increasing microsecond timestamps, so exact order assertions cannot flake on a same-millisecond clock.
+
+All tests use bounded cancellation tokens and short deadlines; none sleeps for a configured lease or run timeout.
+
 ### Verify command contract
 
 - `Project.VerifyCommand` is a full shell command line **without a shell prefix**. The runner adds `cmd.exe /d /c` on Windows or `/bin/sh -c` on Unix. It is host-specific: use `call "verify.cmd"` on Windows and `'./verify.sh'` on Unix.
-- The supervisor verify step is planned for M2.10; `ProcessCommandRunner` is implemented and tested, but supervisor wiring is **not covered yet**. When wired, the supervisor passes the command line and the task worktree as the working directory.
+- The M2.10 run executor requires `Project.VerifyCommand` before it creates a run or worktree: a blank value returns `VerifyFailed` with no persisted run. It then passes the command line and the task worktree as the working directory; `RunExecutorTests` exercises this through the real `ProcessCommandRunner`. `Project.VerifyCommand` is a project setting, not a per-run override.
 - Windows: `ProcessCommandRunner` runs `cmd.exe /d /c <commandLine>` and passes the command line through raw `ProcessStartInfo.Arguments`, so `.NET` cannot requote spaces or double a trailing backslash. `WindowsShell` must be `cmd.exe` or a full path to `cmd.exe`; anything else throws `CommandExecutionException` with `UnsupportedShell`.
 - Unix: the runner runs `/bin/sh -c <commandLine>` through `ArgumentList`, wrapped in `setsid --wait` when session containment is available. `UnixShell` must be a POSIX `sh`-compatible shell that accepts `-c`; it is resolved to an executable absolute path before start, so a missing or non-executable shell is still a typed `StartFailed`.
 - `ToyRepoFixture.VerifyCommandLine` emits the same host-specific command line: `call "<path>"` on Windows and `'<path>'` on Unix. Stored commands must not include `cmd.exe /c` or `/bin/sh -c`; the runner adds the shell.
 - On Unix, a bare quoted path such as `'./verify.sh'` relies on the script's executable bit and shebang. If the script is not executable, store `sh './verify.sh'` as the command line instead; the runner still supplies `/bin/sh -c`.
+- `ToyRepoFixture.VerifyCommandLine` targets the main checkout. A test that runs verification inside a run worktree uses `ToyRepoFixture.WorktreeVerifyCommandLine` (`call verify.cmd` or `sh './verify.sh'`), which resolves the script relative to the worktree working directory.
 - Exit 0 means verified. A non-zero exit is a normal `CommandResult`, not an exception. `CommandExecutionException` is reserved for `InvalidWorkingDirectory`, `UnsupportedShell` and `StartFailed`; caller cancellation throws `OperationCanceledException`, and invalid arguments or invalid timeout values throw `ArgumentException` / `ArgumentOutOfRangeException`.
 - A command that exceeds its runtime timeout is a result, not an exception: `TimedOut = true`. The timeout kills the contained session/process group or job, so a background child that outlived the shell dies with it. `ExitCode` may be `-1` when the shell had not exited after the kill. See **Process containment** below for the platform guarantee and the fallback.
 - Pipes are drained within one total `OutputDrainTimeout` budget (default five seconds), not a fresh timeout per await. When the budget expires the runner cancels and closes the readers and returns the already captured partial output. Caller cancellation during the drain kills the contained group/job (the Windows job is kept open for exactly this reason even in opt-out mode) and throws `OperationCanceledException`.
@@ -503,12 +580,22 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Office canvas | Open office view | Canvas mounts, agents match the board |
 | OpenCode observer | Live session starts | Active-session running map and `/api/info` health; card refresh is M1 |
 | OpenCode event stream | OpenCode streams events over SSE | SSE type + raw payload exposed; reconnect with backoff; 401/403/404 fails fast |
-| OpenCode run API | Supervisor starts a run | `location.directory`; `/agent` then `/model`; prompt 200/202/204; 204-only wait; messages cursor; aggregate stats + session cost; diff status; timeout interrupt |
+| OpenCode run API | Supervisor starts a run | `location.directory`; `/agent` then `/model`; prompt 200/202/204; 204-only wait; messages cursor; aggregate stats + session cost; diff status; executor-owned interrupt |
 | Supervisor loop skeleton | Start a project loop with an empty queue | Paused or stopped loops stay idle without asking for work; work is scoped to the project and a mismatch is ignored; an empty queue stops the loop with `QueueEmpty`, detail and the supervisor actor; the worker ticks on the poll interval, reports worker id and active task, records `error` on a failed tick and marks itself stopped on cancellation |
 | Task prompt | Supervisor starts a run | Exact attempt 1 and retry prompts; 4 KB feedback tail; constraints present |
-| Verify command runner | Supervisor verify step (planned; runner only today) | Runner returns exit code, streams, timeout and truncation; supervisor wiring is not covered yet |
 | Command process containment | A verify command times out, is cancelled or exits after starting a background child | Unix shell is a session/process-group leader (`setsid`); Windows job holds the tree; timeout, cancellation and (default) normal completion kill the group/job, so the child's late marker never appears; opt-out keeps the child; the no-`setsid` fallback is documented and tested |
-| Worktree isolation | Supervisor creates a run worktree | `atrium/<task>` at `{WorktreeRoot}/<task>` from `origin/<default>` or the local default; the default `.atrium` root stays self-ignoring, so the main checkout remains clean; duplicate branch/path refused with git stderr; the staged diff includes untracked and staged files before commit; dirty removal is blocked without force; lock errors keep git stderr; the branch tip survives removal; a retry reuses the kept worktree |
+| Run executor (happy path) | Supervisor runs a real queue claim end to end | Run `Succeeded`; task moves `Running -> Review` with lease cleared; session id, prompt, summary, cost 0.01, 1234 tokens, usage JSON, diff and commit persisted; verify exit 0; worktree retained with the commit; exact event sequence |
+| Run executor (failures) | Supervisor records a failed or timed-out attempt | `VerifyFailed` keeps the worktree and stderr feedback; `Timeout` interrupts once and keeps partial evidence; `SessionDirectory` sends no prompt; `EmptyDiff` skips verify; `WorktreeFailed` records the deterministic handle; `OpenCodeFailed` reads the failed idle message |
+| Run executor (lease-guarded success) | A run completes while its lease is stale | No Succeeded row; task stays Running for recovery; run is Failed/LeaseLost; worktree retained; interrupted once |
+| Run executor (terminal ordering) | A run completes or races recovery | Succeeded+Review commits atomically under the claim/lease; a recovery Failed/LeaseExpired wins a zero-row conditional update; failed/timeout paths and success all retain the worktree |
+| Run executor (interrupt) | A post-session failure occurs | Caller cancellation, heartbeat loss during the prompt, wait failure and timeout make exactly one interrupt attempt; `session.interrupt` records success/error; failed interrupts preserve the original reason |
+| Run executor (lease) | Supervisor loses the task lease | Initial renewal failure, heartbeat failure and lease expiry before the success CAS all end `Failed`/`LeaseLost`; the task row keeps its claim state for recovery; the worktree is retained |
+| Run executor (active run) | A task already has an active run | `ActiveRunExists` with no run id and exactly one active run row; M2.11 must back off/requeue |
+| Run executor (resolution) | Project, agent or prompt fields are missing/invalid | Typed outcome, no run row, no session, no crash; blank verify is rejected before the run; over-limit session ids are rejected |
+| Run executor (committed work) | The agent commits its own changes | Empty working diff falls back to `DiffStatAgainstBaseAsync`; `CommitSha` is the branch tip; origin-only base works |
+| Run executor (retry) | A failed attempt is retried | Kept worktree is adopted; a branch-only state is recreated; a crash before path evidence is adopted; prompt carries previous feedback; events distinguish reused/recreated/created |
+| Verify command runner | Supervisor verify step | Runner returns exit code, streams, timeout and truncation; the executor runs the command line in the run worktree and persists the result |
+| Worktree isolation | Supervisor creates and retains a run worktree | `atrium/<task>` at `{WorktreeRoot}/<task>` from `origin/<default>` or the local default; the default `.atrium` root stays self-ignoring, so the main checkout remains clean; `CreateAsync` refuses an unrelated branch/path with git stderr; `EnsureWithResultAsync` finds registered worktrees (including an old root), prunes stale registrations, never adopts the main checkout or a foreign repository, adopts a checkout, recreates a kept branch or creates a new one and reports which happened; a linked project path compares common dirs; the worktree is retained after success for M3 review/merge |
 | Approval | Click approve | Run resumes; approval row is approved |
 | Budget guard | Exhaust a task budget | Run stops; task blocked with reason |
 | Runs history | Open `/runs` | Newest first; task, agent name/initials/color, attempt, status, started/ended, duration, cost and failure reason from `Runs` only; empty state when there are no runs; each row links to `/runs/{id}` |
