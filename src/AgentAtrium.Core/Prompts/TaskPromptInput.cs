@@ -1,0 +1,34 @@
+namespace AgentAtrium.Core.Prompts;
+
+/// <summary>
+/// Everything the supervisor knows about one task run at prompt time.
+/// The renderer treats these values as immutable; nothing here is looked up or inferred.
+/// </summary>
+public sealed record TaskPromptInput
+{
+    public required string ProjectName { get; init; }
+
+    public required string RepositoryPath { get; init; }
+
+    public required string BaseBranch { get; init; }
+
+    public required string WorktreePath { get; init; }
+
+    public required string TaskTitle { get; init; }
+
+    public required string TaskDescription { get; init; }
+
+    public required string AcceptanceCriteria { get; init; }
+
+    /// <summary>The project verify command, or <c>null</c> when the project has none.</summary>
+    public string? VerifyCommand { get; init; }
+
+    /// <summary>The attempt number for the run that receives this prompt. The first attempt is 1.</summary>
+    public int Attempt { get; init; } = 1;
+
+    /// <summary>Why the previous attempt did not pass. Rendered only when <see cref="Attempt"/> is greater than 1.</summary>
+    public string? PreviousFailureReason { get; init; }
+
+    /// <summary>Previous verify stderr or reviewer feedback. Rendered verbatim as a UTF-8 4 KB tail only when <see cref="Attempt"/> is greater than 1.</summary>
+    public string? PreviousFeedback { get; init; }
+}

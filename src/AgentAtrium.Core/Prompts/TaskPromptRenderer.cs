@@ -1,0 +1,214 @@
+using System.Globalization;
+using System.Text;
+
+namespace AgentAtrium.Core.Prompts;
+
+/// <summary>
+/// Renders the single prompt that starts a supervisor task run.
+/// The output is a pure function of <see cref="TaskPromptInput"/>: it contains no timestamps,
+/// random values, environment lookups or platform line endings, so identical input produces
+/// byte-identical output.
+/// </summary>
+public static class TaskPromptRenderer
+{
+    /// <summary>Maximum number of UTF-8 bytes of previous feedback kept in the prompt tail.</summary>
+    public const int FeedbackTailBytes = 4096;
+
+    /// <summary>Renders the full prompt for one task run.</summary>
+    /// <exception cref="ArgumentException">A required project field is missing or blank.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The attempt number is less than 1.</exception>
+    public static string Render(TaskPromptInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+
+        if (input.Attempt < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(input),
+                input.Attempt,
+                "Attempt must be at least 1.");
+        }
+
+        var projectName = Require(input.ProjectName, nameof(TaskPromptInput.ProjectName));
+        var repositoryPath = Require(input.RepositoryPath, nameof(TaskPromptInput.RepositoryPath));
+        var baseBranch = Require(input.BaseBranch, nameof(TaskPromptInput.BaseBranch));
+        var worktree = Require(input.WorktreePath, nameof(TaskPromptInput.WorktreePath));
+        var lines = new List<string>();
+
+        Add(lines, "# Task: " + OrPlaceholder(input.TaskTitle, "(untitled task)"));
+        Add(lines);
+        Add(lines, "You are the Builder for one task in one git worktree. Work only inside the worktree, follow the constraints below, and stop when the acceptance criteria are met.");
+        Add(lines);
+        Add(lines, "## Project");
+        Add(lines);
+        Add(lines, "- Name: " + projectName);
+        Add(lines, "- Repository: " + repositoryPath);
+        Add(lines, "- Base branch: " + baseBranch);
+        Add(lines, "- Worktree: " + worktree);
+        Add(lines);
+        Add(lines, "## Task");
+        Add(lines);
+        Add(lines, OrPlaceholder(input.TaskDescription, "(not provided)"));
+        Add(lines);
+        Add(lines, "## Acceptance criteria");
+        Add(lines);
+        Add(lines, OrPlaceholder(input.AcceptanceCriteria, "(not provided)"));
+        Add(lines);
+
+        if (input.Attempt > 1)
+        {
+            AddPreviousAttempt(lines, input);
+            Add(lines);
+        }
+
+        AddVerifyCommand(lines, input.VerifyCommand);
+        Add(lines);
+        AddConstraints(lines, worktree);
+
+        return string.Join("\n", lines);
+    }
+
+    private static void AddPreviousAttempt(List<string> lines, TaskPromptInput input)
+    {
+        Add(lines, "## Previous attempt");
+        Add(lines);
+        Add(lines, string.Create(
+            CultureInfo.InvariantCulture,
+            $"This is attempt {input.Attempt}. The previous attempt did not pass."));
+        Add(lines);
+        Add(lines, "Previous failure reason: " + OrPlaceholder(input.PreviousFailureReason, "(not recorded)"));
+        Add(lines);
+
+        var feedback = input.PreviousFeedback;
+        if (string.IsNullOrWhiteSpace(feedback))
+        {
+            Add(lines, "Previous feedback: (none recorded)");
+            return;
+        }
+
+        Add(lines, "Previous feedback:");
+        Add(lines);
+
+        var tail = TakeTail(feedback);
+        if (tail.Truncated)
+        {
+            Add(lines, string.Create(
+                CultureInfo.InvariantCulture,
+                $"[truncated: showing the last {tail.RetainedBytes} of {tail.TotalBytes} bytes]"));
+            Add(lines);
+        }
+
+        var fence = FenceFor(tail.Text);
+        Add(lines, fence);
+        Add(lines, tail.Text);
+        Add(lines, fence);
+    }
+
+    private static void AddVerifyCommand(List<string> lines, string? verifyCommand)
+    {
+        var command = Clean(verifyCommand);
+
+        Add(lines, "## Verify command");
+        Add(lines);
+
+        if (command.Length == 0)
+        {
+            Add(lines, "No verify command is configured for this project. Build and test the change before reporting done.");
+            return;
+        }
+
+        Add(lines, "Run this command in the worktree before you report done:");
+        Add(lines);
+        Add(lines, "```");
+        Add(lines, command);
+        Add(lines, "```");
+    }
+
+    private static void AddConstraints(List<string> lines, string worktree)
+    {
+        Add(lines, "## Hard constraints");
+        Add(lines);
+        Add(lines, $"- Work only inside the worktree: {worktree}. Do not read or write files outside it.");
+        Add(lines, "- Never push, merge, rebase shared branches, tag or change repository settings.");
+        Add(lines, "- Never commit secrets, .env files, tokens or credentials.");
+        Add(lines, "- Do not run destructive commands.");
+        Add(lines, "- If a verify command is configured, run it and make it pass.");
+        Add(lines, "- Commit your work with a conventional commit message.");
+        Add(lines, "- End with a short summary: what changed, files touched, tests run, and anything left open.");
+    }
+
+    private static Tail TakeTail(string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        if (bytes.Length <= FeedbackTailBytes)
+        {
+            return new Tail(text, bytes.Length, bytes.Length);
+        }
+
+        var start = bytes.Length - FeedbackTailBytes;
+
+        // Never split a multi-byte UTF-8 sequence: skip continuation bytes to the next code point.
+        while (start < bytes.Length && (bytes[start] & 0xC0) == 0x80)
+        {
+            start++;
+        }
+
+        return new Tail(
+            Encoding.UTF8.GetString(bytes, start, bytes.Length - start),
+            bytes.Length - start,
+            bytes.Length);
+    }
+
+    /// <summary>Returns a fence longer than any backtick run in <paramref name="content"/> so the block cannot close early.</summary>
+    private static string FenceFor(string content)
+    {
+        var longestRun = 0;
+        var currentRun = 0;
+
+        foreach (var character in content)
+        {
+            if (character == '`')
+            {
+                currentRun++;
+                longestRun = Math.Max(longestRun, currentRun);
+            }
+            else
+            {
+                currentRun = 0;
+            }
+        }
+
+        return new string('`', Math.Max(3, longestRun + 1));
+    }
+
+    /// <summary>Trims a field so formatting whitespace cannot leak into the rendered prompt.</summary>
+    private static string Clean(string? value) => value?.Trim() ?? string.Empty;
+
+    private static string Require(string? value, string fieldName)
+    {
+        var cleaned = Clean(value);
+        if (cleaned.Length == 0)
+        {
+            throw new ArgumentException(
+                $"TaskPromptInput.{fieldName} is required and cannot be empty.",
+                "input");
+        }
+
+        return cleaned;
+    }
+
+    private static string OrPlaceholder(string? value, string placeholder)
+    {
+        var cleaned = Clean(value);
+        return cleaned.Length == 0 ? placeholder : cleaned;
+    }
+
+    private static void Add(List<string> lines, string line) => lines.Add(line);
+
+    private static void Add(List<string> lines) => lines.Add(string.Empty);
+
+    private readonly record struct Tail(string Text, int RetainedBytes, int TotalBytes)
+    {
+        public bool Truncated => RetainedBytes < TotalBytes;
+    }
+}

@@ -41,6 +41,19 @@
 | Fake OpenCode failure mode is observable | `FakeOpenCodeServerTests.Fail_IsObservable` | ✅ |
 | Fake OpenCode permission mode returns a permission request | `FakeOpenCodeServerTests.PermissionAsked_WaitReturnsPermissionRequest` | ✅ |
 | Fake OpenCode server stops on dispose | `FakeOpenCodeServerTests.DisposeAsync_StopsServer` | ✅ |
+| Task prompt renderer emits the exact first-attempt prompt | `TaskPromptRendererTests.Render_AttemptOne_MatchesExactExpectedPrompt` | ✅ |
+| Retry prompt includes failure reason and verify output | `TaskPromptRendererTests.Render_AttemptTwo_MatchesExactExpectedPrompt` | ✅ |
+| Prompt states when no verify command is configured | `TaskPromptRendererTests.Render_WithoutVerifyCommand_StatesThatNoneIsConfigured` | ✅ |
+| Feedback tail is capped at 4 KB with a truncation marker | `TaskPromptRendererTests.Render_AttemptTwo_TruncatesFeedbackToLast4KbWithMarker` | ✅ |
+| Feedback one byte over the limit keeps exactly 4 KB | `TaskPromptRendererTests.Render_FeedbackOneByteOverLimit_KeepsTheLast4096Bytes` | ✅ |
+| Truncation counts raw feedback bytes including trailing whitespace | `TaskPromptRendererTests.Render_TruncationCountsRawFeedbackBytesIncludingTrailingWhitespace` | ✅ |
+| Whitespace-only feedback is treated as none | `TaskPromptRendererTests.Render_AttemptTwoWithWhitespaceOnlyFeedback_SaysNoOutputWasRecorded` | ✅ |
+| Feedback truncation does not split multibyte characters | `TaskPromptRendererTests.Render_Truncation_DoesNotSplitMultibyteCharacters` | ✅ |
+| A fence longer than any backtick run wraps feedback | `TaskPromptRendererTests.Render_FeedbackContainingBackticks_UsesALongerFence` | ✅ |
+| Hard constraints are present in every prompt | `TaskPromptRendererTests.Render_AlwaysIncludesHardConstraints` | ✅ |
+| Required project fields are rejected when missing | `TaskPromptRendererTests.Render_MissingRequiredProjectField_Throws` | ✅ |
+| Identical input renders byte-identical prompts | `TaskPromptRendererTests.Render_SameInputTwice_IsByteIdentical` | ✅ |
+| Prompt is LF-only and independent of the current culture | `TaskPromptRendererTests.Render_IsLfOnlyAndIndependentOfCurrentCulture` | ✅ |
 | Dashboard renders seeded board | — | ⏳ M1 |
 | OpenCode health and session list | — | ⏳ M1 |
 | Event stream projection | — | ⏳ M1 |
@@ -100,5 +113,6 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Office canvas | Open office view | Canvas mounts, agents match the board |
 | OpenCode observer | Live session starts | Card updates without refresh |
 | Supervisor loop | Start a project loop | Queue drains; stop reason recorded |
+| Task prompt | Supervisor starts a run | Exact attempt 1 and retry prompts; 4 KB feedback tail; constraints present |
 | Approval | Click approve | Run resumes; approval row is approved |
 | Budget guard | Exhaust a task budget | Run stops; task blocked with reason |
