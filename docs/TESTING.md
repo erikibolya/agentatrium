@@ -368,7 +368,6 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | SSE option defaults | `OpenCodeEventStreamClientTests.OpenCodeOptions_HaveStreamingDefaults` | ✅ |
 | Event stream DI uses an infinite request timeout | `OpenCodeEventStreamClientTests.AddAtriumInfrastructure_RegistersEventStreamWithInfiniteTimeout` | ✅ |
 | Event projection into agent state | — | ⏳ M1 |
-| Supervisor drains a toy queue | — | ⏳ M2 |
 | Supervisor runs the project verify command in the worktree | `RunExecutorTests.Execute_HappyPath_PersistsEveryCheckpointAndRetainsTheWorktree` / `Execute_VerifyFailure_KeepsTheWorktreeAndRecordsStderr` | ✅ |
 | Post-exit child containment (background child outlives the shell) | `ProcessCommandRunnerTests.RunAsync_PostExitBackgroundChild_DefaultKillsIt` / `RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell` / `RunAsync_UnixShell_IsASessionAndProcessGroupLeader` | ✅ |
 | Review rejection returns to Ready | — | ⏳ M3 |
