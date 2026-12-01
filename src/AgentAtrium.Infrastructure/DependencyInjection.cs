@@ -25,6 +25,10 @@ public static class DependencyInjection
         this IServiceCollection services,
         IConfiguration configuration)
     {
+        // Hosted services such as DatabaseInitializer read deployment options from configuration.
+        // The web host registers this; tests and host-only DI setups may not.
+        services.TryAddSingleton(configuration);
+
         var connectionString = configuration.GetConnectionString("Atrium")
             ?? "Host=localhost;Port=5433;Database=agentatrium;Username=agentatrium;Password=agentatrium;Timeout=3";
 
@@ -52,8 +56,10 @@ public static class DependencyInjection
         services.AddHttpClient<IOpenCodeClient, OpenCodeClient>((sp, client) =>
         {
             var options = sp.GetRequiredService<IOptions<OpenCodeOptions>>().Value;
-            client.BaseAddress = new Uri(options.BaseUrl);
-            client.Timeout = TimeSpan.FromSeconds(Math.Max(1, options.TimeoutSeconds));
+            OpenCodeHttpClientConfiguration.Configure(
+                options,
+                client,
+                TimeSpan.FromSeconds(Math.Max(1, options.TimeoutSeconds)));
         });
 
         services.AddHttpClient<IOpenCodeEventStream, OpenCodeEventStreamClient>(
@@ -61,9 +67,8 @@ public static class DependencyInjection
             (sp, client) =>
             {
                 var options = sp.GetRequiredService<IOptions<OpenCodeOptions>>().Value;
-                client.BaseAddress = new Uri(options.BaseUrl);
                 // The event stream is long-lived; only cancellation may end a request.
-                client.Timeout = Timeout.InfiniteTimeSpan;
+                OpenCodeHttpClientConfiguration.Configure(options, client, Timeout.InfiniteTimeSpan);
             });
 
         services.AddHttpClient<IOpenCodeRunApi, OpenCodeRunApi>(
@@ -71,9 +76,8 @@ public static class DependencyInjection
             (sp, client) =>
             {
                 var options = sp.GetRequiredService<IOptions<OpenCodeOptions>>().Value;
-                client.BaseAddress = new Uri(options.BaseUrl);
                 // Run calls are bounded by per-call cancellation tokens and the wait deadline.
-                client.Timeout = Timeout.InfiniteTimeSpan;
+                OpenCodeHttpClientConfiguration.Configure(options, client, Timeout.InfiniteTimeSpan);
             });
 
         services.AddHostedService<DatabaseInitializer>();

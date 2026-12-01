@@ -73,7 +73,11 @@ Then point AgentAtrium at it:
 OpenCode__BaseUrl=http://127.0.0.1:4096 dotnet run --project src/AgentAtrium.Web
 ```
 
-The header shows `OpenCode live` when the health endpoint answers. The board and office re-read the persisted snapshot every three seconds and show the time of the last successful read; the run history at `/runs` lists every persisted run with its evidence.
+The header shows `OpenCode live` when the health endpoint answers. The board and office re-read the persisted snapshot every three seconds and show the time of the last successful read; the run history at `/runs` lists every persisted run with its evidence. If the server requires HTTP Basic auth, set `OpenCode__Username` (default `opencode`) and `OpenCode__Password`. An empty password sends no `Authorization` header, so unauthenticated local servers keep working. Read the password from the environment or a secret file — never commit it to `appsettings.json`.
+
+### Preview deployment
+
+`deploy/preview/` contains a LAN/VPN-only preview compose template for Holly and an exact runbook. It runs a dedicated, isolated OpenCode service (never the shared container), and it has **no application authentication**: do not publish it publicly before the M5 auth boundary. The real deployment is a Komodo stack.
 
 ## Project layout
 

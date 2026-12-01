@@ -1,0 +1,158 @@
+# =============================================================================
+# AgentAtrium PREVIEW stack — LAN/VPN ONLY, NOT PRODUCTION.
+#
+# This stack has NO application authentication. Anyone who can reach the Traefik route can
+# start the supervisor, which runs shell-capable agents. Keep the DNS record and route on the
+# LAN/VPN only; do not publish it to the internet. The M5 auth boundary (login, roles, audit)
+# must exist before this stack is exposed publicly. The Traefik IP allowlist below is defense in
+# depth for the LAN/VPN boundary, not application authentication.
+#
+# The OpenCode server is dedicated to this stack. It does NOT join the shared opencode
+# container or its network, has no Docker socket, no whole-/mnt/user mount and sees only the
+# preview clone. The shared opencode container mounts /mnt/user and the Docker socket, so it
+# must never run preview agents.
+#
+# The real Holly deployment is a Komodo stack. This file is a reviewable preview template and
+# a rollback reference, not the long-lived operating configuration.
+# =============================================================================
+name: agentatrium-preview
+
+services:
+  app:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: agentatrium-preview:local
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opencode:
+        condition: service_started
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      ASPNETCORE_ENVIRONMENT: Production
+      # Program.cs configures forwarded headers explicitly: loopback and this Traefik network are
+      # trusted for X-Forwarded-For/Proto. Do not also set ASPNETCORE_FORWARDEDHEADERS_ENABLED;
+      # that would add a second, broader forwarded-headers middleware.
+      ForwardedHeaders__KnownNetworks: 172.28.0.0/16
+
+      # Dedicated identity for commits made by the supervisor. Do not use the human's identity;
+      # without these, the first run fails at `git commit` in the container.
+      GIT_AUTHOR_NAME: AgentAtrium
+      GIT_AUTHOR_EMAIL: agentatrium@local
+      GIT_COMMITTER_NAME: AgentAtrium
+      GIT_COMMITTER_EMAIL: agentatrium@local
+
+      ConnectionStrings__Atrium: >-
+        Host=postgres;Port=5432;Database=agentatrium;Username=atrium;Password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/preview/.env};Timeout=5
+
+      # First-run seed. Existing projects are never edited by a later seed.
+      AgentAtrium__Seed__ProjectName: AgentAtrium Preview
+      # Both the app and the dedicated opencode service mount the same preview clone here.
+      AgentAtrium__Seed__RepoPath: /workspace
+      AgentAtrium__Seed__DefaultBranch: dev
+      AgentAtrium__Seed__SetupCommand: dotnet restore AgentAtrium.slnx
+      # The dedicated server exposes the built-in agents build/general/explore/plan. Point every
+      # seeded role at `build`, otherwise SetAgentAsync fails on the role's programmer/reviewer/qa.
+      AgentAtrium__Seed__AgentName: build
+      # Clean first start: no demo tasks, runs, events or fake active runs. The board is empty
+      # until real tasks exist; this is deliberate for a deployment preview.
+      AgentAtrium__Seed__IncludeDemoData: "false"
+      # The app container has no Docker socket, so the Testcontainers PostgreSQL suite cannot run
+      # here. The preview verifies with a build; a full `dotnet test` verify needs a Docker-enabled
+      # runner, which is later work. The local default seed still uses `dotnet test`.
+      AgentAtrium__Seed__VerifyCommand: dotnet build AgentAtrium.slnx
+      # The dedicated server exposes anthropic/claude-sonnet-5-5 but not the local Designer/QA
+      # models (openai/gpt-5.4, openai/gpt-5.4-mini). Pin one available model for every role; a
+      # mismatch fails at model selection.
+      AgentAtrium__Seed__Model: anthropic/claude-sonnet-5-5
+
+      OpenCode__BaseUrl: http://opencode:4096
+      OpenCode__Username: opencode
+      OpenCode__Password: ${OPENCODE_PASSWORD:?set OPENCODE_PASSWORD in deploy/preview/.env}
+
+    volumes:
+      # Read-write on purpose: the supervisor creates worktrees, commits and verify output under
+      # this preview clone. The dedicated opencode service mounts the same path, so session
+      # directories and worktree paths line up.
+      - /mnt/user/Development/repos/AgentAtrium-preview:/workspace
+
+    expose:
+      - "8080"
+
+    networks:
+      # Only the app joins Traefik. postgres and opencode stay on the stack network.
+      - default
+      - traefik_network
+
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: traefik_network
+      # Defense in depth only: limit the unauthenticated preview to private ranges. This is NOT
+      # application auth. Check the exact client range if the VPN uses another network.
+      traefik.http.routers.agentatrium-preview.middlewares: agentatrium-preview-lan
+      traefik.http.middlewares.agentatrium-preview-lan.ipallowlist.sourcerange: 192.168.0.0/16,10.0.0.0/8,172.16.0.0/12
+      traefik.http.routers.agentatrium-preview.rule: Host(`agent-atrium.ibolya.cz`)
+      traefik.http.routers.agentatrium-preview.entrypoints: websecure
+      traefik.http.routers.agentatrium-preview.tls: "true"
+      traefik.http.routers.agentatrium-preview.tls.certresolver: cloudflare
+      traefik.http.services.agentatrium-preview.loadbalancer.server.port: "8080"
+
+  opencode:
+    image: ${OPENCODE_IMAGE:-opencode-dev:2.1.4}
+    user: "1000:1000"
+    restart: unless-stopped
+    working_dir: /workspace
+    # Verified on the Holly opencode-dev:2.1.4 image: Entrypoint=null, Cmd starts with
+    # ["opencode","serve",...], User=root, WorkingDir=/repos. Keep entrypoint empty so a future
+    # image with an inherited entrypoint cannot prepend another `opencode` to the command.
+    # Re-check these facts whenever the image tag changes.
+    entrypoint: []
+    command: ["opencode", "serve", "--hostname", "0.0.0.0", "--port", "4096"]
+    environment:
+      HOME: /home/ubuntu
+      # The 2.1.4 serve command reads this variable for HTTP Basic auth. Generated for this
+      # dedicated server only; never reuse the shared opencode server's password.
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?set OPENCODE_PASSWORD in deploy/preview/.env}
+    volumes:
+      # The only repository the preview agent can see. No whole-/mnt/user mount, no Docker socket.
+      - /mnt/user/Development/repos/AgentAtrium-preview:/workspace
+      # Dedicated state for this server (providers may write caches/session state here).
+      - agentatrium-preview-opencode-data:/home/ubuntu/.local/share/opencode
+      # Read-only model auth file. Do NOT mount the shared OpenCode config directory: it contains
+      # the shared server password. The project's AGENTS.md is enough project configuration.
+      - /mnt/user/ProgramDataSSD/OpenCode/data/auth.json:/home/ubuntu/.local/share/opencode/auth.json:ro
+    expose:
+      - "4096"
+    networks:
+      - default
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: agentatrium
+      POSTGRES_USER: atrium
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/preview/.env}
+    volumes:
+      - agentatrium-preview-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atrium -d agentatrium"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - default
+
+volumes:
+  agentatrium-preview-pgdata:
+  agentatrium-preview-opencode-data:
+
+networks:
+  # Private stack network: app, dedicated opencode and postgres. Not shared with any other stack.
+  default:
+    name: agentatrium-preview
+  # Existing Traefik network on Holly. Only the app joins it; the route comes from the labels.
+  traefik_network:
+    external: true

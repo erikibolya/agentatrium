@@ -197,6 +197,7 @@ AgentAtrium uses the OpenCode HTTP API and event stream. The server is external;
 Implementation rules:
 
 - Treat the API as versioned and partially experimental. Pin the OpenCode version in deployment; log unknown event types.
+- Authenticate with HTTP Basic when the server requires it: `OpenCode__Username` (default `opencode`) and `OpenCode__Password` from the environment or a secret store. An empty password sends no header for local unauthenticated servers.
 - Normalize events into `RunEvent` rows and an in-memory `AgentState` snapshot.
 - Reconnect with backoff. A dropped stream is not a failed run; resync from the session API.
 - Do not show raw chain-of-thought. Show a reasoning indicator, a short summary and the tool timeline.
@@ -306,6 +307,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - Provider keys stay in OpenCode's configuration. AgentAtrium never stores them.
 - The app is a control surface for shell-capable agents. Do not expose it publicly without auth. LAN/VPN first. The loop control API (`/api/loop/...`) is unauthenticated in M2 and follows the same rule.
 - Budgets: project and per-day hard stops are enforced by the supervisor before each claim. The project gate sums the persisted cost of terminal runs; the daily gate sums terminal runs started in the current UTC day. Both stop at or above the configured limit, use decimal arithmetic and persist `BudgetExhausted` with the limit and spend. Zero is a valid no-spend limit; a negative limit is invalid and is treated as an exhausted budget stop with an explicit detail. Per-task budgets and budget alerts are later work.
+- The M2.17 preview (`agent-atrium.ibolya.cz`) is an explicitly temporary LAN/VPN-only exception: no app auth, no public route. The M5 auth boundary is required before any public exposure. The stack is managed by Komodo in the real deployment. It runs a dedicated, isolated OpenCode server with only the preview clone visible and a read-only model auth file; never the shared OpenCode container or its config directory.
 - Kill switch: Stop detaches the supervisor, cancels the run and leaves the worktree for inspection.
 
 ## 13. Milestones
