@@ -142,7 +142,6 @@ Holly (later): a Komodo stack with the web image, PostgreSQL and a mounted OpenC
 
 - Authentication and multi-user roles.
 - A separate worker process.
-- Testcontainers integration tests.
 - OpenCode session creation and the live event pump.
 - The supervisor claim/verify loop.
 - Budget enforcement.
