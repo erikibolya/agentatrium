@@ -46,9 +46,15 @@ public static class DependencyInjection
             .Validate(
                 options => options.MaxConsecutiveFailures > 0,
                 "Supervisor:MaxConsecutiveFailures must be positive.")
-            // Supervisor:AutoCompleteReview is a boolean with no invalid value; the binder
-            // supplies the documented default (true) when the key is absent. M3 flips it or
-            // replaces it with the reviewer gate.
+            .Validate(
+                options => options.ReviewTimeoutSeconds > 0,
+                "Supervisor:ReviewTimeoutSeconds must be positive.")
+            .Validate(
+                options => !string.IsNullOrWhiteSpace(options.ReviewerRoleName),
+                "Supervisor:ReviewerRoleName must not be empty.")
+            // Supervisor:AutoCompleteReview is a legacy emergency boolean with no invalid value.
+            // The M3 default is false: a successful run stays in Review for the reviewer and the
+            // human decision. Set it to true only for an explicitly gated auto-complete test.
             .ValidateOnStart();
 
         services.TryAddSingleton(TimeProvider.System);
@@ -67,6 +73,8 @@ public static class DependencyInjection
         services.TryAddTransient<IRunExecutor>(provider => provider.GetRequiredService<RunExecutor>());
         services.AddTransient<RunLifecycle>();
         services.TryAddTransient<IRunLifecycle>(provider => provider.GetRequiredService<RunLifecycle>());
+        services.AddTransient<ReviewGate>();
+        services.TryAddTransient<IReviewGate>(provider => provider.GetRequiredService<ReviewGate>());
 
         // Register the concrete worker once so tests can resolve it; the hosted-service
         // registration points at the same instance.

@@ -25,6 +25,20 @@ restore and build inside a run worktree; the preview verifies with `dotnet build
 container has no Docker socket. Production would use the ASP.NET runtime image and a separate,
 Docker-enabled runner for the full test verify.
 
+## Reviewer role in the preview
+
+The seed maps **every** role to the same OpenCode `build` agent
+(`AgentAtrium__Seed__AgentName: build`) because the dedicated 2.1.4 server exposes the built-in
+`build`/`general`/`explore`/`plan` agents and the seeded Programmer/Reviewer/QA names are not
+available. The M3 review gate still runs in a separate session with the read-only reviewer prompt
+and the `Reviewer` role's `edit:"deny"`/`shell:"deny"` metadata, but the underlying `build` agent
+may try to edit. The gate snapshots `HEAD` and the dirty state before and after the session and
+discards the verdict with `ReviewerModifiedWorktree` if the checkout changed. In that case the
+human sees a typed reviewer error and can still decide. This is a preview compromise, not a
+read-only agent guarantee: a deployment that wants a stronger reviewer should map the Reviewer role
+to a genuinely read-only OpenCode agent (for example `plan` or `explore` when its prompt and
+permissions fit) instead of sharing `build`.
+
 ## Why OpenCode is isolated
 
 The shared `opencode` container on Holly mounts `/mnt/user`, the Docker socket and the shared

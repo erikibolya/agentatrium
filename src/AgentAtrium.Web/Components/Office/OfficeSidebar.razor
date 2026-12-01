@@ -1,5 +1,6 @@
 @using AgentAtrium.Web.Components.Office
 @using AgentAtrium.Core.Domain
+@using AgentAtrium.Core.Reviews
 @using AgentAtrium.Web.Models
 
 <aside data-testid="office-sidebar"
@@ -159,6 +160,22 @@
                                     <p class="mt-1 truncate pl-3.5 font-mono text-[8px] text-slate-600" title="@RunLocationTitle(run)">
                                         @RunDisplay.Text(run.BranchName) · @OfficeDisplay.ShortCommit(run.CommitSha)
                                     </p>
+                                    @if (run.Decision is { } decision)
+                                    {
+                                        <p data-testid="office-review-decision"
+                                           data-decision="@decision.Decision"
+                                           class="mt-1 truncate pl-3.5 font-mono text-[8px] font-semibold uppercase tracking-[0.08em] @(decision.Decision == ReviewDecisionKind.Approve ? "text-emerald-200" : "text-red-200")">
+                                            @decision.DecisionLabel
+                                        </p>
+                                    }
+                                    else if (run.Review is { } review)
+                                    {
+                                        <p data-testid="office-review"
+                                           data-review="@review.Verdict"
+                                           class="mt-1 truncate pl-3.5 font-mono text-[8px] font-semibold uppercase tracking-[0.08em] @(review.Verdict == ReviewVerdict.Approve ? "text-emerald-200" : review.Verdict == ReviewVerdict.Reject ? "text-red-200" : "text-amber-200")">
+                                            @review.VerdictLabel · @review.Findings.Count finding@(review.Findings.Count == 1 ? "" : "s")
+                                        </p>
+                                    }
                                     @if (!string.IsNullOrWhiteSpace(run.FailureReason))
                                     {
                                         <p class="mt-1 break-words pl-3.5 text-[9px] leading-4 text-red-200/90">@run.FailureReason</p>

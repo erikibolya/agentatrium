@@ -85,6 +85,78 @@ public sealed class TaskCardViewRenderingTests
     }
 
     [Fact]
+    public async Task ReviewCandidate_RendersThePersistedReviewerVerdictAndDecisionBadges()
+    {
+        var review = new ReviewEvidence(
+            Guid.NewGuid(),
+            AgentAtrium.Core.Reviews.ReviewVerdict.Reject,
+            "The regression test is missing.",
+            [
+                new AgentAtrium.Core.Reviews.ReviewFinding(
+                    "src/AgentAtrium.Web/Program.cs",
+                    42,
+                    AgentAtrium.Core.Reviews.ReviewFindingSeverity.Major,
+                    "Add a test.")
+            ],
+            "Add the test.",
+            null,
+            null,
+            "reviewer",
+            "Reviewer",
+            "ses_review",
+            "abcdef1234567890abcdef1234567890abcdef12",
+            "reviewed-change.txt | 1 +",
+            Now);
+        var run = new TaskRunEvidence(
+            RunId,
+            RunStatus.Succeeded,
+            1,
+            null,
+            0,
+            "abcdef1234567890abcdef1234567890abcdef12",
+            "atrium/live-board",
+            0.42m,
+            Now.AddMinutes(-10),
+            Now.AddMinutes(-2),
+            review);
+
+        var html = await RenderAsync(BuildTask(run));
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"review-badge\"", html);
+        Assert.Contains("data-review=\"Reject\"", html);
+        Assert.Contains("reviewer rejected", rendered, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("1 finding", rendered);
+        Assert.DoesNotContain("data-testid=\"review-decision-badge\"", html);
+
+        var decision = new ReviewDecisionEvidence(
+            Guid.NewGuid(),
+            AgentAtrium.Core.Reviews.ReviewDecisionKind.Approve,
+            "human",
+            null,
+            AgentAtrium.Core.Reviews.ReviewVerdict.Approve,
+            "The change meets the criteria.",
+            "Ship it.",
+            [],
+            true,
+            "fedcba9876543210fedcba9876543210fedcba98",
+            "dev",
+            true,
+            true,
+            null,
+            Now);
+        var decidedRun = run with { Decision = decision };
+        var decidedHtml = await RenderAsync(BuildTask(decidedRun));
+        var decidedRendered = WebUtility.HtmlDecode(decidedHtml);
+
+        Assert.Contains("data-testid=\"review-decision-badge\"", decidedHtml);
+        Assert.Contains("data-decision=\"Approve\"", decidedHtml);
+        Assert.Contains("approved by human", decidedRendered, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("reviewer rejected", decidedRendered, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("data-testid=\"review-badge\"", decidedHtml);
+    }
+
+    [Fact]
     public async Task RunWithoutVerifyEvidence_RendersNoVerifyInsteadOfAPass()
     {
         var run = new TaskRunEvidence(

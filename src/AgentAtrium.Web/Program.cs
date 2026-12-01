@@ -18,6 +18,8 @@ builder.Services.AddScoped<IDashboardService>(services => services.GetRequiredSe
 builder.Services.AddScoped<RunQueryService>();
 builder.Services.AddScoped<IRunQueryService>(services => services.GetRequiredService<RunQueryService>());
 builder.Services.AddScoped<LoopControlService>();
+builder.Services.AddScoped<ReviewService>();
+builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());
 
 var app = builder.Build();
 
@@ -41,6 +43,9 @@ app.MapGet("/api/health", () => Results.Ok(new { status = "ok", service = "agent
 // Loop control is a local/LAN control surface in M2. There is no authentication yet, so do not
 // publish these endpoints to the internet before the M5 auth boundary exists.
 app.MapLoopApi();
+
+// The review decision surface follows the same local/LAN rule: no app auth in M3, no public route.
+app.MapReviewApi();
 
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();

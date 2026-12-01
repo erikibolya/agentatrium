@@ -1,0 +1,166 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Reviews;
+
+namespace AgentAtrium.Web.Models;
+
+/// <summary>
+/// One persisted reviewer verdict, projected from the <c>review</c> approval payload. It is
+/// evidence only; a human still owns the final task decision.
+/// </summary>
+public sealed record ReviewEvidence(
+    Guid ApprovalId,
+    ReviewVerdict Verdict,
+    string Summary,
+    IReadOnlyList<ReviewFinding> Findings,
+    string Feedback,
+    string? ErrorCode,
+    string? Error,
+    string ReviewerAgent,
+    string? ReviewerRole,
+    string? SessionId,
+    string? CommitSha,
+    string? DiffStat,
+    DateTimeOffset CreatedAt,
+    ReviewVerifyEvidence? Verify = null)
+{
+    public bool IsError => Verdict == ReviewVerdict.Error;
+
+    public string VerdictLabel => ReviewDisplay.VerdictLabel(Verdict);
+
+    public string VerdictTone => ReviewDisplay.VerdictTone(Verdict);
+
+    public static ReviewEvidence? FromApproval(Approval approval) =>
+        FromPayload(approval.Id, approval.PayloadJson, approval.CreatedAt);
+
+    public static ReviewEvidence? FromPayload(
+        Guid approvalId,
+        string? payloadJson,
+        DateTimeOffset createdAt)
+    {
+        var payload = ReviewJson.Deserialize<ReviewApprovalPayload>(payloadJson);
+        if (payload is null)
+        {
+            return null;
+        }
+
+        return new ReviewEvidence(
+            approvalId,
+            payload.Verdict,
+            payload.Summary,
+            payload.Findings,
+            payload.Feedback,
+            payload.ErrorCode,
+            payload.Error,
+            payload.Reviewer.AgentName,
+            payload.Reviewer.RoleName,
+            payload.Reviewer.SessionId,
+            payload.CommitSha,
+            payload.DiffStat,
+            payload.CreatedAt == default ? createdAt : payload.CreatedAt,
+            payload.Verify);
+    }
+}
+
+/// <summary>One persisted human decision, projected from the <c>review.decision</c> approval.</summary>
+public sealed record ReviewDecisionEvidence(
+    Guid ApprovalId,
+    ReviewDecisionKind Decision,
+    string Actor,
+    string? Feedback,
+    ReviewVerdict? ReviewerVerdict,
+    string? ReviewerSummary,
+    string? ReviewerFeedback,
+    IReadOnlyList<ReviewFinding> ReviewerFindings,
+    bool Merged,
+    string? MergeCommitSha,
+    string? DefaultBranch,
+    bool WorktreePruned,
+    bool BranchDeleted,
+    string? PruneError,
+    DateTimeOffset DecidedAt)
+{
+    public string DecisionLabel => ReviewDisplay.DecisionLabel(Decision);
+
+    public string DecisionTone => ReviewDisplay.DecisionTone(Decision);
+
+    public static ReviewDecisionEvidence? FromApproval(Approval approval) =>
+        FromPayload(approval.Id, approval.PayloadJson, approval.CreatedAt);
+
+    public static ReviewDecisionEvidence? FromPayload(
+        Guid approvalId,
+        string? payloadJson,
+        DateTimeOffset createdAt)
+    {
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(payloadJson);
+        if (payload is null)
+        {
+            return null;
+        }
+
+        return new ReviewDecisionEvidence(
+            approvalId,
+            payload.Decision,
+            payload.Actor,
+            payload.Feedback,
+            payload.ReviewerVerdict,
+            payload.ReviewerSummary,
+            payload.ReviewerFeedback,
+            payload.ReviewerFindings,
+            payload.Merged,
+            payload.MergeCommitSha,
+            payload.DefaultBranch,
+            payload.WorktreePruned,
+            payload.BranchDeleted,
+            payload.PruneError,
+            payload.DecidedAt == default ? createdAt : payload.DecidedAt);
+    }
+}
+
+/// <summary>Display helpers shared by the board, the run detail and the office.</summary>
+public static class ReviewDisplay
+{
+    public static string VerdictLabel(ReviewVerdict verdict) => verdict switch
+    {
+        ReviewVerdict.Approve => "reviewer approved",
+        ReviewVerdict.Reject => "reviewer rejected",
+        _ => "reviewer failed"
+    };
+
+    public static string VerdictTone(ReviewVerdict verdict) => verdict switch
+    {
+        ReviewVerdict.Approve => "border-emerald-300/30 bg-emerald-300/10 text-emerald-200",
+        ReviewVerdict.Reject => "border-red-300/30 bg-red-300/10 text-red-200",
+        _ => "border-amber-300/30 bg-amber-300/10 text-amber-200"
+    };
+
+    public static string DecisionLabel(ReviewDecisionKind decision) => decision switch
+    {
+        ReviewDecisionKind.Approve => "approved by human",
+        _ => "rejected by human"
+    };
+
+    public static string DecisionTone(ReviewDecisionKind decision) => decision switch
+    {
+        ReviewDecisionKind.Approve => "border-emerald-300/30 bg-emerald-300/10 text-emerald-200",
+        _ => "border-red-300/30 bg-red-300/10 text-red-200"
+    };
+
+    public static string SeverityLabel(ReviewFindingSeverity severity) => severity switch
+    {
+        ReviewFindingSeverity.Blocker => "blocker",
+        ReviewFindingSeverity.Major => "major",
+        ReviewFindingSeverity.Minor => "minor",
+        _ => "nit"
+    };
+
+    public static string SeverityTone(ReviewFindingSeverity severity) => severity switch
+    {
+        ReviewFindingSeverity.Blocker => "border-red-300/40 bg-red-300/10 text-red-200",
+        ReviewFindingSeverity.Major => "border-orange-300/40 bg-orange-300/10 text-orange-200",
+        ReviewFindingSeverity.Minor => "border-amber-300/30 bg-amber-300/10 text-amber-200",
+        _ => "border-white/10 bg-white/5 text-slate-400"
+    };
+
+    public static string? ShortCommit(string? sha) =>
+        sha is { Length: > 0 } ? sha[..Math.Min(7, sha.Length)] : null;
+}

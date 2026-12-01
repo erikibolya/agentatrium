@@ -36,7 +36,8 @@ public sealed record LoopOutcome
         RunLifecycleResult? lifecycleResult,
         LoopStopReason? stopReason,
         string? stopDetail,
-        string? noWorkDetail)
+        string? noWorkDetail,
+        ReviewGateResult? review = null)
     {
         Kind = kind;
         Work = work;
@@ -45,6 +46,7 @@ public sealed record LoopOutcome
         StopReason = stopReason;
         StopDetail = stopDetail;
         NoWorkDetail = noWorkDetail;
+        Review = review;
     }
 
     public LoopOutcomeKind Kind { get; }
@@ -57,6 +59,12 @@ public sealed record LoopOutcome
 
     /// <summary>What the lifecycle applied after the executor, when the pipeline ran.</summary>
     public RunLifecycleResult? LifecycleResult { get; }
+
+    /// <summary>
+    /// What the reviewer gate produced after a review-pending success, when the pipeline ran. A
+    /// skipped or missing review is not a failure; the task remains in Review for a human.
+    /// </summary>
+    public ReviewGateResult? Review { get; }
 
     /// <summary>The reason persisted to the project loop when <see cref="Kind"/> is <see cref="LoopOutcomeKind.Stopped"/>.</summary>
     public LoopStopReason? StopReason { get; }
@@ -81,11 +89,19 @@ public sealed record LoopOutcome
     public static LoopOutcome WaitingForRetry(string detail) =>
         new(LoopOutcomeKind.NoWork, null, null, null, null, null, detail);
 
+    /// <summary>
+    /// A <see cref="LoopOutcomeKind.NoWork"/> tick that is waiting for a human review decision.
+    /// Review is not an empty queue: the loop stays Running so a reject can wake it into the retry.
+    /// </summary>
+    public static LoopOutcome WaitingForReview(string detail) =>
+        new(LoopOutcomeKind.NoWork, null, null, null, null, null, detail);
+
     public static LoopOutcome RanTask(
         WorkItem work,
         RunOutcome runOutcome,
-        RunLifecycleResult lifecycleResult) =>
-        new(LoopOutcomeKind.RanTask, work, runOutcome, lifecycleResult, null, null, null);
+        RunLifecycleResult lifecycleResult,
+        ReviewGateResult? review = null) =>
+        new(LoopOutcomeKind.RanTask, work, runOutcome, lifecycleResult, null, null, null, review);
 
     public static LoopOutcome Stopped(LoopStopReason reason, string? detail = null) =>
         new(LoopOutcomeKind.Stopped, null, null, null, reason, detail, null);

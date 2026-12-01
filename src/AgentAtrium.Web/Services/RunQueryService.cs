@@ -1,4 +1,5 @@
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -68,10 +69,46 @@ public sealed class RunQueryService(IDbContextFactory<AtriumDbContext> factory) 
         var taskTitles = tasks.ToDictionary(task => task.Id, task => task.Title);
         var agentById = agents.ToDictionary(agent => agent.Id);
 
+        var runIds = runs.Select(run => run.Id).ToList();
+        var approvals = await db.Approvals
+            .AsNoTracking()
+            .Where(approval => runIds.Contains(approval.RunId) &&
+                               (approval.Kind == ReviewSchema.ReviewKind ||
+                                approval.Kind == ReviewSchema.DecisionKind))
+            .OrderBy(approval => approval.CreatedAt)
+            .ThenBy(approval => approval.Id)
+            .Select(approval => new
+            {
+                approval.Id,
+                approval.RunId,
+                approval.Kind,
+                approval.PayloadJson,
+                approval.CreatedAt
+            })
+            .ToListAsync(cancellationToken);
+
+        var reviewByRun = new Dictionary<Guid, ReviewEvidence>();
+        var decisionByRun = new Dictionary<Guid, ReviewDecisionEvidence>();
+        foreach (var approval in approvals)
+        {
+            if (approval.Kind == ReviewSchema.ReviewKind &&
+                ReviewEvidence.FromPayload(approval.Id, approval.PayloadJson, approval.CreatedAt) is { } review)
+            {
+                reviewByRun[approval.RunId] = review;
+            }
+            else if (approval.Kind == ReviewSchema.DecisionKind &&
+                     ReviewDecisionEvidence.FromPayload(approval.Id, approval.PayloadJson, approval.CreatedAt) is { } decision)
+            {
+                decisionByRun[approval.RunId] = decision;
+            }
+        }
+
         return runs.Select(run =>
         {
             taskTitles.TryGetValue(run.TaskId, out var taskTitle);
             agentById.TryGetValue(run.AgentInstanceId, out var agent);
+            reviewByRun.TryGetValue(run.Id, out var review);
+            decisionByRun.TryGetValue(run.Id, out var decision);
 
             return new RunListItem(
                 run.Id,
@@ -85,7 +122,9 @@ public sealed class RunQueryService(IDbContextFactory<AtriumDbContext> factory) 
                 run.EndedAt,
                 run.EndedAt is { } ended ? ended - run.StartedAt : null,
                 run.CostUsd,
-                run.FailureReason);
+                run.FailureReason,
+                review,
+                decision);
         }).ToArray();
     }
 
@@ -114,6 +153,23 @@ public sealed class RunQueryService(IDbContextFactory<AtriumDbContext> factory) 
                 .Select(project => project.Name)
                 .FirstOrDefaultAsync(cancellationToken);
 
+        var projectDefaultBranch = task is null
+            ? null
+            : await db.Projects
+                .AsNoTracking()
+                .Where(project => project.Id == task.ProjectId)
+                .Select(project => project.DefaultBranch)
+                .FirstOrDefaultAsync(cancellationToken);
+
+        var latestRunId = await db.Runs
+            .AsNoTracking()
+            .Where(candidate => candidate.TaskId == run.TaskId)
+            .OrderByDescending(candidate => candidate.Attempt)
+            .ThenByDescending(candidate => candidate.StartedAt)
+            .ThenByDescending(candidate => candidate.Id)
+            .Select(candidate => candidate.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
         var agent = await db.Agents
             .AsNoTracking()
             .FirstOrDefaultAsync(candidate => candidate.Id == run.AgentInstanceId, cancellationToken);
@@ -129,6 +185,25 @@ public sealed class RunQueryService(IDbContextFactory<AtriumDbContext> factory) 
                 runEvent.PayloadJson,
                 runEvent.CreatedAt))
             .ToListAsync(cancellationToken);
+
+        var approvals = await db.Approvals
+            .AsNoTracking()
+            .Where(approval => approval.RunId == runId &&
+                               (approval.Kind == ReviewSchema.ReviewKind ||
+                                approval.Kind == ReviewSchema.DecisionKind))
+            .OrderBy(approval => approval.CreatedAt)
+            .ThenBy(approval => approval.Id)
+            .ToListAsync(cancellationToken);
+
+        var review = approvals
+            .Where(approval => approval.Kind == ReviewSchema.ReviewKind)
+            .Select(ReviewEvidence.FromApproval)
+            .LastOrDefault(evidence => evidence is not null);
+
+        var decision = approvals
+            .Where(approval => approval.Kind == ReviewSchema.DecisionKind)
+            .Select(ReviewDecisionEvidence.FromApproval)
+            .LastOrDefault(evidence => evidence is not null);
 
         return new RunDetail(
             run.Id,
@@ -160,6 +235,11 @@ public sealed class RunQueryService(IDbContextFactory<AtriumDbContext> factory) 
             run.EndedAt is { } ended ? ended - run.StartedAt : null,
             run.CostUsd,
             run.Tokens,
-            events);
+            events,
+            task?.Status,
+            projectDefaultBranch,
+            review,
+            decision,
+            latestRunId == run.Id);
     }
 }

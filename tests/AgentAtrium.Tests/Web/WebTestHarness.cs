@@ -150,3 +150,25 @@ internal sealed class FakeJSModule : IJSObjectReference
         return default(TValue)!;
     }
 }
+
+/// <summary>
+/// A review service for rendering-only tests. The pages read review evidence from
+/// <c>RunDetail</c>; the panel only calls this service when a human clicks a decision.
+/// </summary>
+internal sealed class StubReviewService : AgentAtrium.Web.Services.IReviewService
+{
+    public Task<AgentAtrium.Web.Models.ReviewView?> GetAsync(
+        Guid runId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<AgentAtrium.Web.Models.ReviewView?>(null);
+
+    public Task<AgentAtrium.Web.Models.ReviewDecisionResult> DecideAsync(
+        Guid runId,
+        AgentAtrium.Core.Reviews.ReviewDecisionKind decision,
+        string actor,
+        string? feedback = null,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Models.ReviewDecisionResult.Failure(
+            AgentAtrium.Web.Models.ReviewDecisionError.InvalidState,
+            "The review service is not exercised by this rendering test."));
+}

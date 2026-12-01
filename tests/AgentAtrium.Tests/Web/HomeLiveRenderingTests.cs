@@ -643,6 +643,7 @@ public sealed class HomeLiveRenderingTests
         services.AddSingleton(new ProjectLoopStore(factory, TimeProvider.System));
         services.AddSingleton<ITaskQueue>(new DapperTaskQueue(factory));
         services.AddSingleton<LoopControlService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
     }
 
     private sealed class UnusedDbContextFactory : IDbContextFactory<AtriumDbContext>

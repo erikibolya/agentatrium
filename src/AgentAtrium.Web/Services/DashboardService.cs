@@ -1,5 +1,6 @@
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Models;
@@ -93,7 +94,19 @@ public sealed class DashboardService(
                         r.EndedAt,
                         r.Agent.DisplayName,
                         r.Agent.Initials,
-                        r.Agent.Color))
+                        r.Agent.Color,
+                        r.Approvals
+                            .Where(a => a.Kind == ReviewSchema.ReviewKind)
+                            .OrderByDescending(a => a.CreatedAt)
+                            .ThenByDescending(a => a.Id)
+                            .Select(a => new ApprovalRow(a.Id, a.PayloadJson, a.CreatedAt))
+                            .FirstOrDefault(),
+                        r.Approvals
+                            .Where(a => a.Kind == ReviewSchema.DecisionKind)
+                            .OrderByDescending(a => a.CreatedAt)
+                            .ThenByDescending(a => a.Id)
+                            .Select(a => new ApprovalRow(a.Id, a.PayloadJson, a.CreatedAt))
+                            .FirstOrDefault()))
                     .FirstOrDefault()
             })
             .ToListAsync(cancellationToken);
@@ -137,7 +150,19 @@ public sealed class DashboardService(
                         t.LatestRun.BranchName,
                         t.LatestRun.CostUsd,
                         t.LatestRun.StartedAt,
-                        t.LatestRun.EndedAt))));
+                        t.LatestRun.EndedAt,
+                        t.LatestRun.Review is null
+                            ? null
+                            : ReviewEvidence.FromPayload(
+                                t.LatestRun.Review.Id,
+                                t.LatestRun.Review.PayloadJson,
+                                t.LatestRun.Review.CreatedAt),
+                        t.LatestRun.Decision is null
+                            ? null
+                            : ReviewDecisionEvidence.FromPayload(
+                                t.LatestRun.Decision.Id,
+                                t.LatestRun.Decision.PayloadJson,
+                                t.LatestRun.Decision.CreatedAt)))));
 
         return new DashboardSnapshot(
             project.Id,
@@ -168,5 +193,10 @@ public sealed class DashboardService(
         DateTimeOffset? EndedAt,
         string AgentName,
         string AgentInitials,
-        string AgentColor);
+        string AgentColor,
+        ApprovalRow? Review = null,
+        ApprovalRow? Decision = null);
+
+    /// <summary>Only the columns the read model needs from an approval payload.</summary>
+    private sealed record ApprovalRow(Guid Id, string PayloadJson, DateTimeOffset CreatedAt);
 }

@@ -528,3 +528,31 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
         return inner.RecoverExpiredAsync(projectId, now, cancellationToken);
     }
 }
+
+/// <summary>
+/// A reviewer gate that records the call and never starts a session. Loop tests that use the
+/// temporary auto-complete policy or a recording lifecycle do not exercise the reviewer; the
+/// dedicated review-gate tests use the real <see cref="ReviewGate"/>.
+/// </summary>
+internal sealed class NoOpReviewGate : IReviewGate
+{
+    public int Calls { get; private set; }
+
+    public Task<ReviewGateResult> ReviewAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken = default)
+    {
+        Calls++;
+        return Task.FromResult(ReviewGateResult.Skipped);
+    }
+
+    public Task<ReviewGateResult> ReviewAsync(
+        RunOutcome outcome,
+        Guid taskId,
+        CancellationToken cancellationToken = default)
+    {
+        Calls++;
+        return Task.FromResult(ReviewGateResult.Skipped);
+    }
+}

@@ -844,6 +844,218 @@ public sealed class GitWorktreeServiceTests
         Assert.Equal(WorktreeFailureReason.WorktreeNotFound, head.Reason);
     }
 
+    [Fact]
+    public async Task Merge_CreatesAMergeCommitOnTheDefaultBranchAndDeleteBranchRemovesTheMergedBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "reviewed.txt"), "reviewed\n");
+        var sha = await service.CommitAllAsync(handle, "feat: reviewed work");
+
+        var merge = await service.MergeIntoDefaultBranchAsync(project, handle.Branch, sha);
+
+        Assert.Equal(WorktreeMergeKind.Merged, merge.Kind);
+        Assert.Equal(ToyRepoFixture.BaseBranch, merge.DefaultBranch);
+        Assert.True(File.Exists(Path.Combine(repo.Path, "reviewed.txt")));
+        Assert.Equal(
+            merge.CommitSha,
+            repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+
+        var parents = repo.RunGit("rev-list", "--parents", "-n", "1", "HEAD").StandardOutput.Trim();
+        Assert.Equal(3, parents.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length);
+        Assert.Equal(sha, repo.RunGit("rev-parse", "HEAD^2").StandardOutput.Trim());
+
+        // The worktree must be removed before its branch can be deleted; ReviewService does this
+        // in that order and only after a successful merge.
+        await service.RemoveAsync(handle, force: false);
+        Assert.True(await service.DeleteBranchAsync(project, handle.Branch));
+        Assert.False(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{handle.Branch}").Succeeded);
+        Assert.False(await service.DeleteBranchAsync(project, handle.Branch));
+    }
+
+    [Fact]
+    public async Task Merge_WhenTheBranchIsAlreadyMerged_IsIdempotent()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "reviewed.txt"), "reviewed\n");
+        var sha = await service.CommitAllAsync(handle, "feat: reviewed work");
+
+        var first = await service.MergeIntoDefaultBranchAsync(project, handle.Branch, sha);
+        var second = await service.MergeIntoDefaultBranchAsync(project, handle.Branch, sha);
+
+        Assert.Equal(WorktreeMergeKind.Merged, first.Kind);
+        Assert.Equal(WorktreeMergeKind.AlreadyMerged, second.Kind);
+        Assert.Equal(first.CommitSha, second.CommitSha);
+        Assert.Equal(first.CommitSha, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+    }
+
+    [Fact]
+    public async Task Merge_RefusesMainAndMasterInsteadOfAutoMergingAReleaseBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "reviewed.txt"), "reviewed\n");
+        var sha = await service.CommitAllAsync(handle, "feat: reviewed work");
+
+        project.DefaultBranch = "main";
+        var main = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.MergeIntoDefaultBranchAsync(project, handle.Branch, sha));
+        Assert.Equal(WorktreeFailureReason.ProtectedBranch, main.Reason);
+
+        project.DefaultBranch = "master";
+        var master = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.MergeIntoDefaultBranchAsync(project, handle.Branch, sha));
+        Assert.Equal(WorktreeFailureReason.ProtectedBranch, master.Reason);
+
+        Assert.False(File.Exists(Path.Combine(repo.Path, "reviewed.txt")));
+    }
+
+    [Fact]
+    public async Task Merge_RefusesAStaleCommitADirtyCheckoutAndTheWrongBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "reviewed.txt"), "reviewed\n");
+        var sha = await service.CommitAllAsync(handle, "feat: reviewed work");
+
+        var stale = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.MergeIntoDefaultBranchAsync(project, handle.Branch, new string('a', 40)));
+        Assert.Equal(WorktreeFailureReason.StaleCommit, stale.Reason);
+
+        repo.WriteFile("dirty-main.txt", "dirty\n");
+        var dirty = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.MergeIntoDefaultBranchAsync(project, handle.Branch, sha));
+        Assert.Equal(WorktreeFailureReason.DirtyRepository, dirty.Reason);
+        File.Delete(Path.Combine(repo.Path, "dirty-main.txt"));
+
+        project.DefaultBranch = "release";
+        var wrongBranch = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.MergeIntoDefaultBranchAsync(project, handle.Branch, sha));
+        Assert.Equal(WorktreeFailureReason.WrongBranch, wrongBranch.Reason);
+
+        Assert.False(File.Exists(Path.Combine(repo.Path, "reviewed.txt")));
+        AssertMainCheckoutClean(repo);
+    }
+
+    [Fact]
+    public async Task Merge_OnAConflict_AbortsAndLeavesTheCheckoutClean()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "conflict.txt"), "branch\n");
+        var sha = await service.CommitAllAsync(handle, "feat: branch changes the file");
+
+        repo.WriteFile("conflict.txt", "main\n");
+        var mainCommit = repo.Commit("test: main changes the file");
+        Assert.True(mainCommit.Succeeded, mainCommit.ToString());
+        var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+
+        var conflict = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.MergeIntoDefaultBranchAsync(project, handle.Branch, sha));
+
+        Assert.Equal(WorktreeFailureReason.MergeConflict, conflict.Reason);
+        Assert.Equal(mainHead, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.Equal(
+            ToyRepoFixture.BaseBranch,
+            repo.RunGit("rev-parse", "--abbrev-ref", "HEAD").StandardOutput.Trim());
+        Assert.False(File.Exists(Path.Combine(repo.Path, ".git", "MERGE_HEAD")));
+        AssertMainCheckoutClean(repo);
+        Assert.True(Directory.Exists(handle.Path));
+    }
+
+    [Fact]
+    public async Task DeleteBranch_RefusesAnUnmergedBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "reviewed.txt"), "reviewed\n");
+        await service.CommitAllAsync(handle, "feat: unmerged work");
+        await service.RemoveAsync(handle, force: false);
+
+        var exception = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.DeleteBranchAsync(project, handle.Branch));
+
+        Assert.Equal(WorktreeFailureReason.CommandFailed, exception.Reason);
+        Assert.True(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{handle.Branch}").Succeeded);
+        AssertMainCheckoutClean(repo);
+    }
+
+    [Fact]
+    public async Task Merge_WhenTheMergeCommandTimesOut_AbortsAndLeavesTheCheckoutClean()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = new GitWorktreeService(
+            NullLogger<GitWorktreeService>.Instance,
+            TimeSpan.FromSeconds(1));
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "reviewed.txt"), "reviewed\n");
+        var sha = await service.CommitAllAsync(handle, "feat: reviewed work");
+
+        repo.WriteFile("main-only.txt", "main\n");
+        var mainCommit = repo.Commit("test: main change");
+        Assert.True(mainCommit.Succeeded, mainCommit.ToString());
+        var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+
+        WriteSlowMergeHook(repo);
+
+        var exception = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.MergeIntoDefaultBranchAsync(project, handle.Branch, sha));
+
+        Assert.Equal(WorktreeFailureReason.Timeout, exception.Reason);
+        Assert.True(
+            File.Exists(Path.Combine(repo.Path, ".git", "hook-ran")),
+            "The slow pre-merge-commit hook did not run; the timeout test would be vacuous.");
+        Assert.False(File.Exists(Path.Combine(repo.Path, ".git", "MERGE_HEAD")));
+        Assert.True(string.IsNullOrWhiteSpace(repo.RunGit("status", "--porcelain").StandardOutput));
+        Assert.Equal(mainHead, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.True(Directory.Exists(handle.Path), "The run worktree must stay after a failed merge.");
+    }
+
+    private static void WriteSlowMergeHook(ToyRepoFixture repo)
+    {
+        var hooks = Path.Combine(repo.Path, ".git", "hooks");
+        Directory.CreateDirectory(hooks);
+        var hook = Path.Combine(hooks, "pre-merge-commit");
+        File.WriteAllText(
+            hook,
+            "#!/bin/sh\n" +
+            "echo ran > \"$(git rev-parse --git-dir)/hook-ran\"\n" +
+            "sleep 10\n" +
+            "exit 0\n");
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(
+                hook,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        }
+    }
+
     private static GitWorktreeService CreateService() => new(NullLogger<GitWorktreeService>.Instance);
 
     private static Project CreateProject(ToyRepoFixture repo, string? worktreeRoot = null)

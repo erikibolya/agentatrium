@@ -17,8 +17,9 @@ namespace AgentAtrium.Supervisor;
 /// <para>
 /// The executor owns the run row and the successful <see cref="WorkItemStatus.Running"/> ->
 /// <see cref="WorkItemStatus.Review"/> transaction. This class owns everything after that:
-/// review completion (temporary M2 policy), failure retry/block, the agent's state and cost, and
-/// the transition evidence. It never changes the executor, the queue schema or the run row.
+/// leaving the task in Review for the M3 reviewer gate (the default), the explicit legacy
+/// auto-complete policy, failure retry/block, the agent's state and cost, and the transition
+/// evidence. It never changes the executor, the queue schema or the run row.
 /// </para>
 /// <para>
 /// Every durable decision is guarded first: a successful task completes only while it is still
@@ -31,8 +32,9 @@ namespace AgentAtrium.Supervisor;
 /// <para>
 /// The transition evidence is one best-effort <c>RunEvent</c> (<c>task.transitioned</c>, or
 /// <c>review.pending</c> while <see cref="SupervisorOptions.AutoCompleteReview"/> is disabled).
-/// M3 adds the dedicated transition table; until then the task row plus the run event are the
-/// evidence. <c>AutoCompleteReview</c> is temporary M2 policy: a verified run is the only gate.
+/// The task row plus the run event are the evidence; the reviewer verdict and the human decision
+/// are stored on <c>Approval</c> rows by the review gate and the review service.
+/// <c>AutoCompleteReview</c> defaults to false in M3 and is an explicit legacy/emergency policy.
 /// </para>
 /// <para>
 /// All database access uses <see cref="IDbContextFactory{TContext}"/> and short-lived contexts.
@@ -136,10 +138,11 @@ public sealed class RunLifecycle(
     }
 
     /// <summary>
-    /// Temporary M2 policy: a verified run is the review. The conditional Review -> Done update
-    /// and the agent cost update commit in one transaction, so a second application sees a
+    /// Legacy/emergency policy: a verified run is the review. The conditional Review -> Done
+    /// update and the agent cost update commit in one transaction, so a second application sees a
     /// non-Review task and writes nothing. The transaction runs through the provider execution
     /// strategy because production enables Npgsql retries; a plain user transaction would throw.
+    /// The default M3 path is <see cref="LeaveReviewPendingAsync"/> plus the reviewer gate.
     /// </summary>
     private async Task<RunLifecycleResult> CompleteReviewAsync(
         RunOutcome outcome,

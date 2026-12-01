@@ -1,0 +1,368 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Worktrees;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Fixtures;
+using AgentAtrium.Web.Components.Runs;
+using AgentAtrium.Web.Models;
+using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// Clicks the review panel through the same <see cref="ComponentTestRenderer"/> path as the loop
+/// panel tests. The panel invokes the real review service against PostgreSQL and real git, then
+/// a fresh render of the re-read run asserts the persisted decision and the hidden controls.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class ReviewPanelRenderingTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    [Fact]
+    public async Task Approve_PersistsDoneAndPruneAndRendersTheDecision()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var service = ReviewScenarioFactory.CreateService(Database, TimeProvider.System);
+        await using var renderer = CreateRenderer(service);
+        var runQuery = new RunQueryService(Database.CreateFactory());
+        var detail = await runQuery.GetAsync(scenario.Run.Id);
+        Assert.NotNull(detail);
+        Assert.True(detail!.CanDecide);
+
+        var decided = false;
+        var component = await renderer.RenderAsync<ReviewPanel>(Parameters(
+            detail,
+            EventCallback.Factory.Create(this, () => decided = true)));
+        var initial = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("data-can-decide=\"true\"", initial);
+        Assert.Contains("data-testid=\"review-approve\"", initial);
+        Assert.Contains("data-testid=\"review-reject\"", initial);
+        Assert.Contains("reviewer approved", initial, StringComparison.OrdinalIgnoreCase);
+
+        await InvokeAsync(renderer, component, Parameters(detail, EventCallback.Empty), component.Component.ApproveAsync);
+
+        Assert.True(decided, "The panel must notify its parent to re-read after the decision.");
+        var afterSameComponent = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("data-testid=\"review-message\"", afterSameComponent);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Done, task.Status);
+            Assert.Equal(
+                1,
+                await db.Approvals.CountAsync(row =>
+                    row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+        }
+
+        Assert.True(File.Exists(Path.Combine(repo.Path, ReviewScenarioFactory.ChangeFile)));
+        Assert.False(Directory.Exists(scenario.Handle.Path));
+
+        var fresh = await runQuery.GetAsync(scenario.Run.Id);
+        Assert.NotNull(fresh);
+        Assert.False(fresh!.CanDecide);
+        Assert.NotNull(fresh.Decision);
+
+        var freshComponent = await renderer.RenderAsync<ReviewPanel>(Parameters(fresh, EventCallback.Empty));
+        var html = renderer.GetHtml(freshComponent.ComponentId);
+        Assert.Contains("data-can-decide=\"false\"", html);
+        Assert.Contains("data-testid=\"review-decision\"", html);
+        Assert.Contains("approved by human", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("worktree pruned", html);
+        Assert.Contains("branch deleted", html);
+        Assert.DoesNotContain("data-testid=\"review-approve\"", html);
+        Assert.DoesNotContain("data-testid=\"review-reject\"", html);
+    }
+
+    [Fact]
+    public async Task Reject_PersistsReadyWithFeedbackAndRendersTheDecision()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Reject,
+            reviewerFeedback: "The regression test is missing.");
+        var service = ReviewScenarioFactory.CreateService(Database, TimeProvider.System);
+        await using var renderer = CreateRenderer(service);
+        var runQuery = new RunQueryService(Database.CreateFactory());
+        var detail = await runQuery.GetAsync(scenario.Run.Id);
+        Assert.NotNull(detail);
+
+        var component = await renderer.RenderAsync<ReviewPanel>(Parameters(detail!, EventCallback.Empty));
+        component.Component.SetFeedback("Add the missing regression test.");
+        await InvokeAsync(renderer, component, Parameters(detail!, EventCallback.Empty), component.Component.RejectAsync);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Ready, task.Status);
+            Assert.Contains("Add the missing regression test.", task.StopDetail);
+            Assert.Equal(
+                1,
+                await db.Approvals.CountAsync(row =>
+                    row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+        }
+
+        Assert.True(Directory.Exists(scenario.Handle.Path));
+
+        var fresh = await runQuery.GetAsync(scenario.Run.Id);
+        Assert.NotNull(fresh);
+        var freshComponent = await renderer.RenderAsync<ReviewPanel>(Parameters(fresh!, EventCallback.Empty));
+        var html = renderer.GetHtml(freshComponent.ComponentId);
+        Assert.Contains("data-testid=\"review-decision\"", html);
+        Assert.Contains("rejected by human", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Add the missing regression test.", html);
+        Assert.Contains("kept for the next attempt", html);
+        Assert.DoesNotContain("data-testid=\"review-approve\"", html);
+        Assert.DoesNotContain("data-testid=\"review-reject\"", html);
+    }
+
+    [Fact]
+    public async Task FailedMerge_ShowsTheTypedErrorAndKeepsTheControls()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            includeConflictFile: true);
+        repo.WriteFile(ReviewScenarioFactory.ConflictFile, "the main branch version\n");
+        var commit = repo.Commit("test: conflicting main change");
+        Assert.True(commit.Succeeded, commit.ToString());
+
+        var service = ReviewScenarioFactory.CreateService(Database, TimeProvider.System);
+        await using var renderer = CreateRenderer(service);
+        var runQuery = new RunQueryService(Database.CreateFactory());
+        var detail = await runQuery.GetAsync(scenario.Run.Id);
+        Assert.NotNull(detail);
+
+        var component = await renderer.RenderAsync<ReviewPanel>(Parameters(detail!, EventCallback.Empty));
+        await InvokeAsync(renderer, component, Parameters(detail, EventCallback.Empty), component.Component.ApproveAsync);
+
+        var html = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("data-testid=\"review-action-error\"", html);
+        Assert.Contains("merge", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("data-can-decide=\"true\"", html);
+        Assert.Contains("data-testid=\"review-approve\"", html);
+        Assert.Contains("data-testid=\"review-reject\"", html);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            WorkItemStatus.Review,
+            (await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id)).Status);
+        Assert.True(Directory.Exists(scenario.Handle.Path));
+    }
+
+    [Fact]
+    public async Task ChangingTheSelectedRun_ClearsTheDraftFeedback()
+    {
+        var review = new ReviewEvidence(
+            Guid.NewGuid(),
+            ReviewVerdict.Approve,
+            "Approved.",
+            [],
+            "Ship it.",
+            null,
+            null,
+            "reviewer",
+            "Reviewer",
+            "ses_review",
+            "abcdef0123456789abcdef0123456789abcdef01",
+            "reviewed.txt | 1 +",
+            OfficeTestSupport.Now);
+        var detailA = BuildDetail(review, decision: null) with { Id = Guid.NewGuid() };
+        var detailB = detailA with { Id = Guid.NewGuid() };
+        var service = new RecordingReviewService();
+        await using var renderer = CreateRenderer(service);
+        var component = await renderer.RenderAsync<ReviewPanel>(Parameters(detailA, EventCallback.Empty));
+
+        component.Component.SetFeedback("leftover from another run");
+        await renderer.Dispatcher.InvokeAsync(() =>
+            component.Component.SetParametersAsync(Parameters(detailB, EventCallback.Empty)));
+        await InvokeAsync(renderer, component, Parameters(detailB, EventCallback.Empty), component.Component.RejectAsync);
+
+        Assert.Equal(string.Empty, service.LastFeedback);
+    }
+
+    [Fact]
+    public async Task PendingReview_HidesTheControlsAndShowsThePendingMessage()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await using (var db = Database.CreateDbContext())
+        {
+            var approval = await db.Approvals.SingleAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.ReviewKind);
+            db.Approvals.Remove(approval);
+            await db.SaveChangesAsync();
+        }
+
+        var service = ReviewScenarioFactory.CreateService(Database, TimeProvider.System);
+        await using var renderer = CreateRenderer(service);
+        var detail = await new RunQueryService(Database.CreateFactory()).GetAsync(scenario.Run.Id);
+        Assert.NotNull(detail);
+        Assert.Null(detail!.Review);
+
+        var component = await renderer.RenderAsync<ReviewPanel>(Parameters(detail, EventCallback.Empty));
+        var html = renderer.GetHtml(component.ComponentId);
+
+        Assert.Contains("data-testid=\"review-pending\"", html);
+        Assert.Contains("data-testid=\"review-pending-message\"", html);
+        Assert.Contains("data-can-decide=\"false\"", html);
+        Assert.DoesNotContain("data-testid=\"review-approve\"", html);
+        Assert.DoesNotContain("data-testid=\"review-reject\"", html);
+    }
+
+    [Fact]
+    public async Task PruneFailure_RendersTheRetryPruneAction()
+    {
+        var detail = BuildDetail(
+            decision: new ReviewDecisionEvidence(
+                Guid.NewGuid(),
+                ReviewDecisionKind.Approve,
+                "human",
+                null,
+                ReviewVerdict.Approve,
+                "Approved.",
+                "Ship it.",
+                [],
+                true,
+                "abcdef0123456789abcdef0123456789abcdef01",
+                "dev",
+                WorktreePruned: false,
+                BranchDeleted: false,
+                PruneError: "DirtyWorktree: the worktree is dirty",
+                OfficeTestSupport.Now),
+            review: new ReviewEvidence(
+                Guid.NewGuid(),
+                ReviewVerdict.Approve,
+                "Approved.",
+                [],
+                "Ship it.",
+                null,
+                null,
+                "reviewer",
+                "Reviewer",
+                "ses_review",
+                "abcdef0123456789abcdef0123456789abcdef01",
+                "reviewed.txt | 1 +",
+                OfficeTestSupport.Now));
+        var service = ReviewScenarioFactory.CreateService(Database, TimeProvider.System);
+        await using var renderer = CreateRenderer(service);
+        var component = await renderer.RenderAsync<ReviewPanel>(Parameters(detail, EventCallback.Empty));
+        var html = renderer.GetHtml(component.ComponentId);
+
+        Assert.Contains("data-testid=\"review-prune-error\"", html);
+        Assert.Contains("data-testid=\"review-retry-prune\"", html);
+        Assert.Contains("Retry prune", html);
+        Assert.Contains("data-can-decide=\"false\"", html);
+    }
+
+    private static async Task InvokeAsync(
+        ComponentTestRenderer renderer,
+        RenderedComponent<ReviewPanel> component,
+        ParameterView parameters,
+        Func<Task> action)
+    {
+        Task nextRender = Task.CompletedTask;
+
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            await action();
+
+            // Re-applying the same parameters makes the component render once more after the
+            // action produced its final state; capture that batch, not the intermediate busy one.
+            nextRender = renderer.NextRenderAsync();
+            await component.Component.SetParametersAsync(parameters);
+        });
+
+        await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    private static ComponentTestRenderer CreateRenderer(IReviewService service)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(service);
+        return new ComponentTestRenderer(services.BuildServiceProvider());
+    }
+
+    private static ParameterView Parameters(RunDetail detail, EventCallback onDecided) =>
+        ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(ReviewPanel.Detail)] = detail,
+            [nameof(ReviewPanel.OnDecided)] = onDecided
+        });
+
+    private sealed class RecordingReviewService : IReviewService
+    {
+        public string? LastFeedback { get; private set; }
+
+        public Task<ReviewView?> GetAsync(Guid runId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<ReviewView?>(null);
+
+        public Task<ReviewDecisionResult> DecideAsync(
+            Guid runId,
+            ReviewDecisionKind decision,
+            string actor,
+            string? feedback = null,
+            CancellationToken cancellationToken = default)
+        {
+            LastFeedback = feedback;
+            return Task.FromResult(ReviewDecisionResult.Failure(
+                ReviewDecisionError.Validation,
+                "recorded by the test"));
+        }
+    }
+
+    private static RunDetail BuildDetail(ReviewEvidence review, ReviewDecisionEvidence? decision) => new(
+        Guid.Parse("11111111-1111-1111-1111-111111111111"),
+        "Review the decision path",
+        "description",
+        "criteria",
+        "AgentAtrium",
+        "Reviewer",
+        "RV",
+        "#67e8f9",
+        1,
+        RunStatus.Succeeded,
+        "ses_decision",
+        "prompt",
+        "summary",
+        "reviewed.txt | 1 +",
+        "abcdef0123456789abcdef0123456789abcdef01",
+        "/tmp/atrium-worktrees/reviewed",
+        "atrium/reviewed",
+        "dotnet test AgentAtrium.slnx",
+        0,
+        "Passed!",
+        string.Empty,
+        12,
+        null,
+        null,
+        OfficeTestSupport.Now.AddMinutes(-2),
+        OfficeTestSupport.Now,
+        TimeSpan.FromMinutes(2),
+        0.01m,
+        100,
+        [],
+        WorkItemStatus.Review,
+        "dev",
+        review,
+        decision);
+}

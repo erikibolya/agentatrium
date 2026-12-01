@@ -17,7 +17,10 @@ public enum RunLifecycleAction
     /// <summary>A successful run moved the task <see cref="WorkItemStatus.Review"/> -> <see cref="WorkItemStatus.Done"/>.</summary>
     Completed,
 
-    /// <summary>A successful run left the task in Review because <c>Supervisor:AutoCompleteReview</c> is disabled.</summary>
+    /// <summary>
+    /// A successful run left the task in Review because the M3 reviewer gate is on (the default).
+    /// The reviewer and the human decision are separate steps.
+    /// </summary>
     ReviewPending,
 
     /// <summary>A failed attempt returned the task to the queue as <see cref="WorkItemStatus.Ready"/> with a backoff.</summary>

@@ -47,6 +47,10 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.IsType<RunLifecycle>(provider.GetRequiredService<IRunLifecycle>());
         Assert.NotSame(provider.GetRequiredService<RunLifecycle>(), provider.GetRequiredService<RunLifecycle>());
 
+        Assert.NotNull(provider.GetRequiredService<ReviewGate>());
+        Assert.IsType<ReviewGate>(provider.GetRequiredService<IReviewGate>());
+        Assert.NotSame(provider.GetRequiredService<ReviewGate>(), provider.GetRequiredService<ReviewGate>());
+
         var state = provider.GetRequiredService<SupervisorState>();
         Assert.Same(state, provider.GetRequiredService<SupervisorState>());
 
@@ -99,7 +103,9 @@ public sealed class SupervisorDependencyInjectionTests
             ["Supervisor:RetryBackoffSeconds"] = "23",
             ["Supervisor:MaxConsecutiveFailures"] = "29",
             ["Supervisor:RequireNonEmptyDiff"] = "false",
-            ["Supervisor:AutoCompleteReview"] = "false"
+            ["Supervisor:AutoCompleteReview"] = "false",
+            ["Supervisor:ReviewTimeoutSeconds"] = "31",
+            ["Supervisor:ReviewerRoleName"] = "Gate Reviewer"
         });
 
         using var provider = BuildProvider(configuration);
@@ -116,6 +122,8 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Equal(29, options.MaxConsecutiveFailures);
         Assert.False(options.RequireNonEmptyDiff);
         Assert.False(options.AutoCompleteReview);
+        Assert.Equal(31, options.ReviewTimeoutSeconds);
+        Assert.Equal("Gate Reviewer", options.ReviewerRoleName);
     }
 
     [Fact]
@@ -135,7 +143,9 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Equal(30, options.RetryBackoffSeconds);
         Assert.Equal(3, options.MaxConsecutiveFailures);
         Assert.True(options.RequireNonEmptyDiff);
-        Assert.True(options.AutoCompleteReview);
+        Assert.False(options.AutoCompleteReview);
+        Assert.Equal(900, options.ReviewTimeoutSeconds);
+        Assert.Equal("Reviewer", options.ReviewerRoleName);
     }
 
     [Theory]
@@ -151,6 +161,9 @@ public sealed class SupervisorDependencyInjectionTests
     [InlineData("Supervisor:MaxLoopHours", "0")]
     [InlineData("Supervisor:RetryBackoffSeconds", "-1")]
     [InlineData("Supervisor:MaxConsecutiveFailures", "0")]
+    [InlineData("Supervisor:ReviewTimeoutSeconds", "0")]
+    [InlineData("Supervisor:ReviewerRoleName", "")]
+    [InlineData("Supervisor:ReviewerRoleName", "   ")]
     public void AddAtriumSupervisor_RejectsInvalidOptions(string key, string value)
     {
         var configuration = BuildConfiguration(new Dictionary<string, string?> { [key] = value });

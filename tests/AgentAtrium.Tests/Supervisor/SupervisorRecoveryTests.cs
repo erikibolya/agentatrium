@@ -432,6 +432,7 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
             source,
             executor ?? new RecordingRunExecutor(),
             new RecordingRunLifecycle(),
+            new NoOpReviewGate(),
             state,
             options,
             time,

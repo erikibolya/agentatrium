@@ -4,6 +4,7 @@ using System.Reflection;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
@@ -222,7 +223,8 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("error: one test failed", rendered);
         Assert.Contains("VerifyFailed", rendered);
         Assert.Contains("Fix the failing test and retry.", rendered);
-        Assert.Contains("Replay, review verdict and approvals are not available yet.", rendered);
+        Assert.Contains("The reviewer verdict and the human decision are persisted above.", rendered);
+        Assert.Contains("No verdict", rendered);
         Assert.Contains(">Diff stat</h2>", html);
         Assert.Contains("bg-red-300", html);
         Assert.DoesNotContain("<button", html);
@@ -235,6 +237,296 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
 
         Assert.True(sessionCreated >= 0 && toolRead > sessionCreated && verifyFailed > toolRead,
             "Timeline events must render in (CreatedAt, Id) order.");
+    }
+
+    [Fact]
+    public async Task RunDetail_RendersReviewerVerdictFindingsAndTheApproveRejectControls()
+    {
+        var graph = await SeedGraphAsync();
+        var now = new DateTimeOffset(2026, 5, 6, 10, 0, 0, TimeSpan.Zero);
+        Guid runId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            task.Title = "Reviewable task";
+            task.Description = "A change waits for the human decision.";
+            task.AcceptanceCriteria = "The reviewer evidence and the controls are visible.";
+            task.Status = WorkItemStatus.Review;
+
+            var run = new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 1,
+                WorktreePath = "/tmp/atrium-worktrees/reviewable",
+                BranchName = "atrium/reviewable",
+                CommitSha = "abcdef0123456789abcdef0123456789abcdef01",
+                DiffStat = "reviewed-change.txt | 1 +",
+                VerifyCommand = "dotnet test AgentAtrium.slnx",
+                VerifyExitCode = 0,
+                VerifyStdout = "Passed!",
+                StartedAt = now.AddMinutes(-5),
+                EndedAt = now,
+                CostUsd = 0.12m,
+                Tokens = 1234,
+                Summary = "The change is ready for review."
+            };
+
+            db.Runs.Add(run);
+            await db.SaveChangesAsync();
+
+            var reviewPayload = new ReviewApprovalPayload
+            {
+                TaskId = task.Id,
+                RunId = run.Id,
+                Attempt = 1,
+                Verdict = ReviewVerdict.Reject,
+                Summary = "The regression test is missing.",
+                Findings =
+                [
+                    new ReviewFinding(
+                        "src/AgentAtrium.Web/Program.cs",
+                        42,
+                        ReviewFindingSeverity.Major,
+                        "Add a test for the rejected retry prompt."),
+                    new ReviewFinding(
+                        "docs/TESTING.md",
+                        null,
+                        ReviewFindingSeverity.Minor,
+                        "Record the new test in the inventory.")
+                ],
+                Feedback = "Add the regression test and re-run verify.",
+                Reviewer = new ReviewReviewerInfo
+                {
+                    RoleName = "Reviewer",
+                    AgentName = "reviewer",
+                    Model = "fake/fake-model",
+                    SessionId = "ses_review_render",
+                    Directory = "/tmp/atrium-worktrees/reviewable",
+                    ReadOnly = true
+                },
+                CommitSha = run.CommitSha,
+                BranchName = run.BranchName,
+                WorktreePath = run.WorktreePath,
+                DiffStat = run.DiffStat,
+                Verify = new ReviewVerifyEvidence(run.VerifyCommand, 0, 12, "Passed!", string.Empty),
+                CreatedAt = now,
+                CostUsd = 0.01m,
+                Tokens = 200
+            };
+
+            db.Approvals.Add(new Approval
+            {
+                RunId = run.Id,
+                Kind = ReviewSchema.ReviewKind,
+                PayloadJson = ReviewJson.Serialize(reviewPayload),
+                Status = ApprovalStatus.Rejected,
+                CreatedAt = now,
+                DecidedAt = now
+            });
+            await db.SaveChangesAsync();
+            runId = run.Id;
+        }
+
+        var html = await RenderAsync<RunDetailPage>(
+            new RecordingNavigationManager(),
+            new Dictionary<string, object?> { ["Id"] = runId });
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("Reviewable task", rendered);
+        Assert.Contains("reviewer rejected", rendered, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("The regression test is missing.", rendered);
+        Assert.Contains("Add the regression test and re-run verify.", rendered);
+        Assert.Contains("Add a test for the rejected retry prompt.", rendered);
+        Assert.Contains("src/AgentAtrium.Web/Program.cs:42", rendered);
+        Assert.Contains("docs/TESTING.md", rendered);
+        Assert.Contains("major", rendered);
+        Assert.Contains("minor", rendered);
+        Assert.Contains("data-can-decide=\"true\"", html);
+        Assert.Contains("Approve and merge", rendered);
+        Assert.Contains("Reject", rendered);
+        Assert.Contains("data-testid=\"review-approve\"", html);
+        Assert.Contains("data-testid=\"review-reject\"", html);
+        Assert.Contains("data-testid=\"review-feedback\"", html);
+        Assert.Contains("merge into dev", rendered);
+        Assert.Contains("never auto-merges main or master", rendered, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("data-testid=\"review-verdict\"", html);
+        Assert.Contains("data-testid=\"review-finding\"", html);
+        Assert.DoesNotContain("run.CommitSha", html);
+    }
+
+    [Fact]
+    public async Task RunDetail_WithAHumanDecision_RendersThePersistedMergeAndNoControls()
+    {
+        var graph = await SeedGraphAsync();
+        var now = new DateTimeOffset(2026, 5, 7, 11, 0, 0, TimeSpan.Zero);
+        Guid runId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            task.Title = "Approved task";
+            task.Status = WorkItemStatus.Done;
+            task.CompletedAt = now;
+
+            var run = new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 1,
+                WorktreePath = "/tmp/atrium-worktrees/approved",
+                BranchName = "atrium/approved",
+                CommitSha = "1234567890abcdef1234567890abcdef12345678",
+                DiffStat = "reviewed-change.txt | 1 +",
+                VerifyExitCode = 0,
+                StartedAt = now.AddMinutes(-5),
+                EndedAt = now,
+                CostUsd = 0.12m,
+                Tokens = 1234
+            };
+
+            db.Runs.Add(run);
+            await db.SaveChangesAsync();
+
+            var reviewPayload = new ReviewApprovalPayload
+            {
+                TaskId = task.Id,
+                RunId = run.Id,
+                Verdict = ReviewVerdict.Approve,
+                Summary = "The change meets the criteria.",
+                Feedback = "Ship it.",
+                Reviewer = new ReviewReviewerInfo
+                {
+                    RoleName = "Reviewer",
+                    AgentName = "reviewer",
+                    SessionId = "ses_review_approved",
+                    ReadOnly = true
+                },
+                CommitSha = run.CommitSha,
+                CreatedAt = now.AddMinutes(-2)
+            };
+
+            var decisionPayload = new ReviewDecisionPayload
+            {
+                TaskId = task.Id,
+                RunId = run.Id,
+                Decision = ReviewDecisionKind.Approve,
+                Actor = "human",
+                ReviewerVerdict = ReviewVerdict.Approve,
+                ReviewerSummary = "The change meets the criteria.",
+                ReviewerApprovalId = null,
+                CommitSha = run.CommitSha,
+                BranchName = run.BranchName,
+                WorktreePath = run.WorktreePath,
+                DefaultBranch = "dev",
+                Merged = true,
+                MergeCommitSha = "fedcba9876543210fedcba9876543210fedcba98",
+                WorktreePruned = true,
+                BranchDeleted = true,
+                DecidedAt = now
+            };
+
+            db.Approvals.AddRange(
+                new Approval
+                {
+                    RunId = run.Id,
+                    Kind = ReviewSchema.ReviewKind,
+                    PayloadJson = ReviewJson.Serialize(reviewPayload),
+                    Status = ApprovalStatus.Approved,
+                    CreatedAt = now.AddMinutes(-2),
+                    DecidedAt = now.AddMinutes(-2)
+                },
+                new Approval
+                {
+                    RunId = run.Id,
+                    Kind = ReviewSchema.DecisionKind,
+                    PayloadJson = ReviewJson.Serialize(decisionPayload),
+                    Status = ApprovalStatus.Approved,
+                    CreatedAt = now,
+                    DecidedAt = now
+                });
+            await db.SaveChangesAsync();
+            runId = run.Id;
+        }
+
+        var html = await RenderAsync<RunDetailPage>(
+            new RecordingNavigationManager(),
+            new Dictionary<string, object?> { ["Id"] = runId });
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("approved by human", rendered, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("data-testid=\"review-decision\"", html);
+        Assert.Contains("data-can-decide=\"false\"", html);
+        Assert.Contains("worktree pruned", rendered);
+        Assert.Contains("branch deleted", rendered);
+        Assert.Contains("merged dev", rendered);
+        Assert.Contains("fedcba9", rendered);
+        Assert.DoesNotContain("Approve and merge", rendered);
+        Assert.DoesNotContain("data-testid=\"review-approve\"", html);
+        Assert.DoesNotContain("data-testid=\"review-reject\"", html);
+    }
+
+    [Fact]
+    public async Task RunHistory_WithAReviewVerdict_RendersTheReviewColumnBadge()
+    {
+        var graph = await SeedGraphAsync();
+        var now = new DateTimeOffset(2026, 8, 1, 9, 0, 0, TimeSpan.Zero);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            task.Title = "History review task";
+            task.Status = WorkItemStatus.Review;
+
+            var run = new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 1,
+                CommitSha = "abcdef0123456789abcdef0123456789abcdef01",
+                BranchName = "atrium/history-review",
+                WorktreePath = "/tmp/atrium-worktrees/history-review",
+                StartedAt = now.AddMinutes(-5),
+                EndedAt = now
+            };
+
+            db.Runs.Add(run);
+            await db.SaveChangesAsync();
+
+            db.Approvals.Add(new Approval
+            {
+                RunId = run.Id,
+                Kind = ReviewSchema.ReviewKind,
+                PayloadJson = ReviewJson.Serialize(new ReviewApprovalPayload
+                {
+                    TaskId = task.Id,
+                    RunId = run.Id,
+                    Verdict = ReviewVerdict.Reject,
+                    Summary = "The test is missing.",
+                    Feedback = "Add the test.",
+                    Reviewer = new ReviewReviewerInfo { RoleName = "Reviewer", AgentName = "reviewer" },
+                    CommitSha = run.CommitSha,
+                    CreatedAt = now
+                }),
+                Status = ApprovalStatus.Rejected,
+                CreatedAt = now,
+                DecidedAt = now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var html = await RenderAsync<RunHistory>(new RecordingNavigationManager());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains(">Review</th>", html);
+        Assert.Contains("History review task", rendered);
+        Assert.Contains("data-testid=\"history-review-verdict\"", html);
+        Assert.Contains("data-review=\"Reject\"", html);
+        Assert.Contains("reviewer rejected", rendered, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -392,6 +684,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         services.AddSingleton(new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System));
         services.AddSingleton<ITaskQueue>(new DapperTaskQueue(Database.CreateFactory()));
         services.AddSingleton<LoopControlService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
         services.AddSingleton<DashboardService>();
         services.AddSingleton<IDashboardService>(services => services.GetRequiredService<DashboardService>());
         services.AddSingleton<NavigationManager>(navigation);

@@ -390,6 +390,7 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             source,
             executor ?? new RecordingRunExecutor(),
             lifecycle ?? new RecordingRunLifecycle(),
+            new NoOpReviewGate(),
             state,
             supervisorOptions,
             time,

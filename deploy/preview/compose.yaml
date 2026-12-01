@@ -55,6 +55,8 @@ services:
       AgentAtrium__Seed__SetupCommand: dotnet restore AgentAtrium.slnx
       # The dedicated server exposes the built-in agents build/general/explore/plan. Point every
       # seeded role at `build`, otherwise SetAgentAsync fails on the role's programmer/reviewer/qa.
+      # This also maps the Reviewer role to `build`; the review gate's prompt and post-session
+      # worktree check are the fallback. See deploy/preview/README.md "Reviewer role in the preview".
       AgentAtrium__Seed__AgentName: build
       # Clean first start: no demo tasks, runs, events or fake active runs. The board is empty
       # until real tasks exist; this is deliberate for a deployment preview.

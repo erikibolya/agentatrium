@@ -1,4 +1,5 @@
 #pragma warning disable BL0006 // Test-only renderer walks the render tree directly.
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Components.Office;
@@ -75,6 +76,59 @@ public sealed class OfficeSidebarRenderingTests
         Assert.Contains("data-supervisor-task", html);
         Assert.Contains("Wire the OpenCode event stream", html);
         Assert.Contains("data-testid=\"office-loop-panel\"", html);
+    }
+
+    [Fact]
+    public async Task LatestRunWithAReviewerVerdict_RendersThePersistedReviewState()
+    {
+        var review = new ReviewEvidence(
+            Guid.NewGuid(),
+            AgentAtrium.Core.Reviews.ReviewVerdict.Approve,
+            "The indexes match the spec.",
+            [
+                new AgentAtrium.Core.Reviews.ReviewFinding(
+                    "src/AgentAtrium.Infrastructure/Data/AtriumDbContext.cs",
+                    55,
+                    AgentAtrium.Core.Reviews.ReviewFindingSeverity.Nit,
+                    "Name the index consistently.")
+            ],
+            "Ship it.",
+            null,
+            null,
+            "reviewer",
+            "Reviewer",
+            "ses_review_office",
+            "0123456789abcdef0123456789abcdef01234567",
+            "1 file changed",
+            OfficeTestSupport.Now);
+        var tasks = OfficeTestSupport.CreateTasks().ToList();
+        var index = tasks.FindIndex(task => task.Title == "Review the database schema");
+        var reviewTask = tasks[index];
+        tasks[index] = reviewTask with
+        {
+            LatestRun = reviewTask.LatestRun! with
+            {
+                Status = RunStatus.Succeeded,
+                FailureReason = null,
+                VerifyExitCode = 0,
+                Review = review
+            }
+        };
+
+        var snapshot = OfficeTestSupport.CreateSnapshot(tasks: tasks);
+        await using var host = await OfficeSidebarHost.StartAsync(
+            snapshot,
+            snapshot.Agents[3].Id,
+            liveState: "live",
+            snapshotAt: OfficeTestSupport.Now);
+        var html = host.Html;
+        var rendered = System.Net.WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"office-review\"", html);
+        Assert.Contains("data-review=\"Approve\"", html);
+        Assert.Contains("reviewer approved", rendered, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("1 finding", rendered);
+        Assert.DoesNotContain("data-testid=\"office-review-decision\"", html);
     }
 
     [Fact]

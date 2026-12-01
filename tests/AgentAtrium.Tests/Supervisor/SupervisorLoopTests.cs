@@ -1095,6 +1095,7 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
             source,
             executor ?? new RecordingRunExecutor(),
             lifecycle ?? new RecordingRunLifecycle(),
+            new NoOpReviewGate(),
             state ?? new SupervisorState(time),
             Options.Create(supervisorOptions),
             time,

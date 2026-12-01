@@ -137,6 +137,7 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Available work wins over an active run | `SupervisorLoopTests.ExecuteOnce_WithWorkAndAnActiveRun_ReturnsRanTask` | ✅ |
 | A running loop with only finished runs still stops with `QueueEmpty` | `SupervisorLoopTests.ExecuteOnce_WithOnlyFinishedRuns_StillStopsWithQueueEmpty` | ✅ |
 | A Ready task in retry backoff returns `NoWork`, keeps the row Running and does not stop with `QueueEmpty` | `SupervisorLoopTests.ExecuteOnce_WithOnlyARetryBackoffTask_ReturnsNoWorkAndKeepsTheLoopRunning` | ✅ |
+| A task in Review is not an empty queue: the loop returns a review wait and stays Running | `ReviewGateTests.ExecuteOnce_Success_LeavesTheTaskInReviewAndPersistsTheReviewerVerdict` | ✅ |
 | After the backoff elapses the same loop claims and runs the retry instead of stopping | `SupervisorLoopTests.ExecuteOnce_AfterTheRetryBackoffElapses_RunsTheRetryInsteadOfStopping` | ✅ |
 | A due Ready row that the work source did not claim is a wait, not a stop | `SupervisorLoopTests.ExecuteOnce_WhenAReadyTaskIsAlreadyDueButNotClaimed_ReturnsNoWorkInsteadOfStopping` | ✅ |
 | An exhausted legacy Ready row is ignored and the loop still reaches `QueueEmpty` | `SupervisorLoopTests.ExecuteOnce_WithOnlyAnExhaustedReadyTask_StopsWithQueueEmpty` | ✅ |
@@ -439,7 +440,8 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Event projection into agent state | — | ⏳ M1 |
 | Supervisor runs the project verify command in the worktree | `RunExecutorTests.Execute_HappyPath_PersistsEveryCheckpointAndRetainsTheWorktree` / `Execute_VerifyFailure_KeepsTheWorktreeAndRecordsStderr` | ✅ |
 | Post-exit child containment (background child outlives the shell) | `ProcessCommandRunnerTests.RunAsync_PostExitBackgroundChild_DefaultKillsIt` / `RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell` / `RunAsync_UnixShell_IsASessionAndProcessGroupLeader` | ✅ |
-| Review rejection returns to Ready | — | ⏳ M3 |
+| Review rejection returns to Ready | `ReviewDecisionServiceTests.Reject_ReturnsToReadyWithFeedbackKeepsTheWorktreeAndTheNextPromptCarriesIt` | ✅ |
+| Reviewer verdict, human merge and prune | `ReviewGateTests.ExecuteOnce_Success_LeavesTheTaskInReviewAndPersistsTheReviewerVerdict` / `ReviewDecisionServiceTests.Approve_MergesIntoTheDefaultBranchTransitionsToDoneAndPrunes` / `ReviewApiTests.Approve_MergesPrunesAndASecondApproveIsIdempotent` | ✅ |
 | Per-task budget caps and budget alerts | — | ⏳ M4 |
 | Office canvas mounts and destroys | — | ⏳ M1 |
 | OpenCode Basic auth sends the configured credentials | `OpenCodeBasicAuthTests.Configure_SendsTheBasicAuthorizationHeaderOnARealRequest` / `HealthAndRunApiClientsAuthenticateAgainstAServerThatRequiresBasicAuth` / `EventStreamClientAuthenticatesAgainstAServerThatRequiresBasicAuth` / `AllThreeHttpClientsUseTheSharedBasicAuthConfiguration` | ✅ |
@@ -540,11 +542,11 @@ The deadline tests use short (600 ms) deadlines and bounded outer tokens, so a r
 - Worktree collision: a file at the deterministic path produces `Failed`/`WorktreeFailed` after the path and branch are persisted for recovery.
 - Lease loss: a scripted queue returns `false` on the initial renewal, on the heartbeat during wait, and during commit; all are `Failed`/`LeaseLost`, no task transition is written, and the worktree is retained.
 - Lease-guarded success: the task `Running -> Review` update and run `Running -> Succeeded` update commit in one transaction only while the exact claim lease is live. An expired lease makes the CAS fail, leaves no Succeeded row, records `Failed`/`LeaseLost`, keeps the worktree and leaves the task Running for recovery.
-- Retention: success emits `worktree.retained` and leaves the worktree/branch in place with the commit; failure paths leave them for inspection. The executor has no removal or cleanup event; M3 prunes after review/merge.
+- Retention: success emits `worktree.retained` and leaves the worktree/branch in place with the commit; failure paths leave them for inspection. The executor has no removal or cleanup event; the human approve path prunes after a successful merge.
 - Recovery race: a wrapper marks the active run `Failed`/`LeaseExpired` just before the executor's success update or before `Starting -> Running`; the conditional update matches zero rows, the executor returns the stored `LeaseExpired` outcome, interrupts the session once, emits no `run.succeeded`, and retains the worktree.
 - Queue recovery guard: when the latest run is Succeeded, `RecoverExpiredAsync` moves the expired task to Review, clears its lease and never requeues it. The unique active-run index makes a Succeeded latest run with an older active run unrepresentable; if manual data ever violates that, the success branch still never requeues and leaves reconciliation to an operator.
-- M2.11 contract: the executor owns the successful `Running -> Review` transition inside the lease-guarded transaction. `RunLifecycle` consumes the outcome and owns review completion, failure/retry/blocking transitions and agent state. The supervisor loop runs the pair in order for every claim and returns both values in `LoopOutcome`; the worktree remains for M3 review/merge.
-- Worktree retention: the executor never invokes `RemoveAsync`; `worktree.retained` is the success event. M3's pruner removes the checkout after review/merge.
+- M2.11 contract: the executor owns the successful `Running -> Review` transition inside the lease-guarded transaction. `RunLifecycle` consumes the outcome and owns review completion, failure/retry/blocking transitions and agent state. The supervisor loop runs the pair in order for every claim, then the reviewer gate returns `ReviewGateResult` in `LoopOutcome`; the worktree remains for the human review/merge.
+- Worktree retention: the executor never invokes `RemoveAsync`; `worktree.retained` is the success event. The human approve path removes the checkout and deletes the branch only after a successful merge.
 - Caller cancellation, heartbeat loss during the prompt and wait failure: all interrupt exactly once, keep the worktree, and record `session.interrupt`; a forced interrupt failure keeps the original `EmptyDiff` failure and records `succeeded = false`.
 - Event sink failure: every event write throws, yet the run still becomes `Succeeded`; the event timeline is empty and the run row is the primary evidence.
 - Active run: a pre-inserted active run makes the executor return `ActiveRunExists` with no second active row; M2.11 must treat it as backoff/requeue, not a terminal task failure.
@@ -562,8 +564,8 @@ All tests use bounded cancellation tokens and short deadlines; none sleeps for a
 
 `RunLifecycleTests` uses the shared PostgreSQL collection, the real `DapperTaskQueue` and the real `RunEventStore`. Each test seeds the exact post-executor state (a terminal run, plus `Review` with the lease cleared on success), claims the task through the queue and applies a `RunOutcome`.
 
-- Success with `AutoCompleteReview` true: the task moves `Review -> Done` with `CompletedAt`, the agent becomes `Idle` with `CurrentTask = null`, `StateChangedAt` and `CostToday += Run.CostUsd`, and one `task.transitioned` event records from/to/actor/attempt/run id.
-- Success with the option false: the task stays `Review`, the agent is updated, and `review.pending` is inserted in the same transaction as the agent cost; a second application finds the committed marker and is a no-op that does not add the cost again.
+- Success with `AutoCompleteReview` true (explicit emergency policy): the task moves `Review -> Done` with `CompletedAt`, the agent becomes `Idle` with `CurrentTask = null`, `StateChangedAt` and `CostToday += Run.CostUsd`, and one `task.transitioned` event records from/to/actor/attempt/run id. The M3 default is false; the tests that use true are explicitly gated legacy auto-complete coverage.
+- Success with the option false (M3 default): the task stays `Review`, the agent is updated, and `review.pending` is inserted in the same transaction as the agent cost; a second application finds the committed marker and is a no-op that does not add the cost again. The reviewer gate is a separate service and never changes the task status.
 - Marker atomicity: a command interceptor fails the `RunEvents` INSERT; the agent cost and the marker roll back together, the task stays `Review` and no event exists.
 - Failure below the attempt budget: the task returns to `Ready` at `now + RetryBackoffSeconds` with the lease cleared, the agent becomes `Idle`, cost is added and the event says `Running -> Ready`.
 - Failure at the budget: the task is `Blocked` with the mapped `TaskStopReason` and `StopDetail`, the agent becomes `Error` and cost is added; the event carries the stop reason.
@@ -577,6 +579,116 @@ All tests use bounded cancellation tokens and short deadlines; none sleeps for a
 - Production retry policy: the success and review-pending paths are run again against the fixture's `EnableRetryOnFailure` factory. Before the fix both threw `InvalidOperationException` from `NpgsqlRetryingExecutionStrategy` at the first EF query inside the user transaction; the retrying context now completes, adds the cost once and commits the `review.pending` marker atomically with it. A failed `Review` CAS under the same context returns a typed `NoOp` without cost.
 - The executor happy path is also run against the retrying factory. This is coverage, not an old-code regression: the old executor transaction contained only raw SQL, so it passed on the old code too. The new test locks in the execution-strategy transaction shape and the post-commit run read outside the retried unit; the lifecycle success tests above are the red-on-old regression fences.
 - Committed-but-unacknowledged success: a worktree decorator marks the task `Review` and the run `Succeeded` before the executor's CAS; the stored Succeeded run is returned directly with no session interrupt and no `run.failed`. On the old code this path interrupted the session once through `FailAsync`/`LeaseLost`.
+
+### Review gate (M3)
+
+`ReviewGateTests` uses the same real pipeline as the supervisor exit test: PostgreSQL, the real
+queue, `RunExecutor`, `RunLifecycle`, the real `ReviewGate`, `GitWorktreeService`,
+`ProcessCommandRunner` and a scripted `FakeOpenCodeServer` with a per-prompt `ReplySelector` so the
+builder and reviewer sessions return different answers.
+
+- Success -> Review: after a verified builder run the task is `Review`, the run is `Succeeded` with
+  its commit/diff/worktree, the lifecycle reports `ReviewPending`, the reviewer gate reports
+  `Approved`, and one `Approval Kind="review"` row carries the typed verdict, findings, reviewer
+  role/agent/session, commit/branch/worktree, diff and verify evidence. The task is never `Done`
+  and no `task.transitioned` event exists. Two sessions are recorded: the builder and the reviewer.
+  The reviewer ran in the run worktree, selected the `reviewer` agent and its prompt contains the
+  read-only constraint, the commit and the verify evidence. A second gate pass is idempotent: one
+  approval and no second session.
+- A `Review` task keeps the loop Running: the next tick returns `NoWork` with a review wait detail
+  and the project loop row stays `Running` instead of stopping `QueueEmpty`.
+- A missing review approval (a crash during the reviewer session) is recovered by the next tick:
+  the gate runs again, writes the verdict and the loop returns the review wait; no second builder
+  run is created. A human decision on that task before the verdict exists is `ReviewPending`.
+- A reviewer reject verdict is persisted as `ApprovalStatus.Rejected` with its findings.
+- A human decision while the reviewer session is still running is `ReviewPending` and writes
+  neither a review nor a decision row; the gate is cancelled and interrupted after the assertion.
+- A hanging reviewer wait times out after `ReviewTimeoutSeconds`, interrupts the session and writes
+  a `ReviewTimeout` pending approval. Caller cancellation interrupts the session and rethrows
+  without writing an approval.
+- Malformed reviewer output: the gate records `ReviewGateOutcome.Error` / `MalformedVerdict`, an
+  `ApprovalStatus.Pending` approval with `Verdict=Error` and the raw output, and a
+  `review.completed` event with the error; the task stays `Review` and the run stays `Succeeded`.
+- Reviewer writes the worktree: a decorator writes a file when the reviewer prompt is sent; the
+  post-session HEAD/dirty check fails with `ReviewerModifiedWorktree`, the verdict is discarded,
+  no approval exists and the worktree is kept.
+- Missing reviewer role: typed `ReviewerRoleMissing`, a pending approval, one builder session and
+  the task stays in `Review`.
+- Default options: `AutoCompleteReview=false`, `ReviewTimeoutSeconds=900`,
+  `ReviewerRoleName="Reviewer"`.
+
+`ReviewVerdictParserTests` covers a valid approve with findings, a fenced JSON block, feedback
+falling back to the summary, empty/malformed/missing-verdict/missing-summary/invalid-findings/
+invalid-severity/invalid-line/too-many-findings/oversized inputs, and determinism. Every failure is
+a typed result with no `ReviewVerdictResult`.
+
+`ReviewPromptRendererTests` asserts the read-only constraint, schema, task/commit/diff/verify
+evidence, byte-identical output, bounded task/diff/verify text and required-field validation.
+
+`GitWorktreeServiceTests` adds the merge contract against real git: a `--no-ff` merge commit whose
+second parent is the verified commit SHA, an idempotent `AlreadyMerged` pass, refusal of
+`main`/`master`, stale commit, dirty checkout and wrong branch, a conflict aborted with a clean
+checkout and `MERGE_HEAD` absent, and `DeleteBranchAsync` using `-d` so an unmerged branch is
+refused. A slow `pre-merge-commit` hook with a 1-second command timeout proves a killed merge is
+aborted/reset and leaves no `MERGE_HEAD`, no staged tree and the original HEAD.
+
+`ReviewDecisionServiceTests` uses a real toy repository, a real linked worktree with a committed
+change, a Succeeded run and a persisted reviewer verdict:
+
+- Approve: a merge commit lands on `dev`, the task is `Done` with `CompletedAt`, one
+  `review.decision` approval has the human actor/time/merge commit, the worktree is removed and the
+  merged branch is deleted. A second approve is idempotent (same HEAD, one decision approval); a
+  reject after the approve is a typed conflict.
+- Reject: the task is `Ready` at `now + RetryBackoffSeconds`, the lease is cleared, the worktree and
+  branch are kept, the decision payload snapshots the reviewer verdict/findings and human feedback,
+  and `task.transitioned` / `review.rejected` carry the feedback. A second reject is idempotent.
+  The next claim goes through the real queue and executor; its `Run.PromptText` contains the human
+  feedback, `Reviewer verdict: Reject`, the reviewer summary and the reviewer feedback.
+- Reject feedback rules: a human reject with blank feedback after a reviewer approve or reviewer
+  error is `Validation` (API 400) and changes nothing. After a reviewer reject, blank human
+  feedback is allowed, but the decision payload leaves `Feedback` null and stores the reviewer
+  feedback separately; the next prompt says `Reviewer feedback:` and never relabels it as
+  `Human feedback`.
+- A pending reviewer verdict blocks the decision with `ReviewDecisionError.ReviewPending` (API 409
+  `review_pending`); a stale run and a non-Review task are also typed conflicts.
+- Reject at the attempt budget: `Blocked` with `TaskStopReason.MaxAttempts`, the stop detail and
+  the worktree retained.
+- Merge conflict: the default branch moves with a conflicting file; approve returns
+  `MergeFailed`, the task stays `Review`, no decision row exists, the worktree/branch stay, the
+  default branch HEAD is unchanged, the checkout is clean and `MERGE_HEAD` is absent.
+- Prune failure: a decorator dirties the worktree after the merge; the task is `Done` and merged,
+  the decision payload has `worktreePruned=false` and `DirtyWorktree`, the branch is kept and
+  `review.prune_failed` is emitted. A repeated approve deletes the blocker and completes the prune
+  with one decision row.
+- Stale and invalid: a non-Review task is a typed `InvalidState` with no decision; a run that is no
+  longer the newest attempt for its task is a `Conflict` and never merges; a reject with no human or
+  reviewer feedback/summary is `Validation`.
+
+`ReviewApiTests` runs the real HTTP mapping on loopback Kestrel: GET returns the persisted reviewer
+verdict/findings, `CanDecide` and `ReviewPending`; POST reject returns the persisted `Ready` state
+and a second different decision is 409 `conflict`; POST approve returns the merged/pruned `Done`
+state and a second approve is 200 idempotent; an invalid decision is 400 `validation`; a blank
+human reject after a reviewer approve is 400 `validation`; a pending reviewer is 409
+`review_pending`; an unknown run is 404 `run_not_found`; a non-Review task is 409 `invalid_state`;
+a merge conflict is 409 `merge_failed` with no HEAD movement.
+
+`RunPageRenderingTests` renders the run detail with a reviewer reject and findings: the verdict
+chip, summary, `file:line`, severities, feedback, reviewer verify/diff evidence, `data-can-decide="true"`,
+the merge target and the Approve/Reject/feedback controls. A second test seeds a human approval with
+a merge commit and pruned worktree: it renders `approved by human`, the merge/prune evidence and no
+controls. Another test seeds a reviewer verdict on the history page and asserts the Review column
+badge (`data-testid="history-review-verdict"`, `data-review="Reject"`, `reviewer rejected`).
+`TaskCardViewRenderingTests` renders the board card review and decision badges.
+`OfficeSidebarRenderingTests` renders the persisted reviewer verdict on a latest task without
+inventing state. `DashboardServiceTests` proves the board snapshot projects the latest review and
+decision approvals from EF in SQL.
+
+`ReviewPanelRenderingTests` drives the real panel with `ComponentTestRenderer` and the real review
+service/PostgreSQL/git: Approve persists `Done` + merge/prune and a fresh render shows the decision
+with no controls; Reject persists `Ready` with feedback and renders the decision; a merge conflict
+shows the typed error and keeps the controls/Review state; a pending reviewer hides the controls
+and shows the pending message; a prune failure renders the Retry prune action. The RunHistory badge
+test covers the history column.
 
 ### Verify command contract
 
@@ -710,8 +822,23 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Run lifecycle (mapping) | A failed run blocks | `PlanTransition` throws through `TaskStateMachine` for an illegal pair; every blocked failure reason maps to a documented `TaskStopReason` |
 | Production retry policy | Supervisor commits a successful outcome while Npgsql retries are enabled | Lifecycle `Review -> Done`/review-pending and the executor success CAS run through `Database.CreateExecutionStrategy()`; before the fix the lifecycle threw `NpgsqlRetryingExecutionStrategy does not support user-initiated transactions`; after it the task is Done, agent cost is added once, the transactional marker is committed and a failed Review CAS is a typed NoOp |
 | Review marker atomicity | Marker insert fails or a committed marker is reapplied | The `RunEvents` INSERT is intercepted and fails: the agent cost and marker roll back together, the task stays `Review` and no event exists; a committed marker plus a second application is a `NoOp` that does not add cost again |
+| Review gate (success) | A verified run finishes while the gate is on | Task stays `Review`; run `Succeeded` with commit/diff/worktree; `review.pending` + `review.completed`; one `review` approval with the typed verdict/findings/reviewer session/commit/diff/verify evidence; no `task.transitioned`; the loop stays Running waiting for review |
+| Review gate (end to end) | Reviewer approves, then the human approves | The gate verdict and approval are used by the decision service; the run branch merges into `dev`, the task is `Done`, the worktree/branch are pruned and the merged file is present |
+| Review gate (failure) | Reviewer output is malformed, the reviewer modifies the worktree, or the role is missing | Typed `error` verdict with `ApprovalStatus.Pending`, no approval fabricated; task stays `Review`; the worktree is kept; one session or none as appropriate |
+| Reviewer prompt/parser | Reviewer model output | Deterministic bounded prompt with read-only rule and schema; valid JSON/fenced JSON parsed; malformed/missing/invalid/oversized output is a typed failure, never an approval |
+| Worktree merge/prune | Human approves a review | `--no-ff` merge into `dev`; idempotent `AlreadyMerged`; refuses `main`/`master`, stale commit, dirty checkout and wrong branch; conflict aborted with a clean checkout; worktree removed before `branch -d` and only after the merge |
+| Review decision (approve) | Approve on the board/run page/API | Task `Review -> Done` with `CompletedAt`; one `review.decision` approval with actor/time/merge commit; worktree pruned and branch deleted; second approve idempotent, different decision 409/no-op |
+| Review decision (reject) | Reject with feedback | Task `Review -> Ready` at `now + backoff` (or `Blocked` at the attempt budget); lease cleared; worktree/branch kept; decision payload snapshots reviewer findings and human feedback; next prompt contains it; second reject idempotent |
+| Review decision (pending) | A human decides before the reviewer verdict exists | 409 `review_pending`; task stays Review; no decision; GET reports `ReviewPending`; a later supervisor tick recovers the missing verdict |
+| Review decision (feedback rule) | Reject with blank feedback after reviewer approve/error vs reviewer reject | Approve/error requires explicit human feedback (400); reviewer reject may use reviewer evidence, stored separately and labelled `Reviewer feedback` in the next prompt, never `Human feedback` |
+| Review decision (conflict/stale) | Merge conflict, stale run, non-Review task, invalid decision | Typed `MergeFailed`/`Conflict`/`InvalidState`/`Validation`; 409/400 on HTTP; task and checkout unchanged; no decision row or merge |
+| Review merge safety | A merge timeout/cancellation or a move of the source branch after the tip check | Non-cancellable merge/abort, clean checkout and no `MERGE_HEAD`; the verified commit SHA is merged; typed timeout/merge failure keeps the task in Review |
+| Review prune retry | A prune failed after a successful merge | Decision payload shows `worktreePruned=false`/`pruneError`; Retry prune (panel) or repeated approve retries with `CancellationToken.None`, emits `review.pruned` and keeps one decision row |
+| Review UI interaction | Approve/Reject/failed merge/pending/prune failure on the panel | Click-equivalent handlers persist the rows, a fresh render shows the decision/no controls, a failed merge shows the typed error and keeps the controls, pending hides them, prune failure shows Retry prune; the history Review column badge renders |
+| Review HTTP | GET/POST review endpoints | Persisted review/decision response, 404 unknown run, 409 invalid/stale/conflict/merge, 400 invalid decision, no auth (local/LAN only) |
+| Review UI | Board Review card, run detail and history, office sidebar | Reviewer verdict, summary, findings (`file:line`, severity), verify/commit, human decision and merge/prune evidence; Approve/Reject/feedback controls only when decidable; no optimistic success and no invented state |
 | Verify command runner | Supervisor verify step | Runner returns exit code, streams, timeout and truncation; the executor runs the command line in the run worktree and persists the result |
-| Worktree isolation | Supervisor creates and retains a run worktree | `atrium/<task>` at `{WorktreeRoot}/<task>` from `origin/<default>` or the local default; the default `.atrium` root stays self-ignoring, so the main checkout remains clean; `CreateAsync` refuses an unrelated branch/path with git stderr; `EnsureWithResultAsync` finds registered worktrees (including an old root), prunes stale registrations, never adopts the main checkout or a foreign repository, adopts a checkout, recreates a kept branch or creates a new one and reports which happened; a linked project path compares common dirs; the worktree is retained after success for M3 review/merge |
+| Worktree isolation | Supervisor creates and retains a run worktree | `atrium/<task>` at `{WorktreeRoot}/<task>` from `origin/<default>` or the local default; the default `.atrium` root stays self-ignoring, so the main checkout remains clean; `CreateAsync` refuses an unrelated branch/path with git stderr; `EnsureWithResultAsync` finds registered worktrees (including an old root), prunes stale registrations, never adopts the main checkout or a foreign repository, adopts a checkout, recreates a kept branch or creates a new one and reports which happened; a linked project path compares common dirs; the worktree is retained after success for the reviewer and the human decision; the approve path prunes it only after a successful merge |
 | Approval | Click approve | Run resumes; approval row is approved |
 | Budget guard | Exhaust a task budget | Run stops; task blocked with reason |
 | Runs history | Open `/runs` | Newest first; task, agent name/initials/color, attempt, status, started/ended, duration, cost and failure reason from `Runs` only; empty state when there are no runs; each row links to `/runs/{id}` |

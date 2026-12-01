@@ -50,11 +50,20 @@ public sealed class SupervisorOptions
     public bool RequireNonEmptyDiff { get; set; } = true;
 
     /// <summary>
-    /// Temporary M2 review policy: whether a successful, verified run moves its task from
-    /// <c>Review</c> to <c>Done</c> immediately. Default true, because M2 has no reviewer gate.
-    /// When false, the task stays in <c>Review</c> and a <c>review.pending</c> event is emitted
-    /// instead; the reviewer decision is M3. M3 either flips this option or replaces it with the
-    /// reviewer gate, so no schema column exists for it.
+    /// Legacy M2 emergency policy: whether a successful, verified run moves its task from
+    /// <c>Review</c> to <c>Done</c> without a reviewer or a human. Default false in M3; the
+    /// reviewer gate and the human decision are the normal path. Set true only for an explicitly
+    /// gated legacy test or a deliberate unattended deployment.
     /// </summary>
-    public bool AutoCompleteReview { get; set; } = true;
+    public bool AutoCompleteReview { get; set; }
+
+    /// <summary>Upper bound for one reviewer OpenCode session. Default 900 seconds.</summary>
+    public int ReviewTimeoutSeconds { get; set; } = 900;
+
+    /// <summary>
+    /// The role name used for the read-only reviewer session. The seed ships a role named
+    /// <c>Reviewer</c>; a deployment can rename it here. A missing role is a typed review error,
+    /// never a fabricated approval.
+    /// </summary>
+    public string ReviewerRoleName { get; set; } = "Reviewer";
 }
