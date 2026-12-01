@@ -45,9 +45,15 @@
 | Retry prompt includes failure reason and verify output | `TaskPromptRendererTests.Render_AttemptTwo_MatchesExactExpectedPrompt` | ✅ |
 | Prompt states when no verify command is configured | `TaskPromptRendererTests.Render_WithoutVerifyCommand_StatesThatNoneIsConfigured` | ✅ |
 | Feedback tail is capped at 4 KB with a truncation marker | `TaskPromptRendererTests.Render_AttemptTwo_TruncatesFeedbackToLast4KbWithMarker` | ✅ |
+| Feedback one byte over the limit keeps exactly 4 KB | `TaskPromptRendererTests.Render_FeedbackOneByteOverLimit_KeepsTheLast4096Bytes` | ✅ |
+| Truncation counts raw feedback bytes including trailing whitespace | `TaskPromptRendererTests.Render_TruncationCountsRawFeedbackBytesIncludingTrailingWhitespace` | ✅ |
+| Whitespace-only feedback is treated as none | `TaskPromptRendererTests.Render_AttemptTwoWithWhitespaceOnlyFeedback_SaysNoOutputWasRecorded` | ✅ |
 | Feedback truncation does not split multibyte characters | `TaskPromptRendererTests.Render_Truncation_DoesNotSplitMultibyteCharacters` | ✅ |
+| A fence longer than any backtick run wraps feedback | `TaskPromptRendererTests.Render_FeedbackContainingBackticks_UsesALongerFence` | ✅ |
 | Hard constraints are present in every prompt | `TaskPromptRendererTests.Render_AlwaysIncludesHardConstraints` | ✅ |
+| Required project fields are rejected when missing | `TaskPromptRendererTests.Render_MissingRequiredProjectField_Throws` | ✅ |
 | Identical input renders byte-identical prompts | `TaskPromptRendererTests.Render_SameInputTwice_IsByteIdentical` | ✅ |
+| Prompt is LF-only and independent of the current culture | `TaskPromptRendererTests.Render_IsLfOnlyAndIndependentOfCurrentCulture` | ✅ |
 | Dashboard renders seeded board | — | ⏳ M1 |
 | OpenCode health and session list | — | ⏳ M1 |
 | Event stream projection | — | ⏳ M1 |

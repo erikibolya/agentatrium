@@ -15,6 +15,7 @@ public static class TaskPromptRenderer
     public const int FeedbackTailBytes = 4096;
 
     /// <summary>Renders the full prompt for one task run.</summary>
+    /// <exception cref="ArgumentException">A required project field is missing or blank.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The attempt number is less than 1.</exception>
     public static string Render(TaskPromptInput input)
     {
@@ -28,7 +29,10 @@ public static class TaskPromptRenderer
                 "Attempt must be at least 1.");
         }
 
-        var worktree = OrPlaceholder(input.WorktreePath, "(not provided)");
+        var projectName = Require(input.ProjectName, nameof(TaskPromptInput.ProjectName));
+        var repositoryPath = Require(input.RepositoryPath, nameof(TaskPromptInput.RepositoryPath));
+        var baseBranch = Require(input.BaseBranch, nameof(TaskPromptInput.BaseBranch));
+        var worktree = Require(input.WorktreePath, nameof(TaskPromptInput.WorktreePath));
         var lines = new List<string>();
 
         Add(lines, "# Task: " + OrPlaceholder(input.TaskTitle, "(untitled task)"));
@@ -37,9 +41,9 @@ public static class TaskPromptRenderer
         Add(lines);
         Add(lines, "## Project");
         Add(lines);
-        Add(lines, "- Name: " + Clean(input.ProjectName));
-        Add(lines, "- Repository: " + Clean(input.RepositoryPath));
-        Add(lines, "- Base branch: " + Clean(input.BaseBranch));
+        Add(lines, "- Name: " + projectName);
+        Add(lines, "- Repository: " + repositoryPath);
+        Add(lines, "- Base branch: " + baseBranch);
         Add(lines, "- Worktree: " + worktree);
         Add(lines);
         Add(lines, "## Task");
@@ -75,14 +79,14 @@ public static class TaskPromptRenderer
         Add(lines, "Previous failure reason: " + OrPlaceholder(input.PreviousFailureReason, "(not recorded)"));
         Add(lines);
 
-        var feedback = Clean(input.PreviousFeedback);
-        if (feedback.Length == 0)
+        var feedback = input.PreviousFeedback;
+        if (string.IsNullOrWhiteSpace(feedback))
         {
-            Add(lines, "Previous verify output: (none recorded)");
+            Add(lines, "Previous feedback: (none recorded)");
             return;
         }
 
-        Add(lines, "Previous verify output:");
+        Add(lines, "Previous feedback:");
         Add(lines);
 
         var tail = TakeTail(feedback);
@@ -94,9 +98,10 @@ public static class TaskPromptRenderer
             Add(lines);
         }
 
-        Add(lines, "```");
+        var fence = FenceFor(tail.Text);
+        Add(lines, fence);
         Add(lines, tail.Text);
-        Add(lines, "```");
+        Add(lines, fence);
     }
 
     private static void AddVerifyCommand(List<string> lines, string? verifyCommand)
@@ -125,8 +130,9 @@ public static class TaskPromptRenderer
         Add(lines);
         Add(lines, $"- Work only inside the worktree: {worktree}. Do not read or write files outside it.");
         Add(lines, "- Never push, merge, rebase shared branches, tag or change repository settings.");
+        Add(lines, "- Never commit secrets, .env files, tokens or credentials.");
         Add(lines, "- Do not run destructive commands.");
-        Add(lines, "- Run the verify command and make it pass.");
+        Add(lines, "- If a verify command is configured, run it and make it pass.");
         Add(lines, "- Commit your work with a conventional commit message.");
         Add(lines, "- End with a short summary: what changed, files touched, tests run, and anything left open.");
     }
@@ -153,8 +159,43 @@ public static class TaskPromptRenderer
             bytes.Length);
     }
 
+    /// <summary>Returns a fence longer than any backtick run in <paramref name="content"/> so the block cannot close early.</summary>
+    private static string FenceFor(string content)
+    {
+        var longestRun = 0;
+        var currentRun = 0;
+
+        foreach (var character in content)
+        {
+            if (character == '`')
+            {
+                currentRun++;
+                longestRun = Math.Max(longestRun, currentRun);
+            }
+            else
+            {
+                currentRun = 0;
+            }
+        }
+
+        return new string('`', Math.Max(3, longestRun + 1));
+    }
+
     /// <summary>Trims a field so formatting whitespace cannot leak into the rendered prompt.</summary>
     private static string Clean(string? value) => value?.Trim() ?? string.Empty;
+
+    private static string Require(string? value, string fieldName)
+    {
+        var cleaned = Clean(value);
+        if (cleaned.Length == 0)
+        {
+            throw new ArgumentException(
+                $"TaskPromptInput.{fieldName} is required and cannot be empty.",
+                "input");
+        }
+
+        return cleaned;
+    }
 
     private static string OrPlaceholder(string? value, string placeholder)
     {

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using AgentAtrium.Core.Prompts;
 
@@ -46,8 +47,9 @@ public sealed class TaskPromptRendererTests
 
             - Work only inside the worktree: D:/dev/AgentAtrium-worktrees/m2-prompt-renderer. Do not read or write files outside it.
             - Never push, merge, rebase shared branches, tag or change repository settings.
+            - Never commit secrets, .env files, tokens or credentials.
             - Do not run destructive commands.
-            - Run the verify command and make it pass.
+            - If a verify command is configured, run it and make it pass.
             - Commit your work with a conventional commit message.
             - End with a short summary: what changed, files touched, tests run, and anything left open.
             """), prompt);
@@ -88,7 +90,7 @@ public sealed class TaskPromptRendererTests
 
             Previous failure reason: verify command exited 1
 
-            Previous verify output:
+            Previous feedback:
 
             ```
             error CS0103: The name 'foo' does not exist in the current context
@@ -107,8 +109,9 @@ public sealed class TaskPromptRendererTests
 
             - Work only inside the worktree: D:/dev/AgentAtrium-worktrees/m2-prompt-renderer. Do not read or write files outside it.
             - Never push, merge, rebase shared branches, tag or change repository settings.
+            - Never commit secrets, .env files, tokens or credentials.
             - Do not run destructive commands.
-            - Run the verify command and make it pass.
+            - If a verify command is configured, run it and make it pass.
             - Commit your work with a conventional commit message.
             - End with a short summary: what changed, files touched, tests run, and anything left open.
             """), prompt);
@@ -187,6 +190,100 @@ public sealed class TaskPromptRendererTests
     }
 
     [Fact]
+    public void Render_FeedbackOneByteOverLimit_KeepsTheLast4096Bytes()
+    {
+        var feedback = new string('b', TaskPromptRenderer.FeedbackTailBytes + 1);
+
+        var prompt = TaskPromptRenderer.Render(CreateInput(
+            attempt: 2,
+            previousFailureReason: "verify command exited 1",
+            previousFeedback: feedback));
+
+        Assert.Contains("[truncated: showing the last 4096 of 4097 bytes]", prompt);
+        Assert.Contains(new string('b', TaskPromptRenderer.FeedbackTailBytes), prompt);
+        Assert.DoesNotContain(new string('b', TaskPromptRenderer.FeedbackTailBytes + 1), prompt);
+    }
+
+    [Fact]
+    public void Render_TruncationCountsRawFeedbackBytesIncludingTrailingWhitespace()
+    {
+        var feedback = new string('a', TaskPromptRenderer.FeedbackTailBytes) + "\n  ";
+
+        var prompt = TaskPromptRenderer.Render(CreateInput(
+            attempt: 2,
+            previousFailureReason: "verify command exited 1",
+            previousFeedback: feedback));
+
+        Assert.Contains("[truncated: showing the last 4096 of 4099 bytes]", prompt);
+        Assert.Contains(new string('a', 4093) + "\n  \n```", prompt);
+    }
+
+    [Fact]
+    public void Render_FeedbackContainingBackticks_UsesALongerFence()
+    {
+        const string feedback = "before\n```\ncode\n```\nafter";
+
+        var prompt = TaskPromptRenderer.Render(CreateInput(
+            attempt: 2,
+            previousFailureReason: "verify command exited 1",
+            previousFeedback: feedback));
+
+        Assert.Contains("````\n" + feedback + "\n````", prompt);
+    }
+
+    [Fact]
+    public void Render_IsLfOnlyAndIndependentOfCurrentCulture()
+    {
+        var input = CreateInput(
+            attempt: 2,
+            previousFailureReason: "verify command exited 1",
+            previousFeedback: "boom");
+        var originalCulture = CultureInfo.CurrentCulture;
+        string invariantPrompt;
+
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+            invariantPrompt = TaskPromptRenderer.Render(input);
+
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("ar-SA");
+            var arabicPrompt = TaskPromptRenderer.Render(input);
+
+            Assert.Equal(invariantPrompt, arabicPrompt);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+        }
+
+        Assert.False(invariantPrompt.Contains('\r'));
+    }
+
+    [Theory]
+    [InlineData(nameof(TaskPromptInput.ProjectName))]
+    [InlineData(nameof(TaskPromptInput.RepositoryPath))]
+    [InlineData(nameof(TaskPromptInput.BaseBranch))]
+    [InlineData(nameof(TaskPromptInput.WorktreePath))]
+    public void Render_MissingRequiredProjectField_Throws(string fieldName)
+    {
+        var input = CreateInput();
+        var invalid = fieldName switch
+        {
+            nameof(TaskPromptInput.ProjectName) => input with { ProjectName = "" },
+            nameof(TaskPromptInput.RepositoryPath) => input with { RepositoryPath = "  " },
+            nameof(TaskPromptInput.BaseBranch) => input with { BaseBranch = "" },
+            nameof(TaskPromptInput.WorktreePath) => input with { WorktreePath = "" },
+            _ => throw new ArgumentOutOfRangeException(nameof(fieldName), fieldName, "Unknown field.")
+        };
+
+        var exception = Assert.Throws<ArgumentException>(
+            () => TaskPromptRenderer.Render(invalid));
+
+        Assert.Equal("input", exception.ParamName);
+        Assert.Contains(fieldName, exception.Message);
+    }
+
+    [Fact]
     public void Render_AttemptTwoWithoutFeedback_SaysNoOutputWasRecorded()
     {
         var prompt = TaskPromptRenderer.Render(CreateInput(
@@ -194,7 +291,22 @@ public sealed class TaskPromptRendererTests
             previousFailureReason: "reviewer requested changes"));
 
         Assert.Contains("Previous failure reason: reviewer requested changes", prompt);
-        Assert.Contains("Previous verify output: (none recorded)", prompt);
+        Assert.Contains("Previous feedback: (none recorded)", prompt);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" \n\t ")]
+    public void Render_AttemptTwoWithWhitespaceOnlyFeedback_SaysNoOutputWasRecorded(string? feedback)
+    {
+        var prompt = TaskPromptRenderer.Render(CreateInput(
+            attempt: 2,
+            previousFailureReason: "verify command exited 1",
+            previousFeedback: feedback));
+
+        Assert.Contains("Previous feedback: (none recorded)", prompt);
+        Assert.DoesNotContain("[truncated:", prompt);
     }
 
     [Fact]
@@ -227,8 +339,9 @@ public sealed class TaskPromptRendererTests
             "## Hard constraints",
             $"- Work only inside the worktree: {WorktreePath}. Do not read or write files outside it.",
             "- Never push, merge, rebase shared branches, tag or change repository settings.",
+            "- Never commit secrets, .env files, tokens or credentials.",
             "- Do not run destructive commands.",
-            "- Run the verify command and make it pass.",
+            "- If a verify command is configured, run it and make it pass.",
             "- Commit your work with a conventional commit message.",
             "- End with a short summary: what changed, files touched, tests run, and anything left open."
         ];

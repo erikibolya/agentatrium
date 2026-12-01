@@ -29,6 +29,6 @@ public sealed record TaskPromptInput
     /// <summary>Why the previous attempt did not pass. Rendered only when <see cref="Attempt"/> is greater than 1.</summary>
     public string? PreviousFailureReason { get; init; }
 
-    /// <summary>Previous verify stderr or reviewer feedback. Rendered as a 4 KB tail only when <see cref="Attempt"/> is greater than 1.</summary>
+    /// <summary>Previous verify stderr or reviewer feedback. Rendered verbatim as a UTF-8 4 KB tail only when <see cref="Attempt"/> is greater than 1.</summary>
     public string? PreviousFeedback { get; init; }
 }
