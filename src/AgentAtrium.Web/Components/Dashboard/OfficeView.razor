@@ -1,0 +1,81 @@
+@using AgentAtrium.Web.Models
+@inject IJSRuntime JS
+
+<div class="relative h-[640px] w-full overflow-hidden rounded-3xl border border-white/10 bg-[#080b11]">
+    <div id="office-canvas" class="absolute inset-0"></div>
+
+    <div class="pointer-events-none absolute left-5 top-5 rounded-2xl border border-white/10 bg-black/40 px-4 py-3 backdrop-blur">
+        <p class="font-mono text-[9px] uppercase tracking-[0.22em] text-lime-300/80">Floor 01</p>
+        <p class="mt-1 text-sm font-semibold text-white">@Snapshot?.ProjectName</p>
+        <p class="mt-1 text-[10px] text-slate-500">Read-only office view</p>
+    </div>
+
+    <div class="pointer-events-none absolute bottom-5 left-5 flex flex-wrap gap-3 text-[9px] uppercase tracking-[0.16em] text-slate-400">
+        <span class="flex items-center gap-2"><span class="h-1.5 w-1.5 rounded-full bg-lime-300"></span>Working</span>
+        <span class="flex items-center gap-2"><span class="h-1.5 w-1.5 rounded-full bg-violet-300"></span>Thinking</span>
+        <span class="flex items-center gap-2"><span class="h-1.5 w-1.5 rounded-full bg-amber-300"></span>Needs you</span>
+        <span class="flex items-center gap-2"><span class="h-1.5 w-1.5 rounded-full bg-slate-500"></span>Idle</span>
+    </div>
+
+    <div class="pointer-events-none absolute bottom-5 right-5 rounded-2xl border border-white/10 bg-black/40 px-4 py-3 text-right backdrop-blur">
+        <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Agents on floor</p>
+        <p class="mt-1 text-lg font-semibold text-white">@(Snapshot?.Agents.Count ?? 0)</p>
+    </div>
+</div>
+
+@code {
+    [Parameter] public DashboardSnapshot? Snapshot { get; set; }
+    [Parameter] public bool Active { get; set; } = true;
+
+    private IJSObjectReference? _module;
+    private bool _initialized;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Active && !_initialized && Snapshot is not null)
+        {
+            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/office.js");
+            await _module.InvokeVoidAsync("init", "office-canvas", BuildState());
+            _initialized = true;
+        }
+        else if (!Active && _initialized && _module is not null)
+        {
+            await _module.InvokeVoidAsync("destroy");
+            _initialized = false;
+        }
+    }
+
+    private object BuildState() => new
+    {
+        projectName = Snapshot?.ProjectName ?? "AgentAtrium",
+        agents = Snapshot?.Agents.Select(a => new
+        {
+            id = a.Id,
+            name = a.Name,
+            role = a.Role,
+            state = a.State.ToString(),
+            task = a.CurrentTask,
+            deskIndex = a.DeskIndex,
+            color = a.Color,
+            initials = a.Initials
+        }).ToArray() ?? []
+    };
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _module.InvokeVoidAsync("destroy");
+            await _module.DisposeAsync();
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is already gone.
+        }
+    }
+}

@@ -1,0 +1,35 @@
+using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.OpenCode;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Infrastructure;
+
+public static class DependencyInjection
+{
+    public static IServiceCollection AddAtriumInfrastructure(
+        this IServiceCollection services,
+        IConfiguration configuration)
+    {
+        var connectionString = configuration.GetConnectionString("Atrium")
+            ?? "Host=localhost;Port=5433;Database=agentatrium;Username=agentatrium;Password=agentatrium;Timeout=3";
+
+        services.AddDbContextFactory<AtriumDbContext>(options =>
+            options.UseNpgsql(connectionString, npgsql =>
+                npgsql.EnableRetryOnFailure(3, TimeSpan.FromSeconds(2), null)));
+
+        services.Configure<OpenCodeOptions>(configuration.GetSection("OpenCode"));
+        services.AddHttpClient<IOpenCodeClient, OpenCodeClient>((sp, client) =>
+        {
+            var options = sp.GetRequiredService<IOptions<OpenCodeOptions>>().Value;
+            client.BaseAddress = new Uri(options.BaseUrl);
+            client.Timeout = TimeSpan.FromSeconds(Math.Max(1, options.TimeoutSeconds));
+        });
+
+        services.AddHostedService<DatabaseInitializer>();
+        return services;
+    }
+}

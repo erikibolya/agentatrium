@@ -1,0 +1,404 @@
+﻿@page "/"
+@inject DashboardService Dashboard
+
+<PageTitle>AgentAtrium — Board</PageTitle>
+
+@if (_loading)
+{
+    <div class="flex min-h-screen items-center justify-center bg-[#080b11]">
+        <div class="text-center">
+            <div class="mx-auto grid h-12 w-12 animate-pulse place-items-center rounded-2xl bg-lime-300 text-sm font-black text-[#080b11]">AA</div>
+            <p class="mt-4 font-mono text-[10px] uppercase tracking-[0.3em] text-slate-500">Opening the atrium</p>
+        </div>
+    </div>
+}
+else if (_snapshot is null)
+{
+    <div class="flex min-h-screen items-center justify-center bg-[#080b11] px-6">
+        <div class="max-w-md rounded-3xl border border-white/10 bg-[#0b0f17] p-6 text-center">
+            <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-300">No snapshot</p>
+            <h1 class="mt-3 text-xl font-semibold text-white">The atrium is empty.</h1>
+            <p class="mt-2 text-sm leading-6 text-slate-400">Start PostgreSQL, then reload. The app falls back to demo data when the database is unavailable.</p>
+        </div>
+    </div>
+}
+else
+{
+    <div class="flex h-screen flex-col overflow-hidden bg-[#080b11]">
+        <header class="flex h-16 shrink-0 items-center justify-between border-b border-white/10 bg-[#0b0f17]/90 px-4 backdrop-blur lg:px-6">
+            <div class="flex min-w-0 items-center gap-4">
+                <div class="flex items-center gap-3">
+                    <div class="grid h-9 w-9 place-items-center rounded-xl bg-lime-300 text-[11px] font-black text-[#080b11] shadow-[0_0_24px_rgba(184,243,107,0.18)]">AA</div>
+                    <div class="min-w-0">
+                        <p class="truncate font-mono text-xs font-bold uppercase tracking-[0.26em] text-white">AgentAtrium</p>
+                        <p class="truncate text-[10px] uppercase tracking-[0.18em] text-slate-500">AI operations floor</p>
+                    </div>
+                </div>
+                <nav class="hidden items-center gap-1 rounded-xl border border-white/10 bg-white/[0.02] p-1 md:flex">
+                    <button class='@TabClass("board")' @onclick='() => _view = "board"'>Board</button>
+                    <button class='@TabClass("office")' @onclick='() => _view = "office"'>Office</button>
+                    <button class="rounded-lg px-3 py-1.5 text-[11px] font-medium text-slate-600" disabled title="Next milestone">Runs</button>
+                </nav>
+            </div>
+            <div class="flex items-center gap-2 sm:gap-3">
+                @if (Snapshot.IsDemo)
+                {
+                    <span class="hidden rounded-full border border-amber-300/30 bg-amber-300/10 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-200 sm:inline-flex">Demo data</span>
+                }
+                <span class="hidden items-center gap-2 rounded-full border border-white/10 bg-white/[0.02] px-3 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-slate-400 sm:inline-flex">
+                    <span class="h-1.5 w-1.5 rounded-full @OpenCodeDot"></span>
+                    @(Snapshot.OpenCode.IsOnline ? "OpenCode live" : "OpenCode offline")
+                </span>
+                <a href="https://github.com/erikibolya/agentatrium" target="_blank" rel="noreferrer"
+                   class="hidden rounded-xl border border-white/10 px-3 py-2 text-[11px] text-slate-400 transition hover:border-white/20 hover:text-white sm:block">GitHub</a>
+                <div class="grid h-9 w-9 place-items-center rounded-xl border border-white/10 bg-white/[0.04] font-mono text-[11px] font-bold text-slate-300">EI</div>
+            </div>
+        </header>
+
+        <div class="flex flex-1 overflow-hidden">
+            <aside class="hidden w-72 shrink-0 flex-col border-r border-white/10 bg-[#0b0f17]/50 lg:flex">
+                <div class="border-b border-white/10 p-5">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500">Project</p>
+                    <div class="mt-3 rounded-2xl border border-white/10 bg-white/[0.02] p-4">
+                        <div class="flex items-start justify-between gap-2">
+                            <p class="text-sm font-semibold text-white">@Snapshot.ProjectName</p>
+                            <span class="rounded-full border border-lime-300/20 bg-lime-300/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.12em] text-lime-200">@Snapshot.Branch</span>
+                        </div>
+                        <p class="mt-1 truncate font-mono text-[10px] text-slate-500">@Snapshot.ProjectPath</p>
+                        <div class="mt-4 grid grid-cols-2 gap-3">
+                            <div>
+                                <p class="text-xl font-semibold text-white">@Snapshot.Agents.Count</p>
+                                <p class="text-[9px] uppercase tracking-[0.16em] text-slate-500">Agents</p>
+                            </div>
+                            <div>
+                                <p class="text-xl font-semibold text-white">@Snapshot.Tasks.Count</p>
+                                <p class="text-[9px] uppercase tracking-[0.16em] text-slate-500">Tasks</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="flex-1 overflow-y-auto p-5 scrollbar-thin">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500">Team</p>
+                    <div class="mt-3 space-y-1.5">
+                        @foreach (var teamAgent in Snapshot.Agents)
+                        {
+                            <button class="@AgentRowClass(teamAgent)" @onclick="() => SelectAgent(teamAgent.Id)">
+                                <AgentAvatar Initials="teamAgent.Initials" Color="teamAgent.Color" Size="30" />
+                                <span class="min-w-0 flex-1 text-left">
+                                    <span class="block truncate text-xs font-medium text-white">@teamAgent.Name</span>
+                                    <span class="block truncate text-[10px] text-slate-500">@teamAgent.Role</span>
+                                </span>
+                                <span class="h-2 w-2 shrink-0 rounded-full @StateDot(teamAgent.State)"></span>
+                            </button>
+                        }
+                    </div>
+
+                    <div class="mt-7">
+                        <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500">Supervisor</p>
+                        <div class="mt-3 rounded-2xl border border-white/10 bg-white/[0.02] p-4">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="inline-flex items-center gap-2 text-xs font-medium text-white">
+                                    <span class="h-1.5 w-1.5 rounded-full @SupervisorDot"></span>
+                                    @Snapshot.Supervisor.Status
+                                </span>
+                                <span class="font-mono text-[10px] text-slate-500">@(Snapshot.Supervisor.LastTick?.ToLocalTime().ToString("HH:mm:ss") ?? "—")</span>
+                            </div>
+                            <p class="mt-2 text-[11px] leading-5 text-slate-500">The autonomous loop is the next milestone. The heartbeat is live.</p>
+                            <button class="mt-3 w-full rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px] font-medium text-slate-500" disabled title="Next milestone">Start loop</button>
+                        </div>
+                    </div>
+
+                    <div class="mt-7">
+                        <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500">OpenCode</p>
+                        <div class="mt-3 rounded-2xl border border-white/10 bg-white/[0.02] p-4">
+                            <div class="flex items-center gap-2">
+                                <span class="h-2 w-2 rounded-full @OpenCodeDot"></span>
+                                <span class="text-xs font-medium text-white">@(Snapshot.OpenCode.IsOnline ? "Connected" : "Offline")</span>
+                            </div>
+                            <p class="mt-2 text-[11px] leading-5 text-slate-500">@Snapshot.OpenCode.Message</p>
+                            <p class="mt-1 text-[10px] uppercase tracking-[0.14em] text-slate-600">@Snapshot.SessionCount active session(s)</p>
+                        </div>
+                    </div>
+                </div>
+            </aside>
+
+            <main class="flex-1 overflow-y-auto scrollbar-thin">
+                <div class="mx-auto max-w-[1700px] p-4 lg:p-6">
+                    <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                        <div class="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+                            <div>
+                                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300/80">Floor 01 / Operations</p>
+                                <h1 class="mt-2 text-2xl font-semibold tracking-tight text-white lg:text-3xl">@Snapshot.ProjectName</h1>
+                                <p class="mt-2 max-w-2xl text-sm leading-6 text-slate-400">A live operations floor for autonomous agents. Board first, office second, real OpenCode sessions underneath.</p>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <button class='@ViewButtonClass("board")' @onclick='() => _view = "board"'>Board</button>
+                                <button class='@ViewButtonClass("office")' @onclick='() => _view = "office"'>Office</button>
+                            </div>
+                        </div>
+                    </section>
+
+                    <section class="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                        @foreach (var stat in Stats)
+                        {
+                            <div class="rounded-2xl border border-white/10 bg-[#0b0f17]/60 p-4">
+                                <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">@stat.Label</p>
+                                <p class="mt-2 text-2xl font-semibold tracking-tight text-white">@stat.Value</p>
+                                <p class="mt-1 text-[11px] text-slate-500">@stat.Hint</p>
+                            </div>
+                        }
+                    </section>
+
+                    @if (_view == "board")
+                    {
+                        <div class="mt-4 flex gap-3 overflow-x-auto pb-4 scrollbar-thin">
+                            @foreach (var column in Columns)
+                            {
+                                var tasks = TasksFor(column.Status);
+                                <section class="flex min-h-[460px] w-[300px] shrink-0 flex-col rounded-3xl border border-white/10 bg-[#0b0f17]/40 p-3">
+                                    <div class="flex items-start justify-between gap-2 px-1 py-1">
+                                        <div class="flex items-center gap-2">
+                                            <span class="h-2 w-2 rounded-full @column.Accent"></span>
+                                            <h2 class="text-xs font-semibold uppercase tracking-[0.16em] text-slate-200">@column.Title</h2>
+                                            <span class="rounded-full border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[9px] text-slate-400">@tasks.Count</span>
+                                        </div>
+                                        <span class="max-w-[110px] text-right text-[9px] leading-4 text-slate-600">@column.Hint</span>
+                                    </div>
+                                    <div class="mt-2 flex flex-1 flex-col gap-2.5">
+                                        @foreach (var task in tasks)
+                                        {
+                                            <TaskCardView Task="task" Selected="IsTaskSelected(task)" OnSelect="SelectTask" />
+                                        }
+                                        @if (tasks.Count == 0)
+                                        {
+                                            <div class="flex flex-1 items-center justify-center rounded-2xl border border-dashed border-white/10 px-4 py-8 text-center text-[11px] text-slate-600">No tasks here.</div>
+                                        }
+                                    </div>
+                                </section>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="mt-4">
+                            <OfficeView Snapshot="Snapshot" Active="true" />
+                        </div>
+                    }
+                </div>
+            </main>
+
+            <aside class="hidden w-[380px] shrink-0 flex-col border-l border-white/10 bg-[#0b0f17]/50 xl:flex">
+                @if (SelectedAgent is { } selectedAgent)
+                {
+                    <div class="border-b border-white/10 p-5">
+                        <div class="flex items-start justify-between gap-3">
+                            <div class="flex min-w-0 items-center gap-3">
+                                <AgentAvatar Initials="selectedAgent.Initials" Color="selectedAgent.Color" Size="44" />
+                                <div class="min-w-0">
+                                    <p class="truncate text-sm font-semibold text-white">@selectedAgent.Name</p>
+                                    <p class="truncate text-[10px] uppercase tracking-[0.18em] text-slate-500">@selectedAgent.Role</p>
+                                </div>
+                            </div>
+                            <StatusPill State="selectedAgent.State" />
+                        </div>
+                        <div class="mt-4 rounded-2xl border border-white/10 bg-white/[0.02] p-4">
+                            <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Current task</p>
+                            <p class="mt-1 text-sm leading-5 text-white">@(selectedAgent.CurrentTask ?? "Waiting for work")</p>
+                            <p class="mt-2 font-mono text-[10px] text-slate-500">Desk @(selectedAgent.DeskIndex + 1) · $@selectedAgent.CostToday.ToString("0.00") today</p>
+                        </div>
+                    </div>
+                    <div class="flex-1 overflow-y-auto p-5 scrollbar-thin">
+                        <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500">Thinking</p>
+                        <div class="mt-3 space-y-3">
+                            @foreach (var line in TimelineFor(selectedAgent))
+                            {
+                                <div class="flex gap-3">
+                                    <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-slate-600"></span>
+                                    <p class="text-xs leading-5 text-slate-400">@line</p>
+                                </div>
+                            }
+                        </div>
+
+                        <p class="mt-6 font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500">Tool calls</p>
+                        <div class="mt-3 space-y-2">
+                            @foreach (var tool in ToolsFor(selectedAgent))
+                            {
+                                <div class="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2">
+                                    <span class="truncate font-mono text-[11px] text-slate-300">@tool.Name</span>
+                                    <span class="shrink-0 font-mono text-[10px] text-slate-500">@tool.Duration</span>
+                                </div>
+                            }
+                        </div>
+
+                        <div class="mt-6 grid grid-cols-2 gap-2">
+                            <button class="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px] font-medium text-slate-500" disabled title="Next milestone">Pause</button>
+                            <button class="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px] font-medium text-slate-500" disabled title="Next milestone">Stop</button>
+                        </div>
+                        <p class="mt-3 text-[10px] leading-4 text-slate-600">Read-only preview. Controls arrive with the supervisor milestone.</p>
+
+                        @if (selectedAgent.State == AgentState.WaitingForApproval)
+                        {
+                            <div class="mt-4 rounded-2xl border border-amber-300/30 bg-amber-300/[0.06] p-4">
+                                <p class="text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-200">Needs your approval</p>
+                                <p class="mt-1 text-xs leading-5 text-amber-100/80">A permission request is blocking this agent.</p>
+                                <button class="mt-3 w-full rounded-xl border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-[11px] font-semibold text-amber-100" disabled title="Next milestone">Review request</button>
+                            </div>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <div class="flex flex-1 items-center justify-center p-6 text-center text-sm text-slate-500">Select an agent to inspect its run.</div>
+                }
+            </aside>
+        </div>
+    </div>
+}
+
+@code {
+    private DashboardSnapshot? _snapshot;
+    private bool _loading = true;
+    private string _view = "board";
+    private Guid? _selectedAgentId;
+
+    private DashboardSnapshot Snapshot => _snapshot!;
+
+    private AgentCard? SelectedAgent =>
+        _snapshot?.Agents.FirstOrDefault(a => a.Id == _selectedAgentId);
+
+    private int ActiveAgents => _snapshot?.Agents.Count(a =>
+        a.State is AgentState.Working or AgentState.Thinking or AgentState.WaitingForApproval) ?? 0;
+
+    private int InFlight => _snapshot?.Tasks.Count(t =>
+        t.Status is WorkItemStatus.Running or WorkItemStatus.Review) ?? 0;
+
+    private int InReview => _snapshot?.Tasks.Count(t => t.Status == WorkItemStatus.Review) ?? 0;
+
+    private decimal SpendToday => _snapshot?.Agents.Sum(a => a.CostToday) ?? 0m;
+
+    private string OpenCodeDot => Snapshot.OpenCode.IsOnline ? "bg-lime-300" : "bg-amber-300";
+    private string SupervisorDot => Snapshot.Supervisor.IsRunning ? "bg-lime-300" : "bg-slate-500";
+
+    private IReadOnlyList<Stat> Stats => _snapshot is null
+        ? []
+        : new[]
+        {
+            new Stat("Active agents", ActiveAgents.ToString(), "thinking or working"),
+            new Stat("In flight", InFlight.ToString(), "running + review"),
+            new Stat("Needs you", InReview.ToString(), "waiting on a human"),
+            new Stat("Spend today", $"${SpendToday:0.00}", "seeded demo spend")
+        };
+
+    private static readonly ColumnDefinition[] Columns =
+    [
+        new("Ready", WorkItemStatus.Ready, "bg-sky-400", "Queued for an agent"),
+        new("Working", WorkItemStatus.Running, "bg-lime-400", "Agents are on it"),
+        new("Review", WorkItemStatus.Review, "bg-violet-400", "Waiting for a human"),
+        new("Done", WorkItemStatus.Done, "bg-emerald-400", "Shipped this cycle")
+    ];
+
+    protected override async Task OnInitializedAsync()
+    {
+        _snapshot = await Dashboard.GetSnapshotAsync();
+        _selectedAgentId = _snapshot.Agents
+            .FirstOrDefault(a => a.State == AgentState.Working)?.Id
+            ?? _snapshot.Agents.FirstOrDefault()?.Id;
+        _loading = false;
+    }
+
+    private void SelectAgent(Guid id) => _selectedAgentId = id;
+
+    private void SelectTask(TaskCard task)
+    {
+        var agent = _snapshot?.Agents.FirstOrDefault(a => a.Name == task.AgentName);
+        if (agent is not null)
+        {
+            _selectedAgentId = agent.Id;
+        }
+    }
+
+    private IReadOnlyList<TaskCard> TasksFor(WorkItemStatus status) =>
+        _snapshot?.Tasks
+            .Where(t => t.Status == status)
+            .OrderByDescending(t => t.Priority)
+            .ThenBy(t => t.StartedAt)
+            .ToList() ?? [];
+
+    private bool IsTaskSelected(TaskCard task) =>
+        SelectedAgent is not null && task.AgentName == SelectedAgent.Name;
+
+    private string TabClass(string view) =>
+        $"rounded-lg px-3 py-1.5 text-[11px] font-medium transition {(view == _view ? "bg-white/[0.08] text-white shadow-sm" : "text-slate-500 hover:text-slate-200")}";
+
+    private string ViewButtonClass(string view) =>
+        $"rounded-xl border px-3 py-2 text-[11px] font-medium transition {(view == _view ? "border-lime-300/40 bg-lime-300/10 text-lime-200" : "border-white/10 bg-white/[0.02] text-slate-400 hover:border-white/20 hover:text-white")}";
+
+    private string AgentRowClass(AgentCard agent) =>
+        $"flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition {(_selectedAgentId == agent.Id ? "border-white/20 bg-white/[0.06]" : "border-transparent hover:border-white/10 hover:bg-white/[0.03]")}";
+
+    private static string StateDot(AgentState state) => state switch
+    {
+        AgentState.Working => "bg-lime-300",
+        AgentState.Thinking => "bg-violet-300",
+        AgentState.WaitingForApproval => "bg-amber-300",
+        AgentState.Error => "bg-red-300",
+        AgentState.Done => "bg-emerald-300",
+        AgentState.Idle => "bg-slate-500",
+        _ => "bg-slate-700"
+    };
+
+    private static IReadOnlyList<string> TimelineFor(AgentCard agent) => agent.Role switch
+    {
+        "Orchestrator" => new[]
+        {
+            "Broke the goal into five tasks with acceptance criteria.",
+            "Assigned the OpenCode event stream to Milo.",
+            "Waiting for the programmer's first status report."
+        },
+        "Programmer" => new[]
+        {
+            "Read Program.cs and the existing component tree.",
+            "Editing Home.razor to project agent state into the board.",
+            "Will run dotnet build before reporting back."
+        },
+        "Designer" => new[]
+        {
+            "Checking the board density at 1440 px and 390 px.",
+            "Mapping the office floor to a 12 x 8 tile grid.",
+            "Keeping the palette to one accent per state."
+        },
+        "Reviewer" => new[]
+        {
+            "Comparing the schema against the acceptance criteria.",
+            "Waiting for permission to run the migration.",
+            "Will reject with file-and-line findings if the cascade rules are wrong."
+        },
+        _ => new[] { "No active run. Waiting for a ready task." }
+    };
+
+    private static IReadOnlyList<ToolLine> ToolsFor(AgentCard agent) => agent.Role switch
+    {
+        "Programmer" => new[]
+        {
+            new ToolLine("read src/AgentAtrium.Web/Program.cs", "12 ms"),
+            new ToolLine("edit Home.razor", "1.4 s"),
+            new ToolLine("bash dotnet build", "running")
+        },
+        "Orchestrator" => new[]
+        {
+            new ToolLine("task.delegate programmer", "queued"),
+            new ToolLine("task.delegate reviewer", "queued")
+        },
+        "Reviewer" => new[]
+        {
+            new ToolLine("read AtriumDbContext.cs", "9 ms"),
+            new ToolLine("permission.requested", "blocked")
+        },
+        _ => new[] { new ToolLine("reasoning", "idle") }
+    };
+
+    private sealed record Stat(string Label, string Value, string Hint);
+    private sealed record ColumnDefinition(string Title, WorkItemStatus Status, string Accent, string Hint);
+    private sealed record ToolLine(string Name, string Duration);
+}

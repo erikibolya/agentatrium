@@ -1,0 +1,42 @@
+<span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] @Tone">
+    <span class="h-1.5 w-1.5 rounded-full @Dot"></span>
+    @Text
+</span>
+
+@code {
+    [Parameter, EditorRequired] public AgentState State { get; set; }
+    [Parameter] public string? Label { get; set; }
+
+    private string Text => Label ?? State switch
+    {
+        AgentState.Working => "Working",
+        AgentState.Thinking => "Thinking",
+        AgentState.WaitingForApproval => "Needs you",
+        AgentState.Error => "Error",
+        AgentState.Done => "Done",
+        AgentState.Offline => "Offline",
+        _ => "Idle"
+    };
+
+    private string Tone => State switch
+    {
+        AgentState.Working => "border-lime-300/30 bg-lime-300/10 text-lime-200",
+        AgentState.Thinking => "border-violet-300/30 bg-violet-300/10 text-violet-200",
+        AgentState.WaitingForApproval => "border-amber-300/30 bg-amber-300/10 text-amber-200",
+        AgentState.Error => "border-red-300/30 bg-red-300/10 text-red-200",
+        AgentState.Done => "border-emerald-300/30 bg-emerald-300/10 text-emerald-200",
+        AgentState.Offline => "border-white/10 bg-white/5 text-slate-500",
+        _ => "border-white/10 bg-white/5 text-slate-300"
+    };
+
+    private string Dot => State switch
+    {
+        AgentState.Working => "bg-lime-300",
+        AgentState.Thinking => "bg-violet-300",
+        AgentState.WaitingForApproval => "bg-amber-300",
+        AgentState.Error => "bg-red-300",
+        AgentState.Done => "bg-emerald-300",
+        AgentState.Offline => "bg-slate-600",
+        _ => "bg-slate-400"
+    };
+}

@@ -1,0 +1,20 @@
+services:
+  db:
+    image: postgres:17
+    container_name: agentatrium-db
+    environment:
+      POSTGRES_DB: agentatrium
+      POSTGRES_USER: agentatrium
+      POSTGRES_PASSWORD: agentatrium
+    ports:
+      - "5433:5432"
+    volumes:
+      - agentatrium-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentatrium -d agentatrium"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  agentatrium-pgdata:

@@ -1,0 +1,60 @@
+@using AgentAtrium.Web.Models
+
+<button type="button"
+        @onclick="() => OnSelect.InvokeAsync(Task)"
+        class="group w-full rounded-2xl border p-4 text-left transition @CardClass">
+    <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+            <p class="truncate text-sm font-medium text-white">@Task.Title</p>
+            <p class="mt-1 truncate text-[10px] uppercase tracking-[0.14em] text-slate-500">@Task.Role</p>
+        </div>
+        <span class="shrink-0 rounded-lg border border-white/10 bg-black/20 px-2 py-1 font-mono text-[10px] text-slate-400">P@Task.Priority</span>
+    </div>
+    <div class="mt-4 flex items-center justify-between gap-3">
+        <div class="flex min-w-0 items-center gap-2">
+            @if (Task.AgentInitials is not null)
+            {
+                <AgentAvatar Initials="@(Task.AgentInitials ?? "?")" Color="@AgentColor" Size="24" />
+                <span class="truncate text-[11px] text-slate-400">@Task.AgentName</span>
+            }
+            else
+            {
+                <span class="text-[11px] text-slate-600">Unassigned</span>
+            }
+        </div>
+        <span class="shrink-0 font-mono text-[10px] text-slate-500">@Elapsed(Task.StartedAt)</span>
+    </div>
+</button>
+
+@code {
+    [Parameter, EditorRequired] public TaskCard Task { get; set; } = null!;
+    [Parameter] public bool Selected { get; set; }
+    [Parameter] public EventCallback<TaskCard> OnSelect { get; set; }
+
+    private string AgentColor => Task.AgentColor ?? "#64748b";
+
+    private string CardClass => Selected
+        ? "border-lime-300/50 bg-lime-300/[0.06] shadow-[0_0_0_1px_rgba(184,243,107,0.12)]"
+        : "border-white/10 bg-white/[0.02] hover:border-white/20 hover:bg-white/[0.04]";
+
+    private static string Elapsed(DateTimeOffset? startedAt)
+    {
+        if (startedAt is null)
+        {
+            return "queued";
+        }
+
+        var span = DateTimeOffset.UtcNow - startedAt.Value;
+        if (span.TotalMinutes < 1)
+        {
+            return "now";
+        }
+
+        if (span.TotalHours < 1)
+        {
+            return $"{(int)span.TotalMinutes}m";
+        }
+
+        return $"{(int)span.TotalHours}h {span.Minutes}m";
+    }
+}

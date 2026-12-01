@@ -1,0 +1,26 @@
+{
+  "name": "agentatrium-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build:css": "npx @tailwindcss/cli -i ./src/app.css -o ../src/AgentAtrium.Web/wwwroot/app.css --minify",
+    "watch:css": "npx @tailwindcss/cli -i ./src/app.css -o ../src/AgentAtrium.Web/wwwroot/app.css --watch",
+    "build:js": "esbuild src/office.ts --bundle --format=esm --outfile=../src/AgentAtrium.Web/wwwroot/js/office.js --minify",
+    "watch:js": "esbuild src/office.ts --bundle --format=esm --outfile=../src/AgentAtrium.Web/wwwroot/js/office.js --watch",
+    "build": "npm run build:css && npm run build:js",
+    "dev": "concurrently \"npm:watch:css\" \"npm:watch:js\""
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.1.0",
+    "concurrently": "^9.1.0",
+    "esbuild": "^0.25.0",
+    "tailwindcss": "^4.1.0"
+  },
+  "dependencies": {
+    "pixi.js": "^8.6.0"
+  }
+}

@@ -1,0 +1,263 @@
+# AgentAtrium — product specification
+
+Status: draft, walking skeleton implemented.
+
+## 1. Problem
+
+A single coding agent is easy to watch. A team of them is not. The human loses track of which agent is working on what, which task is blocked, which run is burning budget, and which result was actually verified. The handoff between tasks is manual: read the output, decide the next step, prompt the next agent.
+
+AgentAtrium makes the handoff a first-class, deterministic process.
+
+## 2. Vision
+
+A self-hosted control room where:
+
+- every agent has a role, a project and a desk;
+- every task is visible on a board;
+- every run is an OpenCode session with an event log;
+- the supervisor drains the queue without a human typing "continue";
+- the office view is a live, honest projection of the same state.
+
+The product is not a new agent runtime. OpenCode owns sessions, tools, permissions, models and context. AgentAtrium owns the team, the queue, the loop, the verification and the view.
+
+## 3. Non-goals
+
+- Replacing OpenCode's agent loop, tool execution or provider configuration.
+- A general-purpose workflow builder.
+- A chat product. Chat exists as a detail view, not the primary interface.
+- A public multi-tenant SaaS in the first version.
+- 3D, office editor, furniture catalog or pets in the first version. Those are later polish.
+
+## 4. Core concepts
+
+| Concept | Meaning |
+|---|---|
+| **Project** | A repository, a default branch, a worktree root, a verify command and a budget. |
+| **Role** | A reusable agent definition: prompt, model, permissions, allowed subagents. |
+| **Agent instance** | A role assigned to a project. This is the thing with a desk, a name and a state. |
+| **Task** | A unit of work with acceptance criteria, a role, a priority and a lifecycle. |
+| **Run** | One attempt at a task by one agent instance. Maps to an OpenCode session. |
+| **Run event** | A normalized event from OpenCode: tool call, message, reasoning summary, usage, permission. |
+| **Approval** | A human decision that blocks a run: permission, merge, deploy, destructive action. |
+
+An agent instance is always `role × project`. Two programmers on two projects are two instances, two desks and two independent state machines.
+
+## 5. Roles
+
+Initial role templates:
+
+| Role | May edit | May run shell | May delegate | Purpose |
+|---|---|---|---|---|
+| Orchestrator | no | no | yes | Decompose a goal, write tasks, assign roles, report. |
+| Programmer | yes | ask | no | Implement one task in a worktree, run tests, report. |
+| Designer | yes | no | no | Produce interaction specs, layouts and visual direction. |
+| Reviewer | no | no | no | Read the diff, check acceptance criteria, approve or reject. |
+| QA | yes | yes | no | Write and run tests, reproduce failures, report evidence. |
+
+Roles are stored as data, not hard-coded. The seed is a starting point, not a limit.
+
+## 6. Task lifecycle
+
+```
+Backlog -> Ready -> Running -> Review -> Done
+              ^        |         |
+              |        v         v
+              +------ Blocked <-+
+              |
+           Cancelled
+```
+
+| From | Allowed next |
+|---|---|
+| Backlog | Ready, Cancelled |
+| Ready | Running, Backlog, Cancelled |
+| Running | Review, Ready (retry), Blocked, Cancelled |
+| Review | Done, Ready (changes), Blocked, Cancelled |
+| Blocked | Ready, Cancelled |
+| Done | — |
+| Cancelled | — |
+
+Rules:
+
+- A run cannot move a task directly to `Done`. Only a passing verification and review can.
+- A retry returns the task to `Ready` and records the attempt and feedback.
+- `Attempts >= MaxAttempts` forces `Blocked` and requires a human.
+- Every transition is persisted with a timestamp and an actor (supervisor, human, runner).
+
+## 7. Run lifecycle
+
+```
+Starting -> Running -> Succeeded
+                |  \-> Failed
+                |  \-> TimedOut
+                |  \-> Cancelled
+                \-> WaitingForApproval -> Running
+```
+
+A run is terminal when it is `Succeeded` or `Cancelled`. `Failed` and `TimedOut` may be retried with a new run.
+
+## 8. Supervisor loop
+
+The supervisor is a deterministic `BackgroundService`. It does not ask a model to keep going.
+
+```
+while not stopped:
+  if budget exhausted or wall clock exceeded: stop with reason
+  task = claim_ready_task()                 # FOR UPDATE SKIP LOCKED
+  if task is null:
+    if no running runs and no ready tasks: stop
+    wait for a run event or a short poll
+    continue
+
+  worktree = create_worktree(project, task)
+  session = create_opencode_session(agent, worktree)
+  run = start_run(task, agent, session)
+  prompt(session, render_task_prompt(task))
+
+  wait_for_idle(session) with timeout
+  collect_result(run)                       # summary, diff, usage, todos
+  verify = run_verify_command(project, worktree)
+  review = run_reviewer(task, worktree)     # read-only reviewer session
+
+  if verify.ok and review.approved:
+    mark_review_or_done(task)
+    open_pr_or_merge(worktree)              # policy per project
+  else:
+    retry_or_block(task, verify.feedback + review.feedback)
+```
+
+### Stop conditions
+
+- The queue is empty and no run is active.
+- The project budget, daily budget or task budget is exhausted.
+- The wall-clock limit is reached.
+- The same task fails `MaxAttempts` times.
+- A human presses Pause or Stop.
+- A required approval is rejected.
+
+### Definition of done
+
+A task is done only when:
+
+1. The agent reports completion.
+2. The project's verify command exits 0 in the worktree.
+3. The diff is non-empty and within the task's scope.
+4. A read-only reviewer approves against the acceptance criteria.
+5. Merge or deploy follows the project policy (human gate where required).
+
+## 9. OpenCode integration
+
+AgentAtrium uses the OpenCode HTTP API and event stream. The server is external; the app does not spawn agents in-process.
+
+| Need | OpenCode surface |
+|---|---|
+| Health | `GET /global/health`, fallback `GET /api/info` |
+| Active sessions | `GET /api/session/active` |
+| Create session | `POST /api/session` with location and agent |
+| Prompt | `POST /api/session/{id}/prompt` |
+| Messages | `GET /api/session/{id}/message` |
+| Live events | server-sent events from the event endpoint |
+| Permissions | permission events and approval responses |
+
+Implementation rules:
+
+- Treat the API as versioned and partially experimental. Pin the OpenCode version in deployment; log unknown event types.
+- Normalize events into `RunEvent` rows and an in-memory `AgentState` snapshot.
+- Reconnect with backoff. A dropped stream is not a failed run; resync from the session API.
+- Do not show raw chain-of-thought. Show a reasoning indicator, a short summary and the tool timeline.
+- Surface permission requests immediately. An office that hides "waiting for approval" is worse than a terminal.
+
+## 10. Data model
+
+Core tables:
+
+| Table | Key fields |
+|---|---|
+| `Projects` | `Id`, `Name`, `RepoPath`, `DefaultBranch`, `SetupCommand`, `VerifyCommand`, `BudgetUsd` |
+| `Roles` | `Id`, `Name`, `AgentName`, `Model`, `SystemPrompt`, `PermissionsJson` |
+| `Agents` | `Id`, `ProjectId`, `RoleId`, `DisplayName`, `Initials`, `Color`, `DeskIndex`, `State`, `CurrentTask`, `CostToday` |
+| `TaskItems` | `Id`, `ProjectId`, `RoleId`, `Title`, `Description`, `AcceptanceCriteria`, `Status`, `Priority`, `Attempts`, `MaxAttempts` |
+| `Runs` | `Id`, `TaskId`, `AgentInstanceId`, `OpenCodeSessionId`, `Status`, `StartedAt`, `EndedAt`, `CostUsd`, `Tokens`, `Summary` |
+| `RunEvents` | `Id`, `RunId`, `Type`, `PayloadJson`, `CreatedAt` |
+| `Approvals` | `Id`, `RunId`, `Kind`, `PayloadJson`, `Status`, `CreatedAt`, `DecidedAt` |
+
+Queue claim (Postgres):
+
+```sql
+UPDATE "TaskItems"
+SET "Status" = 'Running', "LeaseOwner" = @worker, "LeaseUntil" = now() + interval '10 minutes'
+WHERE "Id" = (
+  SELECT "Id" FROM "TaskItems"
+  WHERE "Status" = 'Ready' AND "AvailableAt" <= now()
+  ORDER BY "Priority" DESC, "CreatedAt"
+  FOR UPDATE SKIP LOCKED
+  LIMIT 1
+)
+RETURNING *;
+```
+
+Lease fields are planned for M2; the current schema seeds the board without a live queue.
+
+## 11. UI
+
+### Board (default)
+
+- Columns: Ready, Working, Review, Done.
+- Card: title, role, priority, agent avatar, elapsed time.
+- Click a card: select the agent in the detail panel.
+- Detail panel: state, current task, reasoning summary, tool calls, cost, approval card.
+
+### Office
+
+- Top-down pixel floor, one desk per agent instance.
+- Desk monitor shows the current tool; the status ring shows the agent state.
+- Meeting room for handoffs; front desk for approvals; kitchen for idle.
+- Click a desk: same detail panel as the board.
+- The office is read-only until the supervisor milestone.
+
+### Runs (M3+)
+
+- Every run with its event timeline, diff, verification output, review verdict and cost.
+- Replay a finished run.
+
+### Settings (M3+)
+
+- Projects, roles, agent instances, budgets, OpenCode servers, theme.
+- Start/Pause/Stop the loop per project.
+
+## 12. Safety and budgets
+
+- One git worktree per task run. Never let two coding agents share a checkout.
+- No autonomous merge, deploy or destructive command without a project policy and, by default, a human gate.
+- Provider keys stay in OpenCode's configuration. AgentAtrium never stores them.
+- The app is a control surface for shell-capable agents. Do not expose it publicly without auth. LAN/VPN first.
+- Budgets: per task, per project, per day. Hard stop, not a warning.
+- Kill switch: Stop detaches the supervisor, cancels the run and leaves the worktree for inspection.
+
+## 13. Milestones
+
+| Milestone | Scope | Exit criteria |
+|---|---|---|
+| **M0** | Solution, Blazor shell, Postgres, seed, board, office canvas, CI | Build green, tests green, dashboard renders |
+| **M1** | OpenCode observer: sessions, events, tool calls, reconnect | A live session appears and updates without refresh |
+| **M2** | Supervisor: claim, worktree, run, verify, retry, stop | Five seeded tasks drain to Done on a toy repo |
+| **M3** | Review gate + approvals + runs view | Rejected work returns with feedback; a human can approve a merge |
+| **M4** | Budgets, sandbox, kill switch, notifications | A budget stop is recorded and visible |
+| **M5** | Auth, Docker/Holly, replay, polish | Deployed behind auth with a documented runbook |
+
+## 14. Testing
+
+- Unit: state machines, prompt rendering, event normalization, budget math.
+- Integration: Postgres via Testcontainers, EF migrations, queue claim with `SKIP LOCKED`.
+- Contract: a fake OpenCode server that streams recorded events.
+- E2E: create a task, start the loop, assert the task reaches Done, assert the diff and the run log.
+- UI: board renders the seeded states; office canvas mounts and destroys cleanly; clicking a card selects the agent.
+
+See `docs/TESTING.md` for the current inventory.
+
+## 15. Open questions
+
+- Should the supervisor own one session per task, or reuse a long-lived session per agent? Current bias: one fresh session per run for isolation and clean retries.
+- Should the orchestrator be allowed to create tasks indefinitely? Current bias: no. A goal has a finite task list and a budget; new tasks require a human or a new goal.
+- How much reasoning should the UI show? Current bias: summaries and tool calls, never raw chain-of-thought.
+- Should the office be 2D only? Current bias: yes. 3D is expensive and less legible.
