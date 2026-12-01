@@ -90,10 +90,10 @@ public interface ITaskQueue
     /// Reclaims tasks whose lease expired before <paramref name="now"/>. Only tasks that are still
     /// <see cref="WorkItemStatus.Running"/> and hold a lease are considered, so rows that never had
     /// one (for example demo seed data) are untouched. The orphaned active run is marked
-    /// <see cref="RunStatus.Failed"/>, its pending approvals are expired, and the task is requeued
-    /// with a backoff, or blocked with <see cref="TaskStopReason.MaxAttempts"/> when it has no
-    /// attempts left. When the latest run for the task is already
-    /// <see cref="RunStatus.Succeeded"/>, the task is moved
+    /// <see cref="RunStatus.Failed"/> with a <c>run.failed</c> event, its pending approvals are
+    /// expired, and the task is requeued with a backoff, or blocked with
+    /// <see cref="TaskStopReason.MaxAttempts"/> when it has no attempts left. When the latest run
+    /// for the task is already <see cref="RunStatus.Succeeded"/>, the task is moved
     /// <see cref="WorkItemStatus.Running"/> -> <see cref="WorkItemStatus.Review"/> and is never
     /// requeued: a successful run is the stronger fact.
     /// </summary>

@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
@@ -373,28 +374,41 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         SupervisorSignal? signal = null,
         SupervisorEvents? events = null,
         RecordingRunExecutor? executor = null,
-        RecordingRunLifecycle? lifecycle = null)
+        RecordingRunLifecycle? lifecycle = null,
+        ITaskQueue? queue = null,
+        SupervisorOptions? options = null)
     {
         var factory = Database.CreateFactory();
-        var options = Options.Create(new SupervisorOptions { WorkerId = WorkerId });
+        var supervisorOptions = Options.Create(options ?? new SupervisorOptions { WorkerId = WorkerId });
+        var taskQueue = queue ?? new DapperTaskQueue(factory, time);
+        var supervisorSignal = signal ?? new SupervisorSignal(time);
+        var supervisorEvents = events ?? new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
         var loop = new SupervisorLoop(
             factory,
             new ProjectLoopStore(factory, time),
-            new DapperTaskQueue(factory, time),
+            taskQueue,
             source,
             executor ?? new RecordingRunExecutor(),
             lifecycle ?? new RecordingRunLifecycle(),
             state,
-            options,
+            supervisorOptions,
             time,
             NullLogger<SupervisorLoop>.Instance);
+        var recovery = new SupervisorRecovery(
+            factory,
+            taskQueue,
+            state,
+            supervisorEvents,
+            time,
+            NullLogger<SupervisorRecovery>.Instance);
 
         return new SupervisorWorker(
             loop,
+            recovery,
             state,
-            signal ?? new SupervisorSignal(time),
-            events ?? new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
-            options,
+            supervisorSignal,
+            supervisorEvents,
+            supervisorOptions,
             time,
             NullLogger<SupervisorWorker>.Instance);
     }

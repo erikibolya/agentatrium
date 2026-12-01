@@ -101,6 +101,44 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task RunningLoop_RendersTheLastLeaseRecoveryCountAndTime()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        state.MarkAlive("worker-1");
+        state.BeginRecovery();
+        state.CompleteRecovery(Now, 2);
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id, state, time);
+
+        Assert.Contains("Lease recovery", host.Html);
+        Assert.Contains("2 recovered", host.Html);
+        Assert.DoesNotContain("not run yet", host.Html);
+        Assert.DoesNotContain("Last attempt failed", host.Html);
+    }
+
+    [Fact]
+    public async Task RunningLoop_RendersAFailedLeaseRecoveryWithoutInventingHealth()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        state.MarkAlive("worker-1");
+        state.BeginRecovery();
+        state.FailRecovery(Now, "the database connection was closed");
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id, state, time);
+
+        Assert.Contains("Lease recovery", host.Html);
+        Assert.Contains("failed", host.Html);
+        Assert.Contains("the database connection was closed", host.Html);
+        Assert.DoesNotContain("not run yet", host.Html);
+    }
+
+    [Fact]
     public async Task PausedLoop_RendersResumeAndStopAndThePauseReason()
     {
         var graph = await SeedLoopAsync(

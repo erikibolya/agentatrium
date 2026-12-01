@@ -4,7 +4,7 @@
 
 AgentAtrium is a .NET/Blazor control room for a team of AI agents. Each agent has a role, a project and a desk. The board shows what is queued, what is running and what needs a human. The office view is the same state, drawn as a pixel floor. Underneath, OpenCode provides the agent runtime, sessions and tools.
 
-> Status: the supervisor loop is real. It claims ready tasks from PostgreSQL, runs them in retained git worktrees through OpenCode, verifies the result and applies the lifecycle; before each claim it enforces the loop deadline, the project and daily budgets and the consecutive-failure streak, and it waits for a retry backoff instead of treating it as an empty queue. The board and the full-bleed pixel office refresh live from the same persisted state; a failed read pauses both views and keeps the last good snapshot. Run evidence links to `/runs/{id}`. The reviewer gate is the next milestone.
+> Status: the supervisor loop is real. It claims ready tasks from PostgreSQL, runs them in retained git worktrees through OpenCode, verifies the result and applies the lifecycle; before each claim it enforces the loop deadline, the project and daily budgets and the consecutive-failure streak, and it waits for a retry backoff instead of treating it as an empty queue. Expired leases are recovered on startup and on a periodic timer, even while a loop is stopped, so a crash cannot leave a task Running forever. The board and the full-bleed pixel office refresh live from the same persisted state; a failed read pauses both views and keeps the last good snapshot. Run evidence links to `/runs/{id}`. The reviewer gate is the next milestone.
 
 ## Why
 
@@ -14,7 +14,7 @@ Coding agents are good at one task and bad at the handoff between tasks. AgentAt
 - **Projects** own a repository, a branch and a budget.
 - **Tasks** move through a deterministic state machine.
 - **Runs** are OpenCode sessions with a worktree, an event log and a cost.
-- **The supervisor** is a plain background process, not a prompt. It claims work, launches agents, verifies the result and stops when the queue is empty or the budget is gone.
+- **The supervisor** is a plain background process, not a prompt. It claims work, launches agents, verifies the result and stops when the queue is empty or the budget is gone. It also reclaims expired leases on startup and periodically, independent of whether a loop is running.
 
 The office is a view over that state, not a simulation. If an agent is waiting for approval, the office says so.
 

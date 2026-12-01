@@ -56,6 +56,9 @@ public sealed class SupervisorDependencyInjectionTests
         var events = provider.GetRequiredService<SupervisorEvents>();
         Assert.Same(events, provider.GetRequiredService<SupervisorEvents>());
 
+        var recovery = provider.GetRequiredService<SupervisorRecovery>();
+        Assert.Same(recovery, provider.GetRequiredService<SupervisorRecovery>());
+
         var worker = provider.GetRequiredService<SupervisorWorker>();
         Assert.Contains(provider.GetServices<IHostedService>(), service => ReferenceEquals(service, worker));
     }
@@ -88,6 +91,7 @@ public sealed class SupervisorDependencyInjectionTests
         {
             ["Supervisor:WorkerId"] = "worker-42",
             ["Supervisor:PollIntervalSeconds"] = "7",
+            ["Supervisor:RecoveryIntervalSeconds"] = "9",
             ["Supervisor:LeaseSeconds"] = "11",
             ["Supervisor:RunTimeoutSeconds"] = "13",
             ["Supervisor:VerifyTimeoutSeconds"] = "17",
@@ -103,6 +107,7 @@ public sealed class SupervisorDependencyInjectionTests
 
         Assert.Equal("worker-42", options.WorkerId);
         Assert.Equal(7, options.PollIntervalSeconds);
+        Assert.Equal(9, options.RecoveryIntervalSeconds);
         Assert.Equal(11, options.LeaseSeconds);
         Assert.Equal(13, options.RunTimeoutSeconds);
         Assert.Equal(17, options.VerifyTimeoutSeconds);
@@ -122,6 +127,7 @@ public sealed class SupervisorDependencyInjectionTests
 
         Assert.False(string.IsNullOrWhiteSpace(options.WorkerId));
         Assert.Equal(2, options.PollIntervalSeconds);
+        Assert.Equal(60, options.RecoveryIntervalSeconds);
         Assert.Equal(300, options.LeaseSeconds);
         Assert.Equal(1800, options.RunTimeoutSeconds);
         Assert.Equal(900, options.VerifyTimeoutSeconds);
@@ -137,6 +143,8 @@ public sealed class SupervisorDependencyInjectionTests
     [InlineData("Supervisor:WorkerId", "   ")]
     [InlineData("Supervisor:PollIntervalSeconds", "0")]
     [InlineData("Supervisor:PollIntervalSeconds", "-1")]
+    [InlineData("Supervisor:RecoveryIntervalSeconds", "0")]
+    [InlineData("Supervisor:RecoveryIntervalSeconds", "-1")]
     [InlineData("Supervisor:LeaseSeconds", "0")]
     [InlineData("Supervisor:RunTimeoutSeconds", "-5")]
     [InlineData("Supervisor:VerifyTimeoutSeconds", "0")]

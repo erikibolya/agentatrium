@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using Dapper;
@@ -28,6 +29,8 @@ public sealed class DapperTaskQueue(
     public static readonly TimeSpan RecoveryBackoff = TimeSpan.FromSeconds(30);
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
+
+    private static readonly JsonSerializerOptions EventJsonOptions = new(JsonSerializerDefaults.Web);
 
     private const int MaxOwnerLength = 200;
 
@@ -167,6 +170,11 @@ public sealed class DapperTaskQueue(
             "DecidedAt" = @now
         WHERE "RunId" = @runId
           AND "Status" = 'Pending';
+        """;
+
+    private const string RecordRunFailedEventSql = """
+        INSERT INTO "RunEvents" ("Id", "RunId", "Type", "PayloadJson", "CreatedAt")
+        VALUES (@id, @runId, 'run.failed', CAST(@payload AS jsonb), @createdAt);
         """;
 
     private const string RequeueExpiredSql = """
@@ -437,12 +445,40 @@ public sealed class DapperTaskQueue(
 
                     if (failedRunIds.Count > 0)
                     {
-                        foreach (var runId in failedRunIds)
+                        for (var index = 0; index < failedRunIds.Count; index++)
                         {
+                            var runId = failedRunIds[index];
+
                             await connection.ExecuteAsync(
                                 new CommandDefinition(
                                     ExpirePendingApprovalsSql,
                                     new { runId, now },
+                                    transaction,
+                                    cancellationToken: cancellationToken));
+
+                            // The recovery transaction writes the run evidence too: the failed row
+                            // is the durable fact and the timeline explains who ended it. The
+                            // timestamp is nudged by one microsecond per run so several orphan
+                            // runs recovered together keep a stable order.
+                            await connection.ExecuteAsync(
+                                new CommandDefinition(
+                                    RecordRunFailedEventSql,
+                                    new
+                                    {
+                                        id = Guid.CreateVersion7(),
+                                        runId,
+                                        payload = JsonSerializer.Serialize(
+                                            new
+                                            {
+                                                reason = RunFailureReason.LeaseExpired.ToString(),
+                                                taskId = task.Id,
+                                                attempt = task.Attempts,
+                                                recovered = true,
+                                                source = "lease-recovery"
+                                            },
+                                            EventJsonOptions),
+                                        createdAt = now.AddTicks(10 * (index + 1))
+                                    },
                                     transaction,
                                     cancellationToken: cancellationToken));
                         }
