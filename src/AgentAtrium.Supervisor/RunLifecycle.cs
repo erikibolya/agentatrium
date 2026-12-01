@@ -45,7 +45,7 @@ public sealed class RunLifecycle(
     IRunEventSink events,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
-    ILogger<RunLifecycle> logger)
+    ILogger<RunLifecycle> logger) : IRunLifecycle
 {
     /// <summary>Event emitted for every applied task transition.</summary>
     public const string TransitionedEventType = "task.transitioned";

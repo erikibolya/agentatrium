@@ -5,10 +5,10 @@ namespace AgentAtrium.Supervisor;
 /// The worker reads the values once at startup; a tick never re-reads configuration.
 /// </summary>
 /// <remarks>
-/// Only <see cref="WorkerId"/> and <see cref="PollIntervalSeconds"/> are used by the M2.4 loop
-/// skeleton. The remaining values are the contract the later M2 tasks build on: the queue claim
-/// uses the lease, the run and verify runners use the timeouts, and M2.12 owns the wall-clock,
-/// retry and failure limits.
+/// The queue claim uses <see cref="LeaseSeconds"/>; the executor uses the run and verify timeouts
+/// and <see cref="RequireNonEmptyDiff"/>; the lifecycle uses <see cref="RetryBackoffSeconds"/> and
+/// <see cref="AutoCompleteReview"/>. <see cref="MaxLoopHours"/> and
+/// <see cref="MaxConsecutiveFailures"/> are the contract M2.12b still has to enforce.
 /// </remarks>
 public sealed class SupervisorOptions
 {

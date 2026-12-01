@@ -1,4 +1,7 @@
 using System.Threading.Channels;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Runs;
 using AgentAtrium.Supervisor;
 
 namespace AgentAtrium.Tests.Supervisor;
@@ -238,4 +241,159 @@ internal sealed class GatedWorkSource : IWorkSource
         Guid ProjectId,
         string WorkerId,
         TaskCompletionSource<WorkItem?> Answer);
+}
+
+/// <summary>
+/// Work source whose answer is a pure function of the call number. It never blocks, so a worker
+/// test can prove how many ticks happened without a clock advance. <see cref="WaitForCallsAsync"/>
+/// completes when the source has been asked at least N times.
+/// </summary>
+internal sealed class ScriptedWorkSource(Func<int, WorkItem?> next) : IWorkSource
+{
+    private readonly object _gate = new();
+    private readonly List<(int Count, TaskCompletionSource Completion)> _waiters = [];
+    private int _calls;
+
+    public int Calls => Volatile.Read(ref _calls);
+
+    public Guid? LastProjectId { get; private set; }
+
+    public string? LastWorkerId { get; private set; }
+
+    public Task<WorkItem?> TryGetNextAsync(
+        Guid projectId,
+        string workerId,
+        CancellationToken cancellationToken = default)
+    {
+        var call = Interlocked.Increment(ref _calls);
+        LastProjectId = projectId;
+        LastWorkerId = workerId;
+
+        lock (_gate)
+        {
+            for (var index = _waiters.Count - 1; index >= 0; index--)
+            {
+                if (_waiters[index].Count <= call)
+                {
+                    _waiters[index].Completion.TrySetResult();
+                    _waiters.RemoveAt(index);
+                }
+            }
+        }
+
+        return Task.FromResult(next(call));
+    }
+
+    public Task WaitForCallsAsync(int count)
+    {
+        lock (_gate)
+        {
+            if (_calls >= count)
+            {
+                return Task.CompletedTask;
+            }
+
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _waiters.Add((count, completion));
+            return completion.Task;
+        }
+    }
+}
+
+/// <summary>
+/// Executor double: records every claim, optionally hands control to a test callback and returns a
+/// scripted outcome. It never touches a repository or a run row.
+/// </summary>
+internal sealed class RecordingRunExecutor : IRunExecutor
+{
+    private readonly List<TaskClaim> _claims = [];
+
+    public IReadOnlyList<TaskClaim> Claims
+    {
+        get
+        {
+            lock (_claims)
+            {
+                return _claims.ToArray();
+            }
+        }
+    }
+
+    public Func<TaskClaim, CancellationToken, Task<RunOutcome>>? Handler { get; set; }
+
+    public RunOutcome Outcome { get; set; } = new()
+    {
+        RunId = Guid.NewGuid(),
+        Status = RunStatus.Succeeded
+    };
+
+    public Task<RunOutcome> ExecuteAsync(
+        TaskClaim claim,
+        CancellationToken cancellationToken = default)
+    {
+        lock (_claims)
+        {
+            _claims.Add(claim);
+        }
+
+        return Handler is null
+            ? Task.FromResult(Outcome)
+            : Handler(claim, cancellationToken);
+    }
+}
+
+/// <summary>
+/// Lifecycle double: records the exact outcome the loop propagated and returns a scripted result.
+/// Use the same trace list as the executor to prove call order.
+/// </summary>
+internal sealed class RecordingRunLifecycle : IRunLifecycle
+{
+    private readonly List<(RunOutcome Outcome, TaskClaim Claim)> _calls = [];
+
+    public IReadOnlyList<(RunOutcome Outcome, TaskClaim Claim)> Calls
+    {
+        get
+        {
+            lock (_calls)
+            {
+                return _calls.ToArray();
+            }
+        }
+    }
+
+    public Func<RunOutcome, TaskClaim, CancellationToken, Task<RunLifecycleResult>>? Handler { get; set; }
+
+    public RunLifecycleResult Result { get; set; } = new()
+    {
+        Action = RunLifecycleAction.Completed,
+        FromStatus = WorkItemStatus.Review,
+        ToStatus = WorkItemStatus.Done
+    };
+
+    public Task<RunLifecycleResult> ApplyAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken = default)
+    {
+        lock (_calls)
+        {
+            _calls.Add((outcome, claim));
+        }
+
+        return Handler is null
+            ? Task.FromResult(Result)
+            : Handler(outcome, claim, cancellationToken);
+    }
+}
+
+internal static class TestClaim
+{
+    public static TaskClaim For(
+        TaskItem task,
+        string owner = "test-worker",
+        int attempt = 1) => new(
+        task,
+        attempt,
+        owner,
+        DateTimeOffset.UtcNow.AddMinutes(10));
 }

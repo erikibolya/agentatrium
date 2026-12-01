@@ -15,29 +15,32 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
 
     [Fact]
-    public async Task TickAsync_RecordsWorkerIdTickAndActiveTask()
+    public async Task TickAsync_RunsThePipelineAndClearsTheActiveTaskAfterwards()
     {
         var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
         var time = new ManualTimeProvider(Now);
         var state = new SupervisorState(time);
+        var executor = new RecordingRunExecutor();
+        var lifecycle = new RecordingRunLifecycle();
         var worker = CreateWorker(
             state,
             time,
-            new RecordingWorkSource
-            {
-                Next = new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title)
-            });
+            new RecordingWorkSource { Next = ClaimedWork(graph) },
+            executor: executor,
+            lifecycle: lifecycle);
 
         var outcome = await worker.TickAsync();
 
         Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Single(executor.Claims);
+        Assert.Single(lifecycle.Calls);
 
         var snapshot = state.Snapshot();
         Assert.True(snapshot.IsAlive);
         Assert.Equal(WorkerId, snapshot.WorkerId);
         Assert.Equal(Now, snapshot.LastTick);
         Assert.Equal("running", snapshot.Status);
-        Assert.Equal(graph.Task.Id, snapshot.ActiveTaskId);
+        Assert.Null(snapshot.ActiveTaskId);
     }
 
     [Fact]
@@ -64,34 +67,40 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
     [Fact]
     public async Task ExecuteAsync_TicksOnThePollIntervalAndMarksStoppedOnCancellation()
     {
-        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, withActiveRun: true);
         var time = new ManualTimeProvider(Now);
-        var source = new GatedWorkSource();
+        var source = new ScriptedWorkSource(_ => null);
         var state = new SupervisorState(time);
-        var worker = CreateWorker(state, time, source);
+        var events = new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
+        var worker = CreateWorker(state, time, source, events: events);
 
-        await worker.StartAsync(CancellationToken.None);
-        await time.WaitForTimerAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            await time.WaitForTimerAsync().WaitAsync(TimeSpan.FromSeconds(10));
 
-        // The first tick only happens when the manual clock reaches the poll interval.
-        Assert.Equal(0, source.Calls);
-        time.Advance(TimeSpan.FromSeconds(2));
-        var first = await source.NextCallAsync().WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(graph.Project.Id, first.ProjectId);
-        Assert.Equal(WorkerId, first.WorkerId);
-        first.Answer.SetResult(new WorkItem(graph.Task.Id, graph.Project.Id, graph.Task.Title));
+            // The first tick only happens when the manual clock reaches the poll interval.
+            Assert.Equal(0, source.Calls);
+            time.Advance(TimeSpan.FromSeconds(2));
+            await source.WaitForCallsAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(graph.Project.Id, source.LastProjectId);
+            Assert.Equal(WorkerId, source.LastWorkerId);
 
-        // A second call proves the first tick finished and the timer fired again.
-        time.Advance(TimeSpan.FromSeconds(2));
-        await source.NextCallAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            // A second call proves the first tick finished and the timer fired again.
+            time.Advance(TimeSpan.FromSeconds(2));
+            await source.WaitForCallsAsync(2).WaitAsync(TimeSpan.FromSeconds(10));
+            await WaitForStatusAsync(events, state, "waiting");
 
-        var during = state.Snapshot();
-        Assert.True(during.IsAlive);
-        Assert.Equal("running", during.Status);
-        Assert.Equal(graph.Task.Id, during.ActiveTaskId);
-        Assert.Equal(Now.AddSeconds(4), during.LastTick);
-
-        await worker.StopAsync(CancellationToken.None);
+            var during = state.Snapshot();
+            Assert.True(during.IsAlive);
+            Assert.Equal("waiting", during.Status);
+            Assert.Null(during.ActiveTaskId);
+            Assert.Equal(Now.AddSeconds(4), during.LastTick);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
 
         var after = state.Snapshot();
         Assert.False(after.IsAlive);
@@ -105,32 +114,143 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
-    public async Task ExecuteAsync_WhenATickThrows_RecordsErrorAndKeepsPolling()
+    public async Task ExecuteAsync_AfterARanTask_TicksAgainImmediatelyUntilTheQueueIsEmpty()
     {
         var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var source = new ScriptedWorkSource(call => call <= 3 ? ClaimedWork(graph) : null);
+        var state = new SupervisorState(time);
+        var events = new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
+        var executor = new RecordingRunExecutor();
+        var worker = CreateWorker(state, time, source, events: events, executor: executor);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            await time.WaitForTimerAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(0, source.Calls);
+
+            // One poll interval is the only clock advance; the other ticks must be immediate.
+            time.Advance(TimeSpan.FromSeconds(2));
+            await source.WaitForCallsAsync(4).WaitAsync(TimeSpan.FromSeconds(10));
+            await WaitForStatusAsync(events, state, "stopped (QueueEmpty)");
+
+            Assert.Equal(4, source.Calls);
+            Assert.Equal(3, executor.Claims.Count);
+
+            var snapshot = state.Snapshot();
+            Assert.Equal("stopped (QueueEmpty)", snapshot.Status);
+            Assert.Null(snapshot.ActiveTaskId);
+            Assert.Equal(Now.AddSeconds(2), snapshot.LastTick);
+
+            // A stopped loop is not ticked again without a poll or signal.
+            await Task.Delay(100);
+            Assert.Equal(4, source.Calls);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenNoWorkAndAnActiveRunRemains_DoesNotSpin()
+    {
+        await SeedProjectWithLoopAsync(LoopStatus.Running, withActiveRun: true);
+        var time = new ManualTimeProvider(Now);
+        var source = new ScriptedWorkSource(_ => null);
+        var state = new SupervisorState(time);
+        var events = new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
+        var worker = CreateWorker(state, time, source, events: events);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            await time.WaitForTimerAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+            time.Advance(TimeSpan.FromSeconds(2));
+            await source.WaitForCallsAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
+            await WaitForStatusAsync(events, state, "waiting");
+
+            // NoWork must wait for the next poll instead of re-ticking in a loop.
+            await Task.Delay(100);
+            Assert.Equal(1, source.Calls);
+
+            time.Advance(TimeSpan.FromSeconds(2));
+            await source.WaitForCallsAsync(2).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_StopsTheImmediateBurstAtTheBound()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var source = new ScriptedWorkSource(_ => ClaimedWork(graph));
+        var state = new SupervisorState(time);
+        var worker = CreateWorker(state, time, source);
+
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            await time.WaitForTimerAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+            time.Advance(TimeSpan.FromSeconds(2));
+            await source.WaitForCallsAsync(SupervisorWorker.MaxTicksPerWake)
+                .WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.Equal(SupervisorWorker.MaxTicksPerWake, source.Calls);
+
+            // The bounded burst yields to the poll timer instead of spinning forever.
+            await Task.Delay(100);
+            Assert.Equal(SupervisorWorker.MaxTicksPerWake, source.Calls);
+
+            time.Advance(TimeSpan.FromSeconds(2));
+            await source.WaitForCallsAsync(SupervisorWorker.MaxTicksPerWake * 2)
+                .WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenATickThrows_RecordsErrorAndKeepsPolling()
+    {
+        await SeedProjectWithLoopAsync(LoopStatus.Running);
         var time = new ManualTimeProvider(Now);
         var source = new GatedWorkSource { FailFirstCall = true };
         var state = new SupervisorState(time);
         var worker = CreateWorker(state, time, source);
 
-        await worker.StartAsync(CancellationToken.None);
-        await time.WaitForTimerAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            await time.WaitForTimerAsync().WaitAsync(TimeSpan.FromSeconds(10));
 
-        time.Advance(TimeSpan.FromSeconds(2));
-        var failed = await source.NextCallAsync().WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(graph.Project.Id, failed.ProjectId);
+            time.Advance(TimeSpan.FromSeconds(2));
+            var failed = await source.NextCallAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.NotEqual(Guid.Empty, failed.ProjectId);
 
-        // The second call only happens because the worker survived the first failure.
-        time.Advance(TimeSpan.FromSeconds(2));
-        await source.NextCallAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            // The second call only happens because the worker survived the first failure.
+            time.Advance(TimeSpan.FromSeconds(2));
+            await source.NextCallAsync().WaitAsync(TimeSpan.FromSeconds(10));
 
-        var during = state.Snapshot();
-        Assert.True(during.IsAlive);
-        Assert.Equal("error", during.Status);
-        Assert.Equal(Now.AddSeconds(4), during.LastTick);
-        Assert.Null(during.ActiveTaskId);
+            var during = state.Snapshot();
+            Assert.True(during.IsAlive);
+            Assert.Equal("error", during.Status);
+            Assert.Equal(Now.AddSeconds(4), during.LastTick);
+            Assert.Null(during.ActiveTaskId);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
 
-        await worker.StopAsync(CancellationToken.None);
         Assert.Equal("stopped", state.Snapshot().Status);
     }
 
@@ -139,24 +259,56 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
     {
         var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
         var time = new ManualTimeProvider(Now);
-        var source = new GatedWorkSource();
+        var source = new ScriptedWorkSource(_ => null);
         var state = new SupervisorState(time);
         var signal = new SupervisorSignal(time);
         var worker = CreateWorker(state, time, source, signal);
 
-        await worker.StartAsync(CancellationToken.None);
-        await time.WaitForTimerAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            await time.WaitForTimerAsync().WaitAsync(TimeSpan.FromSeconds(10));
 
-        // No clock advance: only the control signal can produce this tick.
-        Assert.Equal(0, source.Calls);
-        signal.Signal();
+            // No clock advance: only the control signal can produce this tick.
+            Assert.Equal(0, source.Calls);
+            signal.Signal();
 
-        var call = await source.NextCallAsync().WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(graph.Project.Id, call.ProjectId);
-        Assert.Equal(WorkerId, call.WorkerId);
-        call.Answer.SetResult(null);
+            await source.WaitForCallsAsync(1).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(graph.Project.Id, source.LastProjectId);
+            Assert.Equal(WorkerId, source.LastWorkerId);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
 
-        await worker.StopAsync(CancellationToken.None);
+    private static async Task WaitForStatusAsync(
+        SupervisorEvents events,
+        SupervisorState state,
+        string status)
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void OnChanged()
+        {
+            if (string.Equals(state.Snapshot().Status, status, StringComparison.Ordinal))
+            {
+                completion.TrySetResult();
+            }
+        }
+
+        events.Changed += OnChanged;
+
+        try
+        {
+            OnChanged();
+            await completion.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            events.Changed -= OnChanged;
+        }
     }
 
     private SupervisorWorker CreateWorker(
@@ -164,7 +316,9 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         TimeProvider time,
         IWorkSource source,
         SupervisorSignal? signal = null,
-        SupervisorEvents? events = null)
+        SupervisorEvents? events = null,
+        RecordingRunExecutor? executor = null,
+        RecordingRunLifecycle? lifecycle = null)
     {
         var factory = Database.CreateFactory();
         var options = Options.Create(new SupervisorOptions { WorkerId = WorkerId });
@@ -172,6 +326,9 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             factory,
             new ProjectLoopStore(factory, time),
             source,
+            executor ?? new RecordingRunExecutor(),
+            lifecycle ?? new RecordingRunLifecycle(),
+            state,
             options,
             time,
             NullLogger<SupervisorLoop>.Instance);
@@ -186,7 +343,10 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             NullLogger<SupervisorWorker>.Instance);
     }
 
-    private async Task<TaskGraph> SeedProjectWithLoopAsync(LoopStatus status)
+    private static WorkItem ClaimedWork(TaskGraph graph) =>
+        new(graph.Task.Id, graph.Project.Id, graph.Task.Title, TestClaim.For(graph.Task));
+
+    private async Task<TaskGraph> SeedProjectWithLoopAsync(LoopStatus status, bool withActiveRun = false)
     {
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
@@ -197,6 +357,18 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             UpdatedAt = Now.AddHours(-1),
             UpdatedBy = ProjectLoopActors.Human
         });
+
+        if (withActiveRun)
+        {
+            db.Runs.Add(new Run
+            {
+                TaskId = graph.Task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Running,
+                StartedAt = Now.AddMinutes(-1)
+            });
+        }
+
         await db.SaveChangesAsync();
         return graph;
     }

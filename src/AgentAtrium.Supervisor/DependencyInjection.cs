@@ -8,8 +8,10 @@ public static class DependencyInjection
 {
     /// <summary>
     /// Registers the supervisor loop, its options, the in-memory state and the background worker.
-    /// The work source is the <see cref="EmptyWorkSource"/> stub until M2.5 registers the queue
-    /// claim over it.
+    /// The work source is the real <see cref="QueueWorkSource"/> over the durable PostgreSQL
+    /// queue; a test or a host-only setup may replace it with <see cref="EmptyWorkSource"/> by
+    /// registering <see cref="IWorkSource"/> before this method (the registration uses
+    /// <c>TryAdd</c>).
     /// </summary>
     public static IServiceCollection AddAtriumSupervisor(
         this IServiceCollection services,
@@ -47,20 +49,20 @@ public static class DependencyInjection
             .ValidateOnStart();
 
         services.TryAddSingleton(TimeProvider.System);
-        services.TryAddSingleton<IWorkSource, EmptyWorkSource>();
+        services.TryAddSingleton<IWorkSource, QueueWorkSource>();
         services.AddSingleton<SupervisorState>();
         services.AddSingleton<SupervisorSignal>();
         services.AddSingleton<SupervisorEvents>();
         services.AddSingleton<SupervisorLoop>();
 
-        // The executor borrows every dependency per call and keeps no state between runs. A
-        // transient registration lets M2.11 resolve one per claimed task without sharing a
-        // DbContext or a lease heartbeat.
+        // The executor borrows every dependency per call and keeps no state between runs. The loop
+        // is a singleton, so it holds the one instance it was given; both types remain stateless
+        // and safe to reuse across claims. The interface registrations are the test seams, and are
+        // TryAdd so a test can replace them without building the full executor.
         services.AddTransient<RunExecutor>();
-
-        // The lifecycle applies one RunOutcome to the task and agent after the executor has
-        // persisted the run. It is transient for the same reason.
+        services.TryAddTransient<IRunExecutor>(provider => provider.GetRequiredService<RunExecutor>());
         services.AddTransient<RunLifecycle>();
+        services.TryAddTransient<IRunLifecycle>(provider => provider.GetRequiredService<RunLifecycle>());
 
         // Register the concrete worker once so tests can resolve it; the hosted-service
         // registration points at the same instance.

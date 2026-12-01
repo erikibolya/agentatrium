@@ -34,7 +34,7 @@
 |---|---|---|
 | `AgentAtrium.Core` | Domain entities, enums, state machines, OpenCode contracts | Reference infrastructure or ASP.NET |
 | `AgentAtrium.Infrastructure` | EF Core `DbContext`, migrations, seed, OpenCode HTTP client, git worktree service, database initializer | Contain UI or supervisor loop policy |
-| `AgentAtrium.Supervisor` | Supervisor state, deterministic loop skeleton and background worker; later the claim/run/verify pipeline | Contain Razor components |
+| `AgentAtrium.Supervisor` | Supervisor state, deterministic loop, queue work source, run executor, run lifecycle and background worker | Contain Razor components |
 | `AgentAtrium.Web` | Blazor Server UI, dashboard read model, DI composition, HTTP endpoints | Bypass the domain state machines |
 | `web/` | Tailwind input and PixiJS office | Contain business rules |
 
@@ -60,16 +60,19 @@ One tick:
 
 1. Resolve the project the dashboard shows (the oldest project, tie-broken by id; a project selector is still missing) and load its `ProjectLoops` row through `ProjectLoopStore.GetOrCreateAsync`. A project without a row gets a `Stopped` one first.
 2. If the row is `Paused` or `Stopped`, return `Idle` without touching the queue. The human owns those states.
-3. Ask `IWorkSource.TryGetNextAsync(projectId, workerId)`. M2.4 registers `EmptyWorkSource`, which returns nothing; M2.5 replaces it with the Postgres `FOR UPDATE SKIP LOCKED` claim. The project is part of the contract: a source must only return that project's tasks, and the loop rejects an item whose `ProjectId` differs (it logs, claims nothing and stops nothing).
-4. Work returned: return `RanTask(work)`. M2.10 provides the run executor that turns one claim into worktree → session → prompt → wait → diff → verify → commit → `Running -> Review`; the worktree is retained for review/merge. M2.11 provides `RunLifecycle`, which consumes the executor's outcome and owns review completion, retry, blocking and agent state. M2.12 wires both into this tick; the loop still only reports the decision.
+3. Ask `IWorkSource.TryGetNextAsync(projectId, workerId)`. The production registration is `QueueWorkSource`, which claims one eligible task through the PostgreSQL `FOR UPDATE SKIP LOCKED` queue and returns the exact `TaskClaim` (owner, attempt, lease). `EmptyWorkSource` remains for tests and host-only DI setups and is replaceable through a pre-registered `IWorkSource`. The project is part of the contract: a source must only return that project's tasks, and the loop rejects an item whose `ProjectId` differs (it logs, claims nothing and stops nothing). An item without a claim is also rejected: the executor and lifecycle must run against the durable attempt the queue granted.
+4. A claim runs the pipeline in order: `IRunExecutor.ExecuteAsync(claim)` (worktree → session → prompt → wait → diff → verify → commit → `Running -> Review`; the worktree is retained for review/merge) and then `IRunLifecycle.ApplyAsync(outcome, claim)` (temporary M2 `Review -> Done`, retry with backoff, block, agent state and cost). `LoopOutcome.RanTask` carries the work item, the executor outcome and the lifecycle result. While the pipeline runs, `SupervisorState` reports the task as the active task and `running`; the id is cleared when the tick returns.
 5. No work but an active run (`Starting`, `Running`, `WaitingForApproval`): return `NoWork` and poll again.
 6. No work and no active run: `ProjectLoopStore.TryStopAsync` writes `Stopped`, `QueueEmpty`, the detail and the supervisor actor in one conditional UPDATE (`WHERE "Status" = 'Running'`), then the tick returns `Stopped(QueueEmpty)`.
+7. The worker follows a `RanTask` tick with another tick immediately, up to `SupervisorWorker.MaxTicksPerWake` (32) consecutive ticks per poll or signal, yielding between ticks. The queue claim is finite, but the bound keeps a broken work source from spinning the host. The poll timer and the control signal stay armed across the burst.
 
 The work source is consulted before the active-run check on purpose. Concurrency is limited per task by the unique active-run index (`ux_runs_active_task`), not per project, so a project may write several tasks at once; the active-run check only chooses between `NoWork` and a stop when nothing is claimable. It is not a claim gate.
 
-`LoopOutcome` is one of `Idle`, `RanTask`, `NoWork`, `Stopped(reason, detail)`. Stopping is idempotent: a human transition committed first is never overwritten, because the supervisor only updates a row that is still `Running`. A race returns `Idle` instead.
+`LoopOutcome` is one of `Idle`, `RanTask(work, outcome, lifecycle)`, `NoWork`, `Stopped(reason, detail)`. Stopping is idempotent: a human transition committed first is never overwritten, because the supervisor only updates a row that is still `Running`. A race returns `Idle` instead.
 
-All supervisor time comes from `TimeProvider`, so tests drive the loop with a manual clock. Budget, wall-clock, retry and repeated-failure gates are reserved for M2.12b; the `SupervisorOptions` values for them are already bound and validated.
+All supervisor time comes from `TimeProvider`, so tests drive the loop with a manual clock. Budget, wall-clock and repeated-failure gates are reserved for M2.12b; the `SupervisorOptions` values for them are already bound and validated.
+
+M2.12b limitation: a task returned to `Ready` with a retry backoff (`AvailableAt` in the future) is not claimable, so a queue that contains only such tasks looks empty and the loop stops with `QueueEmpty`. Until the stop-condition work lands, the loop must be started again after the backoff for that task to run.
 
 ### 3.3 Event projection
 
@@ -227,7 +230,7 @@ Holly (later): a Komodo stack with the web image, PostgreSQL and a mounted OpenC
 
 - Authentication and multi-user roles.
 - A separate worker process.
-- Wiring `RunLifecycle` and the run executor into the supervisor loop tick (M2.12); the executor and lifecycle exist but the loop does not claim and run tasks yet.
+- Budget, wall-clock and repeated-failure stop gates (M2.12b). The loop currently stops only when no task is claimable and no run is active; a task in retry backoff therefore looks like an empty queue.
 - The reviewer gate, approvals and the durable task-transition table (M3).
 - The live OpenCode event pump and permission approvals.
 - Budget enforcement.
