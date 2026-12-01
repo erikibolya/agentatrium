@@ -1,3 +1,4 @@
+@using System.Globalization
 @using AgentAtrium.Web.Models
 @inject IJSRuntime JS
 
@@ -8,6 +9,12 @@
         <p class="font-mono text-[9px] uppercase tracking-[0.22em] text-lime-300/80">Floor 01</p>
         <p class="mt-1 text-sm font-semibold text-white">@Snapshot?.ProjectName</p>
         <p class="mt-1 text-[10px] text-slate-500">Read-only office view</p>
+    </div>
+
+    <div class="pointer-events-none absolute right-5 top-5 rounded-2xl border border-white/10 bg-black/40 px-4 py-2 text-right backdrop-blur"
+         data-testid="office-live" data-live="@LiveState">
+        <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Canvas state</p>
+        <p class="mt-1 font-mono text-[10px] font-semibold text-slate-200">@LiveText</p>
     </div>
 
     <div class="pointer-events-none absolute bottom-5 left-5 flex flex-wrap gap-3 text-[9px] uppercase tracking-[0.16em] text-slate-400">
@@ -25,23 +32,63 @@
 
 @code {
     [Parameter] public DashboardSnapshot? Snapshot { get; set; }
+
+    /// <summary>When the page last read <see cref="Snapshot"/>; null when no read has succeeded.</summary>
+    [Parameter] public DateTimeOffset? SnapshotAt { get; set; }
+
     [Parameter] public bool Active { get; set; } = true;
 
     private IJSObjectReference? _module;
     private bool _initialized;
+    private bool _disconnected;
+    private DashboardSnapshot? _drawn;
+
+    private string LiveState => _disconnected ? "offline" : SnapshotAt is null ? "unknown" : "live";
+
+    private string LiveText => _disconnected
+        ? "Canvas offline"
+        : SnapshotAt is { } at
+            ? $"Live · {at.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)}"
+            : "No snapshot yet";
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (Active && !_initialized && Snapshot is not null)
+        if (_disconnected)
         {
-            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/office.js");
-            await _module.InvokeVoidAsync("init", "office-canvas", BuildState());
-            _initialized = true;
+            return;
         }
-        else if (!Active && _initialized && _module is not null)
+
+        try
         {
-            await _module.InvokeVoidAsync("destroy");
-            _initialized = false;
+            if (Active && Snapshot is not null)
+            {
+                if (!_initialized)
+                {
+                    // The module is imported once per circuit; init owns the canvas afterwards.
+                    _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/office.js");
+                    await _module.InvokeVoidAsync("init", "office-canvas", BuildState());
+                    _initialized = true;
+                    _drawn = Snapshot;
+                }
+                else if (!ReferenceEquals(_drawn, Snapshot) && _module is not null)
+                {
+                    // A refresh draws the new snapshot on the existing canvas instead of forcing a
+                    // remount. The canvas only ever shows the snapshot the board just rendered.
+                    await _module.InvokeVoidAsync("update", BuildState());
+                    _drawn = Snapshot;
+                }
+            }
+            else if (!Active && _initialized && _module is not null)
+            {
+                await _module.InvokeVoidAsync("destroy");
+                _initialized = false;
+                _drawn = null;
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone; there is nothing left to draw on.
+            _disconnected = true;
         }
     }
 

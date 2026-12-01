@@ -367,6 +367,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         services.AddRazorComponents();
         services.AddSingleton<IDbContextFactory<AtriumDbContext>>(Database.CreateFactory());
         services.AddSingleton<RunQueryService>();
+        services.AddSingleton<IRunQueryService>(services => services.GetRequiredService<RunQueryService>());
         services.AddSingleton<IOpenCodeClient>(new OfflineOpenCodeClient());
         services.AddSingleton<TimeProvider>(TimeProvider.System);
         services.AddSingleton(new SupervisorState(TimeProvider.System));
@@ -376,6 +377,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         services.AddSingleton<ITaskQueue>(new DapperTaskQueue(Database.CreateFactory()));
         services.AddSingleton<LoopControlService>();
         services.AddSingleton<DashboardService>();
+        services.AddSingleton<IDashboardService>(services => services.GetRequiredService<DashboardService>());
         services.AddSingleton<NavigationManager>(navigation);
 
         await using var provider = services.BuildServiceProvider();

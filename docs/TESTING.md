@@ -46,6 +46,8 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
 
 Migration tests that need a controlled history use `TemporaryDatabase`: it creates a throwaway database on the shared container, so a test can apply `Initial`, insert old-shaped rows with raw SQL, then apply M2 or run `Down` without disturbing the collection database. `SchemaCatalog` reads `information_schema` and `pg_indexes`, which is the only way to cover indexes that exist in the migration SQL but not in the EF model.
 
+Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) with a fake `IDashboardService` that returns snapshot A then B and counts reads. `HtmlRenderer` never calls `OnAfterRenderAsync`, so static page tests never start the refresh loop; the interaction tests do, and they wait on rendered state through the bounded `BoundedWait` helper instead of fixed sleeps. The office interop contract is asserted with `FakeJSRuntime`/`FakeJSModule`, which records `import`, `init`, `update` and their payloads, so the canvas does not need a browser or a manual smoke check.
+
 ## 3. Current inventory
 
 | Feature | Test | Status |
@@ -158,6 +160,17 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Home renders the loop panel, with a demo notice when no project is persisted | `RunPageRenderingTests.BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars` | ✅ |
 | Home renders the loop panel with Start for a persisted Stopped project | `RunPageRenderingTests.Home_RendersTheLoopPanelForThePersistedProject` | ✅ |
 | Run pages declare the documented routes | `RunPageRenderingTests.RunPages_DeclareTheDocumentedRoutes` | ✅ |
+| Board projects the newest run per task and leaves tasks without a run empty | `DashboardServiceTests.GetSnapshot_ProjectsTheNewestRunPerTaskAndLeavesTasksWithoutARunEmpty` | ✅ |
+| Board card renders verified, verify failed, no verify and no-run states with the failure reason | `TaskCardViewRenderingTests.VerifiedRun_RendersTheVerifiedBadgeRunMetaAndBranch` / `FailedVerify_RendersTheFailedBadgeExitCodeAndPersistedFailureReason` / `RunWithoutVerifyEvidence_RendersNoVerifyInsteadOfAPass` / `TaskWithoutARun_RendersNoRunAndNoFabricatedEvidence` | ✅ |
+| Home renders persisted run evidence and none of the removed role scripts or disabled controls | `HomeLiveRenderingTests.Home_RendersThePersistedRunEvidenceAndNotTheRemovedFakeScript` | ✅ |
+| Selecting a task renders its persisted run detail and event timeline in the sidebar | `HomeLiveRenderingTests.Home_SelectedTask_RendersThePersistedRunDetailAndEventTimeline` | ✅ |
+| A selected task without a run shows the empty state and reads no run | `HomeLiveRenderingTests.Home_SelectedTaskWithoutARun_ShowsTheEmptyStateAndReadsNoRun` | ✅ |
+| Auto-refresh keeps the agent selection and the board view | `HomeLiveRenderingTests.Home_AutoRefresh_KeepsTheAgentSelectionAndTheBoardView` | ✅ |
+| Auto-refresh keeps the task selection and the office view and reloads changed run evidence | `HomeLiveRenderingTests.Home_AutoRefresh_KeepsTheSelectedTaskAndTheOfficeView` | ✅ |
+| A failed refresh keeps the last good snapshot and reports paused, never live | `HomeLiveRenderingTests.Home_FailedRefresh_KeepsTheLastGoodSnapshotAndShowsTheHonestHint` | ✅ |
+| A slow refresh never starts a second concurrent read | `HomeLiveRenderingTests.Home_SlowLoad_DoesNotStartASecondRead` | ✅ |
+| Office initializes the canvas once and updates it from a new snapshot without a remount | `OfficeViewRenderingTests.FirstRender_ImportsTheModuleAndInitializesTheCanvasWithTheSnapshot` / `SnapshotChange_UpdatesTheExistingCanvasInsteadOfReinitializingIt` | ✅ |
+| The office badge reports no snapshot instead of a fake live time | `OfficeViewRenderingTests.WithoutASnapshotTime_TheBadgeSaysNoSnapshotInsteadOfLive` | ✅ |
 | Loop start/pause/resume/stop round-trips through the durable row and wakes the worker | `LoopControlServiceTests.StartPauseResumeStop_RoundTripsThroughTheDurableRowAndSignalsTheWorker` | ✅ |
 | An invalid loop action returns a typed error and persists nothing | `LoopControlServiceTests.InvalidAction_ReturnsATypedErrorAndDoesNotPersistOrSignal` | ✅ |
 | A loop action after another actor's transition loses cleanly and keeps their state | `LoopControlServiceTests.Action_AfterAnotherActorChangedTheRow_LosesCleanlyAndKeepsTheirState` | ✅ |

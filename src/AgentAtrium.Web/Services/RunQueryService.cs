@@ -9,7 +9,7 @@ namespace AgentAtrium.Web.Services;
 /// no-tracking context and never writes. Missing task or agent rows render as
 /// <see cref="RunDisplay.Missing"/> instead of inventing data.
 /// </summary>
-public sealed class RunQueryService(IDbContextFactory<AtriumDbContext> factory)
+public sealed class RunQueryService(IDbContextFactory<AtriumDbContext> factory) : IRunQueryService
 {
     public async Task<IReadOnlyList<RunListItem>> ListAsync(
         Guid? projectId,

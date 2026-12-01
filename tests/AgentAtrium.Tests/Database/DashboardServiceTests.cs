@@ -1,6 +1,8 @@
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Services;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AgentAtrium.Tests.Database;
@@ -25,13 +27,7 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
             await db.SaveChangesAsync();
         }
 
-        var service = new DashboardService(
-            Database.CreateFactory(),
-            new OfflineOpenCodeClient(),
-            new SupervisorState(TimeProvider.System),
-            NullLogger<DashboardService>.Instance);
-
-        var snapshot = await service.GetSnapshotAsync();
+        var snapshot = await CreateService().GetSnapshotAsync();
 
         Assert.False(snapshot.IsDemo);
         Assert.Equal(
@@ -39,6 +35,103 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
             snapshot.Tasks.Select(task => task.Title).ToArray());
         Assert.Equal([1, 1, 2, 3], snapshot.Tasks.Select(task => task.Priority).ToArray());
         Assert.All(snapshot.Tasks, task => Assert.NotEqual(default, task.CreatedAt));
+        Assert.All(snapshot.Tasks, task => Assert.Null(task.LatestRun));
+    }
+
+    [Fact]
+    public async Task GetSnapshot_ProjectsTheNewestRunPerTaskAndLeavesTasksWithoutARunEmpty()
+    {
+        var startedAt = new DateTimeOffset(2026, 6, 1, 9, 0, 0, TimeSpan.Zero);
+        var graph = await SeedGraphAsync();
+        Guid latestRunId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            task.Status = WorkItemStatus.Review;
+
+            db.TaskItems.Add(new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = "never-ran",
+                Description = "no run",
+                AcceptanceCriteria = "no run",
+                Status = WorkItemStatus.Ready,
+                CreatedAt = startedAt
+            });
+
+            var newest = new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Failed,
+                Attempt = 2,
+                StartedAt = startedAt.AddMinutes(20),
+                EndedAt = startedAt.AddMinutes(25),
+                FailureReason = "VerifyFailed",
+                VerifyExitCode = 1,
+                CommitSha = "0123456789abcdef0123456789abcdef01234567",
+                BranchName = "atrium/latest-run",
+                CostUsd = 0.75m
+            };
+
+            db.Runs.Add(newest);
+            await db.SaveChangesAsync();
+            latestRunId = newest.Id;
+
+            // The older run is inserted after the newer one, so insertion order cannot decide
+            // which run the board considers latest.
+            db.Runs.Add(new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 1,
+                StartedAt = startedAt,
+                EndedAt = startedAt.AddMinutes(5),
+                VerifyExitCode = 0,
+                CommitSha = "older-sha",
+                BranchName = "atrium/older-run",
+                CostUsd = 0.10m
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var snapshot = await CreateService().GetSnapshotAsync();
+
+        var card = snapshot.Tasks.Single(task => task.Id == graph.Task.Id);
+        Assert.NotNull(card.LatestRun);
+        Assert.Equal(latestRunId, card.LatestRun!.Id);
+        Assert.Equal(RunStatus.Failed, card.LatestRun.Status);
+        Assert.Equal(2, card.LatestRun.Attempt);
+        Assert.Equal("VerifyFailed", card.LatestRun.FailureReason);
+        Assert.Equal(1, card.LatestRun.VerifyExitCode);
+        Assert.Equal("0123456789abcdef0123456789abcdef01234567", card.LatestRun.CommitSha);
+        Assert.Equal("atrium/latest-run", card.LatestRun.BranchName);
+        Assert.Equal(0.75m, card.LatestRun.CostUsd);
+        Assert.Equal(startedAt.AddMinutes(25), card.LatestRun.EndedAt);
+        Assert.Equal("Test Agent", card.AgentName);
+        Assert.Equal("TA", card.AgentInitials);
+        Assert.Equal("#ffffff", card.AgentColor);
+
+        var withoutRun = snapshot.Tasks.Single(task => task.Title == "never-ran");
+        Assert.Null(withoutRun.LatestRun);
+        Assert.Null(withoutRun.AgentName);
+        Assert.Null(withoutRun.AgentInitials);
+        Assert.Null(withoutRun.AgentColor);
+    }
+
+    private DashboardService CreateService() => new(
+        Database.CreateFactory(),
+        new OfflineOpenCodeClient(),
+        new SupervisorState(TimeProvider.System),
+        NullLogger<DashboardService>.Instance);
+
+    private async Task<TaskGraph> SeedGraphAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        return await TestData.SeedTaskGraphAsync(db);
     }
 
     private sealed class OfflineOpenCodeClient : IOpenCodeClient

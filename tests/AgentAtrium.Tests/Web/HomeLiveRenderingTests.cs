@@ -1,0 +1,649 @@
+#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+using System.Net;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Components.Pages;
+using AgentAtrium.Web.Models;
+using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.JSInterop;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// The board is live and honest: a refresh keeps the user's selection and the last good snapshot,
+/// a failed read says so, and the sidebar only ever shows persisted run evidence. Static renders
+/// use <see cref="HtmlRenderer"/>; interaction and refresh use <see cref="ComponentTestRenderer"/>,
+/// which runs the real timer loop against a fake dashboard service.
+/// </summary>
+public sealed class HomeLiveRenderingTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+    private static readonly Guid AriaId = Guid.Parse("11111111-1111-4111-8111-111111111111");
+    private static readonly Guid NovaId = Guid.Parse("22222222-2222-4222-8222-222222222222");
+    private static readonly Guid TaskId = Guid.Parse("33333333-3333-4333-8333-333333333333");
+    private static readonly Guid RunIdA = Guid.Parse("44444444-4444-4444-8444-444444444444");
+    private static readonly Guid RunIdB = Guid.Parse("55555555-5555-4555-8555-555555555555");
+
+    [Fact]
+    public async Task Home_RendersThePersistedRunEvidenceAndNotTheRemovedFakeScript()
+    {
+        var run = new TaskRunEvidence(
+            RunIdA,
+            RunStatus.Failed,
+            2,
+            "VerifyFailed",
+            1,
+            "0123456789abcdef0123456789abcdef01234567",
+            "atrium/live-board",
+            0.84m,
+            Now.AddMinutes(-10),
+            Now.AddMinutes(-2));
+
+        var dashboard = new SequenceDashboardService(BuildSnapshot(
+            "Live project",
+            "Persisted board task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Plan the loop")],
+            run));
+
+        var html = await RenderHtmlAsync(dashboard, new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"task-run-evidence\"", html);
+        Assert.Contains("data-verify=\"failed\"", html);
+        Assert.Contains(">verify failed<", rendered);
+        Assert.Contains("VerifyFailed", rendered);
+        Assert.Contains("atrium/live-board", rendered);
+        Assert.Contains("0123456", rendered);
+        Assert.Contains("exit 1", rendered);
+        Assert.Contains("Persisted board task", rendered);
+
+        // The initial selection is an agent, never an invented run.
+        Assert.Contains("data-testid=\"agent-run-panel\"", html);
+        Assert.Contains("No run selected.", rendered);
+        Assert.Contains("Plan the loop", rendered);
+        Assert.Contains("$1.25 today", rendered);
+
+        Assert.Contains("data-testid=\"live-indicator\"", html);
+        Assert.Contains("data-live=\"live\"", html);
+        Assert.Contains("Live · updated ", rendered);
+
+        // The M0 placeholder script is gone for good.
+        Assert.DoesNotContain("Editing Home.razor", rendered);
+        Assert.DoesNotContain("Will run dotnet build before reporting back.", rendered);
+        Assert.DoesNotContain("dotnet build", rendered);
+        Assert.DoesNotContain("Bash dotnet build", rendered);
+        Assert.DoesNotContain("Waiting for permission", rendered);
+        Assert.DoesNotContain("Tool calls", rendered);
+        Assert.DoesNotContain("No active run. Waiting for a ready task.", rendered);
+        Assert.DoesNotContain("A permission request is blocking this agent.", rendered);
+        Assert.DoesNotContain(">Pause<", rendered);
+        Assert.DoesNotContain(">Stop<", rendered);
+        Assert.DoesNotContain("Review request", rendered);
+    }
+
+    [Fact]
+    public async Task Home_SelectedTask_RendersThePersistedRunDetailAndEventTimeline()
+    {
+        var run = new TaskRunEvidence(RunIdA, RunStatus.Failed, 2, "VerifyFailed", 1, null, "atrium/live-board", 0.84m, Now.AddMinutes(-10), Now.AddMinutes(-2));
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Persisted board task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Plan the loop")],
+            run);
+        var dashboard = new SequenceDashboardService(snapshot);
+
+        var runQuery = new FakeRunQueryService()
+            .Add(BuildRunDetail(RunIdA, "Changed the board read model."));
+
+        await using var host = await HomeHost.StartAsync(dashboard, runQuery, TimeSpan.FromMilliseconds(200));
+
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(snapshot.Tasks.Single()));
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("Changed the board read model."),
+            "the selected task's run detail");
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"task-run-panel\"", html);
+        Assert.Contains("data-testid=\"run-detail\"", html);
+        Assert.Contains($"data-run-id=\"{RunIdA}\"", html);
+        Assert.Contains("Attempt #2", rendered);
+        Assert.Contains("Failed", rendered);
+        Assert.Contains("Changed the board read model.", rendered);
+        Assert.Contains("2 files changed, 10 insertions(+), 3 deletions(-)", rendered);
+        Assert.Contains("0123456789abcdef0123456789abcdef01234567", rendered);
+        Assert.Contains("atrium/live-board", rendered);
+        Assert.Contains("/tmp/atrium-worktrees/live", rendered);
+        Assert.Contains("dotnet test AgentAtrium.slnx", rendered);
+        Assert.Contains("Exit 1", rendered);
+        Assert.Contains("passed 10, failed 1", rendered);
+        Assert.Contains("error: one test failed", rendered);
+        Assert.Contains("VerifyFailed", rendered);
+        Assert.Contains("Fix the failing test and retry.", rendered);
+        Assert.Contains("data-testid=\"run-events\"", html);
+        Assert.Contains("session.created", rendered);
+        Assert.Contains("verify.failed", rendered);
+
+        var sessionCreated = rendered.IndexOf("session.created", StringComparison.Ordinal);
+        var verifyFailed = rendered.IndexOf("verify.failed", StringComparison.Ordinal);
+        Assert.True(sessionCreated >= 0 && verifyFailed > sessionCreated,
+            "The sidebar timeline must render the persisted events in order.");
+
+        // Nothing here is invented: no role script and no fake timeline survives.
+        Assert.DoesNotContain("Editing Home.razor", rendered);
+        Assert.DoesNotContain("No active run. Waiting for a ready task.", rendered);
+        Assert.DoesNotContain("Will reject with file-and-line findings", rendered);
+        Assert.Contains("No run events recorded.", WebUtility.HtmlDecode(await RenderEmptyTimelineAsync()));
+    }
+
+    [Fact]
+    public async Task Home_SelectedTaskWithoutARun_ShowsTheEmptyStateAndReadsNoRun()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Never ran",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null);
+        var dashboard = new SequenceDashboardService(snapshot);
+
+        var runQuery = new FakeRunQueryService();
+        await using var host = await HomeHost.StartAsync(dashboard, runQuery, TimeSpan.FromMilliseconds(200));
+
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(snapshot.Tasks.Single()));
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"no-run\""),
+            "the empty run state");
+
+        var rendered = WebUtility.HtmlDecode(host.Html);
+
+        Assert.Contains("No run selected.", rendered);
+        Assert.Contains("no persisted run yet", rendered);
+        Assert.DoesNotContain("data-testid=\"run-detail\"", host.Html);
+        Assert.Equal(0, runQuery.Calls);
+    }
+
+    [Fact]
+    public async Task Home_AutoRefresh_KeepsTheAgentSelectionAndTheBoardView()
+    {
+        var first = BuildSnapshot(
+            "Project A",
+            "Board task A",
+            [Agent(AriaId, "Aria", AgentState.Working, "Aria first task"), Agent(NovaId, "Nova", AgentState.Idle, null)],
+            latestRun: null);
+
+        var second = BuildSnapshot(
+            "Project B",
+            "Board task B",
+            [Agent(NovaId, "Nova", AgentState.Working, "Nova first task"), Agent(AriaId, "Aria", AgentState.Idle, "Aria is idle now")],
+            latestRun: null);
+
+        var dashboard = new SequenceDashboardService(first, second);
+        await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.FromMilliseconds(200));
+
+        Assert.Contains("Project A", host.Html);
+        Assert.Contains("data-testid=\"board\"", host.Html);
+        Assert.Contains("Aria first task", host.Html);
+
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("Project B"),
+            "the second snapshot to render");
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.True(dashboard.Calls >= 2, $"Expected at least two reads, saw {dashboard.Calls}.");
+        Assert.Contains("data-testid=\"board\"", html);
+        Assert.Contains("data-live=\"live\"", html);
+
+        // Aria was selected before the refresh and stays selected even though Nova is now the
+        // first working agent; a reset would show Nova's task instead.
+        Assert.Contains("data-testid=\"agent-run-panel\"", html);
+        Assert.Contains("Aria is idle now", rendered);
+        Assert.DoesNotContain("Nova first task", rendered);
+    }
+
+    [Fact]
+    public async Task Home_AutoRefresh_KeepsTheSelectedTaskAndTheOfficeView()
+    {
+        var firstRun = new TaskRunEvidence(RunIdA, RunStatus.Succeeded, 1, null, 0, "aaaabbbbcccc", "atrium/live-board", 0.12m, Now.AddMinutes(-20), Now.AddMinutes(-15));
+        var secondRun = new TaskRunEvidence(RunIdB, RunStatus.Failed, 2, "VerifyFailed", 1, "ddddeeeeffff", "atrium/live-board", 0.55m, Now.AddMinutes(-10), Now.AddMinutes(-5));
+
+        var first = BuildSnapshot("Project A", "Board task A", [Agent(AriaId, "Aria", AgentState.Working, "Task A")], firstRun);
+        var second = BuildSnapshot("Project B", "Board task B", [Agent(AriaId, "Aria", AgentState.Working, "Task B")], secondRun);
+
+        var runQuery = new FakeRunQueryService()
+            .Add(BuildRunDetail(RunIdA, "First run summary."))
+            .Add(BuildRunDetail(RunIdB, "Second run summary."));
+
+        var dashboard = new SequenceDashboardService(first, second);
+        await using var host = await HomeHost.StartAsync(dashboard, runQuery, TimeSpan.FromMilliseconds(200));
+
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(first.Tasks.Single()));
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("First run summary."),
+            "the first run detail");
+
+        await host.InvokeAsync(host.Page.ShowOffice);
+        Assert.Contains("data-testid=\"office\"", host.Html);
+
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("Second run summary."),
+            "the refreshed run detail");
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"office\"", html);
+        Assert.Contains("data-testid=\"task-run-panel\"", html);
+        Assert.Contains($"data-run-id=\"{RunIdB}\"", html);
+        Assert.Contains("Second run summary.", rendered);
+        Assert.Contains("Board task B", rendered);
+        Assert.DoesNotContain("First run summary.", rendered);
+    }
+
+    [Fact]
+    public async Task Home_FailedRefresh_KeepsTheLastGoodSnapshotAndShowsTheHonestHint()
+    {
+        var first = BuildSnapshot(
+            "Project A",
+            "Board task A",
+            [Agent(AriaId, "Aria", AgentState.Working, "Aria first task")],
+            latestRun: null);
+
+        var dashboard = new FailingRefreshDashboardService(first);
+        await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.FromMilliseconds(100));
+
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-live=\"paused\""),
+            "the failed refresh to be reported");
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.True(dashboard.Calls >= 2, $"Expected at least two reads, saw {dashboard.Calls}.");
+        Assert.Contains("data-testid=\"live-error\"", html);
+        Assert.Contains("Postgres is unreachable", rendered);
+        Assert.Contains("Paused · last update ", rendered);
+
+        // The last good snapshot stays on screen; no read is reported as live.
+        Assert.Contains("Project A", rendered);
+        Assert.Contains("Aria first task", rendered);
+        Assert.DoesNotContain("Live · updated", rendered);
+        Assert.DoesNotContain("data-live=\"live\"", html);
+    }
+
+    [Fact]
+    public async Task Home_SlowLoad_DoesNotStartASecondRead()
+    {
+        var first = BuildSnapshot("Project A", "Board task A", [Agent(AriaId, "Aria", AgentState.Working, "Aria first task")], latestRun: null);
+        var second = BuildSnapshot("Project B", "Board task B", [Agent(AriaId, "Aria", AgentState.Working, "Aria second task")], latestRun: null);
+
+        var dashboard = new GatedDashboardService(first, second);
+        await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.FromMilliseconds(50));
+
+        await BoundedWait.UntilAsync(() => dashboard.Calls >= 2, "the slow refresh to start");
+        await Task.Delay(150);
+
+        // The timer keeps ticking while the read is blocked; the guard must drop those ticks
+        // instead of stacking reads that could land out of order.
+        Assert.Equal(1, dashboard.MaxActive);
+
+        dashboard.Release();
+
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("Project B"),
+            "the released snapshot to render");
+
+        Assert.Equal(1, dashboard.MaxActive);
+        Assert.Contains("Project B", host.Html);
+    }
+
+    private static async Task<string> RenderHtmlAsync(IDashboardService dashboard, IRunQueryService runQuery)
+    {
+        var js = new FakeJSRuntime();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
+        services.AddSingleton<IJSRuntime>(js);
+        services.AddSingleton(dashboard);
+        services.AddSingleton(runQuery);
+        AddBoardServices(services);
+        services.AddRazorComponents();
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
+
+        return await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = await renderer.RenderComponentAsync<Home>(ParameterView.Empty);
+            return output.ToHtmlString();
+        });
+    }
+
+    private static async Task<string> RenderEmptyTimelineAsync()
+    {
+        var run = new TaskRunEvidence(RunIdA, RunStatus.Running, 1, null, null, null, null, 0m, Now, null);
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Running task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Running task")],
+            run);
+        var dashboard = new SequenceDashboardService(snapshot);
+
+        var runQuery = new FakeRunQueryService().Add(BuildRunDetail(RunIdA, "Still running.") with { Events = [] });
+
+        await using var host = await HomeHost.StartAsync(dashboard, runQuery, TimeSpan.FromMilliseconds(200));
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(snapshot.Tasks.Single()));
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"run-detail\""),
+            "the empty-timeline run detail");
+
+        return host.Html;
+    }
+
+    private static DashboardSnapshot BuildSnapshot(
+        string projectName,
+        string taskTitle,
+        IReadOnlyList<AgentCard> agents,
+        TaskRunEvidence? latestRun) => new(
+        null,
+        projectName,
+        "/tmp/agentatrium",
+        "dev",
+        agents,
+        BoardOrdering.Sort(
+        [
+            new TaskCard(
+                TaskId,
+                taskTitle,
+                "Orchestrator",
+                WorkItemStatus.Running,
+                1,
+                agents.Count > 0 ? agents[0].Name : null,
+                agents.Count > 0 ? agents[0].Initials : null,
+                agents.Count > 0 ? agents[0].Color : null,
+                Now.AddMinutes(-5),
+                "Persisted task description",
+                Now.AddHours(-1),
+                latestRun)
+        ]),
+        new OpenCodeHealth(false, null, "offline"),
+        0,
+        new SupervisorSnapshot(false, string.Empty, "idle", null, null),
+        false);
+
+    private static AgentCard Agent(Guid id, string name, AgentState state, string? currentTask) => new(
+        id,
+        name,
+        "Orchestrator",
+        name[..2].ToUpperInvariant(),
+        "#b8f36b",
+        state,
+        currentTask,
+        0,
+        Now,
+        1.25m);
+
+    private static RunDetail BuildRunDetail(Guid runId, string summary) => new(
+        runId,
+        "Persisted board task",
+        "Persisted task description",
+        "Acceptance criteria",
+        "Live project",
+        "Aria",
+        "AR",
+        "#b8f36b",
+        2,
+        RunStatus.Failed,
+        "ses_live_01",
+        "Implement the live board.",
+        summary,
+        "2 files changed, 10 insertions(+), 3 deletions(-)",
+        "0123456789abcdef0123456789abcdef01234567",
+        "/tmp/atrium-worktrees/live",
+        "atrium/live-board",
+        "dotnet test AgentAtrium.slnx",
+        1,
+        "passed 10, failed 1",
+        "error: one test failed",
+        4321,
+        "VerifyFailed",
+        "Fix the failing test and retry.",
+        Now.AddMinutes(-10),
+        Now.AddMinutes(-2),
+        TimeSpan.FromMinutes(8),
+        0.84m,
+        18400,
+        [
+            new RunEventLine(Guid.CreateVersion7(), "session.created", "{}", Now.AddMinutes(-10)),
+            new RunEventLine(Guid.CreateVersion7(), "verify.failed", "{\"exit\":1}", Now.AddMinutes(-2))
+        ]);
+
+    /// <summary>
+    /// The fake board has no project id, so the loop panel never reads Postgres. The dependencies
+    /// still have to resolve because the panel is rendered next to the board.
+    /// </summary>
+    private static void AddBoardServices(IServiceCollection services)
+    {
+        var factory = new UnusedDbContextFactory();
+        services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(new SupervisorState(TimeProvider.System));
+        services.AddSingleton(new SupervisorSignal(TimeProvider.System));
+        services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+        services.AddSingleton(new ProjectLoopStore(factory, TimeProvider.System));
+        services.AddSingleton<ITaskQueue>(new DapperTaskQueue(factory));
+        services.AddSingleton<LoopControlService>();
+    }
+
+    private sealed class UnusedDbContextFactory : IDbContextFactory<AtriumDbContext>
+    {
+        public AtriumDbContext CreateDbContext() =>
+            throw new InvalidOperationException("The fake board never reads Postgres.");
+
+        public Task<AtriumDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("The fake board never reads Postgres.");
+    }
+
+    private sealed class SequenceDashboardService(params DashboardSnapshot[] snapshots) : IDashboardService
+    {
+        private readonly object _gate = new();
+        private int _calls;
+
+        public int Calls
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _calls;
+                }
+            }
+        }
+
+        public Task<DashboardSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
+        {
+            lock (_gate)
+            {
+                var index = Math.Min(_calls, snapshots.Length - 1);
+                _calls++;
+                return Task.FromResult(snapshots[index]);
+            }
+        }
+    }
+
+    private sealed class FailingRefreshDashboardService(DashboardSnapshot first) : IDashboardService
+    {
+        private int _calls;
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public Task<DashboardSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
+            Interlocked.Increment(ref _calls) == 1
+                ? Task.FromResult(first)
+                : Task.FromException<DashboardSnapshot>(new InvalidOperationException("Postgres is unreachable"));
+    }
+
+    private sealed class GatedDashboardService(DashboardSnapshot first, DashboardSnapshot second) : IDashboardService
+    {
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _calls;
+        private int _active;
+        private int _maxActive;
+
+        public int Calls => Volatile.Read(ref _calls);
+        public int MaxActive => Volatile.Read(ref _maxActive);
+
+        public async Task<DashboardSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _calls) == 1)
+            {
+                return first;
+            }
+
+            var active = Interlocked.Increment(ref _active);
+            InterlockedMax(ref _maxActive, active);
+
+            try
+            {
+                await _release.Task.WaitAsync(cancellationToken);
+                return second;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _active);
+            }
+        }
+
+        public void Release() => _release.TrySetResult();
+    }
+
+    private sealed class FakeRunQueryService : IRunQueryService
+    {
+        private readonly Dictionary<Guid, RunDetail> _details = [];
+
+        public int Calls { get; private set; }
+
+        public FakeRunQueryService Add(RunDetail detail)
+        {
+            _details[detail.Id] = detail;
+            return this;
+        }
+
+        public Task<RunDetail?> GetAsync(Guid runId, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return Task.FromResult(_details.TryGetValue(runId, out var detail) ? (RunDetail?)detail : null);
+        }
+    }
+
+    private sealed class HomeHost : IAsyncDisposable
+    {
+        private readonly ServiceProvider _provider;
+        private readonly ComponentTestRenderer _renderer;
+        private readonly RenderedComponent<Home> _home;
+        private readonly ParameterView _parameters;
+
+        private HomeHost(
+            ServiceProvider provider,
+            ComponentTestRenderer renderer,
+            RenderedComponent<Home> home,
+            ParameterView parameters)
+        {
+            _provider = provider;
+            _renderer = renderer;
+            _home = home;
+            _parameters = parameters;
+        }
+
+        public Home Page => _home.Component;
+
+        public string Html => _renderer.GetHtml(_home.ComponentId);
+
+        public static async Task<HomeHost> StartAsync(
+            IDashboardService dashboard,
+            IRunQueryService runQuery,
+            TimeSpan refreshInterval)
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+            services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
+            services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
+            services.AddSingleton(dashboard);
+            services.AddSingleton(runQuery);
+            AddBoardServices(services);
+            services.AddRazorComponents();
+
+            var provider = services.BuildServiceProvider();
+            var renderer = new ComponentTestRenderer(provider);
+            var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["RefreshInterval"] = refreshInterval
+            });
+
+            var home = await renderer.RenderAsync<Home>(parameters);
+            return new HomeHost(provider, renderer, home, parameters);
+        }
+
+        public Task<bool> ContainsAsync(string value) =>
+            _renderer.Dispatcher.InvokeAsync(() => Html.Contains(value, StringComparison.Ordinal));
+
+        public async Task InvokeAsync(Func<Task> action)
+        {
+            Task nextRender = Task.CompletedTask;
+
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                await action();
+
+                // The action runs outside an event handler, so re-applying the parameters is what
+                // asks the base component for the render batch after the state change.
+                nextRender = _renderer.NextRenderAsync();
+                await Page.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        public Task InvokeAsync(Action action) => InvokeAsync(() =>
+        {
+            action();
+            return Task.CompletedTask;
+        });
+
+        public async ValueTask DisposeAsync()
+        {
+            await _renderer.DisposeAsync();
+            await _provider.DisposeAsync();
+        }
+    }
+
+    private static void InterlockedMax(ref int target, int value)
+    {
+        var current = Volatile.Read(ref target);
+        while (value > current)
+        {
+            var original = Interlocked.CompareExchange(ref target, value, current);
+            if (original == current)
+            {
+                return;
+            }
+
+            current = original;
+        }
+    }
+}

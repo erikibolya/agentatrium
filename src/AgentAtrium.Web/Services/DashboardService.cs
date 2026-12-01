@@ -1,3 +1,4 @@
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
@@ -10,7 +11,7 @@ public sealed class DashboardService(
     IDbContextFactory<AtriumDbContext> factory,
     IOpenCodeClient openCode,
     SupervisorState supervisor,
-    ILogger<DashboardService> logger)
+    ILogger<DashboardService> logger) : IDashboardService
 {
     public async Task<DashboardSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
     {
@@ -63,11 +64,50 @@ public sealed class DashboardService(
 
         var tasks = await db.TaskItems
             .AsNoTracking()
-            .Include(t => t.Role)
-            .Include(t => t.Runs)
-            .ThenInclude(r => r.Agent)
             .Where(t => t.ProjectId == project.Id)
+            .Select(t => new
+            {
+                t.Id,
+                t.Title,
+                RoleName = t.Role != null ? t.Role.Name : null,
+                t.Status,
+                t.Priority,
+                t.StartedAt,
+                t.Description,
+                t.CreatedAt
+            })
             .ToListAsync(cancellationToken);
+
+        // One projected query for the newest run of every task in the project. Ordering happens
+        // in SQL and the first row per task wins, so the board never needs a query per card and
+        // never guesses a run.
+        var runs = await db.Runs
+            .AsNoTracking()
+            .Where(r => r.Task.ProjectId == project.Id)
+            .OrderByDescending(r => r.StartedAt)
+            .ThenByDescending(r => r.Id)
+            .Select(r => new LatestRunRow(
+                r.TaskId,
+                r.Id,
+                r.Status,
+                r.Attempt,
+                r.FailureReason,
+                r.VerifyExitCode,
+                r.CommitSha,
+                r.BranchName,
+                r.CostUsd,
+                r.StartedAt,
+                r.EndedAt,
+                r.Agent.DisplayName,
+                r.Agent.Initials,
+                r.Agent.Color))
+            .ToListAsync(cancellationToken);
+
+        var latestRuns = new Dictionary<Guid, LatestRunRow>();
+        foreach (var run in runs)
+        {
+            latestRuns.TryAdd(run.TaskId, run);
+        }
 
         var agentCards = agents
             .Select(a => new AgentCard(
@@ -86,23 +126,33 @@ public sealed class DashboardService(
         var taskCards = BoardOrdering.Sort(
             tasks.Select(t =>
             {
-                var latestAgent = t.Runs
-                    .OrderByDescending(r => r.StartedAt)
-                    .Select(r => r.Agent)
-                    .FirstOrDefault();
+                latestRuns.TryGetValue(t.Id, out var latestRun);
 
                 return new TaskCard(
                     t.Id,
                     t.Title,
-                    t.Role?.Name ?? "Unassigned",
+                    t.RoleName ?? "Unassigned",
                     t.Status,
                     t.Priority,
-                    latestAgent?.DisplayName,
-                    latestAgent?.Initials,
-                    latestAgent?.Color,
+                    latestRun?.AgentName,
+                    latestRun?.AgentInitials,
+                    latestRun?.AgentColor,
                     t.StartedAt,
                     t.Description,
-                    t.CreatedAt);
+                    t.CreatedAt,
+                    latestRun is null
+                        ? null
+                        : new TaskRunEvidence(
+                            latestRun.Id,
+                            latestRun.Status,
+                            latestRun.Attempt,
+                            latestRun.FailureReason,
+                            latestRun.VerifyExitCode,
+                            latestRun.CommitSha,
+                            latestRun.BranchName,
+                            latestRun.CostUsd,
+                            latestRun.StartedAt,
+                            latestRun.EndedAt));
             }));
 
         return new DashboardSnapshot(
@@ -117,4 +167,20 @@ public sealed class DashboardService(
             supervisor.Snapshot(),
             false);
     }
+
+    private sealed record LatestRunRow(
+        Guid TaskId,
+        Guid Id,
+        RunStatus Status,
+        int Attempt,
+        string? FailureReason,
+        int? VerifyExitCode,
+        string? CommitSha,
+        string? BranchName,
+        decimal CostUsd,
+        DateTimeOffset StartedAt,
+        DateTimeOffset? EndedAt,
+        string AgentName,
+        string AgentInitials,
+        string AgentColor);
 }

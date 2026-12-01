@@ -4,7 +4,7 @@
 
 AgentAtrium is a .NET/Blazor control room for a team of AI agents. Each agent has a role, a project and a desk. The board shows what is queued, what is running and what needs a human. The office view is the same state, drawn as a pixel floor. Underneath, OpenCode provides the agent runtime, sessions and tools.
 
-> Status: the supervisor loop is real. It claims ready tasks from PostgreSQL, runs them in retained git worktrees through OpenCode, verifies the result and applies the lifecycle; the board, seeded team and office canvas observe the same state. Budget enforcement and the reviewer gate are the next milestones.
+> Status: the supervisor loop is real. It claims ready tasks from PostgreSQL, runs them in retained git worktrees through OpenCode, verifies the result and applies the lifecycle; the board and office refresh live from the same persisted state. Budget enforcement and the reviewer gate are the next milestones.
 
 ## Why
 
@@ -73,7 +73,7 @@ Then point AgentAtrium at it:
 OpenCode__BaseUrl=http://127.0.0.1:4096 dotnet run --project src/AgentAtrium.Web
 ```
 
-The header shows `OpenCode live` when the health endpoint answers. Session discovery and the event stream are the next milestone; today the UI reads the seeded database and the health status.
+The header shows `OpenCode live` when the health endpoint answers. The board and office re-read the persisted snapshot every three seconds and show the time of the last successful read; the run history at `/runs` lists every persisted run with its evidence.
 
 ## Project layout
 

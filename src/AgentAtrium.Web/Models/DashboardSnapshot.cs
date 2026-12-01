@@ -39,4 +39,21 @@ public sealed record TaskCard(
     string? AgentColor,
     DateTimeOffset? StartedAt,
     string? Description,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    TaskRunEvidence? LatestRun = null);
+
+/// <summary>
+/// The newest persisted run of a task, projected for the board card. It carries only columns
+/// stored on the run row; a task without a run has no evidence instead of a placeholder.
+/// </summary>
+public sealed record TaskRunEvidence(
+    Guid Id,
+    RunStatus Status,
+    int Attempt,
+    string? FailureReason,
+    int? VerifyExitCode,
+    string? CommitSha,
+    string? BranchName,
+    decimal CostUsd,
+    DateTimeOffset StartedAt,
+    DateTimeOffset? EndedAt);

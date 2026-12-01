@@ -1,0 +1,172 @@
+using System.Net;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Web.Components.Dashboard;
+using AgentAtrium.Web.Models;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// The board card is the only place a run reaches the board. These tests pin the three verify
+/// states and the failure reason to the persisted <see cref="TaskRunEvidence"/> record.
+/// </summary>
+public sealed class TaskCardViewRenderingTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+    private static readonly Guid TaskId = Guid.Parse("9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d");
+    private static readonly Guid RunId = Guid.Parse("1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b");
+
+    [Fact]
+    public async Task VerifiedRun_RendersTheVerifiedBadgeRunMetaAndBranch()
+    {
+        var run = new TaskRunEvidence(
+            RunId,
+            RunStatus.Succeeded,
+            2,
+            null,
+            0,
+            "abcdef1234567890abcdef1234567890abcdef12",
+            "atrium/live-board",
+            0.42m,
+            Now.AddMinutes(-10),
+            Now.AddMinutes(-2));
+
+        var html = await RenderAsync(BuildTask(run));
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"task-run-evidence\"", html);
+        Assert.Contains($"data-run-id=\"{RunId}\"", html);
+        Assert.Contains("data-verify=\"verified\"", html);
+        Assert.Contains(">verified<", rendered);
+        Assert.Contains("run 1f2e3d4c", rendered);
+        Assert.Contains("#2", rendered);
+        Assert.Contains("Succeeded", rendered);
+        Assert.Contains("exit 0", rendered);
+        Assert.Contains("$0.42", rendered);
+        Assert.Contains("atrium/live-board", rendered);
+        Assert.Contains("abcdef1", rendered);
+        Assert.Contains("ended ", rendered);
+        Assert.DoesNotContain("data-testid=\"no-run\"", html);
+        Assert.DoesNotContain("data-testid=\"failure-reason\"", html);
+    }
+
+    [Fact]
+    public async Task FailedVerify_RendersTheFailedBadgeExitCodeAndPersistedFailureReason()
+    {
+        var run = new TaskRunEvidence(
+            RunId,
+            RunStatus.Failed,
+            2,
+            "VerifyFailed",
+            1,
+            "0123456789abcdef0123456789abcdef01234567",
+            "atrium/live-board",
+            0.84m,
+            Now.AddMinutes(-12),
+            Now.AddMinutes(-1));
+
+        var html = await RenderAsync(BuildTask(run));
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-verify=\"failed\"", html);
+        Assert.Contains(">verify failed<", rendered);
+        Assert.Contains("exit 1", rendered);
+        Assert.Contains("data-testid=\"failure-reason\"", html);
+        Assert.Contains(">VerifyFailed<", rendered);
+        Assert.Contains("atrium/live-board", rendered);
+        Assert.Contains("0123456", rendered);
+        Assert.Contains("$0.84", rendered);
+    }
+
+    [Fact]
+    public async Task RunWithoutVerifyEvidence_RendersNoVerifyInsteadOfAPass()
+    {
+        var run = new TaskRunEvidence(
+            RunId,
+            RunStatus.Running,
+            1,
+            null,
+            null,
+            null,
+            null,
+            0m,
+            Now.AddMinutes(-1),
+            null);
+
+        var html = await RenderAsync(BuildTask(run));
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-verify=\"none\"", html);
+        Assert.Contains(">no verify<", rendered);
+        Assert.Contains("exit —", rendered);
+        Assert.Contains("started ", rendered);
+        Assert.DoesNotContain(">verified<", rendered);
+        Assert.DoesNotContain(">verify failed<", rendered);
+    }
+
+    [Fact]
+    public async Task TaskWithoutARun_RendersNoRunAndNoFabricatedEvidence()
+    {
+        var html = await RenderAsync(BuildTask(latestRun: null));
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"no-run\"", html);
+        Assert.Contains("No run yet", rendered);
+        Assert.DoesNotContain("data-testid=\"task-run-evidence\"", html);
+        Assert.DoesNotContain("data-verify=", html);
+        Assert.DoesNotContain("data-testid=\"failure-reason\"", html);
+        Assert.DoesNotContain("data-run-id=", html);
+    }
+
+    private static TaskCard BuildTask(TaskRunEvidence? latestRun) => new(
+        TaskId,
+        "Wire the live board",
+        "Programmer",
+        WorkItemStatus.Running,
+        1,
+        latestRun is null ? null : "Milo",
+        latestRun is null ? null : "MI",
+        latestRun is null ? null : "#67e8f9",
+        Now.AddMinutes(-30),
+        "Persisted task description",
+        Now.AddHours(-2),
+        latestRun);
+
+    private static async Task<string> RenderAsync(TaskCard task)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
+        services.AddRazorComponents();
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
+
+        return await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Task"] = task
+            });
+            var output = await renderer.RenderComponentAsync<TaskCardView>(parameters);
+            return output.ToHtmlString();
+        });
+    }
+
+    private sealed class TestWebHostEnvironment : IWebHostEnvironment
+    {
+        public string ApplicationName { get; set; } = "AgentAtrium.Tests";
+        public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();
+        public string WebRootPath { get; set; } = string.Empty;
+        public string EnvironmentName { get; set; } = "Development";
+        public string ContentRootPath { get; set; } = string.Empty;
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
+}
