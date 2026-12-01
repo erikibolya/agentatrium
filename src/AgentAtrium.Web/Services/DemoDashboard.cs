@@ -81,7 +81,7 @@ public static class DemoDashboard
             BoardOrdering.Sort(tasks),
             new OpenCodeHealth(false, null, "OpenCode is not running. Start `opencode serve` to go live."),
             0,
-            new SupervisorSnapshot(false, "idle", "Waiting for a project loop.", null),
+            new SupervisorSnapshot(false, string.Empty, "idle", null, null),
             true);
     }
 }

@@ -1,51 +1,69 @@
 namespace AgentAtrium.Supervisor;
 
-public sealed class SupervisorState
+/// <summary>
+/// In-memory view of the supervisor for the dashboard. This is process state only; the durable
+/// project-loop row is the source of truth for stops and pauses.
+/// </summary>
+public sealed class SupervisorState(TimeProvider time)
 {
     private readonly object _gate = new();
-    private bool _isRunning;
+    private bool _isAlive;
+    private string _workerId = string.Empty;
     private string _status = "idle";
-    private string? _currentTask;
     private DateTimeOffset? _lastTick;
+    private Guid? _activeTaskId;
 
     public SupervisorSnapshot Snapshot()
     {
         lock (_gate)
         {
-            return new SupervisorSnapshot(_isRunning, _status, _currentTask, _lastTick);
+            return new SupervisorSnapshot(_isAlive, _workerId, _status, _lastTick, _activeTaskId);
         }
     }
 
-    public void SetStatus(string status, string? currentTask = null)
+    /// <summary>Marks the worker alive and records which worker is ticking.</summary>
+    public void MarkAlive(string workerId)
     {
         lock (_gate)
         {
-            _status = status;
-            _currentTask = currentTask;
+            _isAlive = true;
+            _workerId = workerId;
         }
     }
 
-    public void SetRunning(bool isRunning, string status, string? currentTask = null)
+    /// <summary>Marks the worker gone after shutdown.</summary>
+    public void MarkStopped()
     {
         lock (_gate)
         {
-            _isRunning = isRunning;
-            _status = status;
-            _currentTask = currentTask;
+            _isAlive = false;
+            _status = "stopped";
+            _activeTaskId = null;
         }
     }
 
+    /// <summary>Records the time of a completed tick.</summary>
     public void Tick()
     {
         lock (_gate)
         {
-            _lastTick = DateTimeOffset.UtcNow;
+            _lastTick = time.GetUtcNow();
+        }
+    }
+
+    public void SetStatus(string status, Guid? activeTaskId = null)
+    {
+        lock (_gate)
+        {
+            _status = status;
+            _activeTaskId = activeTaskId;
         }
     }
 }
 
 public sealed record SupervisorSnapshot(
-    bool IsRunning,
+    bool IsAlive,
+    string WorkerId,
     string Status,
-    string? CurrentTask,
-    DateTimeOffset? LastTick);
+    DateTimeOffset? LastTick,
+    Guid? ActiveTaskId);

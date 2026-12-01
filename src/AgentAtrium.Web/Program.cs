@@ -9,8 +9,7 @@ builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 
 builder.Services.AddAtriumInfrastructure(builder.Configuration);
-builder.Services.AddSingleton<SupervisorState>();
-builder.Services.AddHostedService<SupervisorWorker>();
+builder.Services.AddAtriumSupervisor(builder.Configuration);
 builder.Services.AddScoped<DashboardService>();
 
 var app = builder.Build();

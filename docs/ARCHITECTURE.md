@@ -34,7 +34,7 @@
 |---|---|---|
 | `AgentAtrium.Core` | Domain entities, enums, state machines, OpenCode contracts | Reference infrastructure or ASP.NET |
 | `AgentAtrium.Infrastructure` | EF Core `DbContext`, migrations, seed, OpenCode HTTP client, database initializer | Contain UI or supervisor loop policy |
-| `AgentAtrium.Supervisor` | Supervisor state and background worker; later the claim/run/verify loop | Contain Razor components |
+| `AgentAtrium.Supervisor` | Supervisor state, deterministic loop skeleton and background worker; later the claim/run/verify pipeline | Contain Razor components |
 | `AgentAtrium.Web` | Blazor Server UI, dashboard read model, DI composition, HTTP endpoints | Bypass the domain state machines |
 | `web/` | Tailwind input and PixiJS office | Contain business rules |
 
@@ -52,14 +52,22 @@ The first version is a modular monolith. The supervisor runs in the web process 
 
 The read path never mutates agent state.
 
-### 3.2 Supervisor write (M2)
+### 3.2 Supervisor loop (M2 skeleton)
 
-1. `SupervisorWorker` claims a ready task with `FOR UPDATE SKIP LOCKED` and writes `LeaseOwner`/`LeaseUntil`.
-2. It creates a git worktree and an OpenCode session.
-3. It persists a `Run` (attempt, worktree, branch, prompt) and streams `RunEvent` rows.
-4. It verifies the worktree and asks a reviewer session for a verdict; the output and exit code are stored on the run.
-5. It advances the task through the state machine.
-6. It releases the lease and records the task or project stop reason.
+The supervisor is a deterministic tick, not a prompt. `SupervisorWorker` is a `BackgroundService` that calls `SupervisorLoop.ExecuteOnceAsync` every `Supervisor:PollIntervalSeconds` (2 s by default) and projects the result into the in-memory `SupervisorState` (`IsAlive`, `WorkerId`, `Status`, `LastTick`, `ActiveTaskId`).
+
+One tick:
+
+1. Resolve the project the dashboard shows (the oldest project; a project selector is still missing) and load its `ProjectLoops` row through `ProjectLoopStore.GetOrCreateAsync`. A project without a row gets a `Stopped` one first.
+2. If the row is `Paused` or `Stopped`, return `Idle` without touching the queue. The human owns those states.
+3. Ask `IWorkSource.TryGetNextAsync(workerId)`. M2.4 registers `EmptyWorkSource`, which returns nothing; M2.5 replaces it with the Postgres `FOR UPDATE SKIP LOCKED` claim.
+4. Work returned: return `RanTask(work)`. The claim → worktree → run → verify → review pipeline lands in M2.5–M2.10; until then the loop only reports the decision.
+5. No work but an active run (`Starting`, `Running`, `WaitingForApproval`): return `NoWork` and poll again.
+6. No work and no active run: `ProjectLoopStore.TryStopAsync` writes `Stopped`, `QueueEmpty`, the detail and the supervisor actor in one conditional UPDATE (`WHERE "Status" = 'Running'`), then the tick returns `Stopped(QueueEmpty)`.
+
+`LoopOutcome` is one of `Idle`, `RanTask`, `NoWork`, `Stopped(reason, detail)`. Stopping is idempotent and never overrides a pause or stop a human wrote first: a non-running row does not match the UPDATE, and the tick returns `Idle` instead.
+
+All supervisor time comes from `TimeProvider`, so tests drive the loop with a manual clock. Budget, wall-clock, retry and repeated-failure gates are reserved for M2.12; the `SupervisorOptions` values for them are already bound and validated.
 
 ### 3.3 Event projection
 
@@ -85,7 +93,7 @@ The supervisor's durable state is ordinary tables, not process memory:
 
 - `TaskItems` owns the queue. `AvailableAt` gates eligibility, `LeaseOwner`/`LeaseUntil` make a claim recoverable after a crash, and `StopReason`/`StopDetail` explain why a task left the queue. The partial indexes `ix_tasks_claim` and `ix_tasks_lease` are created by raw SQL in the M2 migration; they are intentionally not duplicated in the EF model.
 - `Runs` is one attempt. `Attempt` is unique per task, `WorktreePath`/`BranchName`/`CommitSha` point at the checkout, `PromptText` records what the agent was asked, `UsageJson` stores the provider usage payload, and the `Verify*` columns plus `FailureReason`/`Feedback` are the evidence for the next decision.
-- `ProjectLoops` is one row per project. `Status`, `StopReason`, `DeadlineAt`, `UpdatedAt`/`UpdatedBy` and `LastHeartbeatAt` are the outer loop's own state; a restart reads this row before doing anything else. Migration `M2QueueAndRuns` backfills one `Stopped` row per existing project, and `ProjectLoopStore.GetOrCreateAsync` creates it idempotently for later projects. The store returns a detached entity; M2.12 must attach or reload it in its own context before saving a transition.
+- `ProjectLoops` is one row per project. `Status`, `StopReason`, `DeadlineAt`, `UpdatedAt`/`UpdatedBy` and `LastHeartbeatAt` are the outer loop's own state; a restart reads this row before doing anything else. Migration `M2QueueAndRuns` backfills one `Stopped` row per existing project, and `ProjectLoopStore.GetOrCreateAsync` creates it idempotently for later projects. The store always returns a detached entity. The loop stops a running project through `ProjectLoopStore.TryStopAsync`, a single conditional UPDATE that records the reason, detail, time and supervisor actor and is idempotent; a pause or stop written by a human first is never overwritten. Start and pause transitions remain M2.12.
 - Migration `M2QueueAndRuns` repairs legacy rows before creating the unique indexes: it renumbers attempts per task, lifts `TaskItems.Attempts` to the highest run attempt, expires pending approvals on runs it supersedes, and closes all but the newest active run on a task (`StartedAt DESC`, then `Id DESC`) as `Failed` (`SupersededByMigration`) with a summary. It never deletes run, event or approval rows. `Down` reverses only the schema; the data repair is not undone.
 - Raw indexes, kept out of the EF model by design, enforce the queue invariants: at most one active run per task (`ux_runs_active_task`), unique attempt numbers within a task (`ux_runs_task_attempt`), and the active-run lookup (`ix_runs_active`).
 - `RunEvents.Id` is a UUIDv7, so event ids sort by creation time without a sequence round trip.
@@ -157,7 +165,7 @@ Holly (later): a Komodo stack with the web image, PostgreSQL and a mounted OpenC
 - Authentication and multi-user roles.
 - A separate worker process.
 - OpenCode session creation and the live event pump.
-- The supervisor claim/verify loop.
+- The claim, worktree, run and verify pipeline (the loop skeleton and the queue-empty stop exist).
 - Budget enforcement.
 - OS-level containment for background children that outlive the shell (M2.7b: Windows Job Object, Unix process group/`setsid`).
 - 3D, office editor, furniture catalog and pets.

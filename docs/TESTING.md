@@ -94,7 +94,18 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Project loop enums are stored as names | `ProjectLoopStoreTests.StopReasonEnums_ArePersistedAsTheirNames` | ✅ |
 | Project loop creation writes Stopped/supervisor strings | `ProjectLoopStoreTests.GetOrCreate_PersistsEnumsAsStringsWithTheSupervisorActor` | ✅ |
 | Project loop store leaves an existing loop untouched | `ProjectLoopStoreTests.GetOrCreate_ReturnsAnExistingLoopWithoutOverwritingIt` | ✅ |
+| Stopping a running loop writes reason/detail/actor/time and is idempotent | `ProjectLoopStoreTests.TryStop_OnARunningLoop_PersistsReasonDetailActorAndTimeAndIsIdempotent` | ✅ |
+| Stopping a stopped or paused loop returns false and keeps the human's row | `ProjectLoopStoreTests.TryStop_WhenTheLoopIsNotRunning_ReturnsFalseAndKeepsTheRow` | ✅ |
 | A fresh seed creates one loop per project | `ProjectLoopStoreTests.Seed_CreatesOneLoopPerSeededProject` | ✅ |
+| Supervisor without a project stays idle | `SupervisorLoopTests.ExecuteOnce_WithoutAProject_ReturnsIdle` | ✅ |
+| A stopped or paused loop stays idle and never asks for work | `SupervisorLoopTests.ExecuteOnce_WhenTheLoopIsStoppedOrPaused_ReturnsIdleWithoutAskingForWork` | ✅ |
+| A running loop with an empty queue stops with `QueueEmpty` and persists reason/detail/actor/time | `SupervisorLoopTests.ExecuteOnce_WithARunningLoopAndNoWork_StopsWithQueueEmpty` | ✅ |
+| A running loop with work returns `RanTask` without stopping | `SupervisorLoopTests.ExecuteOnce_WithARunningLoopAndWork_ReturnsRanTaskWithoutStopping` | ✅ |
+| A running loop with an active run returns `NoWork` and stays running | `SupervisorLoopTests.ExecuteOnce_WithARunningLoopAndAnActiveRun_ReturnsNoWorkAndKeepsRunning` | ✅ |
+| A running loop with only finished runs still stops with `QueueEmpty` | `SupervisorLoopTests.ExecuteOnce_WithOnlyFinishedRuns_StillStopsWithQueueEmpty` | ✅ |
+| A worker tick records worker id, tick time, status and active task | `SupervisorWorkerTests.TickAsync_RecordsWorkerIdTickAndActiveTask` | ✅ |
+| An idle worker tick clears the active task | `SupervisorWorkerTests.TickAsync_WhenTheLoopIsIdle_ClearsTheActiveTask` | ✅ |
+| Supervisor DI binds options and registers the loop, worker and empty work source | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerAndTheEmptyWorkSource` | ✅ |
 | New run events use UUIDv7 ids | `RunEventIdTests.NewRunEvent_UsesAUuidVersion7Id` | ✅ |
 | Run evidence fields round-trip non-null through Postgres | `RunEvidenceTests.RunEvidenceFields_RoundTripThroughPostgres` | ✅ |
 | Infrastructure registration exposes the project loop store | `DependencyInjectionTests.AddAtriumInfrastructure_RegistersProjectLoopStore` | ✅ |
@@ -238,6 +249,11 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 
 Supervisor tests must use these fixtures rather than a real OpenCode server or the main checkout.
 
+`tests/AgentAtrium.Tests/Supervisor/SupervisorTestDoubles.cs` adds two doubles for the loop:
+`ManualTimeProvider` (a `TimeProvider` whose `UtcNow` the test sets) and `RecordingWorkSource`
+(records each call and returns a fixed `WorkItem`, or nothing). Loop and worker tests drive ticks
+directly, so no test sleeps or waits for a timer.
+
 ### OpenCode run API contract
 
 `OpenCodeRunApi` implements `IOpenCodeRunApi` against the published OpenCode v2 HttpApi (`https://opencode.ai/docs/api`, `https://opencode.ai/docs/openapi.json`). It uses a dedicated typed `HttpClient` (`opencode-run-api`) with `Timeout.InfiniteTimeSpan`; the 3-second health client is never reused. Calls are bounded by the caller's token, and `WaitAsync` uses its explicit deadline.
@@ -347,7 +363,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | OpenCode observer | Live session starts | Active-session running map and `/api/info` health; card refresh is M1 |
 | OpenCode event stream | OpenCode streams events over SSE | SSE type + raw payload exposed; reconnect with backoff; 401/403/404 fails fast |
 | OpenCode run API | Supervisor starts a run | `location.directory`; `/agent` then `/model`; prompt 200/202/204; 204-only wait; messages cursor; aggregate stats + session cost; diff status; timeout interrupt |
-| Supervisor loop | Start a project loop | Queue drains; stop reason recorded |
+| Supervisor loop skeleton | Start a project loop with an empty queue | Paused or stopped loops stay idle without asking for work; an empty queue stops the loop with `QueueEmpty`, detail and the supervisor actor; the worker reports worker id, tick time and active task |
 | Task prompt | Supervisor starts a run | Exact attempt 1 and retry prompts; 4 KB feedback tail; constraints present |
 | Verify command runner | Supervisor verify step (planned; runner only today) | Runner returns exit code, streams, timeout and truncation; supervisor wiring is not covered yet |
 | Approval | Click approve | Run resumes; approval row is approved |

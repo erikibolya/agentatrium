@@ -278,7 +278,7 @@ else
     private decimal SpendToday => _snapshot?.Agents.Sum(a => a.CostToday) ?? 0m;
 
     private string OpenCodeDot => Snapshot.OpenCode.IsOnline ? "bg-lime-300" : "bg-amber-300";
-    private string SupervisorDot => Snapshot.Supervisor.IsRunning ? "bg-lime-300" : "bg-slate-500";
+    private string SupervisorDot => Snapshot.Supervisor.IsAlive ? "bg-lime-300" : "bg-slate-500";
 
     private IReadOnlyList<Stat> Stats => _snapshot is null
         ? []

@@ -8,6 +8,7 @@ using AgentAtrium.Infrastructure.Processes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Infrastructure;
@@ -28,7 +29,11 @@ public static class DependencyInjection
             options.UseNpgsql(connectionString, npgsql =>
                 npgsql.EnableRetryOnFailure(3, TimeSpan.FromSeconds(2), null)));
 
-        // Stateless: both only borrow the singleton context factory per call.
+        // The loop store timestamps rows through TimeProvider so the supervisor can be driven by a
+        // manual clock in tests.
+        services.TryAddSingleton(TimeProvider.System);
+
+        // Stateless: the store and queue only borrow the singleton context factory per call.
         services.AddSingleton<ProjectLoopStore>();
         services.AddSingleton<ITaskQueue, DapperTaskQueue>();
 
