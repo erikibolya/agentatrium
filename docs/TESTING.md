@@ -18,10 +18,46 @@
 | E2E | Playwright (planned) | Create task, start loop, task reaches Done, diff and run log exist |
 | Visual | Playwright screenshot (planned) | Board states and office canvas mount/destroy |
 
+Integration tests use `PostgresFixture` in `tests/AgentAtrium.Tests/Database/`:
+
+- one `postgres:17` container per test assembly, started once with a bounded startup timeout and disposed once;
+- one database per xUnit collection on that container, so a parallel collection cannot truncate another collection's rows;
+- `PostgresFixture.InitializeAsync` applies migrations with `db.Database.MigrateAsync()` before the first test;
+- `ResetAsync()` builds `TRUNCATE ... RESTART IDENTITY CASCADE` from every table mapped by `AtriumDbContext` (no hard-coded list) and runs it before every test.
+
+Database tests require Docker. There is no skip path: when Docker is not running the tests fail and the run is blocked rather than silently green.
+
+A new database test joins the collection and reuses the base class:
+
+```csharp
+[Collection(DatabaseCollection.Name)]
+public sealed class QueueClaimTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    [Fact]
+    public async Task Claim_UsesSkipLocked()
+    {
+        await using var db = Database.CreateDbContext();
+        // seed, claim, assert persisted state
+    }
+}
+```
+
+`DatabaseTestBase` calls `ResetAsync()` before each test. A test that needs the raw connection string (for Dapper or `SKIP LOCKED` experiments) can read `fixture.ConnectionString`.
+
 ## 3. Current inventory
 
 | Feature | Test | Status |
 |---|---|---|
+| Postgres fixture queries an empty database | `PostgresHarnessTests.Fixture_QueriesEmptyProjectsTable` | ✅ |
+| Postgres fixture creates contexts from a factory | `PostgresHarnessTests.Fixture_CreatesContextsFromFactory` | ✅ |
+| Postgres fixture runs PostgreSQL 17 | `PostgresHarnessTests.Fixture_RunsPostgres17` | ✅ |
+| Concurrent fixtures share one container and get distinct databases | `PostgresHarnessTests.ConcurrentFixtures_GetDistinctDatabasesOnOneContainer` | ✅ |
+| Concurrent lookups on a cold server return one initialized handle | `PostgresServerColdStartTests.ConcurrentLookups_ReturnOneFullyInitializedHandle` | ✅ |
+| Migrations are applied on fixture initialization | `PostgresHarnessTests.Fixture_AppliesInitialMigration` | ✅ |
+| Reset removes an inserted project | `DatabaseResetTests.ResetAsync_RemovesInsertedProject` | ✅ |
+| Reset empties every table in the EF model | `DatabaseResetTests.ResetAsync_EmptiesEveryTableInTheModel` | ✅ |
+| Same collection shares one fixture, container and database, sequentially | `SharedCollectionTestsA` / `SharedCollectionTestsB` | ✅ |
+| Sibling fixture instances get distinct databases on one container | `SiblingFixtureIsolationTests.SiblingFixtures_GetDistinctDatabasesOnOneContainer` | ✅ |
 | Task lifecycle allows valid transitions | `TaskStateMachineTests.CanTransition_AllowsExpectedTransitions` | ✅ |
 | Task lifecycle rejects invalid transitions | `TaskStateMachineTests.CanTransition_RejectsInvalidTransitions` | ✅ |
 | Invalid task transition throws with context | `TaskStateMachineTests.Transition_ThrowsForInvalidTransition` | ✅ |
@@ -75,11 +111,14 @@ Supervisor tests must use these fixtures rather than a real OpenCode server or t
 ## 4. Commands
 
 ```bash
-# All .NET tests
+# All .NET tests (Docker must be running for the Postgres integration tests)
 dotnet test AgentAtrium.slnx
 
 # One test class
 dotnet test AgentAtrium.slnx --filter FullyQualifiedName~TaskStateMachineTests
+
+# Database tests only
+dotnet test AgentAtrium.slnx --filter FullyQualifiedName~AgentAtrium.Tests.Database
 
 # Build web assets
 npm ci --prefix web
@@ -90,17 +129,20 @@ docker compose up -d --wait db
 dotnet run --project src/AgentAtrium.Web
 ```
 
+The integration tests start their own `postgres:17` container through Testcontainers; the local Compose database is not used and its data is not touched.
+
 ## 5. CI
 
-`.github/workflows/ci.yml` runs on `dev` and `main`:
+`.github/workflows/ci.yml` runs on `dev` and `main` with a 20-minute job timeout:
 
 1. `dotnet restore`
 2. `dotnet build -c Release`
-3. `dotnet test -c Release`
-4. `npm ci` + `npm run build` in `web/`
-5. `git diff --exit-code` on generated assets
+3. `docker pull postgres:17` (warm the Testcontainers image)
+4. `dotnet test -c Release` (includes the Postgres integration tests; Docker is available on `ubuntu-latest`)
+5. `npm ci` + `npm run build` in `web/`
+6. asset existence check
 
-The generated CSS and JS are committed so a clean checkout runs without Node. The diff check keeps them in sync.
+The generated CSS and JS are committed so a clean checkout runs without Node. CI only verifies that the built files exist and are non-empty; it does not diff them against the committed files.
 
 ## 6. Feature → test inventory
 

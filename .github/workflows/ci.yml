@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -38,6 +38,12 @@ jobs:
 
       - name: Build
         run: dotnet build AgentAtrium.slnx --no-restore -c Release
+
+      # Testcontainers starts postgres:17 for the integration tests. Pull it up front so a slow
+      # registry shows up as its own step instead of looking like a stalled test; the 20-minute
+      # timeout covers the whole job, not only the test step.
+      - name: Pull Postgres test image
+        run: docker pull postgres:17
 
       - name: Test
         run: dotnet test AgentAtrium.slnx --no-build -c Release
