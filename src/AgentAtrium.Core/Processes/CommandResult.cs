@@ -1,7 +1,10 @@
 namespace AgentAtrium.Core.Processes;
 
 /// <summary>Outcome of one shell command line execution.</summary>
-/// <param name="ExitCode">Exit code of the shell process. Non-zero is a normal result.</param>
+/// <param name="ExitCode">
+/// Exit code of the shell process. Non-zero is a normal result. <c>-1</c> when a timed-out
+/// process had not exited after the best-effort tree kill.
+/// </param>
 /// <param name="Stdout">Captured standard output, possibly capped and marked as truncated.</param>
 /// <param name="Stderr">Captured standard error, possibly capped and marked as truncated.</param>
 /// <param name="Duration">Wall-clock time from process start to the end of output capture.</param>

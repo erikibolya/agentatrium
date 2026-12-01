@@ -93,14 +93,20 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Toy repo removes its temp directory | `ToyRepoFixtureTests.Dispose_RemovesTemporaryDirectory` | ✅ |
 | Command runner returns stdout and exit 0 | `ProcessCommandRunnerTests.RunAsync_ExitZero_CapturesStdoutWithoutThrowing` | ✅ |
 | Non-zero exit is returned with stderr | `ProcessCommandRunnerTests.RunAsync_NonZeroExit_IsReturnedWithCapturedStderr` | ✅ |
-| Timeout kills the live shell tree and sets `TimedOut` | `ProcessCommandRunnerTests.RunAsync_Timeout_KillsChildProcessAndSetsTimedOut` | ✅ |
+| Timeout waits for the child to start, kills the live shell tree and sets `TimedOut` | `ProcessCommandRunnerTests.RunAsync_Timeout_KillsChildProcessAndSetsTimedOut` | ✅ |
+| A child holding the output pipes cannot block past the drain timeout | `ProcessCommandRunnerTests.RunAsync_ChildHoldingPipes_ReturnsWithinBoundedDrainTimeout` | ✅ |
 | Output is capped per stream with a truncation marker | `ProcessCommandRunnerTests.RunAsync_LargeStdoutAndStderr_TruncatesEachStreamWithMarker` | ✅ |
 | Working directory is honoured | `ProcessCommandRunnerTests.RunAsync_UsesWorkingDirectory` | ✅ |
-| Environment variables are merged | `ProcessCommandRunnerTests.RunAsync_MergesEnvironmentVariables` | ✅ |
+| Caller environment variables are merged | `ProcessCommandRunnerTests.RunAsync_MergesCallerEnvironmentVariables` | ✅ |
+| Arbitrary host environment variables are not inherited | `ProcessCommandRunnerTests.RunAsync_DoesNotInheritArbitraryHostEnvironment` | ✅ |
+| UTF-8 output is decoded by default | `ProcessCommandRunnerTests.RunAsync_DefaultEncoding_DecodesUtf8Output` | ✅ |
+| `OutputEncoding` decodes a custom code page | `ProcessCommandRunnerTests.RunAsync_OutputEncodingOption_DecodesCustomEncoding` | ✅ |
 | Quoted arguments reach the shell intact | `ProcessCommandRunnerTests.RunAsync_QuotedArguments_ReachTheShellIntact` | ✅ |
+| Windows spaces and trailing backslash survive verbatim | `ProcessCommandRunnerTests.RunAsync_WindowsCommandWithSpacesAndTrailingBackslash_IsPassedVerbatim` | ✅ Windows |
 | Repository path with spaces runs the verify command | `ProcessCommandRunnerTests.RunAsync_RepositoryPathWithSpaces_RunsVerifyCommandLine` | ✅ |
 | Missing working directory throws a typed exception | `ProcessCommandRunnerTests.RunAsync_MissingWorkingDirectory_ThrowsTypedException` | ✅ |
 | Missing shell throws a typed exception | `ProcessCommandRunnerTests.RunAsync_MissingShell_ThrowsTypedException` | ✅ |
+| Non-cmd Windows shell throws a typed exception | `ProcessCommandRunnerTests.RunAsync_NonCmdWindowsShell_ThrowsTypedException` | ✅ Windows |
 | Caller cancellation throws promptly | `ProcessCommandRunnerTests.RunAsync_CallerCancellation_KillsProcessAndThrows` | ✅ |
 | Runner options use the documented defaults | `ProcessCommandRunnerTests.Options_UseContractDefaults` | ✅ |
 | Fake OpenCode server creates a session in the requested directory | `FakeOpenCodeServerTests.CreateSession_ReturnsRequestedDirectoryInDataEnvelope` | ✅ |
@@ -190,6 +196,7 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Event projection into agent state | — | ⏳ M1 |
 | Queue claim with `SKIP LOCKED` | — | ⏳ M2 |
 | Supervisor drains a toy queue | — | ⏳ M2 |
+| Supervisor runs the project verify command in the worktree | — | ⏳ M2 |
 | Review rejection returns to Ready | — | ⏳ M3 |
 | Budget stop is persisted | — | ⏳ M4 |
 | Office canvas mounts and destroys | — | ⏳ M1 |
@@ -239,13 +246,16 @@ The deadline tests use short (600 ms) deadlines and bounded outer tokens, so a r
 
 ### Verify command contract
 
-- `Project.VerifyCommand` is a **full shell command line**, not a bare script path and not a shell invocation. The supervisor passes it to `ICommandRunner` with the task worktree as the working directory.
-- The runner adds the platform shell: `cmd.exe /d /c <commandLine>` on Windows, `/bin/sh -c <commandLine>` on Unix. Do not include `cmd.exe /c` or `/bin/sh -c` in the stored command. `WindowsShell` is cmd.exe-compatible only.
+- `Project.VerifyCommand` is a **full shell command line**, not a bare script path and not a shell invocation. It is evaluated by the host shell and is therefore host-specific. The supervisor passes it to `ICommandRunner` with the task worktree as the working directory.
+- Supervisor wiring is planned for M2.10; `ProcessCommandRunner` is implemented and tested, but the verify step is not wired into the supervisor yet.
+- The runner adds the platform shell: `cmd.exe /d /c <commandLine>` on Windows, `/bin/sh -c <commandLine>` on Unix. Do not include `cmd.exe /c` or `/bin/sh -c` in the stored command. `WindowsShell` must be cmd.exe-compatible; anything else throws `CommandExecutionException` with `UnsupportedShell`.
+- Windows passes the command line through raw `ProcessStartInfo.Arguments`, so .NET cannot requote spaces or double a trailing backslash. Unix uses `ArgumentList`. No shell string is assembled by concatenating arguments.
 - The command line is quoted for the target shell, not for `ProcessStartInfo`. `ToyRepoFixture.VerifyCommandLine` shows the platform form: `call "<path>"` on Windows, a bare `'<path>'` on Unix. On Unix the script needs the executable bit and a shebang; use `sh '<path>'` if it does not.
-- Exit 0 means verified. A non-zero exit is a normal `CommandResult`, not an exception; only an invalid working directory or a shell that cannot start throws `CommandExecutionException`. Invalid timeout values throw; an elapsed timeout returns `TimedOut = true`, partial output and possibly `ExitCode = -1`.
-- The run is bounded by a timeout that kills the live shell and its descendants while the shell is running. A background child that outlives the shell is not guaranteed to be killed; this is the **M2.7b** process-containment limitation, and the drain bound only prevents it from blocking the runner.
+- Exit 0 means verified. A non-zero exit is a normal `CommandResult`, not an exception. `CommandExecutionException` is reserved for `InvalidWorkingDirectory`, `UnsupportedShell` and `StartFailed`; caller cancellation throws `OperationCanceledException`; invalid timeout values throw `ArgumentException`/`ArgumentOutOfRangeException`. An elapsed timeout returns `TimedOut = true`, partial output and possibly `ExitCode = -1`; it does not throw.
+- The timeout kills the live shell and its descendants while the shell is running. A background child that outlives the shell is not guaranteed to be killed; this is the **M2.7b** process-containment limitation, and the drain bound only prevents it from blocking the runner.
 - Each captured stream is capped at 64 KB by default and ends with `CommandResult.TruncationMarker` when truncated. A drain timeout preserves the partial output.
-- The child runs with an allow-listed environment, not the full host environment. This is environment filtering only: the child still has the app user's filesystem and network access, so it is not a sandbox.
+- The child environment starts empty. Only `CommandRunnerOptions.InheritedEnvironmentVariables` is copied from the host, then caller-provided variables are merged. Windows defaults: `SystemRoot`, `windir`, `PATH`, `PATHEXT`, `COMSPEC`, `TEMP`, `TMP`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, plus the .NET toolchain variables. Unix defaults: `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ`, plus the .NET toolchain variables. This is environment filtering only: the child still has the app user's filesystem and network access, so it is not a sandbox.
+- `OutputEncoding` defaults to UTF-8; legacy Windows OEM output needs an explicit code page (register `CodePagesEncodingProvider` first).
 
 ## 4. Commands
 
@@ -301,6 +311,6 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | OpenCode run API | Supervisor starts a run | `location.directory`; `/agent` then `/model`; prompt 200/202/204; 204-only wait; messages cursor; aggregate stats + session cost; diff status; timeout interrupt |
 | Supervisor loop | Start a project loop | Queue drains; stop reason recorded |
 | Task prompt | Supervisor starts a run | Exact attempt 1 and retry prompts; 4 KB feedback tail; constraints present |
-| Verify command runner | Supervisor runs a project verify command in the worktree (planned; runner only today) | Exit code, captured streams, timeout and truncation are returned |
+| Verify command runner | Supervisor verify step (planned; runner only today) | Runner returns exit code, streams, timeout and truncation; supervisor wiring is not covered yet |
 | Approval | Click approve | Run resumes; approval row is approved |
 | Budget guard | Exhaust a task budget | Run stops; task blocked with reason |

@@ -8,19 +8,10 @@ namespace AgentAtrium.Infrastructure.Processes;
 /// <summary>
 /// Runs a full shell command line as a child process through <c>cmd.exe</c> or <c>/bin/sh</c>,
 /// capturing capped standard output and standard error and enforcing a timeout.
-/// Captured output is decoded as UTF-8.
+/// The child receives only the configured host allow-list plus caller-provided variables.
 /// </summary>
 public sealed class ProcessCommandRunner : ICommandRunner
 {
-    // cmd.exe does not understand the backslash escaping that ProcessStartInfo.ArgumentList
-    // applies to embedded quotes. Passing a quoted command line directly as an argument therefore
-    // corrupts it (for example a repository path with spaces). Each quote is replaced with a
-    // reference to a private environment variable that expands back to a quote, so cmd receives
-    // the original command line without any argument concatenation on our side.
-    private readonly string _windowsQuoteVariable = "__ATRIUM_QUOTE_" + Guid.NewGuid().ToString("N")[..8];
-
-    private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
-    private static readonly TimeSpan OutputDrainTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan KillWaitTimeout = TimeSpan.FromSeconds(5);
 
     private readonly CommandRunnerOptions _options;
@@ -43,6 +34,26 @@ public sealed class ProcessCommandRunner : ICommandRunner
         {
             throw new ArgumentOutOfRangeException(nameof(CommandRunnerOptions.OutputCapBytes), _options.OutputCapBytes, "The output cap must be positive.");
         }
+
+        if (_options.OutputEncoding is null)
+        {
+            throw new ArgumentException("An output encoding is required.", nameof(CommandRunnerOptions.OutputEncoding));
+        }
+
+        if (_options.InheritedEnvironmentVariables is null)
+        {
+            throw new ArgumentException(
+                "An environment allow-list is required.",
+                nameof(CommandRunnerOptions.InheritedEnvironmentVariables));
+        }
+
+        if (_options.OutputDrainTimeout <= TimeSpan.Zero || _options.OutputDrainTimeout.TotalMilliseconds > int.MaxValue)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(CommandRunnerOptions.OutputDrainTimeout),
+                _options.OutputDrainTimeout,
+                "The output drain timeout must be positive and at most int.MaxValue milliseconds.");
+        }
     }
 
     public async Task<CommandResult> RunAsync(
@@ -56,6 +67,15 @@ public sealed class ProcessCommandRunner : ICommandRunner
         ArgumentException.ThrowIfNullOrWhiteSpace(workingDirectory);
         ValidateTimeout(timeout);
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (OperatingSystem.IsWindows() && !IsCmdExeCompatible(_options.WindowsShell))
+        {
+            throw new CommandExecutionException(
+                CommandFailureKind.UnsupportedShell,
+                commandLine,
+                workingDirectory,
+                $"The Windows shell '{_options.WindowsShell}' is not cmd.exe-compatible. Configure cmd.exe or a full path to cmd.exe.");
+        }
 
         if (!Directory.Exists(workingDirectory))
         {
@@ -107,8 +127,12 @@ public sealed class ProcessCommandRunner : ICommandRunner
             }
 
             using var outputCancellation = new CancellationTokenSource();
-            var stdoutTask = ReadCappedAsync(process.StandardOutput.BaseStream, _options.OutputCapBytes, outputCancellation.Token);
-            var stderrTask = ReadCappedAsync(process.StandardError.BaseStream, _options.OutputCapBytes, outputCancellation.Token);
+            var stdoutStream = process.StandardOutput.BaseStream;
+            var stderrStream = process.StandardError.BaseStream;
+            var stdoutTask = ReadCappedAsync(
+                stdoutStream, _options.OutputCapBytes, _options.OutputEncoding, outputCancellation.Token);
+            var stderrTask = ReadCappedAsync(
+                stderrStream, _options.OutputCapBytes, _options.OutputEncoding, outputCancellation.Token);
 
             var timedOut = false;
             var cancelled = false;
@@ -132,7 +156,13 @@ public sealed class ProcessCommandRunner : ICommandRunner
                 }
             }
 
-            var (stdout, stderr) = await DrainOutputAsync(stdoutTask, stderrTask, outputCancellation).ConfigureAwait(false);
+            var (stdout, stderr) = await DrainOutputAsync(
+                stdoutTask,
+                stderrTask,
+                stdoutStream,
+                stderrStream,
+                outputCancellation,
+                _options.OutputDrainTimeout).ConfigureAwait(false);
 
             if (cancelled)
             {
@@ -175,9 +205,10 @@ public sealed class ProcessCommandRunner : ICommandRunner
 
         if (isWindows)
         {
-            startInfo.ArgumentList.Add("/d");
-            startInfo.ArgumentList.Add("/c");
-            startInfo.ArgumentList.Add(EncodeWindowsQuotes(commandLine));
+            // ArgumentList lets .NET requote whitespace and double a trailing backslash, which
+            // corrupts a cmd.exe command line (for example "echo hello C:\"). The caller already
+            // supplies a complete shell command line, so pass it verbatim after the switches.
+            startInfo.Arguments = "/d /c " + commandLine;
         }
         else
         {
@@ -185,52 +216,89 @@ public sealed class ProcessCommandRunner : ICommandRunner
             startInfo.ArgumentList.Add(commandLine);
         }
 
-        if (environment is not null)
-        {
-            foreach (var (key, value) in environment)
-            {
-                if (string.IsNullOrEmpty(key))
-                {
-                    throw new ArgumentException("Environment variable names must not be empty.", nameof(environment));
-                }
-
-                startInfo.Environment[key] = value;
-            }
-        }
-
-        if (isWindows)
-        {
-            // Set after the caller's variables so a project cannot override the quote placeholder.
-            startInfo.Environment[_windowsQuoteVariable] = "\"";
-        }
-
+        ApplyEnvironment(startInfo, environment);
         return startInfo;
     }
 
-    private string EncodeWindowsQuotes(string commandLine) =>
-        commandLine.Replace("\"", "%" + _windowsQuoteVariable + "%", StringComparison.Ordinal);
+    private void ApplyEnvironment(ProcessStartInfo startInfo, IReadOnlyDictionary<string, string>? environment)
+    {
+        // Never inherit the host environment wholesale: a verify command from an agent-modified
+        // worktree must not see the app's connection strings, tokens or deployment secrets.
+        startInfo.Environment.Clear();
+
+        foreach (var name in _options.InheritedEnvironmentVariables)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                continue;
+            }
+
+            var value = Environment.GetEnvironmentVariable(name);
+            if (!string.IsNullOrEmpty(value))
+            {
+                startInfo.Environment[name] = value;
+            }
+        }
+
+        if (environment is null)
+        {
+            return;
+        }
+
+        foreach (var (key, value) in environment)
+        {
+            if (string.IsNullOrEmpty(key))
+            {
+                throw new ArgumentException("Environment variable names must not be empty.", nameof(environment));
+            }
+
+            startInfo.Environment[key] = value;
+        }
+    }
 
     private static async Task<(CapturedOutput Stdout, CapturedOutput Stderr)> DrainOutputAsync(
         Task<CapturedOutput> stdoutTask,
         Task<CapturedOutput> stderrTask,
-        CancellationTokenSource outputCancellation)
+        Stream stdoutStream,
+        Stream stderrStream,
+        CancellationTokenSource outputCancellation,
+        TimeSpan drainTimeout)
     {
         try
         {
-            await Task.WhenAll(stdoutTask, stderrTask).WaitAsync(OutputDrainTimeout).ConfigureAwait(false);
+            await Task.WhenAll(stdoutTask, stderrTask).WaitAsync(drainTimeout).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            // The process tree did not close its pipes. Keep whatever was captured.
+            // A descendant kept the inherited pipes open after the shell exited. Cancel and close
+            // our read side, then use the same bound below so the run cannot hang indefinitely.
             outputCancellation.Cancel();
+            CloseQuietly(stdoutStream);
+            CloseQuietly(stderrStream);
         }
 
-        return (await stdoutTask.ConfigureAwait(false), await stderrTask.ConfigureAwait(false));
+        return (
+            await AwaitOutputAsync(stdoutTask, drainTimeout).ConfigureAwait(false),
+            await AwaitOutputAsync(stderrTask, drainTimeout).ConfigureAwait(false));
+    }
+
+    private static async Task<CapturedOutput> AwaitOutputAsync(Task<CapturedOutput> task, TimeSpan drainTimeout)
+    {
+        try
+        {
+            return await task.WaitAsync(drainTimeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // Last resort: the reader is still stuck on a pipe we could not close.
+            return new CapturedOutput(string.Empty, false);
+        }
     }
 
     private static async Task<CapturedOutput> ReadCappedAsync(
         Stream stream,
         int cap,
+        Encoding encoding,
         CancellationToken cancellationToken)
     {
         var buffer = new byte[16 * 1024];
@@ -244,7 +312,7 @@ public sealed class ProcessCommandRunner : ICommandRunner
             {
                 read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or IOException)
             {
                 break;
             }
@@ -266,7 +334,19 @@ public sealed class ProcessCommandRunner : ICommandRunner
             }
         }
 
-        return new CapturedOutput(Utf8.GetString(captured.GetBuffer(), 0, (int)captured.Length), truncated);
+        return new CapturedOutput(encoding.GetString(captured.GetBuffer(), 0, (int)captured.Length), truncated);
+    }
+
+    private static void CloseQuietly(Stream stream)
+    {
+        try
+        {
+            stream.Dispose();
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            // The process already closed the pipe.
+        }
     }
 
     private static async Task KillProcessTreeAsync(Process process)
@@ -280,8 +360,8 @@ public sealed class ProcessCommandRunner : ICommandRunner
         }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or AggregateException)
         {
-            // The process exited in between, or the platform refused part of the kill. The
-            // output drain below is bounded, so this must not hang the caller.
+            // The process exited in between, or the platform refused part of the tree kill.
+            // The wait and output drain below are bounded, so this must not hang the caller.
         }
 
         try
@@ -299,6 +379,9 @@ public sealed class ProcessCommandRunner : ICommandRunner
 
     private static bool IsStartFailure(Exception exception) =>
         exception is Win32Exception or InvalidOperationException or PlatformNotSupportedException or FileNotFoundException;
+
+    private static bool IsCmdExeCompatible(string shell) =>
+        string.Equals(Path.GetFileName(shell), "cmd.exe", StringComparison.OrdinalIgnoreCase);
 
     private static void ValidateTimeout(TimeSpan timeout)
     {

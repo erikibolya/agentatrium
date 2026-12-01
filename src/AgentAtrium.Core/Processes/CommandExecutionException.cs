@@ -1,18 +1,21 @@
 namespace AgentAtrium.Core.Processes;
 
-/// <summary>Why a command line could not be started at all.</summary>
+/// <summary>Why a command line cannot be run by the command runner.</summary>
 public enum CommandFailureKind
 {
     /// <summary>The requested working directory does not exist.</summary>
     InvalidWorkingDirectory,
+
+    /// <summary>The configured Windows shell is not <c>cmd.exe</c>-compatible.</summary>
+    UnsupportedShell,
 
     /// <summary>The shell process could not be started.</summary>
     StartFailed
 }
 
 /// <summary>
-/// Typed failure for a command that could not be started. A command that starts and exits
-/// non-zero is a normal <see cref="CommandResult"/>, not this exception.
+/// Typed failure for a command that cannot be run. A command that starts and exits non-zero is a
+/// normal <see cref="CommandResult"/>, not this exception.
 /// </summary>
 public sealed class CommandExecutionException : Exception
 {

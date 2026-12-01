@@ -9,8 +9,10 @@ public sealed class Project
     public string? SetupCommand { get; set; }
 
     /// <summary>
-    /// Full shell command line the supervisor runs in the task worktree. Exit code 0 verifies the run.
-    /// It is a command line, not a bare script path.
+    /// Full shell command line the supervisor runs in the task worktree. It is evaluated by the
+    /// host shell and is host-specific: use <c>call "verify.cmd"</c> on Windows and
+    /// <c>/bin/sh './verify.sh'</c> on Unix. Exit code 0 verifies the run. It is a command line,
+    /// not a bare script path.
     /// </summary>
     public string? VerifyCommand { get; set; }
     public string? WorktreeRoot { get; set; }

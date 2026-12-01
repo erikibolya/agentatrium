@@ -1,17 +1,71 @@
+using System.Text;
+
 namespace AgentAtrium.Core.Processes;
 
-/// <summary>Shell selection and output limits for <see cref="ICommandRunner"/>.</summary>
+/// <summary>Shell selection, environment isolation and output limits for <see cref="ICommandRunner"/>.</summary>
 public sealed class CommandRunnerOptions
 {
     /// <summary>Default cap per stream: 64 KB.</summary>
     public const int DefaultOutputCapBytes = 64 * 1024;
 
-    /// <summary>Shell used on Windows. Defaults to <c>cmd.exe</c>.</summary>
+    private static readonly IReadOnlyList<string> WindowsEnvironmentAllowList = Array.AsReadOnly(
+    [
+        "SystemRoot",
+        "windir",
+        "PATH",
+        "PATHEXT",
+        "COMSPEC",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH"
+    ]);
+
+    private static readonly IReadOnlyList<string> UnixEnvironmentAllowList = Array.AsReadOnly(
+    [
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "TZ"
+    ]);
+
+    /// <summary>
+    /// Shell used on Windows. Defaults to <c>cmd.exe</c>. Must be <c>cmd.exe</c> or a full path
+    /// whose file name is <c>cmd.exe</c>; the runner always passes <c>/d /c</c>.
+    /// </summary>
     public string WindowsShell { get; set; } = "cmd.exe";
 
-    /// <summary>Shell used on Unix. Defaults to <c>/bin/sh</c>.</summary>
+    /// <summary>
+    /// Shell used on Unix. Defaults to <c>/bin/sh</c>. Must be a POSIX <c>sh</c>-compatible shell
+    /// that accepts <c>-c</c>.
+    /// </summary>
     public string UnixShell { get; set; } = "/bin/sh";
 
     /// <summary>Maximum captured bytes per stream. Defaults to 64 KB.</summary>
     public int OutputCapBytes { get; set; } = DefaultOutputCapBytes;
+
+    /// <summary>
+    /// Encoding used to decode captured stdout and stderr. Defaults to UTF-8. Windows OEM output
+    /// from legacy tools needs an explicit code page; register <c>CodePagesEncodingProvider</c>
+    /// before resolving that encoding on .NET Core/.NET 5+.
+    /// </summary>
+    public Encoding OutputEncoding { get; set; } = Encoding.UTF8;
+
+    /// <summary>
+    /// Maximum time to wait for the output pipes to close after the shell exits (or after a
+    /// timeout/cancellation kill). Defaults to five seconds. The reader is cancelled and the
+    /// streams are closed when this bound expires, so a lingering child cannot block the run.
+    /// </summary>
+    public TimeSpan OutputDrainTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Host environment variables copied to the child before caller-provided variables are merged.
+    /// Everything else in the host environment is dropped so a verify command cannot read the
+    /// app's database connection string, deployment secrets or other unrelated state.
+    /// </summary>
+    public IReadOnlyList<string> InheritedEnvironmentVariables { get; set; } =
+        OperatingSystem.IsWindows() ? WindowsEnvironmentAllowList : UnixEnvironmentAllowList;
 }
