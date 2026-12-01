@@ -25,6 +25,8 @@ public sealed class ProcessCommandRunnerTests
         Assert.Equal(64 * 1024, options.OutputCapBytes);
         Assert.Equal("utf-8", options.OutputEncoding.WebName);
         Assert.Equal(TimeSpan.FromSeconds(5), options.OutputDrainTimeout);
+        Assert.True(options.KillBackgroundChildrenOnExit);
+        Assert.Null(options.UnixSetSidPath);
         Assert.Contains("PATH", options.InheritedEnvironmentVariables);
 
         if (OperatingSystem.IsWindows())
@@ -107,8 +109,8 @@ public sealed class ProcessCommandRunnerTests
             environment: null,
             CancellationToken.None);
 
-        // The parent shell is still running when the timeout fires. This covers the live-shell
-        // tree kill only; a background child that outlives the shell is not contained (M2.7b).
+        // The parent shell is still running when the timeout fires. The runner kills the whole
+        // session/process group or job, not only the live tree.
         var childStarted = await WaitForFileAsync(startedPath, TimeSpan.FromSeconds(5));
         var result = await runTask;
 
@@ -121,7 +123,73 @@ public sealed class ProcessCommandRunnerTests
         await Task.Delay(TimeSpan.FromSeconds(3));
         Assert.False(
             File.Exists(latePath),
-            "The live-shell timeout left a child process running after the live-shell tree kill.");
+            "The timeout left a child process running after the containment kill.");
+    }
+
+    [Fact]
+    public async Task RunAsync_PostExitBackgroundChild_DefaultKillsIt()
+    {
+        using var directory = new TemporaryDirectory();
+        var runner = new ProcessCommandRunner(new CommandRunnerOptions
+        {
+            // Deliberately long: if containment failed to close the pipes, the run would sit here
+            // for the full budget. The elapsed assertion below proves it did not.
+            OutputDrainTimeout = TimeSpan.FromSeconds(10)
+        });
+        var command = OperatingSystem.IsWindows()
+            ? "start \"\" /b cmd /d /c \"ping -n 3 127.0.0.1 >nul & echo late>" + ChildLateMarker + " & echo late-stdout-line\" & echo shell-exited>shell-exited.txt & exit /b 0"
+            : "(sleep 2; echo late > " + ChildLateMarker + "; echo late-stdout-line) & echo shell-exited > shell-exited.txt";
+        var shellExitedPath = Path.Combine(directory.Path, "shell-exited.txt");
+        var latePath = Path.Combine(directory.Path, ChildLateMarker);
+
+        var stopwatch = Stopwatch.StartNew();
+        var result = await runner.RunAsync(
+            command, directory.Path, DefaultTimeout, environment: null, CancellationToken.None);
+        stopwatch.Stop();
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.False(result.TimedOut);
+        Assert.True(File.Exists(shellExitedPath), "The shell did not exit before the containment ran.");
+        Assert.DoesNotContain("late-stdout-line", result.Stdout);
+
+        // The leftover child is killed before the drain, so its inherited pipes close instead of
+        // burning the ten-second OutputDrainTimeout.
+        Assert.True(
+            stopwatch.Elapsed < TimeSpan.FromSeconds(5),
+            $"The post-exit child kept the run alive for {stopwatch.Elapsed}; containment did not close the pipes.");
+
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        Assert.False(
+            File.Exists(latePath),
+            "A background child outlived the shell and wrote its late marker after normal completion.");
+    }
+
+    [Fact]
+    public async Task RunAsync_PostExitBackgroundChild_OptOutLeavesItRunning()
+    {
+        using var directory = new TemporaryDirectory();
+        var runner = new ProcessCommandRunner(new CommandRunnerOptions
+        {
+            KillBackgroundChildrenOnExit = false,
+            OutputDrainTimeout = TimeSpan.FromMilliseconds(500)
+        });
+        var command = OperatingSystem.IsWindows()
+            ? "start \"\" /b cmd /d /c \"ping -n 3 127.0.0.1 >nul & echo late>" + ChildLateMarker + "\" & echo shell-exited>shell-exited.txt & exit /b 0"
+            : "(sleep 2; echo late > " + ChildLateMarker + ") & echo shell-exited > shell-exited.txt";
+        var latePath = Path.Combine(directory.Path, ChildLateMarker);
+
+        var result = await runner.RunAsync(
+            command, directory.Path, DefaultTimeout, environment: null, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.False(result.TimedOut);
+
+        // The shell left a child holding the pipe; the drain budget bounded the run and the
+        // opted-out child was left alive. The child writes once and exits, so it needs no cleanup.
+        var late = await WaitForFileAsync(latePath, TimeSpan.FromSeconds(10));
+        Assert.True(
+            late,
+            "KillBackgroundChildrenOnExit=false still killed the background child; the default containment test would be vacuous.");
     }
 
     [Fact]
@@ -130,6 +198,10 @@ public sealed class ProcessCommandRunnerTests
         using var directory = new TemporaryDirectory();
         var runner = new ProcessCommandRunner(new CommandRunnerOptions
         {
+            // The command intentionally leaves a child behind. Opting out is the documented mode
+            // in which only the drain budget protects the caller; containment would otherwise kill
+            // the child and close the pipes before the budget matters.
+            KillBackgroundChildrenOnExit = false,
             OutputDrainTimeout = TimeSpan.FromMilliseconds(500)
         });
         var command = OperatingSystem.IsWindows()
@@ -141,9 +213,10 @@ public sealed class ProcessCommandRunnerTests
             command, directory.Path, DefaultTimeout, environment: null, CancellationToken.None);
         stopwatch.Stop();
 
-        // The background child outlives the shell by design; post-exit containment is descoped to
-        // M2.7b. This test only proves the drain stays within its configured bound and keeps the
-        // output captured before the shell exited.
+        // The background child outlives the shell by design. This test proves the drain stays
+        // within its configured bound and keeps the output captured before the shell exited; the
+        // opt-out test above proves the child is still alive, and the default tests prove the
+        // contained path kills it instead of relying on this bound.
         Assert.Equal(0, result.ExitCode);
         Assert.False(result.TimedOut);
         Assert.Contains("partial-output", result.Stdout);
@@ -156,6 +229,7 @@ public sealed class ProcessCommandRunnerTests
         using var directory = new TemporaryDirectory();
         var runner = new ProcessCommandRunner(new CommandRunnerOptions
         {
+            KillBackgroundChildrenOnExit = false,
             OutputDrainTimeout = TimeSpan.FromSeconds(5)
         });
         var command = OperatingSystem.IsWindows()
@@ -170,9 +244,8 @@ public sealed class ProcessCommandRunnerTests
         var shellExited = await WaitForFileAsync(shellExitedPath, TimeSpan.FromSeconds(5));
         Assert.True(shellExited, "The shell did not exit before cancellation, so the drain path was not exercised.");
 
-        // The shell is gone; a background child still holds the pipes open. That child is not
-        // contained after shell exit (M2.7b). This test only proves cancellation during the
-        // post-exit drain is prompt and observable; it does not assert that the child is killed.
+        // The shell is gone; the opted-out background child still holds the pipes open. The run
+        // is in the post-exit drain when cancellation arrives.
         await Task.Delay(100);
         var stopwatch = Stopwatch.StartNew();
         cancellation.Cancel();
@@ -181,6 +254,111 @@ public sealed class ProcessCommandRunnerTests
 
         stopwatch.Stop();
         Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3), $"Cancellation during drain took {stopwatch.Elapsed}.");
+    }
+
+    [Fact]
+    public async Task RunAsync_CancellationDuringPostExitDrain_KillsBackgroundChild()
+    {
+        using var directory = new TemporaryDirectory();
+        var runner = new ProcessCommandRunner(new CommandRunnerOptions
+        {
+            // Opted out only for normal completion: cancellation must still terminate the leftover
+            // child, and the run must be able to do that while it is draining.
+            KillBackgroundChildrenOnExit = false,
+            OutputDrainTimeout = TimeSpan.FromSeconds(5)
+        });
+        var command = OperatingSystem.IsWindows()
+            ? "start \"\" /b cmd /d /c \"ping -n 3 127.0.0.1 >nul & echo late>" + ChildLateMarker + "\" & echo shell-exited>shell-exited.txt & exit /b 0"
+            : "(sleep 2; echo late > " + ChildLateMarker + ") & echo shell-exited > shell-exited.txt";
+        var shellExitedPath = Path.Combine(directory.Path, "shell-exited.txt");
+        var latePath = Path.Combine(directory.Path, ChildLateMarker);
+        using var cancellation = new CancellationTokenSource();
+
+        var runTask = runner.RunAsync(
+            command, directory.Path, DefaultTimeout, environment: null, cancellation.Token);
+
+        var shellExited = await WaitForFileAsync(shellExitedPath, TimeSpan.FromSeconds(5));
+        Assert.True(shellExited, "The shell did not exit before cancellation, so the post-exit path was not exercised.");
+
+        await Task.Delay(200);
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
+
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        Assert.False(
+            File.Exists(latePath),
+            "Cancellation during the post-exit drain left the background child running.");
+    }
+
+    [Fact]
+    public async Task RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell()
+    {
+        using var directory = new TemporaryDirectory();
+        var command = OperatingSystem.IsWindows()
+            ? "start \"\" /b cmd /d /c \"ping -n 3 127.0.0.1 >nul & echo late>" + ChildLateMarker + "\" & ping -n 30 127.0.0.1 >nul"
+            : "(sleep 2; echo late > " + ChildLateMarker + ") & sleep 30";
+        var latePath = Path.Combine(directory.Path, ChildLateMarker);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => _runner.RunAsync(command, directory.Path, DefaultTimeout, environment: null, cancellation.Token));
+
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        Assert.False(File.Exists(latePath), "Cancellation left the background child running.");
+    }
+
+    [Fact]
+    public async Task RunAsync_UnixShell_IsASessionAndProcessGroupLeader()
+    {
+        if (OperatingSystem.IsWindows() || !UnixSetSidIsAvailable())
+        {
+            return;
+        }
+
+        using var directory = new TemporaryDirectory();
+
+        var result = await _runner.RunAsync(
+            "echo $$; ps -o sid= -o pgid= -p $$", directory.Path, DefaultTimeout, environment: null, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        var lines = result.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(2, lines.Length);
+        var shellPid = lines[0];
+        var fields = lines[1].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, fields.Length);
+        Assert.Equal(shellPid, fields[0]);
+        Assert.Equal(shellPid, fields[1]);
+    }
+
+    [Fact]
+    public async Task RunAsync_UnixWithoutSetsid_FallsBackToLiveTreeKill()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var directory = new TemporaryDirectory();
+        var runner = new ProcessCommandRunner(new CommandRunnerOptions
+        {
+            UnixSetSidPath = string.Empty,
+            OutputDrainTimeout = TimeSpan.FromMilliseconds(500)
+        });
+        var command = "(sleep 2; echo late > " + ChildLateMarker + ") & echo shell-exited > shell-exited.txt";
+        var latePath = Path.Combine(directory.Path, ChildLateMarker);
+
+        var result = await runner.RunAsync(
+            command, directory.Path, DefaultTimeout, environment: null, CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.False(result.TimedOut);
+
+        // The documented fallback cannot contain a child that outlived the shell. This test makes
+        // the limitation executable: if it starts failing, the fallback silently became a
+        // containment guarantee and the docs must change.
+        var late = await WaitForFileAsync(latePath, TimeSpan.FromSeconds(10));
+        Assert.True(late, "Without setsid the runner still killed the post-exit child; the documented fallback is wrong.");
     }
 
     [Fact]
@@ -474,13 +652,32 @@ public sealed class ProcessCommandRunnerTests
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
         var stopwatch = Stopwatch.StartNew();
 
-        // The shell itself is still running when cancellation fires; post-exit children are not
-        // covered by this test (M2.7b).
+        // The shell is still running when cancellation fires. The separate
+        // RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell covers the post-exit
+        // child; this test keeps the promptness assertion for a live shell.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => _runner.RunAsync(command, directory.Path, DefaultTimeout, environment: null, cancellation.Token));
 
         stopwatch.Stop();
         Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(10), $"Cancellation took {stopwatch.Elapsed}.");
+    }
+
+    private static bool UnixSetSidIsAvailable()
+    {
+        if (File.Exists("/usr/bin/setsid") || File.Exists("/bin/setsid") || File.Exists("/usr/local/bin/setsid"))
+        {
+            return true;
+        }
+
+        var path = Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrEmpty(path))
+        {
+            return false;
+        }
+
+        return path
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Any(directory => File.Exists(Path.Combine(directory, "setsid")));
     }
 
     private static async Task<bool> WaitForFileAsync(string path, TimeSpan timeout)
