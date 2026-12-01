@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using AgentAtrium.Core.OpenCode;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -21,7 +23,7 @@ public enum FakeOpenCodeMode
     /// <summary>Wait writes <see cref="FakeOpenCodeServer.EditRelativePath"/> into the session directory, then succeeds.</summary>
     SucceedWithEdit,
 
-    /// <summary>Prompt and wait return HTTP 500 with <see cref="FakeOpenCodeServer.FailureMessage"/>.</summary>
+    /// <summary>Prompt returns a scripted failure; wait returns 503.</summary>
     Fail,
 
     /// <summary>Wait blocks until the request is cancelled.</summary>
@@ -30,7 +32,7 @@ public enum FakeOpenCodeMode
     /// <summary>Create returns a directory different from the requested one.</summary>
     WrongDirectory,
 
-    /// <summary>Wait returns a permission-required result instead of completing.</summary>
+    /// <summary>Wait completes with a pending permission request on the published permission endpoint.</summary>
     PermissionAsked
 }
 
@@ -44,17 +46,26 @@ public sealed record FakeOpenCodeSession(
     string Directory,
     string Title,
     string? Agent,
-    string? Model,
+    OpenCodeModelRef? Model,
     string? Prompt,
     string Status,
-    string? EditedFile);
+    string? Outcome,
+    string? EditedFile,
+    long CreatedAt,
+    long UpdatedAt);
 
 /// <summary>
-/// In-process Kestrel server that mimics the parts of the OpenCode HTTP API the supervisor uses.
-/// The server binds a random loopback port, records every request and can be scripted per test.
+/// In-process Kestrel server that mimics the published OpenCode v2 HttpApi envelopes used by
+/// the supervisor. The server binds a random loopback port, records every request and can be
+/// scripted per test. Requests that do not match the published body shapes are rejected.
 /// </summary>
 public sealed class FakeOpenCodeServer : IAsyncDisposable
 {
+    private const decimal CostPerSession = 0.01m;
+    private const long InputTokensPerSession = 1000;
+    private const long OutputTokensPerSession = 234;
+    private const long ReasoningTokensPerSession = 10;
+
     private readonly WebApplication _app;
     private readonly ConcurrentDictionary<string, SessionState> _sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<FakeOpenCodeRequest> _requests = new();
@@ -63,10 +74,27 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
     private int _disposed;
     private string _editRelativePath = "agent-output.txt";
     private string _editContent = "edited by fake agent\n";
+    private int _promptStatusCode = StatusCodes.Status200OK;
+    private int _promptFailureStatusCode = StatusCodes.Status502BadGateway;
+    private int _messagePageSize = 100;
+    private string? _promptFailureTag = "SkillLoadError";
 
-    private FakeOpenCodeServer(FakeOpenCodeMode mode)
+    private static readonly string[] CreateSessionProperties =
+    [
+        "id", "parentID", "title", "agent", "model", "location", "metadata", "permissions"
+    ];
+
+    private static readonly string[] AgentProperties = ["agent"];
+    private static readonly string[] ModelProperties = ["model"];
+    private static readonly string[] PromptProperties =
+    [
+        "id", "text", "files", "agents", "skills", "metadata", "delivery", "resume"
+    ];
+
+    private FakeOpenCodeServer(FakeOpenCodeMode mode, string? basePath)
     {
         _mode = mode;
+        BasePath = NormalizeBasePath(basePath);
 
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
         {
@@ -82,6 +110,9 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
     /// <summary>Base address of the running server, with a trailing slash.</summary>
     public Uri BaseAddress { get; private set; } = null!;
+
+    /// <summary>Optional route prefix, normalised to start with '/' and not end with '/'.</summary>
+    public string BasePath { get; }
 
     public bool IsRunning { get; private set; }
 
@@ -114,11 +145,60 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         set => _editContent = value ?? throw new ArgumentNullException(nameof(value));
     }
 
-    /// <summary>Text returned by the message endpoint.</summary>
+    /// <summary>Text returned by the assistant message.</summary>
     public string AssistantReply { get; set; } = "Fake agent completed the task.";
 
-    /// <summary>Error text returned by prompt and wait in <see cref="FakeOpenCodeMode.Fail"/> mode.</summary>
+    /// <summary>Error text returned by the scripted failure modes.</summary>
     public string FailureMessage { get; set; } = "Scripted OpenCode failure.";
+
+    /// <summary>Status code returned by a successful prompt. Defaults to the published 200.</summary>
+    public int PromptStatusCode
+    {
+        get => _promptStatusCode;
+        set => _promptStatusCode = value is >= 200 and < 300
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(value), "The prompt status must be 2xx.");
+    }
+
+    /// <summary>Status code returned by a failing prompt. Defaults to the published 502.</summary>
+    public int PromptFailureStatusCode
+    {
+        get => _promptFailureStatusCode;
+        set => _promptFailureStatusCode = value is >= 400 and < 600
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(value), "The prompt failure must be 4xx or 5xx.");
+    }
+
+    /// <summary>
+    /// Error tag returned by a failing prompt. Defaults to SkillLoadError for a 502; set to
+    /// null to simulate a proxy 502 without the tag.
+    /// </summary>
+    public string? PromptFailureTag
+    {
+        get => _promptFailureTag;
+        set => _promptFailureTag = value;
+    }
+
+    /// <summary>Maximum messages per page; set to 1 to exercise cursor following.</summary>
+    public int MessagePageSize
+    {
+        get => _messagePageSize;
+        set => _messagePageSize = value > 0
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(value), "The page size must be positive.");
+    }
+
+    /// <summary>When true the legacy <c>/global/health</c> endpoint responds; default is 404.</summary>
+    public bool HealthEndpointAvailable { get; set; }
+
+    /// <summary>When false <c>/api/info</c> returns 503 so the legacy health fallback is used.</summary>
+    public bool InfoEndpointAvailable { get; set; } = true;
+
+    /// <summary>Delay before a failing wait writes its body, for timeout-during-body tests.</summary>
+    public int WaitFailureBodyDelayMs { get; set; }
+
+    /// <summary>When true the message, stats and diff endpoints return malformed JSON.</summary>
+    public bool ReturnMalformedJson { get; set; }
 
     /// <summary>Requests received so far, in arrival order.</summary>
     public IReadOnlyList<FakeOpenCodeRequest> Requests => _requests.ToArray();
@@ -136,9 +216,10 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
     public static async Task<FakeOpenCodeServer> StartAsync(
         FakeOpenCodeMode mode = FakeOpenCodeMode.Succeed,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? basePath = null)
     {
-        var server = new FakeOpenCodeServer(mode);
+        var server = new FakeOpenCodeServer(mode, basePath);
         try
         {
             await server.StartCoreAsync(cancellationToken).ConfigureAwait(false);
@@ -203,14 +284,79 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
     private void MapEndpoints(WebApplication app)
     {
-        app.MapPost("/api/session", CreateSessionAsync);
-        app.MapPost("/api/session/{id}/agent", SetAgentAsync);
-        app.MapPost("/api/session/{id}/prompt", PromptAsync);
-        app.MapPost("/api/experimental/session/{id}/wait", WaitAsync);
-        app.MapGet("/api/session/{id}/message", GetMessages);
-        app.MapGet("/api/experimental/session/stats", GetStats);
-        app.MapPost("/api/session/{id}/interrupt", Interrupt);
-        app.MapGet("/api/session/{id}/diff", GetDiff);
+        app.MapGet(Route("/global/health"), GetLegacyHealth);
+        app.MapGet(Route("/api/info"), GetInfo);
+        app.MapPost(Route("/api/session"), CreateSessionAsync);
+        app.MapGet(Route("/api/session/active"), GetActiveSessions);
+        app.MapGet(Route("/api/session/{id}"), GetSession);
+        app.MapPost(Route("/api/session/{id}/agent"), SetAgentAsync);
+        app.MapPost(Route("/api/session/{id}/model"), SetModelAsync);
+        app.MapPost(Route("/api/session/{id}/prompt"), PromptAsync);
+        app.MapPost(Route("/api/session/{id}/interrupt"), Interrupt);
+        app.MapPost(Route("/api/experimental/session/{id}/wait"), WaitAsync);
+        app.MapGet(Route("/api/session/{id}/message"), GetMessages);
+        app.MapGet(Route("/api/experimental/session/stats"), GetStats);
+        app.MapGet(Route("/api/session/{id}/diff"), GetDiff);
+        app.MapGet(Route("/api/session/{id}/permission"), GetPermissions);
+    }
+
+    private string Route(string path) => BasePath + path;
+
+    private IResult GetLegacyHealth(HttpContext context)
+    {
+        Record(context, null);
+
+        if (!HealthEndpointAvailable)
+        {
+            return Results.NotFound();
+        }
+
+        return Results.Json(new
+        {
+            healthy = true,
+            version = "fake-2.1.4"
+        });
+    }
+
+    private IResult GetInfo(HttpContext context)
+    {
+        Record(context, null);
+
+        if (!InfoEndpointAvailable)
+        {
+            return Results.Json(
+                new
+                {
+                    _tag = "ServiceUnavailableError",
+                    message = "The info endpoint is disabled.",
+                    service = "fake"
+                },
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        return Results.Json(new
+        {
+            version = "fake-2.1.4",
+            pid = Environment.ProcessId,
+            urls = new[] { BaseAddress.ToString() },
+            paths = new { tmp = Path.GetTempPath() }
+        });
+    }
+
+    private IResult GetActiveSessions(HttpContext context)
+    {
+        Record(context, null);
+
+        var active = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var session in Sessions)
+        {
+            if (session.Status == "running")
+            {
+                active[session.Id] = new { type = "running" };
+            }
+        }
+
+        return Results.Json(new { data = active });
     }
 
     private async Task<IResult> CreateSessionAsync(HttpContext context, CancellationToken cancellationToken)
@@ -220,13 +366,18 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
         using var document = TryParse(body);
         var root = document?.RootElement;
-        var requestedDirectory = ReadString(root, "directory")
-            ?? ReadString(root, "location")
-            ?? ReadString(root, "path");
+        var location = ReadObject(root, "location");
+        var requestedDirectory = ReadString(location, "directory");
 
         if (string.IsNullOrWhiteSpace(requestedDirectory))
         {
-            return Results.BadRequest(new { error = "The session body must include a 'directory'." });
+            return InvalidRequest("location.directory is required.", "location.directory");
+        }
+
+        var unknownCreateProperty = RejectUnknownProperties(root, CreateSessionProperties, "session.create");
+        if (unknownCreateProperty is not null)
+        {
+            return unknownCreateProperty;
         }
 
         var title = ReadString(root, "title") ?? "Fake session";
@@ -235,15 +386,10 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
             ? requestedDirectory.TrimEnd('/', '\\') + "-wrong-directory"
             : requestedDirectory;
 
-        _sessions[id] = new SessionState(id, requestedDirectory, directory, title);
+        var session = new SessionState(id, requestedDirectory, directory, title);
+        _sessions[id] = session;
 
-        return Results.Json(new
-        {
-            id,
-            directory,
-            title,
-            version = "fake"
-        });
+        return Results.Json(new { data = SessionInfo(session.Snapshot()) });
     }
 
     private async Task<IResult> SetAgentAsync(HttpContext context, string id, CancellationToken cancellationToken)
@@ -253,23 +399,58 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
         if (!_sessions.TryGetValue(id, out var session))
         {
-            return NotFound(id);
+            return NotFoundSession(id);
         }
 
         using var document = TryParse(body);
         var root = document?.RootElement;
-        var agent = ReadString(root, "agent") ?? ReadString(root, "agentName");
-        var model = ReadModel(root);
 
-        session.SetAgent(agent, model);
-        var snapshot = session.Snapshot();
-
-        return Results.Json(new
+        var unknownAgentProperty = RejectUnknownProperties(root, AgentProperties, "session.switchAgent");
+        if (unknownAgentProperty is not null)
         {
-            id,
-            agent = snapshot.Agent,
-            model = snapshot.Model
-        });
+            return unknownAgentProperty;
+        }
+
+        var agent = ReadString(root, "agent");
+        if (string.IsNullOrWhiteSpace(agent))
+        {
+            return InvalidRequest("agent is required.", "agent");
+        }
+
+        session.SetAgent(agent);
+        return Results.NoContent();
+    }
+
+    private async Task<IResult> SetModelAsync(HttpContext context, string id, CancellationToken cancellationToken)
+    {
+        var body = await ReadBodyAsync(context.Request, cancellationToken);
+        Record(context, body);
+
+        if (!_sessions.TryGetValue(id, out var session))
+        {
+            return NotFoundSession(id);
+        }
+
+        using var document = TryParse(body);
+        var root = document?.RootElement;
+
+        var unknownModelProperty = RejectUnknownProperties(root, ModelProperties, "session.switchModel");
+        if (unknownModelProperty is not null)
+        {
+            return unknownModelProperty;
+        }
+
+        var model = ReadObject(root, "model");
+        var modelId = ReadString(model, "id");
+        var providerId = ReadString(model, "providerID");
+
+        if (string.IsNullOrWhiteSpace(modelId) || string.IsNullOrWhiteSpace(providerId))
+        {
+            return InvalidRequest("model.id and model.providerID are required.", "model");
+        }
+
+        session.SetModel(new OpenCodeModelRef(modelId, providerId, ReadString(model, "variant")));
+        return Results.NoContent();
     }
 
     private async Task<IResult> PromptAsync(HttpContext context, string id, CancellationToken cancellationToken)
@@ -279,28 +460,79 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
         if (!_sessions.TryGetValue(id, out var session))
         {
-            return NotFound(id);
+            return NotFoundSession(id);
         }
 
         using var document = TryParse(body);
-        var text = ReadPromptText(document?.RootElement);
-        if (string.IsNullOrWhiteSpace(text))
+        var root = document?.RootElement;
+
+        var unknownPromptProperty = RejectUnknownProperties(root, PromptProperties, "session.prompt");
+        if (unknownPromptProperty is not null)
         {
-            return Results.BadRequest(new { error = "The prompt body must include 'text' or a text part." });
+            return unknownPromptProperty;
         }
 
-        session.SetPrompt(text);
+        var text = ReadString(root, "text");
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return InvalidRequest("text is required.", "text");
+        }
 
         if (Mode == FakeOpenCodeMode.Fail)
         {
-            session.SetStatus("failed");
-            return Results.Json(
-                new { error = FailureMessage },
-                statusCode: StatusCodes.Status500InternalServerError);
+            session.Fail(FailureMessage);
+            return PromptFailure();
         }
 
-        session.SetStatus("prompted");
-        return Results.NoContent();
+        var message = session.SetPrompt(text);
+        if (PromptStatusCode != StatusCodes.Status200OK)
+        {
+            return Results.StatusCode(PromptStatusCode);
+        }
+
+        return Results.Json(new { data = UserInbox(session.Snapshot(), message) });
+    }
+
+    private IResult PromptFailure()
+    {
+        if (PromptFailureStatusCode == StatusCodes.Status502BadGateway)
+        {
+            if (string.Equals(PromptFailureTag, "SkillLoadError", StringComparison.Ordinal))
+            {
+                return Results.Json(
+                    new
+                    {
+                        _tag = "SkillLoadError",
+                        skill = "fake-skill",
+                        message = FailureMessage
+                    },
+                    statusCode: PromptFailureStatusCode);
+            }
+
+            if (PromptFailureTag is null)
+            {
+                // A proxy 502 without the OpenCode error tag.
+                return Results.Json(
+                    new { error = FailureMessage },
+                    statusCode: PromptFailureStatusCode);
+            }
+
+            return Results.Json(
+                new
+                {
+                    _tag = PromptFailureTag,
+                    message = FailureMessage
+                },
+                statusCode: PromptFailureStatusCode);
+        }
+
+        return Results.Json(
+            new
+            {
+                _tag = "UnknownError",
+                message = FailureMessage
+            },
+            statusCode: PromptFailureStatusCode);
     }
 
     private async Task<IResult> WaitAsync(HttpContext context, string id, CancellationToken cancellationToken)
@@ -309,16 +541,48 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
         if (!_sessions.TryGetValue(id, out var session))
         {
-            return NotFound(id);
+            return NotFoundSession(id);
         }
 
         switch (Mode)
         {
             case FakeOpenCodeMode.Fail:
-                session.SetStatus("failed");
+                if (WaitFailureBodyDelayMs > 0)
+                {
+                    // Simulate a proxy that sends 503 headers and stalls the body while the
+                    // agent is still running. The client should time out and interrupt.
+                    var payload = JsonSerializer.Serialize(new
+                    {
+                        _tag = "ServiceUnavailableError",
+                        message = FailureMessage,
+                        service = "fake"
+                    });
+
+                    try
+                    {
+                        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                        context.Response.ContentType = "application/json";
+                        await context.Response.StartAsync(cancellationToken).ConfigureAwait(false);
+                        await Task.Delay(WaitFailureBodyDelayMs, cancellationToken).ConfigureAwait(false);
+                        await context.Response.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        // The client gave up; leave the session running so the interrupt is observable.
+                    }
+
+                    return Results.Empty;
+                }
+
+                session.Fail(FailureMessage);
                 return Results.Json(
-                    new { error = FailureMessage },
-                    statusCode: StatusCodes.Status500InternalServerError);
+                    new
+                    {
+                        _tag = "ServiceUnavailableError",
+                        message = FailureMessage,
+                        service = "fake"
+                    },
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
 
             case FakeOpenCodeMode.Hang:
                 try
@@ -333,21 +597,8 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
                 return Results.StatusCode(StatusCodes.Status499ClientClosedRequest);
 
             case FakeOpenCodeMode.PermissionAsked:
-                session.SetStatus("waiting_for_permission");
-                return Results.Json(new
-                {
-                    status = "waiting_for_permission",
-                    completed = false,
-                    sessionID = session.Id,
-                    permission = new
-                    {
-                        id = $"per_{session.Id}",
-                        sessionID = session.Id,
-                        type = "bash",
-                        title = "Run the verification script",
-                        pattern = "verify.sh"
-                    }
-                });
+                session.SetWaitingForPermission();
+                return Results.NoContent();
 
             case FakeOpenCodeMode.SucceedWithEdit:
                 var editFailure = await TryWriteEditAsync(session, cancellationToken).ConfigureAwait(false);
@@ -359,73 +610,8 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
                 break;
         }
 
-        session.SetStatus("completed");
-        return Results.Json(new
-        {
-            status = "completed",
-            completed = true,
-            sessionID = session.Id,
-            directory = session.Directory
-        });
-    }
-
-    private IResult GetMessages(HttpContext context, string id)
-    {
-        Record(context, null);
-
-        if (!_sessions.TryGetValue(id, out var session))
-        {
-            return NotFound(id);
-        }
-
-        var snapshot = session.Snapshot();
-        if (snapshot.Prompt is null)
-        {
-            return Results.Json(Array.Empty<object>());
-        }
-
-        return Results.Json(new object[]
-        {
-            new
-            {
-                info = new
-                {
-                    id = $"msg_{snapshot.Id}",
-                    sessionID = snapshot.Id,
-                    role = "assistant",
-                    time = new { created = 0L }
-                },
-                parts = new object[]
-                {
-                    new { type = "text", text = AssistantReply }
-                }
-            }
-        });
-    }
-
-    private IResult GetStats(HttpContext context)
-    {
-        Record(context, null);
-
-        const decimal costPerSession = 0.01m;
-        const long tokensPerSession = 1234;
-
-        var sessions = Sessions;
-        return Results.Json(new
-        {
-            sessionCount = sessions.Count,
-            totalCost = costPerSession * sessions.Count,
-            totalTokens = tokensPerSession * sessions.Count,
-            sessions = sessions.Select(session => new
-            {
-                id = session.Id,
-                directory = session.Directory,
-                title = session.Title,
-                status = session.Status,
-                cost = costPerSession,
-                tokens = tokensPerSession
-            })
-        });
+        session.Complete(AssistantReply);
+        return Results.NoContent();
     }
 
     private IResult Interrupt(HttpContext context, string id)
@@ -434,41 +620,207 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
 
         if (!_sessions.TryGetValue(id, out var session))
         {
-            return NotFound(id);
+            return NotFoundSession(id);
         }
 
-        session.Interrupt();
-        return Results.NoContent();
+        var interrupted = session.Interrupt();
+        return Results.Json(new { interrupted });
+    }
+
+    private IResult GetSession(HttpContext context, string id)
+    {
+        Record(context, null);
+
+        if (!_sessions.TryGetValue(id, out var session))
+        {
+            return NotFoundSession(id);
+        }
+
+        return Results.Json(new { data = SessionInfo(session.Snapshot()) });
+    }
+
+    private IResult GetMessages(HttpContext context, string id)
+    {
+        Record(context, null);
+
+        if (ReturnMalformedJson)
+        {
+            return Results.Text("{ \"data\": [", "application/json");
+        }
+
+        if (!_sessions.TryGetValue(id, out var session))
+        {
+            return NotFoundSession(id);
+        }
+
+        var snapshot = session.Snapshot();
+        var type = context.Request.Query["type"].FirstOrDefault();
+        var orderValue = context.Request.Query["order"].FirstOrDefault();
+        var limitValue = context.Request.Query["limit"].FirstOrDefault();
+        var cursorValue = context.Request.Query["cursor"].FirstOrDefault();
+
+        if (cursorValue is not null && orderValue is not null)
+        {
+            return InvalidRequest("cursor must not be combined with order.", "order");
+        }
+
+        var order = orderValue ?? "asc";
+
+        if (!string.Equals(order, "asc", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(order, "desc", StringComparison.OrdinalIgnoreCase))
+        {
+            return InvalidRequest("order must be 'asc' or 'desc'.", "order");
+        }
+
+        var limit = MessagePageSize;
+        if (!string.IsNullOrWhiteSpace(limitValue) &&
+            !int.TryParse(limitValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out limit))
+        {
+            return InvalidRequest("limit must be an integer.", "limit");
+        }
+
+        limit = Math.Clamp(limit, 1, MessagePageSize);
+
+        var offset = 0;
+        if (!string.IsNullOrWhiteSpace(cursorValue) &&
+            !int.TryParse(cursorValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out offset))
+        {
+            return InvalidRequest("cursor is not valid.", "cursor");
+        }
+
+        var messages = session.SnapshotMessages()
+            .Where(message => string.IsNullOrWhiteSpace(type) ||
+                              string.Equals(message.Type, type, StringComparison.Ordinal))
+            .OrderBy(message => message.Created)
+            .ToList();
+
+        if (string.Equals(order, "desc", StringComparison.OrdinalIgnoreCase))
+        {
+            messages.Reverse();
+        }
+
+        offset = Math.Clamp(offset, 0, messages.Count);
+        var page = messages.Skip(offset).Take(limit).Select(message => SerializeMessage(snapshot, message)).ToArray();
+        var next = offset + page.Length < messages.Count
+            ? (offset + page.Length).ToString(CultureInfo.InvariantCulture)
+            : null;
+        var previous = offset > 0
+            ? Math.Max(0, offset - limit).ToString(CultureInfo.InvariantCulture)
+            : null;
+
+        return Results.Json(new
+        {
+            data = page,
+            cursor = new { previous, next }
+        });
+    }
+
+    private IResult GetStats(HttpContext context)
+    {
+        Record(context, null);
+
+        if (ReturnMalformedJson)
+        {
+            return Results.Text("{ \"data\": {", "application/json");
+        }
+
+        var sessions = Sessions;
+        var count = sessions.Count;
+        var prompts = sessions.Count(session => session.Prompt is not null);
+
+        return Results.Json(new
+        {
+            data = new
+            {
+                range = new { from = 0L, to = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() },
+                sessions = count,
+                subagents = 0,
+                prompts,
+                steps = prompts,
+                tokens = new
+                {
+                    input = InputTokensPerSession * count,
+                    output = OutputTokensPerSession * count,
+                    reasoning = ReasoningTokensPerSession * count,
+                    cache = new { read = 0L, write = 0L }
+                },
+                cost = CostPerSession * count,
+                tools = new
+                {
+                    mode = "summary",
+                    totals = new { calls = 0, succeeded = 0, failed = 0, unfinished = 0 }
+                },
+                activeDays = 1,
+                streak = 1,
+                activity = Array.Empty<object>(),
+                models = Array.Empty<object>()
+            }
+        });
     }
 
     private IResult GetDiff(HttpContext context, string id)
     {
         Record(context, null);
 
+        if (ReturnMalformedJson)
+        {
+            return Results.Text("{ \"data\": [", "application/json");
+        }
+
         if (!_sessions.TryGetValue(id, out var session))
         {
-            return NotFound(id);
+            return NotFoundSession(id);
         }
 
         var snapshot = session.Snapshot();
         if (snapshot.EditedFile is null)
         {
-            return Results.Json(Array.Empty<object>());
+            return Results.Json(new { data = Array.Empty<object>() });
         }
 
         var content = session.EditedContent ?? string.Empty;
         var lines = SplitLines(content);
 
-        return Results.Json(new object[]
+        return Results.Json(new
         {
-            new
+            data = new object[]
             {
-                file = snapshot.EditedFile,
-                patch = BuildPatch(snapshot.EditedFile, lines),
-                additions = lines.Length,
-                deletions = 0
+                new
+                {
+                    file = snapshot.EditedFile,
+                    patch = BuildPatch(snapshot.EditedFile, lines),
+                    additions = lines.Length,
+                    deletions = 0,
+                    status = "added"
+                }
             }
         });
+    }
+
+    private IResult GetPermissions(HttpContext context, string id)
+    {
+        Record(context, null);
+
+        if (!_sessions.TryGetValue(id, out var session))
+        {
+            return NotFoundSession(id);
+        }
+
+        var snapshot = session.Snapshot();
+        var permissions = snapshot.Status == "waiting_for_permission"
+            ? new object[]
+            {
+                new
+                {
+                    id = $"per_{session.Id}",
+                    sessionID = session.Id,
+                    action = "bash",
+                    resources = new[] { "verify.sh" }
+                }
+            }
+            : Array.Empty<object>();
+
+        return Results.Json(new { data = permissions });
     }
 
     private async Task<IResult?> TryWriteEditAsync(SessionState session, CancellationToken cancellationToken)
@@ -492,11 +844,138 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            session.SetStatus("failed");
+            session.Fail(ex.Message);
             return Results.Json(
-                new { error = $"fake edit failed: {ex.Message}" },
+                new { _tag = "UnknownError", message = $"fake edit failed: {ex.Message}" },
                 statusCode: StatusCodes.Status500InternalServerError);
         }
+    }
+
+    private static object SessionInfo(FakeOpenCodeSession snapshot)
+    {
+        var info = new Dictionary<string, object?>
+        {
+            ["id"] = snapshot.Id,
+            ["projectID"] = "proj_fake",
+            ["cost"] = CostPerSession,
+            ["tokens"] = TokenUsage(
+                InputTokensPerSession,
+                OutputTokensPerSession,
+                ReasoningTokensPerSession),
+            ["time"] = new { created = snapshot.CreatedAt, updated = snapshot.UpdatedAt },
+            ["location"] = new { directory = snapshot.Directory }
+        };
+
+        if (!string.IsNullOrEmpty(snapshot.Title))
+        {
+            info["title"] = snapshot.Title;
+        }
+
+        if (snapshot.Agent is not null)
+        {
+            info["agent"] = snapshot.Agent;
+        }
+
+        if (snapshot.Model is not null)
+        {
+            info["model"] = ModelRefJson(snapshot.Model);
+        }
+
+        if (snapshot.Outcome is not null)
+        {
+            info["outcome"] = snapshot.Outcome;
+        }
+
+        return info;
+    }
+
+    private static object TokenUsage(long input, long output, long reasoning) => new
+    {
+        input,
+        output,
+        reasoning,
+        cache = new { read = 0L, write = 0L }
+    };
+
+    private static Dictionary<string, object?> ModelRefJson(OpenCodeModelRef model)
+    {
+        var result = new Dictionary<string, object?>
+        {
+            ["id"] = model.Id,
+            ["providerID"] = model.ProviderId
+        };
+
+        if (!string.IsNullOrWhiteSpace(model.Variant))
+        {
+            result["variant"] = model.Variant;
+        }
+
+        return result;
+    }
+
+    private static object UserInbox(FakeOpenCodeSession session, FakeMessage message) => new
+    {
+        id = message.Id,
+        sessionID = session.Id,
+        time = new { created = message.Created },
+        type = "user",
+        payload = new { text = message.Text },
+        delivery = "steer"
+    };
+
+    private static object SerializeMessage(FakeOpenCodeSession session, FakeMessage message)
+    {
+        var common = new Dictionary<string, object?>
+        {
+            ["id"] = message.Id,
+            ["time"] = new { created = message.Created },
+            ["type"] = message.Type
+        };
+
+        switch (message.Type)
+        {
+            case "assistant":
+                common["agent"] = session.Agent ?? "build";
+                common["model"] = ModelRefJson(session.Model ?? new OpenCodeModelRef("fake-model", "fake-provider"));
+                common["content"] = AssistantContent(message.Text);
+                return common;
+
+            case "user":
+                common["text"] = message.Text;
+                return common;
+
+            case "idle":
+                common["outcome"] = message.Outcome ?? "succeeded";
+                if (message.ErrorType is not null)
+                {
+                    common["error"] = new
+                    {
+                        type = message.ErrorType,
+                        message = message.ErrorMessage ?? string.Empty
+                    };
+                }
+
+                return common;
+
+            default:
+                common["text"] = message.Text;
+                return common;
+        }
+    }
+
+    private static object[] AssistantContent(string text)
+    {
+        var content = new List<object>
+        {
+            new { type = "reasoning", text = "fake reasoning" }
+        };
+
+        if (!string.IsNullOrEmpty(text))
+        {
+            content.Add(new { type = "text", text });
+        }
+
+        return content.ToArray();
     }
 
     private void Record(HttpContext context, string? body)
@@ -508,8 +987,59 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
             DateTimeOffset.UtcNow));
     }
 
-    private static IResult NotFound(string id) =>
-        Results.NotFound(new { error = $"Session '{id}' was not found." });
+    private static IResult? RejectUnknownProperties(
+        JsonElement? root,
+        string[] allowed,
+        string operation)
+    {
+        if (root is not { ValueKind: JsonValueKind.Object } element)
+        {
+            return null;
+        }
+
+        foreach (var property in element.EnumerateObject())
+        {
+            if (!allowed.Contains(property.Name, StringComparer.Ordinal))
+            {
+                return InvalidRequest(
+                    $"Unknown property '{property.Name}' for {operation}.",
+                    property.Name);
+            }
+        }
+
+        return null;
+    }
+
+    private static IResult InvalidRequest(string message, string field) =>
+        Results.Json(
+            new
+            {
+                _tag = "InvalidRequestError",
+                message,
+                field
+            },
+            statusCode: StatusCodes.Status400BadRequest);
+
+    private static IResult NotFoundSession(string id) =>
+        Results.Json(
+            new
+            {
+                _tag = "SessionNotFoundError",
+                sessionID = id,
+                message = $"Session '{id}' was not found."
+            },
+            statusCode: StatusCodes.Status404NotFound);
+
+    private static string NormalizeBasePath(string? basePath)
+    {
+        if (string.IsNullOrWhiteSpace(basePath))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = basePath.Trim('/');
+        return trimmed.Length == 0 ? string.Empty : "/" + trimmed;
+    }
 
     private static async Task<string> ReadBodyAsync(HttpRequest request, CancellationToken cancellationToken)
     {
@@ -540,6 +1070,18 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         }
     }
 
+    private static JsonElement? ReadObject(JsonElement? element, string property)
+    {
+        if (element is not { ValueKind: JsonValueKind.Object } value ||
+            !value.TryGetProperty(property, out var propertyValue) ||
+            propertyValue.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        return propertyValue;
+    }
+
     private static string? ReadString(JsonElement? element, string property)
     {
         if (element is not { ValueKind: JsonValueKind.Object } value ||
@@ -562,62 +1104,6 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         }
 
         return propertyValue.GetString();
-    }
-
-    private static string? ReadModel(JsonElement? root)
-    {
-        if (root is not { ValueKind: JsonValueKind.Object } value ||
-            !value.TryGetProperty("model", out var model))
-        {
-            return null;
-        }
-
-        return model.ValueKind switch
-        {
-            JsonValueKind.String => model.GetString(),
-            JsonValueKind.Object => CombineModel(model),
-            _ => null
-        };
-    }
-
-    private static string? CombineModel(JsonElement model)
-    {
-        var provider = ReadString(model, "providerID") ?? ReadString(model, "provider");
-        var id = ReadString(model, "modelID") ?? ReadString(model, "model") ?? ReadString(model, "name");
-        return (provider, id) switch
-        {
-            (not null, not null) => $"{provider}/{id}",
-            (null, not null) => id,
-            (not null, null) => provider,
-            _ => null
-        };
-    }
-
-    private static string? ReadPromptText(JsonElement? root)
-    {
-        var direct = ReadString(root, "text")
-            ?? ReadString(root, "prompt")
-            ?? ReadString(root, "message");
-
-        if (direct is not null)
-        {
-            return direct;
-        }
-
-        if (root is { ValueKind: JsonValueKind.Object } value &&
-            value.TryGetProperty("parts", out var parts) &&
-            parts.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var part in parts.EnumerateArray())
-            {
-                if (ReadString(part, "text") is { } text)
-                {
-                    return text;
-                }
-            }
-        }
-
-        return null;
     }
 
     private static string[] SplitLines(string content)
@@ -648,15 +1134,30 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         return builder.ToString();
     }
 
+    private sealed record FakeMessage(
+        string Id,
+        string Type,
+        long Created,
+        string Text,
+        string? Outcome,
+        string? ErrorType = null,
+        string? ErrorMessage = null);
+
     private sealed class SessionState(string id, string requestedDirectory, string directory, string title)
     {
         private readonly object _gate = new();
+        private readonly List<FakeMessage> _messages = [];
         private string? _agent;
-        private string? _model;
+        private OpenCodeModelRef? _model;
         private string? _prompt;
         private string _status = "created";
+        private string? _outcome;
         private string? _editedFile;
         private string? _editedContent;
+        private long _messageCounter;
+        private long _lastCreated;
+        private bool _assistantAdded;
+        private bool _idleAdded;
 
         public string Id { get; } = id;
 
@@ -665,6 +1166,10 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
         public string Directory { get; } = directory;
 
         public string Title { get; } = title;
+
+        public long CreatedAt { get; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        public long UpdatedAt { get; private set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
         public string? EditedContent
         {
@@ -677,28 +1182,115 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
             }
         }
 
-        public void SetAgent(string? agent, string? model)
+        public void SetAgent(string? agent)
         {
             lock (_gate)
             {
                 _agent = agent;
-                _model = model;
+                UpdatedAt = NextCreated();
             }
         }
 
-        public void SetPrompt(string prompt)
+        public void SetModel(OpenCodeModelRef model)
+        {
+            lock (_gate)
+            {
+                _model = model;
+                UpdatedAt = NextCreated();
+            }
+        }
+
+        public FakeMessage SetPrompt(string prompt)
         {
             lock (_gate)
             {
                 _prompt = prompt;
+                _status = "running";
+                _outcome = null;
+                _assistantAdded = false;
+                _idleAdded = false;
+                var message = NewMessage("user", prompt, null);
+                _messages.Add(message);
+                UpdatedAt = message.Created;
+                return message;
             }
         }
 
-        public void SetStatus(string status)
+        public void SetWaitingForPermission()
         {
             lock (_gate)
             {
-                _status = status;
+                _status = "waiting_for_permission";
+                _outcome = null;
+                UpdatedAt = NextCreated();
+            }
+        }
+
+        public void Complete(string reply)
+        {
+            lock (_gate)
+            {
+                _status = "completed";
+                _outcome = "succeeded";
+
+                if (!_assistantAdded)
+                {
+                    _messages.Add(NewMessage("assistant", reply, null));
+                    _assistantAdded = true;
+                }
+
+                if (!_idleAdded)
+                {
+                    _messages.Add(NewMessage("idle", string.Empty, "succeeded"));
+                    _idleAdded = true;
+                }
+
+                UpdatedAt = NextCreated();
+            }
+        }
+
+        public void Fail(string? errorMessage = null)
+        {
+            lock (_gate)
+            {
+                _status = "failed";
+                _outcome = "failed";
+
+                if (!_idleAdded)
+                {
+                    _messages.Add(NewMessage(
+                        "idle",
+                        string.Empty,
+                        "failed",
+                        errorMessage is null ? null : "error",
+                        errorMessage));
+                    _idleAdded = true;
+                }
+
+                UpdatedAt = NextCreated();
+            }
+        }
+
+        public bool Interrupt()
+        {
+            lock (_gate)
+            {
+                if (_status is not "running")
+                {
+                    return false;
+                }
+
+                _status = "interrupted";
+                _outcome = "interrupted";
+
+                if (!_idleAdded)
+                {
+                    _messages.Add(NewMessage("idle", string.Empty, "interrupted"));
+                    _idleAdded = true;
+                }
+
+                UpdatedAt = NextCreated();
+                return true;
             }
         }
 
@@ -708,10 +1300,17 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
             {
                 _editedFile = file;
                 _editedContent = content;
+                UpdatedAt = NextCreated();
             }
         }
 
-        public void Interrupt() => SetStatus("interrupted");
+        public IReadOnlyList<FakeMessage> SnapshotMessages()
+        {
+            lock (_gate)
+            {
+                return _messages.ToArray();
+            }
+        }
 
         public FakeOpenCodeSession Snapshot()
         {
@@ -726,8 +1325,36 @@ public sealed class FakeOpenCodeServer : IAsyncDisposable
                     _model,
                     _prompt,
                     _status,
-                    _editedFile);
+                    _outcome,
+                    _editedFile,
+                    CreatedAt,
+                    UpdatedAt);
             }
+        }
+
+        private FakeMessage NewMessage(
+            string type,
+            string text,
+            string? outcome,
+            string? errorType = null,
+            string? errorMessage = null)
+        {
+            var created = NextCreated();
+            return new FakeMessage(
+                $"msg_{Id}_{++_messageCounter:D4}",
+                type,
+                created,
+                text,
+                outcome,
+                errorType,
+                errorMessage);
+        }
+
+        private long NextCreated()
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            _lastCreated = now > _lastCreated ? now : _lastCreated + 1;
+            return _lastCreated;
         }
     }
 }

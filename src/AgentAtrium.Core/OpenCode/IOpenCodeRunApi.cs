@@ -1,0 +1,82 @@
+namespace AgentAtrium.Core.OpenCode;
+
+/// <summary>
+/// Request/response half of the OpenCode adapter used by the supervisor: create a session,
+/// select its agent and model, queue a prompt, wait for idle and collect the result.
+/// Event observation stays on <see cref="IOpenCodeEventStream"/>.
+/// </summary>
+/// <remarks>
+/// The adapter follows the published OpenCode v2 HttpApi envelopes. Create and prompt do not
+/// send the optional client id, so a blind retry can create a duplicate session or message;
+/// the supervisor must record the session id before retrying.
+/// </remarks>
+public interface IOpenCodeRunApi
+{
+    /// <summary>
+    /// Creates a session at <paramref name="directory"/> using
+    /// <c>POST /api/session</c> with <c>{ location: { directory }, title }</c>.
+    /// Returns the directory the server actually used, so the caller can assert it equals the worktree.
+    /// </summary>
+    Task<OpenCodeCreatedSession> CreateSessionAsync(
+        string directory,
+        string title,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Selects the agent with <c>POST /api/session/{id}/agent</c> and, when a model is given,
+    /// the model with <c>POST /api/session/{id}/model</c> before the first prompt.
+    /// </summary>
+    Task SetAgentAsync(
+        string sessionId,
+        string agent,
+        OpenCodeModelRef? model,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Queues a user message with <c>POST /api/session/{id}/prompt</c>. This returns once
+    /// OpenCode has queued the prompt, not when the agent finishes. The optional client id is
+    /// not sent, so a blind retry can queue the message twice.
+    /// </summary>
+    Task PromptAsync(
+        string sessionId,
+        string text,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Waits for <c>POST /api/experimental/session/{id}/wait</c> to return 204, which means the
+    /// agent stopped and the session is idle. It does not mean the run succeeded.
+    /// A 404 means the session does not exist. On deadline expiry the session is interrupted once
+    /// and <see cref="OpenCodeTimeoutException"/> is thrown.
+    /// </summary>
+    Task WaitAsync(
+        string sessionId,
+        DateTimeOffset deadline,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns the published <c>{ data: Session.Message.Info[], cursor }</c> transcript.
+    /// The summary is the latest assistant text; it is null when the assistant produced no text
+    /// and never falls back to the user's prompt.
+    /// </summary>
+    Task<OpenCodeMessages> GetMessagesAsync(
+        string sessionId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns aggregate <c>SessionStats.Info</c> plus the session's own cost and tokens from
+    /// <c>GET /api/session/{id}</c>.
+    /// </summary>
+    Task<OpenCodeStats> GetStatsAsync(
+        string sessionId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Returns the per-file diff from the published <c>{ data: FileDiff.Info[] }</c> envelope.</summary>
+    Task<OpenCodeDiff> GetDiffAsync(
+        string sessionId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Stops the session's agent if it is running.</summary>
+    Task InterruptAsync(
+        string sessionId,
+        CancellationToken cancellationToken = default);
+}
