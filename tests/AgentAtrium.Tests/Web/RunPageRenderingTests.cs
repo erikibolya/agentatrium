@@ -3,7 +3,9 @@ using System.Net;
 using System.Reflection;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Web.Components.Pages;
@@ -302,6 +304,8 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
 
         Assert.Contains("href=\"/runs\"", html);
         Assert.DoesNotContain("Runs</button>", html);
+        Assert.Contains("data-testid=\"loop-panel\"", html);
+        Assert.Contains("Loop controls need a persisted project", rendered);
 
         Assert.Contains("background-color:#b8f36b;width:30px;height:30px", html);
         Assert.Contains("background-color:#67e8f9;width:30px;height:30px", html);
@@ -312,6 +316,21 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.DoesNotContain("teamAgent.Color", html);
         Assert.DoesNotContain("selectedAgent.Initials", html);
         Assert.DoesNotContain("selectedAgent.Color", html);
+    }
+
+    [Fact]
+    public async Task Home_RendersTheLoopPanelForThePersistedProject()
+    {
+        var graph = await SeedGraphAsync();
+
+        var html = await RenderAsync<Home>(new RecordingNavigationManager());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"loop-panel\"", html);
+        Assert.Contains("data-loop-action=\"start\"", html);
+        Assert.Contains("Start loop", rendered);
+        Assert.Contains(graph.Project.Name, rendered);
+        Assert.DoesNotContain("Loop controls need a persisted project", rendered);
     }
 
     [Fact]
@@ -349,7 +368,13 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         services.AddSingleton<IDbContextFactory<AtriumDbContext>>(Database.CreateFactory());
         services.AddSingleton<RunQueryService>();
         services.AddSingleton<IOpenCodeClient>(new OfflineOpenCodeClient());
+        services.AddSingleton<TimeProvider>(TimeProvider.System);
         services.AddSingleton(new SupervisorState(TimeProvider.System));
+        services.AddSingleton(new SupervisorSignal(TimeProvider.System));
+        services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+        services.AddSingleton(new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System));
+        services.AddSingleton<ITaskQueue>(new DapperTaskQueue(Database.CreateFactory()));
+        services.AddSingleton<LoopControlService>();
         services.AddSingleton<DashboardService>();
         services.AddSingleton<NavigationManager>(navigation);
 

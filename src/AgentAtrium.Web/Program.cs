@@ -1,5 +1,6 @@
 using AgentAtrium.Infrastructure;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Api;
 using AgentAtrium.Web.Components;
 using AgentAtrium.Web.Services;
 
@@ -12,6 +13,7 @@ builder.Services.AddAtriumInfrastructure(builder.Configuration);
 builder.Services.AddAtriumSupervisor(builder.Configuration);
 builder.Services.AddScoped<DashboardService>();
 builder.Services.AddScoped<RunQueryService>();
+builder.Services.AddScoped<LoopControlService>();
 
 var app = builder.Build();
 
@@ -27,6 +29,11 @@ app.UseAntiforgery();
 
 app.MapStaticAssets();
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok", service = "agentatrium" }));
+
+// Loop control is a local/LAN control surface in M2. There is no authentication yet, so do not
+// publish these endpoints to the internet before the M5 auth boundary exists.
+app.MapLoopApi();
+
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 

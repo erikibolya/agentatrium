@@ -134,10 +134,37 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal("stopped", state.Snapshot().Status);
     }
 
+    [Fact]
+    public async Task ExecuteAsync_SignalWakesTheWorkerImmediately()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var time = new ManualTimeProvider(Now);
+        var source = new GatedWorkSource();
+        var state = new SupervisorState(time);
+        var signal = new SupervisorSignal(time);
+        var worker = CreateWorker(state, time, source, signal);
+
+        await worker.StartAsync(CancellationToken.None);
+        await time.WaitForTimerAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        // No clock advance: only the control signal can produce this tick.
+        Assert.Equal(0, source.Calls);
+        signal.Signal();
+
+        var call = await source.NextCallAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(graph.Project.Id, call.ProjectId);
+        Assert.Equal(WorkerId, call.WorkerId);
+        call.Answer.SetResult(null);
+
+        await worker.StopAsync(CancellationToken.None);
+    }
+
     private SupervisorWorker CreateWorker(
         SupervisorState state,
         TimeProvider time,
-        IWorkSource source)
+        IWorkSource source,
+        SupervisorSignal? signal = null,
+        SupervisorEvents? events = null)
     {
         var factory = Database.CreateFactory();
         var options = Options.Create(new SupervisorOptions { WorkerId = WorkerId });
@@ -152,6 +179,8 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         return new SupervisorWorker(
             loop,
             state,
+            signal ?? new SupervisorSignal(time),
+            events ?? new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             options,
             time,
             NullLogger<SupervisorWorker>.Instance);

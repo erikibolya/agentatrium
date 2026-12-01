@@ -32,11 +32,17 @@ public static class DependencyInjection
                 npgsql.EnableRetryOnFailure(3, TimeSpan.FromSeconds(2), null)));
 
         // The loop store timestamps rows through TimeProvider so the supervisor can be driven by a
-        // manual clock in tests.
+        // manual clock in tests. MaxLoopHours is the same configuration key the supervisor options
+        // bind; the store needs it to stamp DeadlineAt on Start.
         services.TryAddSingleton(TimeProvider.System);
+        var maxLoopHours = configuration.GetValue<int?>("Supervisor:MaxLoopHours")
+            ?? (int)ProjectLoopStore.DefaultMaxLoopDuration.TotalHours;
 
         // Stateless: the store, queue and worktree service only borrow the singleton context factory per call.
-        services.AddSingleton<ProjectLoopStore>();
+        services.AddSingleton(provider => new ProjectLoopStore(
+            provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
+            provider.GetRequiredService<TimeProvider>(),
+            TimeSpan.FromHours(maxLoopHours > 0 ? maxLoopHours : ProjectLoopStore.DefaultMaxLoopDuration.TotalHours)));
         services.AddSingleton<ITaskQueue, DapperTaskQueue>();
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
 

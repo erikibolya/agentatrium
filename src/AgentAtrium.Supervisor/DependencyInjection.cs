@@ -46,6 +46,8 @@ public static class DependencyInjection
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<IWorkSource, EmptyWorkSource>();
         services.AddSingleton<SupervisorState>();
+        services.AddSingleton<SupervisorSignal>();
+        services.AddSingleton<SupervisorEvents>();
         services.AddSingleton<SupervisorLoop>();
 
         // Register the concrete worker once so tests can resolve it; the hosted-service

@@ -4,18 +4,68 @@ using Microsoft.EntityFrameworkCore;
 namespace AgentAtrium.Infrastructure.Data;
 
 /// <summary>
-/// Reads and stops the durable supervisor loop row for a project. Creation is idempotent: the
+/// Reads and mutates the durable supervisor loop row for a project. Creation is idempotent: the
 /// insert uses <c>ON CONFLICT ("ProjectId") DO NOTHING</c>, so two supervisors that race for the
 /// same project both end up with the one row the unique index allows.
 /// </summary>
 /// <remarks>
+/// <para>
 /// The store never tracks an entity across calls. <see cref="GetOrCreateAsync"/> returns a
-/// <b>detached</b> row and <see cref="TryStopAsync"/> is a conditional UPDATE, so mutating a
-/// returned entity and expecting an automatic save loses the change. Start and pause transitions
-/// still belong to M2.12; the M2.4 loop only needs to stop a loop whose queue has drained.
+/// <b>detached</b> row and every transition is a conditional UPDATE keyed by the status the store
+/// just read, so a caller can never overwrite a transition another actor committed first. Reload
+/// the row after a transition (or use the returned row) to observe the persisted state.
+/// </para>
+/// <para>
+/// Human transitions are <see cref="StartAsync"/> (Stopped → Running), <see cref="PauseAsync"/>
+/// (Running → Paused), <see cref="ResumeAsync"/> (Paused → Running) and <see cref="StopAsync"/>
+/// (Running or Paused → Stopped). The supervisor's own queue-empty stop remains
+/// <see cref="TryStopAsync"/>, which only matches a still-Running row.
+/// </para>
 /// </remarks>
-public sealed class ProjectLoopStore(IDbContextFactory<AtriumDbContext> factory, TimeProvider time)
+public sealed class ProjectLoopStore
 {
+    /// <summary>The wall-clock budget used when no explicit duration is configured.</summary>
+    public static readonly TimeSpan DefaultMaxLoopDuration = TimeSpan.FromHours(8);
+
+    private const int MaxActorLength = 32;
+
+    private readonly IDbContextFactory<AtriumDbContext> _factory;
+    private readonly TimeProvider _time;
+    private readonly TimeSpan _maxLoopDuration;
+
+    public ProjectLoopStore(IDbContextFactory<AtriumDbContext> factory, TimeProvider time)
+        : this(factory, time, DefaultMaxLoopDuration)
+    {
+    }
+
+    /// <param name="maxLoopDuration">
+    /// Wall-clock budget for a started loop. The application binds it from
+    /// <c>Supervisor:MaxLoopHours</c>; tests may shorten it.
+    /// </param>
+    public ProjectLoopStore(
+        IDbContextFactory<AtriumDbContext> factory,
+        TimeProvider time,
+        TimeSpan maxLoopDuration)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        ArgumentNullException.ThrowIfNull(time);
+
+        if (maxLoopDuration <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxLoopDuration),
+                maxLoopDuration,
+                "The loop duration must be positive.");
+        }
+
+        _factory = factory;
+        _time = time;
+        _maxLoopDuration = maxLoopDuration;
+    }
+
+    /// <summary>The wall-clock budget applied by <see cref="StartAsync"/>.</summary>
+    public TimeSpan MaxLoopDuration => _maxLoopDuration;
+
     /// <summary>
     /// Returns the loop row for <paramref name="projectId"/>, inserting a Stopped row first when
     /// none exists.
@@ -23,13 +73,13 @@ public sealed class ProjectLoopStore(IDbContextFactory<AtriumDbContext> factory,
     /// <returns>
     /// A <b>detached</b> entity. The context that read it is disposed before this method returns,
     /// so mutating the result and expecting an automatic save loses the change. Reload the row
-    /// after <see cref="TryStopAsync"/> to observe a transition.
+    /// after a transition to observe it.
     /// </returns>
     public async Task<ProjectLoop> GetOrCreateAsync(
         Guid projectId,
         CancellationToken cancellationToken = default)
     {
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
 
         // One statement under READ COMMITTED: the loser of a race blocks on the unique index and
         // then does nothing, so no exception and no duplicate row. The following read always sees
@@ -37,7 +87,7 @@ public sealed class ProjectLoopStore(IDbContextFactory<AtriumDbContext> factory,
         await db.Database.ExecuteSqlInterpolatedAsync(
             $"""
             INSERT INTO "ProjectLoops" ("Id", "ProjectId", "Status", "UpdatedAt", "UpdatedBy")
-            VALUES ({Guid.CreateVersion7()}, {projectId}, {LoopStatus.Stopped.ToString()}, {time.GetUtcNow()}, {ProjectLoopActors.Supervisor})
+            VALUES ({Guid.CreateVersion7()}, {projectId}, {LoopStatus.Stopped.ToString()}, {_time.GetUtcNow()}, {ProjectLoopActors.Supervisor})
             ON CONFLICT ("ProjectId") DO NOTHING
             """,
             cancellationToken);
@@ -45,6 +95,161 @@ public sealed class ProjectLoopStore(IDbContextFactory<AtriumDbContext> factory,
         return await db.ProjectLoops
             .AsNoTracking()
             .SingleAsync(x => x.ProjectId == projectId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Starts a <see cref="LoopStatus.Stopped"/> loop: sets <c>StartedAt</c>,
+    /// <c>DeadlineAt = now + MaxLoopDuration</c>, clears the stop reason/detail, resets the
+    /// heartbeat, and records the actor and time.
+    /// </summary>
+    /// <returns>
+    /// <see cref="ProjectLoopTransitionOutcome.Changed"/> on success;
+    /// <see cref="ProjectLoopTransitionOutcome.InvalidState"/> when the loop was not Stopped;
+    /// <see cref="ProjectLoopTransitionOutcome.Conflict"/> when another actor changed it first.
+    /// </returns>
+    public Task<ProjectLoopTransitionResult> StartAsync(
+        Guid projectId,
+        string actor,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        actor = ValidateActor(actor);
+        var deadline = now + _maxLoopDuration;
+
+        return ApplyAsync(
+            projectId,
+            [LoopStatus.Stopped],
+            async _ =>
+            {
+                await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+                return await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "ProjectLoops"
+                    SET "Status" = {LoopStatus.Running.ToString()},
+                        "StartedAt" = {now},
+                        "DeadlineAt" = {deadline},
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL,
+                        "LastHeartbeatAt" = NULL,
+                        "UpdatedAt" = {now},
+                        "UpdatedBy" = {actor}
+                    WHERE "ProjectId" = {projectId}
+                      AND "Status" = {LoopStatus.Stopped.ToString()}
+                    """,
+                    cancellationToken);
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Pauses a <see cref="LoopStatus.Running"/> loop. The deadline is kept so a later resume can
+    /// shift it by the paused duration; the reason becomes
+    /// <see cref="LoopStopReason.PausedByHuman"/> and the actor/time are recorded.
+    /// </summary>
+    public Task<ProjectLoopTransitionResult> PauseAsync(
+        Guid projectId,
+        string actor,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        actor = ValidateActor(actor);
+
+        return ApplyAsync(
+            projectId,
+            [LoopStatus.Running],
+            async _ =>
+            {
+                await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+                return await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "ProjectLoops"
+                    SET "Status" = {LoopStatus.Paused.ToString()},
+                        "StopReason" = {LoopStopReason.PausedByHuman.ToString()},
+                        "StopDetail" = {$"Paused by {actor}."},
+                        "UpdatedAt" = {now},
+                        "UpdatedBy" = {actor}
+                    WHERE "ProjectId" = {projectId}
+                      AND "Status" = {LoopStatus.Running.ToString()}
+                    """,
+                    cancellationToken);
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Resumes a <see cref="LoopStatus.Paused"/> loop. Time spent paused does not consume the
+    /// wall-clock budget: the deadline is shifted forward by the paused duration (the time since
+    /// <see cref="ProjectLoop.UpdatedAt"/> was written by the pause). When the row has no deadline,
+    /// one is set to <c>now + MaxLoopDuration</c>. The stop reason/detail are cleared and the
+    /// actor/time are recorded.
+    /// </summary>
+    public async Task<ProjectLoopTransitionResult> ResumeAsync(
+        Guid projectId,
+        string actor,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        actor = ValidateActor(actor);
+
+        return await ApplyAsync(
+            projectId,
+            [LoopStatus.Paused],
+            async current =>
+            {
+                var deadline = ResumeDeadline(current, now, _maxLoopDuration);
+                await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+                return await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "ProjectLoops"
+                    SET "Status" = {LoopStatus.Running.ToString()},
+                        "DeadlineAt" = {deadline},
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL,
+                        "UpdatedAt" = {now},
+                        "UpdatedBy" = {actor}
+                    WHERE "ProjectId" = {projectId}
+                      AND "Status" = {LoopStatus.Paused.ToString()}
+                    """,
+                    cancellationToken);
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Stops a Running or Paused loop with <see cref="LoopStopReason.StoppedByHuman"/> and the
+    /// supplied human-readable <paramref name="detail"/>. The start time and deadline are kept as
+    /// history and the actor/time are recorded.
+    /// </summary>
+    public Task<ProjectLoopTransitionResult> StopAsync(
+        Guid projectId,
+        string actor,
+        string detail,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        actor = ValidateActor(actor);
+        ArgumentNullException.ThrowIfNull(detail);
+
+        return ApplyAsync(
+            projectId,
+            [LoopStatus.Running, LoopStatus.Paused],
+            async current =>
+            {
+                await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+                return await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "ProjectLoops"
+                    SET "Status" = {LoopStatus.Stopped.ToString()},
+                        "StopReason" = {LoopStopReason.StoppedByHuman.ToString()},
+                        "StopDetail" = {detail},
+                        "UpdatedAt" = {now},
+                        "UpdatedBy" = {actor}
+                    WHERE "ProjectId" = {projectId}
+                      AND "Status" = {current.Status.ToString()}
+                    """,
+                    cancellationToken);
+            },
+            cancellationToken);
     }
 
     /// <summary>
@@ -70,7 +275,7 @@ public sealed class ProjectLoopStore(IDbContextFactory<AtriumDbContext> factory,
         DateTimeOffset now,
         CancellationToken cancellationToken = default)
     {
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
 
         var affected = await db.Database.ExecuteSqlInterpolatedAsync(
             $"""
@@ -86,5 +291,81 @@ public sealed class ProjectLoopStore(IDbContextFactory<AtriumDbContext> factory,
             cancellationToken);
 
         return affected == 1;
+    }
+
+    /// <summary>
+    /// Reads the row, refuses states outside <paramref name="allowed"/>, and then runs a
+    /// conditional UPDATE keyed by the status that was read. A zero-row update means another actor
+    /// won the race, not that the transition should be retried silently.
+    /// </summary>
+    private async Task<ProjectLoopTransitionResult> ApplyAsync(
+        Guid projectId,
+        LoopStatus[] allowed,
+        Func<ProjectLoop, Task<int>> update,
+        CancellationToken cancellationToken)
+    {
+        var current = await GetOrCreateAsync(projectId, cancellationToken);
+        if (!allowed.Contains(current.Status))
+        {
+            return new ProjectLoopTransitionResult(
+                ProjectLoopTransitionOutcome.InvalidState,
+                current);
+        }
+
+        var affected = await update(current);
+        var after = await ReadAsync(projectId, cancellationToken) ?? current;
+
+        return new ProjectLoopTransitionResult(
+            affected == 1
+                ? ProjectLoopTransitionOutcome.Changed
+                : ProjectLoopTransitionOutcome.Conflict,
+            after);
+    }
+
+    private async Task<ProjectLoop?> ReadAsync(Guid projectId, CancellationToken cancellationToken)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+        return await db.ProjectLoops
+            .AsNoTracking()
+            .SingleOrDefaultAsync(x => x.ProjectId == projectId, cancellationToken);
+    }
+
+    private static string ValidateActor(string actor)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+        var trimmed = actor.Trim();
+
+        if (trimmed.Length > MaxActorLength)
+        {
+            throw new ArgumentException(
+                $"The actor must be at most {MaxActorLength} characters.",
+                nameof(actor));
+        }
+
+        return trimmed;
+    }
+
+    /// <summary>
+    /// Resume keeps the remaining running budget: the original deadline moves forward by the time
+    /// spent paused. A row without a deadline starts a fresh budget. All time comes from the
+    /// caller's clock so tests are deterministic.
+    /// </summary>
+    private static DateTimeOffset ResumeDeadline(
+        ProjectLoop loop,
+        DateTimeOffset now,
+        TimeSpan maxLoopDuration)
+    {
+        if (loop.DeadlineAt is not { } deadline)
+        {
+            return now + maxLoopDuration;
+        }
+
+        var pausedFor = now - loop.UpdatedAt;
+        if (pausedFor < TimeSpan.Zero)
+        {
+            pausedFor = TimeSpan.Zero;
+        }
+
+        return deadline + pausedFor;
     }
 }

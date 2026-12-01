@@ -74,6 +74,7 @@ public static class DemoDashboard
         };
 
         return new DashboardSnapshot(
+            null,
             "AgentAtrium",
             @"D:\dev\agentatrium",
             "dev",

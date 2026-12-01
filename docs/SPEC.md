@@ -137,6 +137,8 @@ while not stopped:
 
 A project-level stop is persisted in `ProjectLoops.StopReason` (`LoopStopReason`) with a human-readable `StopDetail`. A task that leaves the queue for a reason other than success is persisted in `TaskItems.StopReason` (`TaskStopReason`) and `StopDetail`, so a retry prompt and the board can explain why.
 
+Human loop transitions are durable and conditional: Start is allowed only from Stopped, Pause only from Running, Resume only from Paused, and Stop from Running or Paused. Start sets the deadline from `Supervisor:MaxLoopHours`; Pause keeps it; Resume shifts it forward by the paused duration so time spent paused does not consume the loop's wall-clock budget. Every transition records the actor and time, and a concurrent transition is reported as a conflict rather than overwritten.
+
 ### Definition of done
 
 A task is done only when:
@@ -247,6 +249,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - Card: title, role, priority, agent avatar, elapsed time.
 - Click a card: select the agent in the detail panel.
 - Detail panel: state, current task, reasoning summary, tool calls, cost, approval card.
+- Supervisor card: loop state pill, stop reason/detail, claimable queue depth, active task, last supervisor tick and worker-alive dot. Start is offered only while Stopped, Pause/Stop while Running, and Resume/Stop while Paused. An action re-reads the durable row; an invalid or lost race shows a message and the real state instead of an optimistic change. Live updates use the supervisor event plus a five-second poll.
 
 ### Office
 
@@ -265,14 +268,14 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 ### Settings (M3+)
 
 - Projects, roles, agent instances, budgets, OpenCode servers, theme.
-- Start/Pause/Stop the loop per project.
+- Start/Pause/Stop the loop per project is available on the board from M2.12a; Settings will add the project-level configuration behind it.
 
 ## 12. Safety and budgets
 
 - One git worktree per task run. Never let two coding agents share a checkout.
 - No autonomous merge, deploy or destructive command without a project policy and, by default, a human gate.
 - Provider keys stay in OpenCode's configuration. AgentAtrium never stores them.
-- The app is a control surface for shell-capable agents. Do not expose it publicly without auth. LAN/VPN first.
+- The app is a control surface for shell-capable agents. Do not expose it publicly without auth. LAN/VPN first. The loop control API (`/api/loop/...`) is unauthenticated in M2 and follows the same rule.
 - Budgets: per task, per project, per day. Hard stop, not a warning.
 - Kill switch: Stop detaches the supervisor, cancels the run and leaves the worktree for inspection.
 

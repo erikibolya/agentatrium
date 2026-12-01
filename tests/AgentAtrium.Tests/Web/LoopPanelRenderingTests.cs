@@ -1,0 +1,331 @@
+#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Supervisor;
+using AgentAtrium.Web.Components.Dashboard;
+using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// Renders <see cref="LoopPanel"/> against the Postgres fixture. States, button sets and messages
+/// are asserted from the rendered markup; actions drive the real component method and then the
+/// test re-reads the persisted row.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task StoppedLoop_RendersStartOnlyAndThePersistedStopReason()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.QueueEmpty,
+            "No ready task and no active run (worker 'worker-1').",
+            readyTasks: 2);
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
+
+        Assert.Contains(">Stopped<", host.Html);
+        Assert.Contains("Queue empty", host.Html);
+        Assert.Contains("No ready task and no active run (worker 'worker-1').", host.Html);
+        Assert.Contains("2 ready", host.Html);
+        Assert.Contains("data-loop-action=\"start\"", host.Html);
+        Assert.DoesNotContain("data-loop-action=\"pause\"", host.Html);
+        Assert.DoesNotContain("data-loop-action=\"resume\"", host.Html);
+        Assert.DoesNotContain("data-loop-action=\"stop\"", host.Html);
+        Assert.Contains("Supervisor worker is not running", host.Html);
+    }
+
+    [Fact]
+    public async Task RunningLoop_RendersPauseAndStopWithQueueActiveTaskAndLiveWorker()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Running,
+            readyTasks: 1,
+            activeTaskTitle: "persisted-active-task");
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        state.MarkAlive("worker-1");
+        state.Tick();
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id, state, time);
+
+        Assert.Contains(">Running<", host.Html);
+        Assert.Contains("1 ready", host.Html);
+        Assert.Contains("persisted-active-task", host.Html);
+        Assert.Contains("data-loop-action=\"pause\"", host.Html);
+        Assert.Contains("data-loop-action=\"stop\"", host.Html);
+        Assert.DoesNotContain("data-loop-action=\"start\"", host.Html);
+        Assert.Contains("Supervisor worker-1 is alive", host.Html);
+        Assert.Contains("tick ", host.Html);
+    }
+
+    [Fact]
+    public async Task PausedLoop_RendersResumeAndStopAndThePauseReason()
+    {
+        var graph = await SeedLoopAsync(
+            LoopStatus.Paused,
+            LoopStopReason.PausedByHuman,
+            "Paused by human.");
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
+
+        Assert.Contains(">Paused<", host.Html);
+        Assert.Contains("Paused by human", host.Html);
+        Assert.Contains("data-loop-action=\"resume\"", host.Html);
+        Assert.Contains("data-loop-action=\"stop\"", host.Html);
+        Assert.DoesNotContain("data-loop-action=\"start\"", host.Html);
+        Assert.DoesNotContain("data-loop-action=\"pause\"", host.Html);
+    }
+
+    [Fact]
+    public async Task StartAction_PersistsAndRendersTheReReadRunningState()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Stopped, LoopStopReason.QueueEmpty, "drained");
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: new ManualTimeProvider(Now));
+
+        await host.InvokeAsync(host.Panel.Component.StartLoopAsync);
+
+        Assert.Contains(">Running<", host.Html);
+        Assert.Contains("data-loop-action=\"pause\"", host.Html);
+        Assert.DoesNotContain("data-loop-action=\"start\"", host.Html);
+        Assert.DoesNotContain("Queue empty", host.Html);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, row.Status);
+        Assert.Null(row.StopReason);
+        Assert.Equal(Now.AddHours(8), row.DeadlineAt);
+    }
+
+    [Fact]
+    public async Task InvalidAction_RendersTheTypedMessageAndKeepsTheCurrentState()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Stopped, LoopStopReason.QueueEmpty, "drained");
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
+
+        await host.InvokeAsync(host.Panel.Component.PauseLoopAsync);
+
+        Assert.Contains("role=\"alert\"", host.Html);
+        Assert.Contains("Cannot pause the loop while it is Stopped.", host.Html);
+        Assert.Contains(">Stopped<", host.Html);
+        Assert.Contains("data-loop-action=\"start\"", host.Html);
+        Assert.DoesNotContain("data-loop-action=\"pause\"", host.Html);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, row.Status);
+        Assert.Equal(LoopStopReason.QueueEmpty, row.StopReason);
+    }
+
+    [Fact]
+    public async Task ActionLostToAnotherActor_ReReadsTheirStateInsteadOfShowingOptimisticState()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running);
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
+
+        Assert.Contains(">Running<", host.Html);
+
+        // Another actor pauses between the panel's read and the click.
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.ProjectLoops.SingleAsync();
+            row.Status = LoopStatus.Paused;
+            row.StopReason = LoopStopReason.PausedByHuman;
+            row.StopDetail = "Paused by another actor.";
+            row.UpdatedBy = "another-actor";
+            row.UpdatedAt = Now.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        await host.InvokeAsync(host.Panel.Component.PauseLoopAsync);
+
+        Assert.Contains("role=\"alert\"", host.Html);
+        Assert.Contains("Cannot pause the loop while it is Paused.", host.Html);
+        Assert.Contains(">Paused<", host.Html);
+        Assert.Contains("data-loop-action=\"resume\"", host.Html);
+        Assert.DoesNotContain("data-loop-action=\"pause\"", host.Html);
+        Assert.DoesNotContain(">Running<", host.Html);
+
+        await using var verify = Database.CreateDbContext();
+        var persisted = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Paused, persisted.Status);
+        Assert.Equal("another-actor", persisted.UpdatedBy);
+        Assert.Equal("Paused by another actor.", persisted.StopDetail);
+    }
+
+    [Fact]
+    public async Task DemoProject_RendersNoLoopControlsAndSaysWhy()
+    {
+        await using var host = await LoopPanelHost.StartAsync(Database, projectId: null);
+
+        Assert.Contains("Loop controls need a persisted project", host.Html);
+        Assert.DoesNotContain("data-loop-action=", host.Html);
+    }
+
+    private async Task<TaskGraph> SeedLoopAsync(
+        LoopStatus status,
+        LoopStopReason? reason = null,
+        string? detail = null,
+        int readyTasks = 0,
+        string? activeTaskTitle = null)
+    {
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+
+        var seedTask = await db.TaskItems.SingleAsync(task => task.Id == graph.Task.Id);
+        seedTask.Status = WorkItemStatus.Done;
+
+        for (var index = 0; index < readyTasks; index++)
+        {
+            db.TaskItems.Add(new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = $"ready-{index}",
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = WorkItemStatus.Ready,
+                AvailableAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+                CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-5)
+            });
+        }
+
+        db.ProjectLoops.Add(new ProjectLoop
+        {
+            ProjectId = graph.Project.Id,
+            Status = status,
+            StopReason = reason,
+            StopDetail = detail,
+            StartedAt = status is LoopStatus.Running or LoopStatus.Paused ? Now.AddHours(-1) : null,
+            DeadlineAt = status is LoopStatus.Running or LoopStatus.Paused ? Now.AddHours(7) : null,
+            UpdatedAt = Now.AddMinutes(-1),
+            UpdatedBy = ProjectLoopActors.Human
+        });
+
+        await db.SaveChangesAsync();
+
+        if (activeTaskTitle is not null)
+        {
+            var activeTask = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = activeTaskTitle,
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = WorkItemStatus.Running,
+                AvailableAt = DateTimeOffset.UtcNow.AddMinutes(-10),
+                CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-10)
+            };
+            db.TaskItems.Add(activeTask);
+            await db.SaveChangesAsync();
+
+            db.Runs.Add(new Run
+            {
+                TaskId = activeTask.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Running,
+                Attempt = 1,
+                StartedAt = Now.AddMinutes(-5)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        return graph;
+    }
+
+    private sealed class LoopPanelHost : IAsyncDisposable
+    {
+        private readonly ServiceProvider _provider;
+        private readonly ComponentTestRenderer _renderer;
+        private readonly ParameterView _parameters;
+
+        private LoopPanelHost(
+            ServiceProvider provider,
+            ComponentTestRenderer renderer,
+            ParameterView parameters,
+            RenderedComponent<LoopPanel> panel)
+        {
+            _provider = provider;
+            _renderer = renderer;
+            _parameters = parameters;
+            Panel = panel;
+        }
+
+        public RenderedComponent<LoopPanel> Panel { get; }
+
+        public string Html => _renderer.GetHtml(Panel.ComponentId);
+
+        public static async Task<LoopPanelHost> StartAsync(
+            DatabaseHarness database,
+            Guid? projectId,
+            SupervisorState? supervisorState = null,
+            TimeProvider? time = null)
+        {
+            time ??= TimeProvider.System;
+            var factory = database.CreateFactory();
+            var state = supervisorState ?? new SupervisorState(time);
+
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
+            services.AddSingleton(time);
+            services.AddSingleton(new ProjectLoopStore(factory, time));
+            services.AddSingleton<ITaskQueue>(new DapperTaskQueue(factory));
+            services.AddSingleton(state);
+            services.AddSingleton(new SupervisorSignal(time));
+            services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+            services.AddSingleton<LoopControlService>();
+
+            var provider = services.BuildServiceProvider();
+            var renderer = new ComponentTestRenderer(provider);
+            var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["ProjectId"] = projectId
+            });
+
+            var panel = await renderer.RenderAsync<LoopPanel>(parameters);
+            return new LoopPanelHost(provider, renderer, parameters, panel);
+        }
+
+        public async Task InvokeAsync(Func<Task> action)
+        {
+            Task nextRender = Task.CompletedTask;
+
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                await action();
+
+                // Re-applying the same parameters makes ComponentBase render once more after the
+                // action has produced its final state; capture that render rather than the
+                // intermediate "busy" batch.
+                nextRender = _renderer.NextRenderAsync();
+                await Panel.Component.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _renderer.DisposeAsync();
+            await _provider.DisposeAsync();
+        }
+    }
+}

@@ -52,9 +52,9 @@ The first version is a modular monolith. The supervisor runs in the web process 
 
 The read path never mutates agent state.
 
-### 3.2 Supervisor loop (M2 skeleton)
+### 3.2 Supervisor loop (M2)
 
-The supervisor is a deterministic tick, not a prompt. `SupervisorWorker` is a `BackgroundService` that calls `SupervisorLoop.ExecuteOnceAsync` every `Supervisor:PollIntervalSeconds` (2 s by default) and projects the result into the in-memory `SupervisorState` (`IsAlive`, `WorkerId`, `Status`, `LastTick`, `ActiveTaskId`). A tick that throws is logged, reported as `error` and retried on the next poll; shutdown marks the worker stopped.
+The supervisor is a deterministic tick, not a prompt. `SupervisorWorker` is a `BackgroundService` that waits on the poll interval (`Supervisor:PollIntervalSeconds`, 2 s by default) or on a `SupervisorSignal`, then calls `SupervisorLoop.ExecuteOnceAsync`. Start/Pause/Resume/Stop actions raise the signal after the row is durable, so they take effect on the next tick instead of after the interval. The worker projects each result into the in-memory `SupervisorState` (`IsAlive`, `WorkerId`, `Status`, `LastTick`, `ActiveTaskId`) and raises `SupervisorEvents.Changed`; the board subscribes to that event and keeps a five-second poll as a fallback. A tick that throws is logged, reported as `error` and retried on the next poll or signal; shutdown marks the worker stopped.
 
 One tick:
 
@@ -69,7 +69,7 @@ The work source is consulted before the active-run check on purpose. Concurrency
 
 `LoopOutcome` is one of `Idle`, `RanTask`, `NoWork`, `Stopped(reason, detail)`. Stopping is idempotent: a human transition committed first is never overwritten, because the supervisor only updates a row that is still `Running`. A race returns `Idle` instead.
 
-All supervisor time comes from `TimeProvider`, so tests drive the loop with a manual clock. Budget, wall-clock, retry and repeated-failure gates are reserved for M2.12; the `SupervisorOptions` values for them are already bound and validated.
+All supervisor time comes from `TimeProvider`, so tests drive the loop with a manual clock. Budget, wall-clock, retry and repeated-failure gates are reserved for M2.12b; the `SupervisorOptions` values for them are already bound and validated.
 
 ### 3.3 Event projection
 
@@ -95,7 +95,7 @@ The supervisor's durable state is ordinary tables, not process memory:
 
 - `TaskItems` owns the queue. `AvailableAt` gates eligibility, `LeaseOwner`/`LeaseUntil` make a claim recoverable after a crash, and `StopReason`/`StopDetail` explain why a task left the queue. The partial indexes `ix_tasks_claim` and `ix_tasks_lease` are created by raw SQL in the M2 migration; they are intentionally not duplicated in the EF model.
 - `Runs` is one attempt. `Attempt` is unique per task, `WorktreePath`/`BranchName`/`CommitSha` point at the checkout, `PromptText` records what the agent was asked, `UsageJson` stores the provider usage payload, and the `Verify*` columns plus `FailureReason`/`Feedback` are the evidence for the next decision.
-- `ProjectLoops` is one row per project. `Status`, `StopReason`, `DeadlineAt`, `UpdatedAt`/`UpdatedBy` and `LastHeartbeatAt` are the outer loop's own state; a restart reads this row before doing anything else. Migration `M2QueueAndRuns` backfills one `Stopped` row per existing project, and `ProjectLoopStore.GetOrCreateAsync` creates it idempotently for later projects. The store always returns a detached entity. The loop stops a running project through `ProjectLoopStore.TryStopAsync`, a single conditional UPDATE that records the reason, detail, time and supervisor actor and is idempotent; a pause or stop written by a human first is never overwritten. Start and pause transitions remain M2.12.
+- `ProjectLoops` is one row per project. `Status`, `StopReason`, `DeadlineAt`, `UpdatedAt`/`UpdatedBy` and `LastHeartbeatAt` are the outer loop's own state; a restart reads this row before doing anything else. Migration `M2QueueAndRuns` backfills one `Stopped` row per existing project, and `ProjectLoopStore.GetOrCreateAsync` creates it idempotently for later projects. The store always returns a detached entity. The loop stops a running project through `ProjectLoopStore.TryStopAsync`, a single conditional UPDATE that records the reason, detail, time and supervisor actor and is idempotent; a pause or stop written by a human first is never overwritten. Human transitions are `StartAsync` (Stopped → Running; sets `StartedAt`, `DeadlineAt = now + MaxLoopHours`, clears the stop and heartbeat), `PauseAsync` (Running → Paused; keeps the deadline and records `PausedByHuman`), `ResumeAsync` (Paused → Running; clears the stop and shifts the deadline forward by the paused duration) and `StopAsync` (Running/Paused → Stopped; records `StoppedByHuman` and the detail). Each one reads the row, checks the expected status, and runs a conditional UPDATE keyed by that status; a lost race returns `Conflict` with the winner's row instead of overwriting it.
 - Migration `M2QueueAndRuns` repairs legacy rows before creating the unique indexes: it renumbers attempts per task, lifts `TaskItems.Attempts` to the highest run attempt, expires pending approvals on runs it supersedes, and closes all but the newest active run on a task (`StartedAt DESC`, then `Id DESC`) as `Failed` (`SupersededByMigration`) with a summary. It never deletes run, event or approval rows. `Down` reverses only the schema; the data repair is not undone.
 - Raw indexes, kept out of the EF model by design, enforce the queue invariants: at most one active run per task (`ux_runs_active_task`), unique attempt numbers within a task (`ux_runs_task_attempt`), and the active-run lookup (`ix_runs_active`).
 - `RunEvents.Id` is a UUIDv7, so event ids sort by creation time without a sequence round trip.
@@ -114,6 +114,14 @@ Every run gets one linked worktree. The contract is `IWorktreeService` in Core; 
 - `RemoveAsync` checks dirtiness before removing and refuses a dirty worktree unless forced. A lock or permission failure on a clean worktree is reported as `CommandFailed` with git's own stderr, never misclassified as dirty. Removal keeps the branch, so a reviewer, a retry or a later merge can still reach the commit.
 - Every git call uses `ProcessStartInfo.ArgumentList` with captured stdout/stderr, a two-minute timeout, `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`/`LANG=C` for stable diagnostics. No shell string is composed, so paths with spaces and shell metacharacters stay single arguments. A timeout kills the process tree, drains its output and reports `Timeout`. Failures carry a `WorktreeFailureReason` plus git stderr.
 - The service is stateless and registered as a singleton in `AddAtriumInfrastructure`.
+
+### 3.6 Loop control surface (M2.12a)
+
+The board controls the loop through one scoped `LoopControlService`, which owns both reads and actions. `GetStatusAsync` returns the durable row, the claimable queue depth, the active run/task and the in-memory worker snapshot. `StartAsync`, `PauseAsync`, `ResumeAsync` and `StopAsync` validate the project, persist through `ProjectLoopStore`, raise `SupervisorSignal`, publish `SupervisorEvents.Changed` and re-read the row; a rejected action returns a typed `LoopControlError` (`InvalidState` or `Conflict`) and a human-readable message, never a fabricated status.
+
+`LoopPanel.razor` renders the state pill, stop reason/detail, queue depth, active task, last tick and worker-alive dot. It renders only the buttons valid for the current state (Start for Stopped; Pause/Stop for Running; Resume/Stop for Paused), re-reads after every action, and shows the typed error when a race makes the click invalid. Live updates come from `SupervisorEvents` with a five-second `PeriodicTimer` fallback.
+
+The HTTP surface mirrors the service: `GET /api/loop/{projectId}` and `POST /api/loop/{projectId}/start|pause|resume|stop`, with 404 for an unknown project and 409 for an invalid or conflicting transition. M2 has no authentication; these endpoints and the board are a local/LAN control surface until the M5 auth boundary.
 
 ## 4. Key decisions
 

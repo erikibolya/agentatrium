@@ -1,0 +1,73 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Web.Models;
+using AgentAtrium.Web.Services;
+
+namespace AgentAtrium.Web.Api;
+
+/// <summary>
+/// HTTP surface for the board's loop controls. There is no authentication in M2: the endpoints
+/// are intended for a local/LAN control surface only and must not be exposed publicly.
+/// </summary>
+public static class LoopApi
+{
+    public static IEndpointRouteBuilder MapLoopApi(this IEndpointRouteBuilder app)
+    {
+        var group = app.MapGroup("/api/loop");
+
+        group.MapGet("/{projectId:guid}", async (
+            Guid projectId,
+            LoopControlService loops,
+            CancellationToken cancellationToken) =>
+        {
+            var result = await loops.GetStatusAsync(projectId, cancellationToken);
+            return result.Succeeded
+                ? Results.Ok(LoopStatusResponse.From(result.Status!))
+                : ToError(result);
+        });
+
+        group.MapPost("/{projectId:guid}/start", (
+            Guid projectId,
+            LoopControlService loops,
+            CancellationToken cancellationToken) =>
+            ExecuteAsync(loops.StartAsync(projectId, ProjectLoopActors.Human, cancellationToken)));
+
+        group.MapPost("/{projectId:guid}/pause", (
+            Guid projectId,
+            LoopControlService loops,
+            CancellationToken cancellationToken) =>
+            ExecuteAsync(loops.PauseAsync(projectId, ProjectLoopActors.Human, cancellationToken)));
+
+        group.MapPost("/{projectId:guid}/resume", (
+            Guid projectId,
+            LoopControlService loops,
+            CancellationToken cancellationToken) =>
+            ExecuteAsync(loops.ResumeAsync(projectId, ProjectLoopActors.Human, cancellationToken)));
+
+        group.MapPost("/{projectId:guid}/stop", (
+            Guid projectId,
+            LoopControlService loops,
+            CancellationToken cancellationToken) =>
+            ExecuteAsync(loops.StopAsync(projectId, ProjectLoopActors.Human, cancellationToken)));
+
+        return app;
+    }
+
+    private static async Task<IResult> ExecuteAsync(Task<LoopControlResult> operation)
+    {
+        var result = await operation;
+        return result.Succeeded
+            ? Results.Ok(LoopStatusResponse.From(result.Status!))
+            : ToError(result);
+    }
+
+    private static IResult ToError(LoopControlResult result) => result.Error switch
+    {
+        LoopControlError.ProjectNotFound => Results.NotFound(
+            new LoopErrorResponse("project_not_found", result.Message)),
+        LoopControlError.InvalidState => Results.Conflict(
+            new LoopErrorResponse("invalid_state", result.Message)),
+        LoopControlError.Conflict => Results.Conflict(
+            new LoopErrorResponse("conflict", result.Message)),
+        _ => Results.Problem(result.Message)
+    };
+}

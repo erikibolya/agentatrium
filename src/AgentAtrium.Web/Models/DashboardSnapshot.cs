@@ -5,6 +5,7 @@ using AgentAtrium.Supervisor;
 namespace AgentAtrium.Web.Models;
 
 public sealed record DashboardSnapshot(
+    Guid? ProjectId,
     string ProjectName,
     string ProjectPath,
     string Branch,
