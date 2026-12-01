@@ -7,6 +7,15 @@ public sealed class Project
     public string RepoPath { get; set; } = string.Empty;
     public string DefaultBranch { get; set; } = "main";
     public string? SetupCommand { get; set; }
+
+    /// <summary>
+    /// Full shell command line the supervisor runs in the task worktree. It is evaluated by the
+    /// host shell and is host-specific. It must not include a shell prefix: use
+    /// <c>call "verify.cmd"</c> on Windows and <c>'./verify.sh'</c> on Unix; the runner adds
+    /// <c>cmd.exe /d /c</c> or <c>/bin/sh -c</c> itself. On Unix a bare quoted path needs the
+    /// executable bit and a shebang; otherwise use <c>sh './verify.sh'</c>. Exit code 0 verifies
+    /// the run. It is a command line, not a bare script path.
+    /// </summary>
     public string? VerifyCommand { get; set; }
     public string? WorktreeRoot { get; set; }
     public decimal BudgetUsd { get; set; } = 25m;

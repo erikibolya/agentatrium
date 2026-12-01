@@ -89,7 +89,31 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Toy repo fixture creates a temp repo on `dev` | `ToyRepoFixtureTests.CreatesRepositoryOnDevBranchWithInitialCommit` | ✅ |
 | Toy repo commits and tracks changes | `ToyRepoFixtureTests.Commit_StagesAndRecordsChange` | ✅ |
 | Toy verify command gates on `verified.marker` | `ToyRepoFixtureTests.VerifyCommand_FailsWithoutMarkerAndSucceedsWithMarker` | ✅ |
+| Toy verify command line has no shell prefix | `ToyRepoFixtureTests.VerifyCommandLine_IsShellCommandWithoutAShellPrefix` | ✅ |
+| Toy verify command line runs through the runner | `ToyRepoFixtureTests.VerifyCommandLine_RunsThroughProcessCommandRunner` | ✅ |
 | Toy repo removes its temp directory | `ToyRepoFixtureTests.Dispose_RemovesTemporaryDirectory` | ✅ |
+| Command runner returns stdout and exit 0 | `ProcessCommandRunnerTests.RunAsync_ExitZero_CapturesStdoutWithoutThrowing` | ✅ |
+| Invalid timeout values throw `ArgumentOutOfRangeException` | `ProcessCommandRunnerTests.RunAsync_InvalidTimeoutValue_ThrowsArgumentOutOfRangeException` | ✅ |
+| Non-zero exit is returned with stderr | `ProcessCommandRunnerTests.RunAsync_NonZeroExit_IsReturnedWithCapturedStderr` | ✅ |
+| Timeout waits for the live-shell child to start, kills the tree and sets `TimedOut` | `ProcessCommandRunnerTests.RunAsync_Timeout_KillsLiveShellChildAndSetsTimedOut` | ✅ |
+| A child holding the output pipes returns partial output within one drain bound | `ProcessCommandRunnerTests.RunAsync_ChildHoldingPipes_ReturnsPartialOutputWithinBoundedDrainTimeout` | ✅ |
+| Cancellation during post-exit drain throws without hanging | `ProcessCommandRunnerTests.RunAsync_CancellationDuringPostExitDrain_ThrowsWithoutHanging` | ✅ |
+| Output is capped per stream with a truncation marker | `ProcessCommandRunnerTests.RunAsync_LargeStdoutAndStderr_TruncatesEachStreamWithMarker` | ✅ |
+| Working directory is honoured | `ProcessCommandRunnerTests.RunAsync_UsesWorkingDirectory` | ✅ |
+| Caller environment variables are merged | `ProcessCommandRunnerTests.RunAsync_MergesCallerEnvironmentVariables` | ✅ |
+| Arbitrary host environment variables are not inherited | `ProcessCommandRunnerTests.RunAsync_DoesNotInheritArbitraryHostEnvironment` | ✅ |
+| `dotnet --version` and NuGet locals work with the default environment | `ProcessCommandRunnerTests.RunAsync_DotnetCommands_WorkWithDefaultEnvironment` | ✅ |
+| A minimal `dotnet build` works with the default environment | `ProcessCommandRunnerTests.RunAsync_MinimalDotnetBuild_WorksWithDefaultEnvironment` | ✅ |
+| UTF-8 output is decoded by default | `ProcessCommandRunnerTests.RunAsync_DefaultEncoding_DecodesUtf8Output` | ✅ |
+| `OutputEncoding` decodes a custom code page | `ProcessCommandRunnerTests.RunAsync_OutputEncodingOption_DecodesCustomEncoding` | ✅ |
+| Quoted arguments reach the shell intact | `ProcessCommandRunnerTests.RunAsync_QuotedArguments_ReachTheShellIntact` | ✅ |
+| Windows spaces and trailing backslash survive verbatim | `ProcessCommandRunnerTests.RunAsync_WindowsCommandWithSpacesAndTrailingBackslash_IsPassedVerbatim` | ✅ Windows |
+| Repository path with spaces runs the verify command | `ProcessCommandRunnerTests.RunAsync_RepositoryPathWithSpaces_RunsVerifyCommandLine` | ✅ |
+| Missing working directory throws a typed exception | `ProcessCommandRunnerTests.RunAsync_MissingWorkingDirectory_ThrowsTypedException` | ✅ |
+| Missing shell throws a typed exception | `ProcessCommandRunnerTests.RunAsync_MissingShell_ThrowsTypedException` | ✅ |
+| Non-cmd Windows shell throws a typed exception | `ProcessCommandRunnerTests.RunAsync_NonCmdWindowsShell_ThrowsTypedException` | ✅ Windows |
+| Caller cancellation kills the live shell | `ProcessCommandRunnerTests.RunAsync_CallerCancellation_KillsLiveShellAndThrows` | ✅ |
+| Runner options use the documented defaults | `ProcessCommandRunnerTests.Options_UseContractDefaults` | ✅ |
 | Fake OpenCode server creates a session in the requested directory | `FakeOpenCodeServerTests.CreateSession_ReturnsRequestedDirectoryInDataEnvelope` | ✅ |
 | Fake OpenCode server rejects a top-level directory-only create | `FakeOpenCodeServerTests.CreateSession_RejectsTopLevelDirectoryOnly` | ✅ |
 | Fake OpenCode create rejects an unknown top-level property | `FakeOpenCodeServerTests.CreateSession_RejectsUnknownProperty` | ✅ |
@@ -177,6 +201,8 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Event projection into agent state | — | ⏳ M1 |
 | Queue claim with `SKIP LOCKED` | — | ⏳ M2 |
 | Supervisor drains a toy queue | — | ⏳ M2 |
+| Supervisor runs the project verify command in the worktree | — | ⏳ M2 |
+| Post-exit child containment (background child outlives the shell) | — | ⏳ M2.7b |
 | Review rejection returns to Ready | — | ⏳ M3 |
 | Budget stop is persisted | — | ⏳ M4 |
 | Office canvas mounts and destroys | — | ⏳ M1 |
@@ -185,7 +211,7 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 
 `tests/AgentAtrium.Tests/Fixtures/` holds the deterministic fixtures for the M2 supervisor:
 
-- `ToyRepoFixture` creates a disposable git repository on `dev` with local identity and signing config, one initial commit, and `verify.sh`/`verify.cmd` scripts that exit 0 only when `verified.marker` exists. Use `RunGit`, `WriteFile`, `Commit` and `RunVerify`.
+- `ToyRepoFixture` creates a disposable git repository on `dev` with local identity and signing config, one initial commit, and `verify.sh`/`verify.cmd` scripts that exit 0 only when `verified.marker` exists. Use `RunGit`, `WriteFile`, `Commit`, `RunVerify` or `VerifyCommandLine`. The optional constructor argument names the temp directory; pass a name with spaces to exercise shell quoting.
 - `FakeOpenCodeServer` runs Kestrel on a random loopback port and records every request. It serves the published v2 envelopes (`{ data: ... }`) for info, session create/get, agent, model, prompt, wait, messages, stats, diff, interrupt, active sessions and the session permission list. Request bodies are strict with the published `additionalProperties:false` rule: unknown top-level properties are rejected, create requires `location.directory`, agent rejects a `model`, prompt requires `text`, and model requires `Model.Ref`. It also rejects `order` combined with `cursor`. Modes: `Succeed`, `SucceedWithEdit`, `Fail` (502 SkillLoadError on prompt, 503 on wait), `Hang`, `WrongDirectory` and `PermissionAsked`. `MessagePageSize` exercises cursor following, `PromptStatusCode` selects 202/204, `PromptFailureStatusCode` selects 500/502, `PromptFailureTag` selects SkillLoadError vs a proxy 502, `WaitFailureBodyDelayMs` stalls a 503 body for timeout tests, `ReturnMalformedJson` exercises protocol errors, `InfoEndpointAvailable` and `HealthEndpointAvailable` exercise the health fallback, and `basePath` exercises BaseAddress prefixes. Use `CreateClient()` and `FindSession(id)` for assertions.
 
 Supervisor tests must use these fixtures rather than a real OpenCode server or the main checkout.
@@ -199,7 +225,7 @@ Supervisor tests must use these fixtures rather than a real OpenCode server or t
 | Create session | `session.create` `POST /api/session` | Body `{ location: { directory }, title }`; response `{ data: Session.Info }`; directory is `data.location.directory` |
 | Select agent | `session.switchAgent` `POST /api/session/{id}/agent` | Body `{ agent }` only; 204 |
 | Select model | `session.switchModel` `POST /api/session/{id}/model` | Body `{ model: { id, providerID, variant? } }`; 204 |
-| Prompt | `session.prompt` `POST /api/session/{id}/prompt` | Body `{ text }`; 200 is the published queued response; 202/204 are tolerated; 502 is SkillLoadError |
+| Prompt | `session.prompt` `POST /api/session/{id}/prompt` | Body `{ text }`; 200 is the published queued response; 202/204 are tolerated; 502 is SkillLoadError only when the body `_tag` is SkillLoadError |
 | Wait | `experimental.session.wait` `POST /api/experimental/session/{id}/wait` | 204 only, meaning the agent stopped/idle; 404 is SessionNotFound; idle is not success |
 | Messages | `session.message.list` `GET /api/session/{id}/message` | `{ data: Session.Message.Info[], cursor }`; assistant has `content[]`, user has `text`; first page `order=asc&limit=100`, later pages `limit=100&cursor=...` without `order`; follow `cursor.next` |
 | Stats | `experimental.session.stats` `GET /api/experimental/session/stats` | `{ data: SessionStats.Info }`; `sessions` is an integer and `tokens` is `TokenUsage.Info`; per-session cost/tokens and outcome come from `session.get` |
@@ -223,6 +249,27 @@ Failure mapping:
 - A `BaseAddress` path such as `http://host/opencode/` is preserved when resolving `/api/session`.
 
 The deadline tests use short (600 ms) deadlines and bounded outer tokens, so a regression cannot hang the suite.
+
+### Verify command contract
+
+- `Project.VerifyCommand` is a full shell command line **without a shell prefix**. The runner adds `cmd.exe /d /c` on Windows or `/bin/sh -c` on Unix. It is host-specific: use `call "verify.cmd"` on Windows and `'./verify.sh'` on Unix.
+- The supervisor verify step is planned for M2.10; `ProcessCommandRunner` is implemented and tested, but supervisor wiring is **not covered yet**. When wired, the supervisor passes the command line and the task worktree as the working directory.
+- Windows: `ProcessCommandRunner` runs `cmd.exe /d /c <commandLine>` and passes the command line through raw `ProcessStartInfo.Arguments`, so `.NET` cannot requote spaces or double a trailing backslash. `WindowsShell` must be `cmd.exe` or a full path to `cmd.exe`; anything else throws `CommandExecutionException` with `UnsupportedShell`.
+- Unix: the runner runs `/bin/sh -c <commandLine>` through `ArgumentList`. `UnixShell` must be a POSIX `sh`-compatible shell that accepts `-c`.
+- `ToyRepoFixture.VerifyCommandLine` emits the same host-specific command line: `call "<path>"` on Windows and `'<path>'` on Unix. Stored commands must not include `cmd.exe /c` or `/bin/sh -c`; the runner adds the shell.
+- On Unix, a bare quoted path such as `'./verify.sh'` relies on the script's executable bit and shebang. If the script is not executable, store `sh './verify.sh'` as the command line instead; the runner still supplies `/bin/sh -c`.
+- Exit 0 means verified. A non-zero exit is a normal `CommandResult`, not an exception. `CommandExecutionException` is reserved for `InvalidWorkingDirectory`, `UnsupportedShell` and `StartFailed`; caller cancellation throws `OperationCanceledException`, and invalid arguments or invalid timeout values throw `ArgumentException` / `ArgumentOutOfRangeException`.
+- A command that exceeds its runtime timeout is a result, not an exception: `TimedOut = true`. While the shell is running, the timeout kills the shell and its descendants (best effort). A background child that outlives the shell is **not guaranteed** to be killed; see the M2.7b limitation. `ExitCode` may be `-1` when the shell had not exited after the kill.
+- Pipes are drained within one total `OutputDrainTimeout` budget (default five seconds), not a fresh timeout per await. When the budget expires the runner cancels and closes the readers and returns the already captured partial output. Caller cancellation during the drain attempts to kill the live shell tree and throws `OperationCanceledException`; it cannot contain a child that outlived the shell (M2.7b).
+- The child environment starts empty. Only `CommandRunnerOptions.InheritedEnvironmentVariables` is copied from the host, then caller-provided variables are merged. Windows: `SystemRoot`, `windir`, `PATH`, `PATHEXT`, `COMSPEC`, `TEMP`, `TMP`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `ProgramData`, `ProgramFiles`, `CommonProgramFiles`, `SystemDrive`, `PSModulePath`, `DOTNET_ROOT`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES`. Unix: `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ`, `DOTNET_ROOT`, `DOTNET_CLI_HOME`, `NUGET_PACKAGES`. Everything else in the environment is dropped. This filters environment variables only, not filesystem or network access: the child still runs as the app user with the same filesystem and network reach.
+- Captured output is capped at 64 KB per stream by default. A capped stream ends with `CommandResult.TruncationMarker` and sets `Truncated`. `OutputEncoding` defaults to UTF-8; legacy Windows tools that emit OEM output need an explicit code page (register `CodePagesEncodingProvider` first on .NET Core/.NET 5+).
+
+### Process containment limitation (M2.7b)
+
+- While the shell is running, timeout and cancellation call `Process.Kill(entireProcessTree: true)`. This is best effort and covers descendants the OS still reports as children of the live shell.
+- A background child that outlives the shell is **not contained or guaranteed to be killed**. The output drain bound only prevents that child from blocking the runner after the shell exits; it does not terminate it.
+- The live-shell timeout test asserts that its started child does not write its late marker. The post-exit pipe-holding and cancellation-drain tests intentionally make no such assertion.
+- OS-level containment is descoped from M2.7 and tracked as **M2.7b**: a Windows Job Object and a Unix process group / `setsid` session.
 
 ## 4. Commands
 
@@ -278,5 +325,6 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | OpenCode run API | Supervisor starts a run | `location.directory`; `/agent` then `/model`; prompt 200/202/204; 204-only wait; messages cursor; aggregate stats + session cost; diff status; timeout interrupt |
 | Supervisor loop | Start a project loop | Queue drains; stop reason recorded |
 | Task prompt | Supervisor starts a run | Exact attempt 1 and retry prompts; 4 KB feedback tail; constraints present |
+| Verify command runner | Supervisor verify step (planned; runner only today) | Runner returns exit code, streams, timeout and truncation; supervisor wiring is not covered yet |
 | Approval | Click approve | Run resumes; approval row is approved |
 | Budget guard | Exhaust a task budget | Run stops; task blocked with reason |

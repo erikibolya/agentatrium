@@ -22,12 +22,31 @@ public sealed class ToyRepoFixture : IDisposable
 
     private int _disposed;
 
-    public ToyRepoFixture()
+    /// <summary>Creates a disposable toy repository.</summary>
+    /// <param name="repositoryName">
+    /// Optional final directory name. Tests that exercise shell quoting pass a name containing
+    /// spaces; it must be a plain directory name, not a path.
+    /// </param>
+    public ToyRepoFixture(string? repositoryName = null)
     {
+        if (repositoryName is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(repositoryName);
+            if (System.IO.Path.IsPathRooted(repositoryName) ||
+                repositoryName.Contains('/') ||
+                repositoryName.Contains('\\') ||
+                repositoryName is "." or "..")
+            {
+                throw new ArgumentException(
+                    "The repository name must be a plain directory name.",
+                    nameof(repositoryName));
+            }
+        }
+
         Path = System.IO.Path.Combine(
             System.IO.Path.GetTempPath(),
             "agentatrium-fixtures",
-            "toy-repo-" + Guid.NewGuid().ToString("N"));
+            repositoryName ?? "toy-repo-" + Guid.NewGuid().ToString("N"));
 
         Directory.CreateDirectory(Path);
 
@@ -47,11 +66,21 @@ public sealed class ToyRepoFixture : IDisposable
 
     /// <summary>
     /// The OS-specific verify script path. Run it through a shell (<c>cmd</c> on Windows,
-    /// <c>sh</c> elsewhere) or use <see cref="RunVerify"/>.
+    /// <c>sh</c> elsewhere), use <see cref="VerifyCommandLine"/> or use <see cref="RunVerify"/>.
     /// </summary>
     public string VerifyCommand => OperatingSystem.IsWindows()
         ? System.IO.Path.Combine(Path, "verify.cmd")
         : System.IO.Path.Combine(Path, "verify.sh");
+
+    /// <summary>
+    /// Full shell command line that runs <see cref="VerifyCommand"/> and is directly usable as
+    /// <c>ICommandRunner.RunAsync</c>'s command line. The command line has no shell prefix; the
+    /// runner adds <c>cmd.exe /d /c</c> or <c>/bin/sh -c</c> itself. This mirrors the project
+    /// contract: <c>Project.VerifyCommand</c> is a command line, not a bare script path.
+    /// </summary>
+    public string VerifyCommandLine => OperatingSystem.IsWindows()
+        ? $"call \"{VerifyCommand}\""
+        : QuoteForPosixShell(VerifyCommand);
 
     /// <summary>Runs git in the repository and returns its exit code and output without throwing on failure.</summary>
     public CommandResult RunGit(params string[] arguments)
@@ -217,6 +246,8 @@ public sealed class ToyRepoFixture : IDisposable
 
         RequireSuccess(Commit(InitialCommitMessage), "initial commit");
     }
+
+    private static string QuoteForPosixShell(string value) => "'" + value.Replace("'", "'\\''") + "'";
 
     private static void RequireSuccess(CommandResult result, string operation)
     {
