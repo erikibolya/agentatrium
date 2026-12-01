@@ -6,9 +6,10 @@ using Microsoft.EntityFrameworkCore;
 namespace AgentAtrium.Infrastructure.Data;
 
 /// <summary>
-/// PostgreSQL implementation of <see cref="IRunEventSink"/>. Each emit is one short write in its
-/// own context. This is a best-effort timeline: the caller logs a failed write and continues, and
-/// the <c>Run</c> row remains the primary evidence.
+/// PostgreSQL implementation of <see cref="IRunEventSink"/>. <see cref="EmitAsync"/> is one short
+/// write in its own context; <see cref="CreateEvent"/> builds an unsaved row so a caller can insert
+/// the event in its own transaction. The ordinary timeline is best effort: the caller logs a failed
+/// write and continues, and the <c>Run</c> row remains the primary evidence.
 /// </summary>
 /// <remarks>
 /// The timestamp is strictly increasing per process even when the injected clock has a coarse
@@ -30,21 +31,27 @@ public sealed class RunEventStore(
         object? payload,
         CancellationToken cancellationToken = default)
     {
+        var runEvent = CreateEvent(runId, type, payload);
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        db.RunEvents.Add(runEvent);
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    public RunEvent CreateEvent(Guid runId, string type, object? payload)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(type);
 
         var json = payload is null ? "{}" : JsonSerializer.Serialize(payload, JsonOptions);
 
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        db.RunEvents.Add(new RunEvent
+        return new RunEvent
         {
             Id = Guid.CreateVersion7(),
             RunId = runId,
             Type = type,
             PayloadJson = json,
             CreatedAt = NextTimestamp()
-        });
-
-        await db.SaveChangesAsync(cancellationToken);
+        };
     }
 
     private DateTimeOffset NextTimestamp()

@@ -138,7 +138,8 @@ public sealed class RunLifecycle(
     /// <summary>
     /// Temporary M2 policy: a verified run is the review. The conditional Review -> Done update
     /// and the agent cost update commit in one transaction, so a second application sees a
-    /// non-Review task and writes nothing.
+    /// non-Review task and writes nothing. The transaction runs through the provider execution
+    /// strategy because production enables Npgsql retries; a plain user transaction would throw.
     /// </summary>
     private async Task<RunLifecycleResult> CompleteReviewAsync(
         RunOutcome outcome,
@@ -152,41 +153,67 @@ public sealed class RunLifecycle(
         var toName = to.ToString();
         var detail = $"Run {outcome.RunId} succeeded; the task moved Review -> Done under the temporary M2 auto-complete policy.";
 
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var completion = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {toName},
+                        "CompletedAt" = {now},
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL
+                    WHERE "Id" = {claim.TaskId}
+                      AND "Status" = {fromName}
+                    """,
+                    ct);
 
-        var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
-            $"""
-            UPDATE "TaskItems"
-            SET "Status" = {toName},
-                "CompletedAt" = {now},
-                "StopReason" = NULL,
-                "StopDetail" = NULL
-            WHERE "Id" = {claim.TaskId}
-              AND "Status" = {fromName}
-            """,
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<ReviewCompletion>(
+                        false,
+                        new ReviewCompletion(false, null, 0));
+                }
+
+                var run = outcome.RunId is { } completedRunId
+                    ? await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == completedRunId, ct)
+                    : null;
+
+                var agentRows = 0;
+                if (run is not null)
+                {
+                    agentRows = await UpdateAgentAsync(
+                        db,
+                        run.AgentInstanceId,
+                        AgentState.Idle,
+                        run.CostUsd,
+                        now,
+                        ct);
+                }
+
+                return new TransactionStep<ReviewCompletion>(
+                    true,
+                    new ReviewCompletion(true, run, agentRows));
+            },
             cancellationToken);
 
-        if (taskRows != 1)
+        if (!completion.Applied)
         {
-            await transaction.RollbackAsync(CancellationToken.None);
             var current = await ReadTaskStatusAsync(claim.TaskId, CancellationToken.None);
 
             logger.LogInformation(
-                "Task {TaskId} was {Status} instead of Review when run {RunId} succeeded; the success was already applied or reviewed. No agent cost was added.",
+                "Task {TaskId} was {Status} instead of Review when run {RunId} succeeded; the success was already applied or reviewed. This application did not add agent cost.",
                 claim.TaskId,
                 current?.ToString() ?? "missing",
                 outcome.RunId);
 
             return NoOp(
-                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"}, not Review; the success was already applied or reviewed.",
+                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"}, not Review; the success was already applied or reviewed (this application added no cost).",
                 outcome.RunId);
         }
 
-        var run = outcome.RunId is { } completedRunId
-            ? await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == completedRunId, cancellationToken)
-            : null;
-        var agentRows = 0;
+        var run = completion.Run;
+        var agentRows = completion.AgentRows;
 
         if (run is null)
         {
@@ -195,26 +222,13 @@ public sealed class RunLifecycle(
                 outcome.RunId,
                 claim.TaskId);
         }
-        else
+        else if (agentRows != 1)
         {
-            agentRows = await UpdateAgentAsync(
-                db,
+            logger.LogWarning(
+                "Agent {AgentId} for run {RunId} no longer exists; the task moved Review -> Done but no agent state or cost was recorded.",
                 run.AgentInstanceId,
-                AgentState.Idle,
-                run.CostUsd,
-                now,
-                cancellationToken);
-
-            if (agentRows != 1)
-            {
-                logger.LogWarning(
-                    "Agent {AgentId} for run {RunId} no longer exists; the task moved Review -> Done but no agent state or cost was recorded.",
-                    run.AgentInstanceId,
-                    outcome.RunId);
-            }
+                outcome.RunId);
         }
-
-        await transaction.CommitAsync(cancellationToken);
 
         var costAdded = agentRows == 1 && run is not null ? run.CostUsd : 0m;
 
@@ -259,8 +273,8 @@ public sealed class RunLifecycle(
     /// <summary>
     /// Leaves a successful task in Review for the M3 reviewer gate. The durable marker is the
     /// <c>review.pending</c> event for the run: a second application finds it and does not add the
-    /// cost again. A transaction-scoped advisory lock on the run serializes concurrent
-    /// applications while the marker is checked, the agent is updated and the event is written.
+    /// cost again. The advisory lock, marker check, agent update and marker insert run in one
+    /// execution-strategy transaction, so the marker and the cost commit or roll back together.
     /// </summary>
     private async Task<RunLifecycleResult> LeaveReviewPendingAsync(
         RunOutcome outcome,
@@ -288,58 +302,114 @@ public sealed class RunLifecycle(
             };
         }
 
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var detail = $"Run {runId} succeeded; Supervisor:AutoCompleteReview is disabled, so the task stays in Review for the M3 reviewer gate.";
 
-        var current = await ReadTaskStatusAsync(db, claim.TaskId, cancellationToken);
-        if (current != review)
+        var pending = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var current = await ReadTaskStatusAsync(db, claim.TaskId, ct);
+                if (current != review)
+                {
+                    return new TransactionStep<ReviewPendingCompletion>(
+                        false,
+                        new ReviewPendingCompletion(ReviewPendingKind.NotReview, current, null, 0));
+                }
+
+                // Serialize concurrent applications of the same run. The marker is inserted through
+                // this same context and transaction; the transaction-scoped advisory lock makes a
+                // second applier wait until this transaction commits, then its marker check sees
+                // the committed marker and returns NoOp instead of adding the cost again.
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtext({runId.ToString()}), 0)",
+                    ct);
+
+                var alreadyApplied = await db.RunEvents
+                    .AsNoTracking()
+                    .AnyAsync(
+                        row => row.RunId == runId && row.Type == ReviewPendingEventType,
+                        ct);
+
+                if (alreadyApplied)
+                {
+                    return new TransactionStep<ReviewPendingCompletion>(
+                        false,
+                        new ReviewPendingCompletion(ReviewPendingKind.AlreadyApplied, review, null, 0));
+                }
+
+                var run = await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == runId, ct);
+                var agentRows = 0;
+                if (run is not null)
+                {
+                    agentRows = await UpdateAgentAsync(
+                        db,
+                        run.AgentInstanceId,
+                        AgentState.Idle,
+                        run.CostUsd,
+                        now,
+                        ct);
+                }
+
+                var costAdded = agentRows == 1 && run is not null ? run.CostUsd : 0m;
+
+                // This event is the durable idempotency marker for the review-pending policy. It
+                // is inserted through the same context and transaction as the agent cost, so a
+                // failed marker write rolls the cost back and a committed marker always has the
+                // cost. Unlike task.transitioned, it is not a post-commit best-effort event.
+                var marker = events.CreateEvent(
+                    runId,
+                    ReviewPendingEventType,
+                    new
+                    {
+                        taskId = claim.TaskId,
+                        status = reviewName,
+                        actor = SupervisorActor,
+                        reason = "review.pending",
+                        detail,
+                        attempt = claim.Attempt,
+                        runId,
+                        agentId = run?.AgentInstanceId,
+                        costUsd = costAdded,
+                        commitSha = outcome.CommitSha,
+                        summary = outcome.Summary
+                    });
+
+                db.RunEvents.Add(marker);
+                await db.SaveChangesAsync(ct);
+
+                return new TransactionStep<ReviewPendingCompletion>(
+                    true,
+                    new ReviewPendingCompletion(ReviewPendingKind.Applied, review, run, agentRows));
+            },
+            cancellationToken);
+
+        if (pending.Kind == ReviewPendingKind.NotReview)
         {
-            await transaction.RollbackAsync(CancellationToken.None);
-
             logger.LogInformation(
                 "Task {TaskId} is {Status} instead of Review when run {RunId} succeeded; the success was already applied or reviewed.",
                 claim.TaskId,
-                current?.ToString() ?? "missing",
+                pending.Status?.ToString() ?? "missing",
                 runId);
 
             return NoOp(
-                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"}, not Review; the success was already applied or reviewed.",
+                $"Task {claim.TaskId} is {pending.Status?.ToString() ?? "missing"}, not Review; the success was already applied or reviewed.",
                 runId);
         }
 
-        // Serialize concurrent applications of the same run. A row lock would block the event
-        // sink's INSERT (its foreign key takes a KEY SHARE lock on the run row) from a second
-        // connection, so use a transaction-scoped advisory lock keyed by the run id instead. The
-        // event marker below is written while this lock is held, so the second applier sees it
-        // after the first commits.
-        await db.Database.ExecuteSqlInterpolatedAsync(
-            $"SELECT pg_advisory_xact_lock(hashtext({runId.ToString()}), 0)",
-            cancellationToken);
-
-        var alreadyApplied = await db.RunEvents
-            .AsNoTracking()
-            .AnyAsync(
-                row => row.RunId == runId && row.Type == ReviewPendingEventType,
-                cancellationToken);
-
-        if (alreadyApplied)
+        if (pending.Kind == ReviewPendingKind.AlreadyApplied)
         {
-            await transaction.RollbackAsync(CancellationToken.None);
-
             logger.LogInformation(
-                "Run {RunId} already emitted {EventType}; task {TaskId} was not changed again.",
+                "Run {RunId} already has the {EventType} marker and its agent cost; task {TaskId} stays in Review and was not changed again.",
                 runId,
                 ReviewPendingEventType,
                 claim.TaskId);
 
             return NoOp(
-                $"{ReviewPendingEventType} was already emitted for run {runId}; the success was already applied.",
+                $"Run {runId} already has the {ReviewPendingEventType} marker and its agent cost; the review-pending state was already committed and this application added no cost.",
                 runId);
         }
 
-        var run = await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == runId, cancellationToken);
-        var agentRows = 0;
-        var detail = $"Run {runId} succeeded; Supervisor:AutoCompleteReview is disabled, so the task stays in Review for the M3 reviewer gate.";
+        var run = pending.Run;
+        var agentRows = pending.AgentRows;
 
         if (run is null)
         {
@@ -348,47 +418,15 @@ public sealed class RunLifecycle(
                 runId,
                 claim.TaskId);
         }
-        else
+        else if (agentRows != 1)
         {
-            agentRows = await UpdateAgentAsync(
-                db,
+            logger.LogWarning(
+                "Agent {AgentId} for run {RunId} no longer exists; the task stays in Review but no agent state or cost was recorded.",
                 run.AgentInstanceId,
-                AgentState.Idle,
-                run.CostUsd,
-                now,
-                CancellationToken.None);
-
-            if (agentRows != 1)
-            {
-                logger.LogWarning(
-                    "Agent {AgentId} for run {RunId} no longer exists; the task stays in Review but no agent state or cost was recorded.",
-                    run.AgentInstanceId,
-                    runId);
-            }
+                runId);
         }
 
         var costAdded = agentRows == 1 && run is not null ? run.CostUsd : 0m;
-
-        await EmitSafeAsync(
-            runId,
-            ReviewPendingEventType,
-            new
-            {
-                taskId = claim.TaskId,
-                status = reviewName,
-                actor = SupervisorActor,
-                reason = "review.pending",
-                detail,
-                attempt = claim.Attempt,
-                runId,
-                agentId = run?.AgentInstanceId,
-                costUsd = costAdded,
-                commitSha = outcome.CommitSha,
-                summary = outcome.Summary
-            },
-            CancellationToken.None);
-
-        await transaction.CommitAsync(CancellationToken.None);
 
         logger.LogInformation(
             "Run {RunId} for task {TaskId} is waiting for review; agent cost added: {CostUsd}.",
@@ -805,6 +843,59 @@ public sealed class RunLifecycle(
 
         return Encoding.UTF8.GetString(bytes, 0, length) + marker;
     }
+
+    /// <summary>
+    /// Runs one step in a user-initiated transaction through the context's execution strategy.
+    /// Production enables <c>NpgsqlRetryingExecutionStrategy</c>; EF throws as soon as a query
+    /// runs inside a plain user transaction under that strategy. The strategy retries the whole
+    /// step, so every step must be guarded by a conditional update or another idempotent check.
+    /// The step decides whether to commit; a rolled-back step returns its value without writing.
+    /// </summary>
+    private async Task<T> ExecuteInTransactionAsync<T>(
+        Func<AtriumDbContext, CancellationToken, Task<TransactionStep<T>>> step,
+        CancellationToken cancellationToken)
+    {
+        await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
+
+        return await strategy.ExecuteAsync(
+            async ct =>
+            {
+                await using var db = await factory.CreateDbContextAsync(ct);
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+                var result = await step(db, ct);
+
+                if (result.Commit)
+                {
+                    await transaction.CommitAsync(CancellationToken.None);
+                }
+                else
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                }
+
+                return result.Value;
+            },
+            cancellationToken);
+    }
+
+    private sealed record TransactionStep<T>(bool Commit, T Value);
+
+    private sealed record ReviewCompletion(bool Applied, Run? Run, int AgentRows);
+
+    private enum ReviewPendingKind
+    {
+        Applied,
+        NotReview,
+        AlreadyApplied
+    }
+
+    private sealed record ReviewPendingCompletion(
+        ReviewPendingKind Kind,
+        WorkItemStatus? Status,
+        Run? Run,
+        int AgentRows);
 
     private sealed record AgentUpdate(bool Updated, decimal CostAddedUsd);
 }

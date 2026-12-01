@@ -122,6 +122,87 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_HappyPathWithProductionRetryingContext_SucceedsAndMovesTaskToReview()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo, claimed: false);
+
+        // The production context enables NpgsqlRetryingExecutionStrategy. The success transaction
+        // must commit through Database.CreateExecutionStrategy() like every other user transaction.
+        var factory = Database.CreateRetryingFactory();
+        var queue = new DapperTaskQueue(factory);
+        var claim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(claim);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue,
+            factory: factory);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim!, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        Assert.NotNull(outcome.RunId);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(RunStatus.Succeeded, stored.Run.Status);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+        Assert.Null(task.LeaseOwner);
+
+        var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.StateChangedAt);
+    }
+
+    [Fact]
+    public async Task Execute_SuccessCommittedBeforeTheCas_ReturnsTheStoredSuccessWithoutInterrupting()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo);
+        var factory = Database.CreateFactory();
+        var committed = new AlreadySucceededWorktreeService(
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            factory,
+            seeded.Task.Id);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            worktrees: committed,
+            factory: factory);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        // The simulated writer committed the same success before the executor's CAS. The stored
+        // Succeeded row must win without a session interrupt or a LeaseLost rewrite.
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        Assert.Equal(0, InterruptRequests(server));
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(RunStatus.Succeeded, stored.Run.Status);
+        Assert.DoesNotContain("run.failed", stored.Events);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+        Assert.Null(task.LeaseOwner);
+    }
+
+    [Fact]
     public async Task Execute_HeartbeatLossBeforeTerminal_KeepsTheWorktree()
     {
         using var repo = new ToyRepoFixture();
@@ -1216,9 +1297,10 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         TimeProvider? clock = null,
         SupervisorOptions? settings = null,
         IWorktreeService? worktrees = null,
-        IRunEventSink? events = null)
+        IRunEventSink? events = null,
+        IDbContextFactory<AtriumDbContext>? factory = null)
     {
-        var factory = Database.CreateFactory();
+        factory ??= Database.CreateFactory();
         var time = clock ?? TimeProvider.System;
         var worktreeService = worktrees ?? new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
 
@@ -1643,6 +1725,52 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         }
     }
 
+    /// <summary>
+    /// Simulates a success transaction that committed but whose acknowledgement was lost: the
+    /// retried executor CAS sees the task already in Review and the run already Succeeded.
+    /// </summary>
+    private sealed class AlreadySucceededWorktreeService(
+        IWorktreeService inner,
+        IDbContextFactory<AtriumDbContext> factory,
+        Guid taskId) : WorktreeDecorator(inner)
+    {
+        private int _triggered;
+
+        public override async Task<string> CommitAllAsync(
+            WorktreeHandle handle,
+            string message,
+            CancellationToken cancellationToken = default)
+        {
+            var sha = await Inner.CommitAllAsync(handle, message, cancellationToken);
+
+            if (Interlocked.Exchange(ref _triggered, 1) == 0)
+            {
+                await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+                var task = await db.TaskItems.SingleAsync(
+                    row => row.Id == taskId,
+                    cancellationToken);
+                task.Status = WorkItemStatus.Review;
+                task.LeaseOwner = null;
+                task.LeaseUntil = null;
+
+                var run = await db.Runs
+                    .Where(row => row.TaskId == taskId && row.Status == RunStatus.Running)
+                    .OrderByDescending(row => row.StartedAt)
+                    .ThenByDescending(row => row.Id)
+                    .FirstAsync(cancellationToken);
+                run.Status = RunStatus.Succeeded;
+                run.EndedAt = DateTimeOffset.UtcNow;
+                run.CommitSha = sha;
+                run.FailureReason = null;
+
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            return sha;
+        }
+    }
+
     private sealed class FailingRunEventSink : IRunEventSink
     {
         public int Calls { get; private set; }
@@ -1656,6 +1784,13 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             Calls++;
             return Task.FromException(new InvalidOperationException("scripted event store failure"));
         }
+
+        public RunEvent CreateEvent(Guid runId, string type, object? payload) => new()
+        {
+            RunId = runId,
+            Type = type,
+            PayloadJson = "{}"
+        };
     }
 
     /// <summary>Queue double that scripts the renewal results and signals each renewal.</summary>

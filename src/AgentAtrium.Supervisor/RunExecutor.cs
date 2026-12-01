@@ -488,6 +488,19 @@ public sealed class RunExecutor(
 
         if (!terminal.Changed)
         {
+            if (terminal.Run.Status == RunStatus.Succeeded)
+            {
+                // The execution strategy re-ran the success unit after the transaction committed but
+                // its acknowledgement was lost (or another writer recorded the same success). The
+                // stored Succeeded row is the stronger fact: return it instead of interrupting the
+                // session, logging a lost lease and rewriting the outcome as LeaseLost.
+                logger.LogInformation(
+                    "Run {RunId} was already Succeeded when the success CAS re-ran; returning the stored success. The worktree stays.",
+                    execution.RunId);
+
+                return RunOutcome.FromRun(terminal.Run);
+            }
+
             logger.LogWarning(
                 "Run {RunId} lost the success CAS to the stored {Status} outcome; the worktree stays.",
                 execution.RunId,
@@ -1423,60 +1436,69 @@ public sealed class RunExecutor(
             RunStatus.Succeeded).ToString();
         var endedAt = time.GetUtcNow();
 
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Production enables NpgsqlRetryingExecutionStrategy. A user-initiated transaction must
+        // run through the context's execution strategy; the task CAS and the run CAS commit as one
+        // retriable unit. The post-commit run read stays outside the strategy: a retry after a
+        // committed-but-unacknowledged success must not turn the stored Succeeded row into a loss.
+        await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
 
-        // Lock order matches queue recovery (task first, then run) to avoid a deadlock between
-        // an expiry recovery and the success transaction. The task update is rolled back if the
-        // run update below does not match.
-        var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
-            $"""
-            UPDATE "TaskItems"
-            SET "Status" = {review},
-                "LeaseOwner" = NULL,
-                "LeaseUntil" = NULL,
-                "StopReason" = NULL,
-                "StopDetail" = NULL
-            WHERE "Id" = {claim.TaskId}
-              AND "Status" = {runningTask}
-              AND "LeaseOwner" = {claim.LeaseOwner}
-              AND "Attempts" = {claim.Attempt}
-              AND "LeaseUntil" > {endedAt}
-            """,
+        var changed = await strategy.ExecuteAsync(
+            async ct =>
+            {
+                await using var db = await factory.CreateDbContextAsync(ct);
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+                // Lock order matches queue recovery (task first, then run) to avoid a deadlock
+                // between an expiry recovery and the success transaction. The task update is
+                // rolled back if the run update below does not match.
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {review},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL
+                    WHERE "Id" = {claim.TaskId}
+                      AND "Status" = {runningTask}
+                      AND "LeaseOwner" = {claim.LeaseOwner}
+                      AND "Attempts" = {claim.Attempt}
+                      AND "LeaseUntil" > {endedAt}
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    return false;
+                }
+
+                var runRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "Runs"
+                    SET "Status" = {succeededRun},
+                        "EndedAt" = {endedAt},
+                        "CommitSha" = {commitSha},
+                        "FailureReason" = NULL
+                    WHERE "Id" = {execution.RunId}
+                      AND "Status" = 'Running'
+                    """,
+                    ct);
+
+                if (runRows != 1)
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    return false;
+                }
+
+                await transaction.CommitAsync(CancellationToken.None);
+                return true;
+            },
             cancellationToken);
-
-        if (taskRows != 1)
-        {
-            await transaction.RollbackAsync(CancellationToken.None);
-            return new TerminalUpdate(
-                false,
-                await LoadRunAsync(execution.RunId, CancellationToken.None));
-        }
-
-        var runRows = await db.Database.ExecuteSqlInterpolatedAsync(
-            $"""
-            UPDATE "Runs"
-            SET "Status" = {succeededRun},
-                "EndedAt" = {endedAt},
-                "CommitSha" = {commitSha},
-                "FailureReason" = NULL
-            WHERE "Id" = {execution.RunId}
-              AND "Status" = 'Running'
-            """,
-            cancellationToken);
-
-        if (runRows != 1)
-        {
-            await transaction.RollbackAsync(CancellationToken.None);
-            return new TerminalUpdate(
-                false,
-                await LoadRunAsync(execution.RunId, CancellationToken.None));
-        }
-
-        await transaction.CommitAsync(cancellationToken);
 
         return new TerminalUpdate(
-            true,
+            changed,
             await LoadRunAsync(execution.RunId, CancellationToken.None));
     }
 

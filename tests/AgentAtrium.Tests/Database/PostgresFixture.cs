@@ -11,6 +11,7 @@ namespace AgentAtrium.Tests.Database;
 public sealed class PostgresFixture : IAsyncLifetime
 {
     private DbContextOptions<AtriumDbContext>? _options;
+    private DbContextOptions<AtriumDbContext>? _retryingOptions;
     private string _adminConnectionString = string.Empty;
 
     /// <summary>Connection string for this collection's database.</summary>
@@ -41,6 +42,14 @@ public sealed class PostgresFixture : IAsyncLifetime
             .UseNpgsql(ConnectionString)
             .Options;
 
+        // Production AddAtriumInfrastructure enables transient-failure retries. Tests that exercise
+        // a user-initiated transaction must use this factory, because the provider refuses to open
+        // one unless the work runs through Database.CreateExecutionStrategy().
+        _retryingOptions = new DbContextOptionsBuilder<AtriumDbContext>()
+            .UseNpgsql(ConnectionString, npgsql =>
+                npgsql.EnableRetryOnFailure(3, TimeSpan.FromSeconds(2), null))
+            .Options;
+
         await using var db = CreateDbContext();
         await db.Database.MigrateAsync();
     }
@@ -63,6 +72,38 @@ public sealed class PostgresFixture : IAsyncLifetime
         }
 
         return new FixedDbContextFactory(_options);
+    }
+
+    /// <summary>Creates a context with the production retry policy (<c>EnableRetryOnFailure</c>).</summary>
+    public AtriumDbContext CreateRetryingDbContext()
+    {
+        if (_retryingOptions is null)
+        {
+            throw new InvalidOperationException("The Postgres fixture has not been initialized.");
+        }
+
+        return new AtriumDbContext(_retryingOptions);
+    }
+
+    /// <summary>Creates a factory whose contexts match the production retry policy.</summary>
+    /// <param name="configure">Optional extra options, for test interceptors.</param>
+    public IDbContextFactory<AtriumDbContext> CreateRetryingFactory(
+        Action<DbContextOptionsBuilder<AtriumDbContext>>? configure = null)
+    {
+        if (_retryingOptions is null)
+        {
+            throw new InvalidOperationException("The Postgres fixture has not been initialized.");
+        }
+
+        var options = _retryingOptions;
+        if (configure is not null)
+        {
+            var builder = new DbContextOptionsBuilder<AtriumDbContext>(options);
+            configure(builder);
+            options = builder.Options;
+        }
+
+        return new FixedDbContextFactory(options);
     }
 
     /// <summary>
