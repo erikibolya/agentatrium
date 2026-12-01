@@ -31,6 +31,12 @@ public sealed class SupervisorDependencyInjectionTests
         var state = provider.GetRequiredService<SupervisorState>();
         Assert.Same(state, provider.GetRequiredService<SupervisorState>());
 
+        var signal = provider.GetRequiredService<SupervisorSignal>();
+        Assert.Same(signal, provider.GetRequiredService<SupervisorSignal>());
+
+        var events = provider.GetRequiredService<SupervisorEvents>();
+        Assert.Same(events, provider.GetRequiredService<SupervisorEvents>());
+
         var worker = provider.GetRequiredService<SupervisorWorker>();
         Assert.Contains(provider.GetServices<IHostedService>(), service => ReferenceEquals(service, worker));
     }

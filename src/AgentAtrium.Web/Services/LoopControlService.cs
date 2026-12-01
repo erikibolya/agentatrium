@@ -1,0 +1,207 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace AgentAtrium.Web.Services;
+
+/// <summary>
+/// The board's single entry point for reading and changing a project loop. Every successful action
+/// persists through <see cref="ProjectLoopStore"/>, wakes the supervisor and re-reads the durable
+/// row; the returned status is never assembled from the requested change.
+/// </summary>
+public sealed class LoopControlService(
+    IDbContextFactory<AtriumDbContext> factory,
+    ProjectLoopStore loops,
+    ITaskQueue queue,
+    SupervisorState supervisor,
+    SupervisorSignal signal,
+    SupervisorEvents events,
+    TimeProvider time,
+    ILogger<LoopControlService> logger)
+{
+    private static readonly RunStatus[] ActiveRunStatuses =
+    [
+        RunStatus.Starting,
+        RunStatus.Running,
+        RunStatus.WaitingForApproval
+    ];
+
+    /// <summary>
+    /// Reads the loop row, the number of claimable tasks, the active run/task and the in-memory
+    /// worker state. The loop row is created as Stopped when the project has none, matching the
+    /// supervisor's own lazy creation.
+    /// </summary>
+    public async Task<LoopControlResult> GetStatusAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        var project = await FindProjectAsync(projectId, cancellationToken);
+        if (project is null)
+        {
+            return ProjectNotFound(projectId);
+        }
+
+        var loop = await loops.GetOrCreateAsync(projectId, cancellationToken);
+        var readyCount = await queue.CountReadyAsync(projectId, cancellationToken);
+        var activeTasks = await LoadActiveTasksAsync(projectId, cancellationToken);
+
+        return LoopControlResult.Success(new LoopStatusView(
+            project.Value.Id,
+            project.Value.Name,
+            loop.Status,
+            loop.StopReason,
+            loop.StopDetail,
+            loop.StartedAt,
+            loop.DeadlineAt,
+            loop.UpdatedAt,
+            loop.UpdatedBy,
+            loop.LastHeartbeatAt,
+            readyCount,
+            activeTasks.Count,
+            activeTasks.FirstOrDefault(),
+            supervisor.Snapshot()));
+    }
+
+    /// <summary>Starts a Stopped loop and re-reads the row.</summary>
+    public Task<LoopControlResult> StartAsync(
+        Guid projectId,
+        string actor,
+        CancellationToken cancellationToken = default) =>
+        ExecuteAsync(
+            projectId,
+            "start",
+            actor,
+            (now, token) => loops.StartAsync(projectId, actor, now, token),
+            cancellationToken);
+
+    /// <summary>Pauses a Running loop and re-reads the row.</summary>
+    public Task<LoopControlResult> PauseAsync(
+        Guid projectId,
+        string actor,
+        CancellationToken cancellationToken = default) =>
+        ExecuteAsync(
+            projectId,
+            "pause",
+            actor,
+            (now, token) => loops.PauseAsync(projectId, actor, now, token),
+            cancellationToken);
+
+    /// <summary>Resumes a Paused loop and re-reads the row.</summary>
+    public Task<LoopControlResult> ResumeAsync(
+        Guid projectId,
+        string actor,
+        CancellationToken cancellationToken = default) =>
+        ExecuteAsync(
+            projectId,
+            "resume",
+            actor,
+            (now, token) => loops.ResumeAsync(projectId, actor, now, token),
+            cancellationToken);
+
+    /// <summary>
+    /// Stops a Running or Paused loop as a human. The detail is persisted with
+    /// <see cref="LoopStopReason.StoppedByHuman"/> so the board can explain the stop.
+    /// </summary>
+    public Task<LoopControlResult> StopAsync(
+        Guid projectId,
+        string actor,
+        CancellationToken cancellationToken = default) =>
+        ExecuteAsync(
+            projectId,
+            "stop",
+            actor,
+            (now, token) => loops.StopAsync(
+                projectId,
+                actor,
+                $"Stopped by {actor} from the board.",
+                now,
+                token),
+            cancellationToken);
+
+    private async Task<LoopControlResult> ExecuteAsync(
+        Guid projectId,
+        string action,
+        string actor,
+        Func<DateTimeOffset, CancellationToken, Task<ProjectLoopTransitionResult>> transition,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+
+        if (await FindProjectAsync(projectId, cancellationToken) is null)
+        {
+            return ProjectNotFound(projectId);
+        }
+
+        // Read the clock once per action so every column a transition writes agrees.
+        var now = time.GetUtcNow();
+        var result = await transition(now, cancellationToken);
+
+        if (!result.Succeeded)
+        {
+            logger.LogInformation(
+                "Loop {Action} for project {ProjectId} by {Actor} was not applied: {Outcome}; current state {Status}.",
+                action,
+                projectId,
+                actor,
+                result.Outcome,
+                result.Loop.Status);
+
+            return result.Outcome == ProjectLoopTransitionOutcome.Conflict
+                ? LoopControlResult.Failure(
+                    LoopControlError.Conflict,
+                    $"The loop changed while {action} was being applied; it is now {result.Loop.Status}. Reload and try again.")
+                : LoopControlResult.Failure(
+                    LoopControlError.InvalidState,
+                    $"Cannot {action} the loop while it is {result.Loop.Status}.");
+        }
+
+        // The action is durable before the worker is woken, so the tick always sees the new row.
+        signal.Signal();
+        events.NotifyChanged();
+
+        // No optimistic state: return a fresh read, including the queue and active run.
+        return await GetStatusAsync(projectId, cancellationToken);
+    }
+
+    private async Task<(Guid Id, string Name)?> FindProjectAsync(
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var project = await db.Projects
+            .AsNoTracking()
+            .Where(candidate => candidate.Id == projectId)
+            .Select(candidate => new { candidate.Id, candidate.Name })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return project is null ? null : (project.Id, project.Name);
+    }
+
+    private async Task<IReadOnlyList<LoopActiveTask>> LoadActiveTasksAsync(
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Runs
+            .AsNoTracking()
+            .Where(run => run.Task.ProjectId == projectId
+                && ActiveRunStatuses.Contains(run.Status))
+            .OrderBy(run => run.StartedAt)
+            .ThenBy(run => run.Id)
+            .Select(run => new LoopActiveTask(
+                run.TaskId,
+                run.Task.Title,
+                run.Status,
+                run.StartedAt))
+            .ToListAsync(cancellationToken);
+    }
+
+    private static LoopControlResult ProjectNotFound(Guid projectId) =>
+        LoopControlResult.Failure(
+            LoopControlError.ProjectNotFound,
+            $"No project exists with id {projectId}.");
+}

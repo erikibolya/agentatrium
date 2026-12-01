@@ -1,0 +1,325 @@
+@using Microsoft.Extensions.Logging
+@inject LoopControlService LoopControl
+@inject SupervisorEvents SupervisorEvents
+@inject ILogger<LoopPanel> Logger
+@implements IDisposable
+
+<div class="mt-3 rounded-2xl border border-white/10 bg-white/[0.02] p-4" data-testid="loop-panel">
+    @if (ProjectId is null)
+    {
+        <p class="text-[11px] leading-5 text-slate-500">
+            Loop controls need a persisted project. The board is showing demo data.
+        </p>
+    }
+    else if (_status is null)
+    {
+        @if (string.IsNullOrWhiteSpace(_loadError))
+        {
+            <p class="text-[11px] leading-5 text-slate-500">Reading the supervisor loop…</p>
+        }
+        else
+        {
+            <p role="alert" class="text-[10px] leading-4 text-amber-200">@_loadError</p>
+        }
+    }
+    else
+    {
+        <div class="flex items-center justify-between gap-2">
+            <span class="inline-flex items-center gap-2">
+                <span class="h-1.5 w-1.5 rounded-full @WorkerDot" title="@WorkerTitle"></span>
+                <span class="rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.12em] @StatusPillClass">@_status.Status</span>
+            </span>
+            <span class="font-mono text-[10px] text-slate-500" title="Last supervisor tick">tick @(LastTick)</span>
+        </div>
+
+        <dl class="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] leading-5">
+            <div>
+                <dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Queue</dt>
+                <dd class="text-slate-200">@_status.ReadyCount ready</dd>
+            </div>
+            <div>
+                <dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Active task</dt>
+                <dd class="truncate text-slate-200" title="@ActiveTaskLabel">@ActiveTaskLabel</dd>
+            </div>
+        </dl>
+
+        @if (_status.StopReason is { } stopReason)
+        {
+            <div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
+                <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Stop reason</p>
+                <p class="mt-0.5 text-[11px] font-medium text-slate-200">@ReasonLabel(stopReason)</p>
+                @if (!string.IsNullOrWhiteSpace(_status.StopDetail))
+                {
+                    <p class="mt-1 text-[10px] leading-4 text-slate-500">@_status.StopDetail</p>
+                }
+            </div>
+        }
+
+        <p class="mt-3 font-mono text-[9px] leading-4 text-slate-600">
+            updated @UpdatedAt by @_status.UpdatedBy@DeadlineLine
+        </p>
+
+        <div class="mt-3 flex gap-2">
+            @if (_status.Status == LoopStatus.Stopped)
+            {
+                <button type="button"
+                        data-loop-action="start"
+                        class="w-full rounded-xl border border-lime-300/30 bg-lime-300/10 px-3 py-2 text-[11px] font-semibold text-lime-200 transition hover:bg-lime-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+                        disabled="@_busy"
+                        @onclick="StartLoopAsync">Start loop</button>
+            }
+            @if (_status.Status == LoopStatus.Running)
+            {
+                <button type="button"
+                        data-loop-action="pause"
+                        class="flex-1 rounded-xl border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-[11px] font-semibold text-amber-100 transition hover:bg-amber-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+                        disabled="@_busy"
+                        @onclick="PauseLoopAsync">Pause</button>
+                <button type="button"
+                        data-loop-action="stop"
+                        class="flex-1 rounded-xl border border-red-300/30 bg-red-300/10 px-3 py-2 text-[11px] font-semibold text-red-100 transition hover:bg-red-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+                        disabled="@_busy"
+                        @onclick="StopLoopAsync">Stop</button>
+            }
+            @if (_status.Status == LoopStatus.Paused)
+            {
+                <button type="button"
+                        data-loop-action="resume"
+                        class="flex-1 rounded-xl border border-lime-300/30 bg-lime-300/10 px-3 py-2 text-[11px] font-semibold text-lime-200 transition hover:bg-lime-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+                        disabled="@_busy"
+                        @onclick="ResumeLoopAsync">Resume</button>
+                <button type="button"
+                        data-loop-action="stop"
+                        class="flex-1 rounded-xl border border-red-300/30 bg-red-300/10 px-3 py-2 text-[11px] font-semibold text-red-100 transition hover:bg-red-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+                        disabled="@_busy"
+                        @onclick="StopLoopAsync">Stop</button>
+            }
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(_message))
+        {
+            <p role="alert" class="mt-2 text-[10px] leading-4 text-amber-200">@_message</p>
+        }
+        else if (!string.IsNullOrWhiteSpace(_loadError))
+        {
+            <p role="alert" class="mt-2 text-[10px] leading-4 text-amber-200">@_loadError</p>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public Guid? ProjectId { get; set; }
+
+    private LoopStatusView? _status;
+    private string? _message;
+    private string? _loadError;
+    private bool _busy;
+    private bool _subscribed;
+    private Guid? _loadedProjectId;
+    private CancellationTokenSource? _pollCts;
+
+    private string WorkerDot => _status?.Worker.IsAlive == true ? "bg-lime-300" : "bg-slate-500";
+
+    private string WorkerTitle => _status?.Worker.IsAlive == true
+        ? $"Supervisor {_status.Worker.WorkerId} is alive"
+        : "Supervisor worker is not running";
+
+    private string LastTick => _status?.Worker.LastTick?.ToLocalTime().ToString("HH:mm:ss") ?? "—";
+
+    private string UpdatedAt => _status?.UpdatedAt.ToLocalTime().ToString("HH:mm:ss") ?? "—";
+
+    private string DeadlineLine => _status?.DeadlineAt is { } deadline
+        ? $" · deadline {deadline.ToLocalTime():HH:mm:ss}"
+        : string.Empty;
+
+    private string ActiveTaskLabel => _status switch
+    {
+        null => "—",
+        { ActiveTask: { } task, ActiveRunCount: > 1 } => $"{task.Title} (+{_status.ActiveRunCount - 1})",
+        { ActiveTask: { } task } => task.Title,
+        _ => "None"
+    };
+
+    private string StatusPillClass => _status?.Status switch
+    {
+        LoopStatus.Running => "border-lime-300/30 bg-lime-300/10 text-lime-200",
+        LoopStatus.Paused => "border-amber-300/30 bg-amber-300/10 text-amber-200",
+        _ => "border-white/10 bg-white/[0.04] text-slate-300"
+    };
+
+    protected override Task OnInitializedAsync()
+    {
+        if (!IsInteractiveRenderer())
+        {
+            return Task.CompletedTask;
+        }
+
+        SupervisorEvents.Changed += OnSupervisorChanged;
+        _subscribed = true;
+        _pollCts = new CancellationTokenSource();
+        _ = PollAsync(_pollCts.Token);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Static prerendering and raw test renderers do not assign renderer info; only an interactive
+    /// Blazor circuit should subscribe to live events or start the fallback poll.
+    /// </summary>
+    private bool IsInteractiveRenderer()
+    {
+        try
+        {
+            return RendererInfo.IsInteractive;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedProjectId == ProjectId && _status is not null)
+        {
+            return;
+        }
+
+        _loadedProjectId = ProjectId;
+        await LoadAsync();
+    }
+
+    /// <summary>Starts the loop and re-reads the persisted row.</summary>
+    public Task StartLoopAsync() => ApplyAsync("start", LoopControl.StartAsync);
+
+    /// <summary>Pauses the loop and re-reads the persisted row.</summary>
+    public Task PauseLoopAsync() => ApplyAsync("pause", LoopControl.PauseAsync);
+
+    /// <summary>Resumes the loop and re-reads the persisted row.</summary>
+    public Task ResumeLoopAsync() => ApplyAsync("resume", LoopControl.ResumeAsync);
+
+    /// <summary>Stops the loop and re-reads the persisted row.</summary>
+    public Task StopLoopAsync() => ApplyAsync("stop", LoopControl.StopAsync);
+
+    private async Task ApplyAsync(
+        string action,
+        Func<Guid, string, CancellationToken, Task<LoopControlResult>> operation)
+    {
+        if (ProjectId is not { } projectId || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        StateHasChanged();
+
+        try
+        {
+            // Nothing is shown as changed until the transition is durable and the service has
+            // re-read the row. The requested status is never projected onto the UI first.
+            var result = await operation(projectId, ProjectLoopActors.Human, CancellationToken.None);
+
+            if (result.Succeeded)
+            {
+                _status = result.Status;
+                _message = null;
+            }
+            else
+            {
+                _message = result.Message ?? $"The {action} action was not applied.";
+                await LoadAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Loop {Action} for project {ProjectId} failed.", action, projectId);
+            _message = $"The {action} action failed. Reload and try again.";
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        if (ProjectId is not { } projectId)
+        {
+            _status = null;
+            _loadError = null;
+            return;
+        }
+
+        try
+        {
+            var result = await LoopControl.GetStatusAsync(projectId);
+            if (result.Succeeded)
+            {
+                _status = result.Status;
+                _loadError = null;
+            }
+            else
+            {
+                _status = null;
+                _loadError = result.Message ?? "Could not read the supervisor loop.";
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not read the loop for project {ProjectId}.", projectId);
+            _status = null;
+            _loadError = "Could not read the supervisor loop from the database.";
+        }
+    }
+
+    private void OnSupervisorChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async Task PollAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                await InvokeAsync(async () =>
+                {
+                    await LoadAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The component is being disposed.
+        }
+    }
+
+    private static string ReasonLabel(LoopStopReason reason) => reason switch
+    {
+        LoopStopReason.QueueEmpty => "Queue empty",
+        LoopStopReason.PausedByHuman => "Paused by human",
+        LoopStopReason.StoppedByHuman => "Stopped by human",
+        _ => reason.ToString()
+    };
+
+    public void Dispose()
+    {
+        if (_subscribed)
+        {
+            SupervisorEvents.Changed -= OnSupervisorChanged;
+        }
+
+        _pollCts?.Cancel();
+        _pollCts?.Dispose();
+    }
+}

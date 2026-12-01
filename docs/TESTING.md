@@ -97,6 +97,19 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Stopping a running loop writes reason/detail/actor/time and is idempotent | `ProjectLoopStoreTests.TryStop_OnARunningLoop_PersistsReasonDetailActorAndTimeAndIsIdempotent` | ✅ |
 | Stopping a stopped or paused loop returns false and keeps the human's row | `ProjectLoopStoreTests.TryStop_WhenTheLoopIsNotRunning_ReturnsFalseAndKeepsTheRow` | ✅ |
 | Stopping a missing loop row returns false and creates nothing | `ProjectLoopStoreTests.TryStop_WhenTheLoopRowDoesNotExist_ReturnsFalse` | ✅ |
+| Starting a stopped loop sets the start, deadline, clears the stop and resets the heartbeat | `ProjectLoopStoreTests.Start_FromStopped_RecordsStartedDeadlineActorAndClearsThePreviousStop` | ✅ |
+| Starting a project without a loop row creates and starts it | `ProjectLoopStoreTests.Start_WithoutALoopRow_CreatesOneAndStartsIt` | ✅ |
+| Starting a running or paused loop is invalid and keeps the row | `ProjectLoopStoreTests.Start_WhenTheLoopIsNotStopped_ReturnsInvalidStateAndKeepsTheRow` | ✅ |
+| Pausing keeps the deadline and records the human reason, actor and time | `ProjectLoopStoreTests.Pause_FromRunning_KeepsTheDeadlineAndRecordsReasonActorAndTime` | ✅ |
+| Pausing a stopped or paused loop is invalid | `ProjectLoopStoreTests.Pause_WhenTheLoopIsNotRunning_ReturnsInvalidState` | ✅ |
+| Resuming shifts the deadline by the paused duration and clears the stop | `ProjectLoopStoreTests.Resume_FromPaused_ShiftsTheDeadlineByThePausedDurationAndClearsTheStop` | ✅ |
+| Resuming a loop without a deadline starts a fresh budget | `ProjectLoopStoreTests.Resume_WithoutADeadline_StartsAFreshBudget` | ✅ |
+| Resuming a non-paused loop is invalid | `ProjectLoopStoreTests.Resume_WhenTheLoopIsNotPaused_ReturnsInvalidState` | ✅ |
+| Stopping a running or paused loop records `StoppedByHuman`, detail, actor and time | `ProjectLoopStoreTests.Stop_FromRunningOrPaused_RecordsHumanReasonDetailActorTimeAndKeepsHistory` | ✅ |
+| Stopping an already stopped loop is invalid and keeps its reason | `ProjectLoopStoreTests.Stop_WhenAlreadyStopped_ReturnsInvalidStateAndKeepsTheReason` | ✅ |
+| Concurrent pauses have exactly one winner and persist that actor | `ProjectLoopStoreTests.ConcurrentPauses_OnlyOneActorWinsAndTheRowKeepsTheWinner` | ✅ |
+| A conditional update that loses to another actor returns `Conflict` with the winner's row | `ProjectLoopStoreTests.Pause_WhenAnotherActorCommitsBeforeTheConditionalUpdate_ReturnsConflict` | ✅ |
+| An empty actor is rejected without touching the row | `ProjectLoopStoreTests.Start_WithAnEmptyActor_ThrowsWithoutTouchingTheRow` | ✅ |
 | A fresh seed creates one loop per project | `ProjectLoopStoreTests.Seed_CreatesOneLoopPerSeededProject` | ✅ |
 | Supervisor without a project stays idle | `SupervisorLoopTests.ExecuteOnce_WithoutAProject_ReturnsIdle` | ✅ |
 | A stopped or paused loop stays idle and never asks for work | `SupervisorLoopTests.ExecuteOnce_WhenTheLoopIsStoppedOrPaused_ReturnsIdleWithoutAskingForWork` | ✅ |
@@ -110,8 +123,12 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | A worker tick records worker id, tick time, status and active task | `SupervisorWorkerTests.TickAsync_RecordsWorkerIdTickAndActiveTask` | ✅ |
 | An idle worker tick clears the active task | `SupervisorWorkerTests.TickAsync_WhenTheLoopIsIdle_ClearsTheActiveTask` | ✅ |
 | The worker ticks on the poll interval and marks itself stopped on cancellation | `SupervisorWorkerTests.ExecuteAsync_TicksOnThePollIntervalAndMarksStoppedOnCancellation` | ✅ |
+| A control signal wakes the worker before the poll interval | `SupervisorWorkerTests.ExecuteAsync_SignalWakesTheWorkerImmediately` | ✅ |
+| A signal wakes a pending wait and is held when sent first | `SupervisorSignalTests.Signal_WakesAPendingWait` / `Signal_BeforeTheWait_IsHeldForTheNextCaller` | ✅ |
+| A signal wait times out on the injected clock and honours cancellation | `SupervisorSignalTests.Wait_WithoutASignal_TimesOutWhenTheClockAdvances` / `Wait_IsCancelledByTheCaller` | ✅ |
+| A supervisor event reaches every subscriber even when one throws | `SupervisorEventsTests.NotifyChanged_InvokesEverySubscriberEvenWhenOneThrows` | ✅ |
 | A throwing tick records `error` and the worker keeps polling | `SupervisorWorkerTests.ExecuteAsync_WhenATickThrows_RecordsErrorAndKeepsPolling` | ✅ |
-| Supervisor DI binds every option and registers the loop, worker and empty work source | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerAndTheEmptyWorkSource` / `AddAtriumSupervisor_BindsEveryOptionFromConfiguration` / `AddAtriumSupervisor_WithoutConfiguration_UsesTheDocumentedDefaults` | ✅ |
+| Supervisor DI binds every option and registers the loop, signal, events, worker and empty work source | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerAndTheEmptyWorkSource` / `AddAtriumSupervisor_BindsEveryOptionFromConfiguration` / `AddAtriumSupervisor_WithoutConfiguration_UsesTheDocumentedDefaults` | ✅ |
 | Invalid supervisor options fail validation at resolve and at host start | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RejectsInvalidOptions` / `AddAtriumSupervisor_HostStartValidatesOptions` | ✅ |
 | New run events use UUIDv7 ids | `RunEventIdTests.NewRunEvent_UsesAUuidVersion7Id` | ✅ |
 | Run evidence fields round-trip non-null through Postgres | `RunEvidenceTests.RunEvidenceFields_RoundTripThroughPostgres` | ✅ |
@@ -126,7 +143,24 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 | Unknown run id navigates to `/not-found` (component decision; HTTP 302 checked manually) | `RunPageRenderingTests.RunDetail_WithAnUnknownId_NavigatesToTheNotFoundRoute` | ✅ |
 | Empty run history renders the empty state | `RunPageRenderingTests.RunHistory_WithoutRuns_RendersTheEmptyState` | ✅ |
 | Board header links the Runs tab to `/runs` and renders persisted team/sidebar avatars | `RunPageRenderingTests.BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars` | ✅ |
+| Home renders the loop panel, with a demo notice when no project is persisted | `RunPageRenderingTests.BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars` | ✅ |
+| Home renders the loop panel with Start for a persisted Stopped project | `RunPageRenderingTests.Home_RendersTheLoopPanelForThePersistedProject` | ✅ |
 | Run pages declare the documented routes | `RunPageRenderingTests.RunPages_DeclareTheDocumentedRoutes` | ✅ |
+| Loop start/pause/resume/stop round-trips through the durable row and wakes the worker | `LoopControlServiceTests.StartPauseResumeStop_RoundTripsThroughTheDurableRowAndSignalsTheWorker` | ✅ |
+| An invalid loop action returns a typed error and persists nothing | `LoopControlServiceTests.InvalidAction_ReturnsATypedErrorAndDoesNotPersistOrSignal` | ✅ |
+| A loop action after another actor's transition loses cleanly and keeps their state | `LoopControlServiceTests.Action_AfterAnotherActorChangedTheRow_LosesCleanlyAndKeepsTheirState` | ✅ |
+| Loop status returns queue depth, active task and live worker state | `LoopControlServiceTests.GetStatus_ReturnsQueueDepthActiveTaskAndLiveWorkerState` | ✅ |
+| Loop status for an unknown project returns a typed not-found error | `LoopControlServiceTests.GetStatus_ForAnUnknownProject_ReturnsANotFoundError` | ✅ |
+| Loop panel renders Start only for Stopped and shows the persisted stop reason | `LoopPanelRenderingTests.StoppedLoop_RendersStartOnlyAndThePersistedStopReason` | ✅ |
+| Loop panel renders Pause/Stop, queue depth, active task and a live worker for Running | `LoopPanelRenderingTests.RunningLoop_RendersPauseAndStopWithQueueActiveTaskAndLiveWorker` | ✅ |
+| Loop panel renders Resume/Stop and the pause reason for Paused | `LoopPanelRenderingTests.PausedLoop_RendersResumeAndStopAndThePauseReason` | ✅ |
+| Starting from the panel persists and renders the re-read Running state | `LoopPanelRenderingTests.StartAction_PersistsAndRendersTheReReadRunningState` | ✅ |
+| An invalid panel action renders the typed message and keeps the current state | `LoopPanelRenderingTests.InvalidAction_RendersTheTypedMessageAndKeepsTheCurrentState` | ✅ |
+| A panel action lost to another actor re-reads their state, not an optimistic one | `LoopPanelRenderingTests.ActionLostToAnotherActor_ReReadsTheirStateInsteadOfShowingOptimisticState` | ✅ |
+| A demo project renders no loop controls and says why | `LoopPanelRenderingTests.DemoProject_RendersNoLoopControlsAndSaysWhy` | ✅ |
+| Loop HTTP endpoints return the same state as the persisted row | `LoopApiTests.StartPauseResumeStop_ReturnsTheSameStateAsTheDatabase` | ✅ |
+| An invalid loop HTTP transition returns 409 and leaves the row untouched | `LoopApiTests.InvalidTransition_ReturnsConflictAndKeepsThePersistedRow` | ✅ |
+| Unknown loop HTTP projects return 404 for reads and actions | `LoopApiTests.UnknownProject_ReturnsNotFoundForReadsAndActions` | ✅ |
 | Infrastructure registration exposes the project loop store | `DependencyInjectionTests.AddAtriumInfrastructure_RegistersProjectLoopStore` | ✅ |
 | Reset removes an inserted project | `DatabaseResetTests.ResetAsync_RemovesInsertedProject` | ✅ |
 | Reset empties every table in the EF model | `DatabaseResetTests.ResetAsync_EmptiesEveryTableInTheModel` | ✅ |

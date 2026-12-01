@@ -106,6 +106,7 @@ public sealed class DashboardService(
             }));
 
         return new DashboardSnapshot(
+            project.Id,
             project.Name,
             project.RepoPath,
             project.DefaultBranch,
