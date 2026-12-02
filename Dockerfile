@@ -25,8 +25,13 @@ COPY . .
 RUN dotnet publish src/AgentAtrium.Web/AgentAtrium.Web.csproj \
         -c Release \
         -o /app/publish \
-        --no-restore \
         /p:UseAppHost=false
+
+# The published app must contain the Blazor framework script and the office bundle. Docker
+# previously used --no-restore here, which silently omitted the framework static web assets:
+# the page rendered, /_framework/blazor.web.js returned 404, and every @onclick control was dead.
+RUN test -s /app/publish/wwwroot/_framework/blazor.web.js \
+    && test -s /app/publish/wwwroot/js/office-pixel.js
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS runtime
 
