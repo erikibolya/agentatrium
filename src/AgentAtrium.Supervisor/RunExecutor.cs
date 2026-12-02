@@ -57,6 +57,7 @@ public sealed class RunExecutor(
     IOpenCodeRunApi openCode,
     ICommandRunner commands,
     IRunEventSink events,
+    IReviewEvidenceStore reviewEvidence,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<RunExecutor> logger) : IRunExecutor
@@ -217,7 +218,8 @@ public sealed class RunExecutor(
                 "The task lease could not be renewed before the OpenCode session started.");
         }
 
-        var prompt = RenderPrompt(project, claim.Task, handle, claim.Attempt, previous, previousReview);
+        var evidencePath = await reviewEvidence.PrepareAsync(handle.Path, cancellationToken);
+        var prompt = RenderPrompt(project, claim.Task, handle, claim.Attempt, previous, previousReview, evidencePath);
         if (prompt.Error is not null)
         {
             return await FailAsync(execution,
@@ -654,12 +656,13 @@ public sealed class RunExecutor(
                     "Role.AgentName is empty; OpenCode cannot select an agent."));
         }
 
-        if (!OpenCodeModelRefParser.TryParse(role.Model, out var model, out var modelError))
+        var configuredModel = string.IsNullOrWhiteSpace(agent.Model) ? role.Model : agent.Model;
+        if (!OpenCodeModelRefParser.TryParse(configuredModel, out var model, out var modelError))
         {
             return Resolution.Failed(
                 RunOutcome.NotStarted(
                     RunFailureReason.PromptFailed,
-                    $"Role.Model is not a valid model reference: {modelError}"));
+                    $"Agent.Model/Role.Model is not a valid model reference: {modelError}"));
         }
 
         return new Resolution(project, role, agent, model, null);
@@ -751,9 +754,12 @@ public sealed class RunExecutor(
             return "The previous attempt was rejected at review. The rejection evidence could not be read.";
         }
 
+        var reviewerErrored = payload.ReviewerVerdict == ReviewVerdict.Error;
         var lines = new List<string>
         {
-            "The previous attempt was rejected at review and must be revised."
+            reviewerErrored
+                ? "The previous attempt passed the build, but the reviewer failed; the task was returned to the queue for another attempt."
+                : "The previous attempt was rejected at review and must be revised."
         };
 
         if (!string.IsNullOrWhiteSpace(payload.Feedback))
@@ -764,6 +770,14 @@ public sealed class RunExecutor(
         if (payload.ReviewerVerdict is { } verdict)
         {
             lines.Add("Reviewer verdict: " + verdict);
+        }
+
+        if (!string.IsNullOrWhiteSpace(payload.ReviewerErrorCode) ||
+            !string.IsNullOrWhiteSpace(payload.ReviewerError))
+        {
+            lines.Add("Reviewer error: " +
+                (string.IsNullOrWhiteSpace(payload.ReviewerErrorCode) ? string.Empty : payload.ReviewerErrorCode + " — ") +
+                (payload.ReviewerError ?? string.Empty));
         }
 
         if (!string.IsNullOrWhiteSpace(payload.ReviewerSummary))
@@ -881,7 +895,8 @@ public sealed class RunExecutor(
         WorktreeHandle handle,
         int attempt,
         Run? previous,
-        string? previousReviewFeedback)
+        string? previousReviewFeedback,
+        string evidencePath)
     {
         try
         {
@@ -891,6 +906,7 @@ public sealed class RunExecutor(
                 RepositoryPath = project.RepoPath,
                 BaseBranch = project.DefaultBranch,
                 WorktreePath = handle.Path,
+                EvidencePath = evidencePath,
                 TaskTitle = task.Title,
                 TaskDescription = task.Description,
                 AcceptanceCriteria = task.AcceptanceCriteria,

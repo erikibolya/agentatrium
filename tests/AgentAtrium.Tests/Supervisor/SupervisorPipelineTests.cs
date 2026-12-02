@@ -4,6 +4,7 @@ using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Infrastructure.Processes;
@@ -339,6 +340,7 @@ public sealed class SupervisorPipelineTests(PostgresFixture fixture) : DatabaseT
             openCode,
             new ProcessCommandRunner(),
             events,
+            new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
             options,
             time,
             NullLogger<RunExecutor>.Instance);

@@ -48,7 +48,7 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.NotSame(provider.GetRequiredService<RunLifecycle>(), provider.GetRequiredService<RunLifecycle>());
 
         Assert.NotNull(provider.GetRequiredService<ReviewGate>());
-        Assert.IsType<ReviewGate>(provider.GetRequiredService<IReviewGate>());
+        Assert.IsType<ReviewPolicyGate>(provider.GetRequiredService<IReviewGate>());
         Assert.NotSame(provider.GetRequiredService<ReviewGate>(), provider.GetRequiredService<ReviewGate>());
 
         var state = provider.GetRequiredService<SupervisorState>();

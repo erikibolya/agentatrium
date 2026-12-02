@@ -33,6 +33,7 @@ public static class TaskPromptRenderer
         var repositoryPath = Require(input.RepositoryPath, nameof(TaskPromptInput.RepositoryPath));
         var baseBranch = Require(input.BaseBranch, nameof(TaskPromptInput.BaseBranch));
         var worktree = Require(input.WorktreePath, nameof(TaskPromptInput.WorktreePath));
+        var evidence = Require(input.EvidencePath, nameof(TaskPromptInput.EvidencePath));
         var lines = new List<string>();
 
         Add(lines, "# Task: " + OrPlaceholder(input.TaskTitle, "(untitled task)"));
@@ -61,6 +62,8 @@ public static class TaskPromptRenderer
             Add(lines);
         }
 
+        AddVisualEvidence(lines, evidence);
+        Add(lines);
         AddVerifyCommand(lines, input.VerifyCommand);
         Add(lines);
         AddConstraints(lines, worktree);
@@ -102,6 +105,23 @@ public static class TaskPromptRenderer
         Add(lines, fence);
         Add(lines, tail.Text);
         Add(lines, fence);
+    }
+
+    private static void AddVisualEvidence(List<string> lines, string evidence)
+    {
+        Add(lines, "## Review evidence (visible UI changes)");
+        Add(lines);
+        Add(lines, "If this task changes something a person can see, capture at least one screenshot per changed view at a representative viewport and save it under:");
+        Add(lines);
+        Add(lines, evidence);
+        Add(lines);
+        Add(lines, "Write a `manifest.json` next to the images:");
+        Add(lines);
+        Add(lines, "```json");
+        Add(lines, """{"items":[{"file":"office-1440.png","title":"Office at 1440 px","caption":"What changed and why."}]}""");
+        Add(lines, "```");
+        Add(lines);
+        Add(lines, "Use PNG, JPEG or WebP, at most 20 images and 5 MB per image. The folder is ignored by git; do not commit it. The reviewer and the human see the images with these captions. If the task has no visible change, skip this section.");
     }
 
     private static void AddVerifyCommand(List<string> lines, string? verifyCommand)

@@ -20,6 +20,7 @@ builder.Services.AddScoped<IRunQueryService>(services => services.GetRequiredSer
 builder.Services.AddScoped<LoopControlService>();
 builder.Services.AddScoped<ReviewService>();
 builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());
+builder.Services.AddScoped<ProjectSettingsService>();
 
 var app = builder.Build();
 
@@ -53,6 +54,9 @@ app.MapLoopApi();
 
 // The review decision surface follows the same local/LAN rule: no app auth in M3, no public route.
 app.MapReviewApi();
+
+// Screenshot evidence is read-only and follows the same local/LAN boundary.
+app.MapReviewEvidenceApi();
 
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();

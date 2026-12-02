@@ -29,6 +29,16 @@ public sealed class Project
     /// a negative value is invalid and is treated as an exhausted budget stop.
     /// </summary>
     public decimal? DailyBudgetUsd { get; set; }
+
+    /// <summary>
+    /// Human (default) waits for a human on reviewer-approved work. Autonomous lets the supervisor
+    /// merge reviewer-approved work; reviewer rejects and reviewer errors always retry automatically.
+    /// </summary>
+    public ReviewMode ReviewMode { get; set; } = ReviewMode.Human;
+
+    /// <summary>The role used for read-only reviews in this project. Empty falls back to Supervisor options.</summary>
+    public string ReviewerRoleName { get; set; } = "Reviewer";
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public List<AgentInstance> Agents { get; set; } = [];
     public List<TaskItem> Tasks { get; set; } = [];
@@ -81,6 +91,10 @@ public sealed class AgentInstance
     public Project Project { get; set; } = null!;
     public Guid RoleId { get; set; }
     public Role Role { get; set; } = null!;
+
+    /// <summary>Optional per-project model override. Null uses the role model.</summary>
+    public string? Model { get; set; }
+
     public string DisplayName { get; set; } = string.Empty;
     public string Initials { get; set; } = string.Empty;
     public string Color { get; set; } = "#b8f36b";

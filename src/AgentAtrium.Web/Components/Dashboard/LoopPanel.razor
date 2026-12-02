@@ -65,6 +65,21 @@
             </div>
         }
 
+        <div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2" data-testid="loop-review-mode-panel">
+            <div class="flex items-center justify-between gap-2">
+                <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Review gate</p>
+                <span data-testid="loop-review-mode"
+                      data-review-mode="@_status.ReviewMode"
+                      class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] @ReviewModeTone">@ReviewModeLabel</span>
+            </div>
+            <p class="mt-1 text-[10px] leading-4 text-slate-500">@ReviewModeHint</p>
+            <button type="button"
+                    data-loop-action="toggle-review-mode"
+                    disabled="@_busy"
+                    @onclick="ToggleReviewModeAsync"
+                    class="mt-2 w-full rounded-xl border border-violet-300/30 bg-violet-300/10 px-2.5 py-1.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-violet-100 transition hover:border-violet-300/50 disabled:cursor-not-allowed disabled:opacity-40">@ReviewModeAction</button>
+        </div>
+
         <p class="mt-3 font-mono text-[9px] leading-4 text-slate-600">
             updated @UpdatedAt by @_status.UpdatedBy@DeadlineLine
         </p>
@@ -172,6 +187,22 @@
         _ => "None"
     };
 
+    private string ReviewModeLabel => _status?.ReviewMode == ReviewMode.Autonomous
+        ? "Full autonomy"
+        : "Human approval";
+
+    private string ReviewModeHint => _status?.ReviewMode == ReviewMode.Autonomous
+        ? "Reviewer-approved runs merge automatically. Rejects and reviewer errors retry automatically."
+        : "Reviewer-approved runs wait for you. Rejects and reviewer errors retry automatically.";
+
+    private string ReviewModeAction => _status?.ReviewMode == ReviewMode.Autonomous
+        ? "Switch to human approval"
+        : "Enable full autonomy";
+
+    private string ReviewModeTone => _status?.ReviewMode == ReviewMode.Autonomous
+        ? "border-violet-300/30 bg-violet-300/10 text-violet-200"
+        : "border-white/10 bg-white/[0.04] text-slate-300";
+
     private string StatusPillClass => _status?.Status switch
     {
         LoopStatus.Running => "border-lime-300/30 bg-lime-300/10 text-lime-200",
@@ -231,6 +262,55 @@
 
     /// <summary>Stops the loop and re-reads the persisted row.</summary>
     public Task StopLoopAsync() => ApplyAsync("stop", LoopControl.StopAsync);
+
+    /// <summary>
+    /// Switches the review policy and re-reads the project. It does not depend on the loop status:
+    /// the mode is a project property and applies to the next reviewer-approved run.
+    /// </summary>
+    public async Task ToggleReviewModeAsync()
+    {
+        if (ProjectId is not { } projectId || _busy || _status is null)
+        {
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        StateHasChanged();
+
+        try
+        {
+            var next = _status.ReviewMode == ReviewMode.Autonomous
+                ? ReviewMode.Human
+                : ReviewMode.Autonomous;
+            var result = await LoopControl.SetReviewModeAsync(
+                projectId,
+                next,
+                ProjectLoopActors.Human,
+                CancellationToken.None);
+
+            if (result.Succeeded)
+            {
+                _status = result.Status;
+            }
+            else
+            {
+                _message = result.Message ?? "The review mode was not changed.";
+                await LoadAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Review mode switch for project {ProjectId} failed.", projectId);
+            _message = "The review mode switch failed. Reload and try again.";
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
 
     private async Task ApplyAsync(
         string action,

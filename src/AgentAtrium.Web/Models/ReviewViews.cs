@@ -5,7 +5,7 @@ namespace AgentAtrium.Web.Models;
 
 /// <summary>
 /// One persisted reviewer verdict, projected from the <c>review</c> approval payload. It is
-/// evidence only; a human still owns the final task decision.
+/// evidence; the review policy decides whether an approved run waits for a human or merges.
 /// </summary>
 public sealed record ReviewEvidence(
     Guid ApprovalId,
@@ -61,7 +61,7 @@ public sealed record ReviewEvidence(
     }
 }
 
-/// <summary>One persisted human decision, projected from the <c>review.decision</c> approval.</summary>
+/// <summary>One persisted decision, projected from the <c>review.decision</c> approval.</summary>
 public sealed record ReviewDecisionEvidence(
     Guid ApprovalId,
     ReviewDecisionKind Decision,
@@ -77,9 +77,15 @@ public sealed record ReviewDecisionEvidence(
     bool WorktreePruned,
     bool BranchDeleted,
     string? PruneError,
-    DateTimeOffset DecidedAt)
+    DateTimeOffset DecidedAt,
+    string? ReviewerErrorCode = null,
+    string? ReviewerError = null,
+    string? ErrorCode = null,
+    string? Error = null)
 {
-    public string DecisionLabel => ReviewDisplay.DecisionLabel(Decision);
+    public bool IsAutomatic => string.Equals(Actor, ReviewActors.Supervisor, StringComparison.Ordinal);
+
+    public string DecisionLabel => ReviewDisplay.DecisionLabel(Decision, Actor);
 
     public string DecisionTone => ReviewDisplay.DecisionTone(Decision);
 
@@ -112,7 +118,11 @@ public sealed record ReviewDecisionEvidence(
             payload.WorktreePruned,
             payload.BranchDeleted,
             payload.PruneError,
-            payload.DecidedAt == default ? createdAt : payload.DecidedAt);
+            payload.DecidedAt == default ? createdAt : payload.DecidedAt,
+            payload.ReviewerErrorCode,
+            payload.ReviewerError,
+            payload.ErrorCode,
+            payload.Error);
     }
 }
 
@@ -133,11 +143,23 @@ public static class ReviewDisplay
         _ => "border-amber-300/30 bg-amber-300/10 text-amber-200"
     };
 
-    public static string DecisionLabel(ReviewDecisionKind decision) => decision switch
+    public static string DecisionLabel(ReviewDecisionKind decision, string actor)
     {
-        ReviewDecisionKind.Approve => "approved by human",
-        _ => "rejected by human"
-    };
+        if (string.Equals(actor, ReviewActors.Supervisor, StringComparison.Ordinal))
+        {
+            return decision switch
+            {
+                ReviewDecisionKind.Approve => "auto-approved by supervisor",
+                _ => "auto-retried by supervisor"
+            };
+        }
+
+        return decision switch
+        {
+            ReviewDecisionKind.Approve => "approved by human",
+            _ => "rejected by human"
+        };
+    }
 
     public static string DecisionTone(ReviewDecisionKind decision) => decision switch
     {

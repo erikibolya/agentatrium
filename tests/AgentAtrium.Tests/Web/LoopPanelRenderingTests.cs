@@ -47,6 +47,42 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.Contains("Supervisor worker is not running", host.Html);
     }
 
+    [Fact]
+    public async Task ReviewMode_DefaultsToHumanAndTogglesFullAutonomyThroughThePanel()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Stopped, LoopStopReason.QueueEmpty, "No work.");
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
+
+        Assert.Contains("data-testid=\"loop-review-mode\"", host.Html);
+        Assert.Contains("data-review-mode=\"Human\"", host.Html);
+        Assert.Contains("Human approval", host.Html);
+        Assert.Contains("data-loop-action=\"toggle-review-mode\"", host.Html);
+        Assert.Contains("Enable full autonomy", host.Html);
+
+        await host.InvokeAsync(host.Panel.Component.ToggleReviewModeAsync);
+
+        Assert.Contains("data-review-mode=\"Autonomous\"", host.Html);
+        Assert.Contains("Full autonomy", host.Html);
+        Assert.Contains("Switch to human approval", host.Html);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                ReviewMode.Autonomous,
+                (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
+        }
+
+        await host.InvokeAsync(host.Panel.Component.ToggleReviewModeAsync);
+
+        Assert.Contains("data-review-mode=\"Human\"", host.Html);
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                ReviewMode.Human,
+                (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
+        }
+    }
+
     [Theory]
     [InlineData(
         LoopStopReason.BudgetExhausted,

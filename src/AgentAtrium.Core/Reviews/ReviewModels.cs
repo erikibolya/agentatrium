@@ -20,11 +20,18 @@ public enum ReviewFindingSeverity
     Nit
 }
 
-/// <summary>The human's final decision on a reviewed run.</summary>
+/// <summary>The final decision on a reviewed run.</summary>
 public enum ReviewDecisionKind
 {
     Approve,
     Reject
+}
+
+/// <summary>The actors that can write a review decision.</summary>
+public static class ReviewActors
+{
+    public const string Human = "human";
+    public const string Supervisor = "supervisor";
 }
 
 /// <summary>One file/line finding from the reviewer.</summary>
@@ -179,6 +186,8 @@ public sealed record ReviewDecisionPayload
     public string? ReviewerSummary { get; init; }
     public string? ReviewerFeedback { get; init; }
     public IReadOnlyList<ReviewFinding> ReviewerFindings { get; init; } = [];
+    public string? ReviewerErrorCode { get; init; }
+    public string? ReviewerError { get; init; }
     public Guid? ReviewerApprovalId { get; init; }
     public string? CommitSha { get; init; }
     public string? BranchName { get; init; }

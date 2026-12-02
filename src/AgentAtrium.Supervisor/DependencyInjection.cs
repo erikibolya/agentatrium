@@ -1,3 +1,4 @@
+using AgentAtrium.Core.Reviews;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -58,6 +59,7 @@ public static class DependencyInjection
             .ValidateOnStart();
 
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<IReviewEvidenceStore, NullReviewEvidenceStore>();
         services.TryAddSingleton<IWorkSource, QueueWorkSource>();
         services.AddSingleton<SupervisorState>();
         services.AddSingleton<SupervisorSignal>();
@@ -74,7 +76,13 @@ public static class DependencyInjection
         services.AddTransient<RunLifecycle>();
         services.TryAddTransient<IRunLifecycle>(provider => provider.GetRequiredService<RunLifecycle>());
         services.AddTransient<ReviewGate>();
-        services.TryAddTransient<IReviewGate>(provider => provider.GetRequiredService<ReviewGate>());
+        services.AddTransient<ReviewPolicyGate>();
+        services.AddTransient<ReviewDecisionCoordinator>();
+        services.TryAddTransient<IReviewDecisionCoordinator>(
+            provider => provider.GetRequiredService<ReviewDecisionCoordinator>());
+
+        // The loop resolves the policy decorator; tests can still resolve the raw ReviewGate.
+        services.TryAddTransient<IReviewGate>(provider => provider.GetRequiredService<ReviewPolicyGate>());
 
         // Register the concrete worker once so tests can resolve it; the hosted-service
         // registration points at the same instance.

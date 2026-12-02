@@ -1,0 +1,1139 @@
+using System.Text;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Runs;
+using AgentAtrium.Core.Worktrees;
+using AgentAtrium.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Supervisor;
+
+/// <summary>Typed failure modes of a review decision.</summary>
+public enum ReviewDecisionFailure
+{
+    None,
+    RunNotFound,
+    ReviewPending,
+    InvalidState,
+    Conflict,
+    MergeFailed,
+    Validation,
+    Unexpected
+}
+
+/// <summary>
+/// The result of applying one review decision. <see cref="Applied"/> is true only when a task
+/// transition, merge or prune actually ran; an idempotent repeat is a successful no-op.
+/// </summary>
+public sealed record ReviewDecisionOutcome(
+    ReviewDecisionFailure Failure,
+    string? Message,
+    bool Applied = false)
+{
+    public bool Succeeded => Failure == ReviewDecisionFailure.None;
+
+    public static ReviewDecisionOutcome Success(string? message = null, bool applied = false) =>
+        new(ReviewDecisionFailure.None, message, applied);
+
+    public static ReviewDecisionOutcome Failed(
+        ReviewDecisionFailure failure,
+        string message,
+        bool applied = false) =>
+        new(failure, message, applied);
+}
+
+/// <summary>
+/// Owns the durable review decisions shared by the human review page and the autonomous review
+/// policy. Reviewer-approved runs may wait for a human or merge automatically; reviewer rejects
+/// and reviewer errors are always returned to the queue (or blocked at the attempt budget).
+/// </summary>
+public interface IReviewDecisionCoordinator
+{
+    /// <summary>
+    /// Applies a human approve or reject. Only a reviewer-approved, latest, succeeded run in
+    /// <see cref="WorkItemStatus.Review"/> can be decided. A repeat of the same decision is
+    /// idempotent; a different decision is a conflict.
+    /// </summary>
+    Task<ReviewDecisionOutcome> DecideAsync(
+        Guid runId,
+        ReviewDecisionKind decision,
+        string actor,
+        string? feedback = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Applies the project's review policy after a reviewer pass. Human mode leaves an approved
+    /// run in Review; autonomous mode merges it. A rejected or errored review returns the task to
+    /// the queue automatically in both modes.
+    /// </summary>
+    Task<ReviewDecisionOutcome> ApplyGateResultAsync(
+        Guid runId,
+        Guid taskId,
+        ReviewGateResult review,
+        CancellationToken cancellationToken = default);
+}
+
+/// <inheritdoc />
+public sealed class ReviewDecisionCoordinator(
+    IDbContextFactory<AtriumDbContext> factory,
+    IWorktreeService worktrees,
+    IRunEventSink events,
+    IOptions<SupervisorOptions> options,
+    SupervisorSignal signal,
+    SupervisorEvents supervisorEvents,
+    TimeProvider time,
+    ILogger<ReviewDecisionCoordinator> logger) : IReviewDecisionCoordinator
+{
+    private const int FeedbackCapBytes = 4 * 1024;
+    private const int StopDetailCapBytes = 4 * 1024;
+
+    public const string TransitionedEventType = "task.transitioned";
+
+    public async Task<ReviewDecisionOutcome> DecideAsync(
+        Guid runId,
+        ReviewDecisionKind decision,
+        string actor,
+        string? feedback = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var context = await LoadContextAsync(db, runId, cancellationToken);
+        if (context is null)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.RunNotFound,
+                $"No run exists with id {runId}.");
+        }
+
+        var approvals = await LoadApprovalsAsync(db, runId, cancellationToken);
+        if (approvals.Decision is { } existingDecision)
+        {
+            return await RepeatDecisionAsync(context, approvals, existingDecision, decision, cancellationToken);
+        }
+
+        if (context.Task.Status != WorkItemStatus.Review)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.InvalidState,
+                $"Task '{context.Task.Title}' is {context.Task.Status}, not Review; the decision was not applied.");
+        }
+
+        var latestRunId = await LatestRunIdAsync(db, context.Task.Id, cancellationToken);
+        if (latestRunId != context.Run.Id)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                $"A newer run ({latestRunId}) exists for task '{context.Task.Title}'; only the latest run can be decided.");
+        }
+
+        if (context.Run.Status != RunStatus.Succeeded)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.InvalidState,
+                $"Run {context.Run.Id} is {context.Run.Status}, not Succeeded; only a succeeded run can be reviewed.");
+        }
+
+        if (approvals.Review is null)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.ReviewPending,
+                $"The reviewer verdict for run {context.Run.Id} is not recorded yet; wait for review.completed before deciding.");
+        }
+
+        var reviewerPayload = ReviewJson.Deserialize<ReviewApprovalPayload>(approvals.Review.PayloadJson);
+        if (reviewerPayload is null)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                "The reviewer approval payload could not be read; no decision was applied.");
+        }
+
+        if (reviewerPayload.Verdict != ReviewVerdict.Approve)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.InvalidState,
+                reviewerPayload.Verdict == ReviewVerdict.Reject
+                    ? "The reviewer rejected this run; it returns to the queue automatically and does not need a human decision."
+                    : "The reviewer failed on this run; it returns to the queue automatically and does not need a human decision.");
+        }
+
+        if (string.IsNullOrWhiteSpace(context.Run.CommitSha) ||
+            string.IsNullOrWhiteSpace(context.Run.BranchName) ||
+            string.IsNullOrWhiteSpace(context.Run.WorktreePath))
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Validation,
+                "The run has no commit, branch or worktree; it cannot be merged or retried from review.");
+        }
+
+        return decision == ReviewDecisionKind.Approve
+            ? await ApproveCoreAsync(context, reviewerPayload, approvals.Review, actor, automatic: false, cancellationToken)
+            : await RejectCoreAsync(context, reviewerPayload, approvals.Review, actor, feedback, automatic: false, cancellationToken);
+    }
+
+    public async Task<ReviewDecisionOutcome> ApplyGateResultAsync(
+        Guid runId,
+        Guid taskId,
+        ReviewGateResult review,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(review);
+
+        if (review.Outcome == ReviewGateOutcome.Skipped)
+        {
+            return ReviewDecisionOutcome.Success();
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var context = await LoadContextAsync(db, runId, cancellationToken);
+        if (context is null || context.Task.Id != taskId)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.RunNotFound,
+                $"Run {runId} for task {taskId} no longer exists; the review policy was not applied.");
+        }
+
+        if (context.Task.Status != WorkItemStatus.Review)
+        {
+            return ReviewDecisionOutcome.Success("The task already left Review; the review policy was not applied again.");
+        }
+
+        var latestRunId = await LatestRunIdAsync(db, context.Task.Id, cancellationToken);
+        if (latestRunId != runId)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                $"A newer run ({latestRunId}) exists for task '{context.Task.Title}'; the review policy was not applied to a stale run.");
+        }
+
+        var approvals = await LoadApprovalsAsync(db, runId, cancellationToken);
+        if (approvals.Decision is not null)
+        {
+            return ReviewDecisionOutcome.Success("A review decision is already persisted for this run.");
+        }
+
+        if (approvals.Review is null)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.ReviewPending,
+                "The reviewer verdict is not persisted; the review policy was not applied.");
+        }
+
+        var reviewerPayload = ReviewJson.Deserialize<ReviewApprovalPayload>(approvals.Review.PayloadJson);
+        if (reviewerPayload is null)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                "The reviewer approval payload could not be read; the review policy was not applied.");
+        }
+
+        if (reviewerPayload.Verdict == ReviewVerdict.Approve)
+        {
+            if (context.Project.ReviewMode != ReviewMode.Autonomous)
+            {
+                return ReviewDecisionOutcome.Success("The reviewer approved the run; it is waiting for a human decision.");
+            }
+
+            return await ApproveCoreAsync(
+                context,
+                reviewerPayload,
+                approvals.Review,
+                ReviewActors.Supervisor,
+                automatic: true,
+                cancellationToken);
+        }
+
+        return await RejectCoreAsync(
+            context,
+            reviewerPayload,
+            approvals.Review,
+            ReviewActors.Supervisor,
+            feedback: null,
+            automatic: true,
+            cancellationToken);
+    }
+
+    private async Task<ReviewDecisionOutcome> ApproveCoreAsync(
+        ReviewContext context,
+        ReviewApprovalPayload reviewerPayload,
+        Approval reviewerApproval,
+        string actor,
+        bool automatic,
+        CancellationToken cancellationToken)
+    {
+        var run = context.Run;
+        var task = context.Task;
+        var project = context.Project;
+
+        if (task.Status != WorkItemStatus.Review)
+        {
+            return ReviewDecisionOutcome.Success(
+                $"Task '{task.Title}' is {task.Status}, not Review; the approval was not applied.");
+        }
+
+        if (run.Status != RunStatus.Succeeded)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.InvalidState,
+                $"Run {run.Id} is {run.Status}, not Succeeded; only a succeeded run can be approved.");
+        }
+
+        WorktreeMergeResult merge;
+        try
+        {
+            merge = await worktrees.MergeIntoDefaultBranchAsync(
+                project,
+                run.BranchName!,
+                run.CommitSha!,
+                $"chore: merge reviewed run {run.BranchName}",
+                cancellationToken);
+        }
+        catch (WorktreeException ex)
+        {
+            await EmitSafeAsync(
+                run.Id,
+                "review.merge_failed",
+                new
+                {
+                    taskId = task.Id,
+                    actor,
+                    automatic,
+                    reason = ex.Reason.ToString(),
+                    error = ex.Message,
+                    gitStderr = ex.GitStderr,
+                    branch = run.BranchName,
+                    commitSha = run.CommitSha,
+                    defaultBranch = project.DefaultBranch
+                },
+                CancellationToken.None);
+
+            if (automatic)
+            {
+                return await BlockAfterAutoMergeFailureAsync(context, reviewerPayload, reviewerApproval, ex.Message, cancellationToken);
+            }
+
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.MergeFailed,
+                $"The review was not applied because the merge failed ({ex.Reason}): {ex.Message}");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await EmitSafeAsync(
+                run.Id,
+                "review.merge_failed",
+                new
+                {
+                    taskId = task.Id,
+                    actor,
+                    automatic,
+                    reason = "Unexpected",
+                    error = ex.Message,
+                    branch = run.BranchName,
+                    commitSha = run.CommitSha,
+                    defaultBranch = project.DefaultBranch
+                },
+                CancellationToken.None);
+
+            if (automatic)
+            {
+                return await BlockAfterAutoMergeFailureAsync(context, reviewerPayload, reviewerApproval, ex.Message, cancellationToken);
+            }
+
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.MergeFailed,
+                "The review was not applied because the merge failed: " + ex.Message);
+        }
+
+        var now = time.GetUtcNow();
+        var payload = BuildDecisionPayload(
+            context,
+            reviewerPayload,
+            reviewerApproval,
+            ReviewDecisionKind.Approve,
+            actor,
+            feedback: null,
+            merged: true,
+            mergeCommitSha: merge.CommitSha,
+            defaultBranch: merge.DefaultBranch,
+            decidedAt: now);
+
+        var approvalId = Guid.CreateVersion7();
+        var applied = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {"Done"},
+                        "CompletedAt" = {now},
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL,
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL
+                    WHERE "Id" = {task.Id}
+                      AND "Status" = {"Review"}
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<bool>(false, false);
+                }
+
+                db.Approvals.Add(new Approval
+                {
+                    Id = approvalId,
+                    RunId = run.Id,
+                    Kind = ReviewSchema.DecisionKind,
+                    PayloadJson = ReviewJson.Serialize(payload),
+                    Status = ApprovalStatus.Approved,
+                    CreatedAt = now,
+                    DecidedAt = now
+                });
+
+                await db.SaveChangesAsync(ct);
+                return new TransactionStep<bool>(true, true);
+            },
+            cancellationToken);
+
+        if (!applied)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                "The task changed while the approval was being applied; the task was not moved to Done.");
+        }
+
+        var reason = automatic ? "review.auto_approved" : "review.approved";
+        var detail = automatic
+            ? $"The supervisor approved and merged run {run.Id} into {merge.DefaultBranch}."
+            : $"A human approved run {run.Id} and merged {run.BranchName} into {merge.DefaultBranch}.";
+
+        await EmitSafeAsync(
+            run.Id,
+            TransitionedEventType,
+            new
+            {
+                taskId = task.Id,
+                from = "Review",
+                to = "Done",
+                actor,
+                reason,
+                automatic,
+                detail,
+                runId = run.Id,
+                decisionApprovalId = approvalId,
+                mergeCommitSha = merge.CommitSha,
+                mergeKind = merge.Kind.ToString(),
+                defaultBranch = merge.DefaultBranch,
+                reviewerVerdict = reviewerPayload.Verdict.ToString()
+            },
+            CancellationToken.None);
+
+        await EmitSafeAsync(
+            run.Id,
+            "review.merged",
+            new
+            {
+                taskId = task.Id,
+                actor,
+                automatic,
+                branch = run.BranchName,
+                commitSha = run.CommitSha,
+                defaultBranch = merge.DefaultBranch,
+                mergeCommitSha = merge.CommitSha,
+                mergeKind = merge.Kind.ToString(),
+                decisionApprovalId = approvalId
+            },
+            CancellationToken.None);
+
+        var prune = await PruneAsync(run, project, CancellationToken.None);
+        payload = payload with
+        {
+            WorktreePruned = prune.WorktreePruned,
+            BranchDeleted = prune.BranchDeleted,
+            PruneError = prune.Error
+        };
+        await UpdateDecisionPayloadAsync(approvalId, payload, CancellationToken.None);
+
+        if (prune.Error is not null)
+        {
+            await EmitSafeAsync(
+                run.Id,
+                "review.prune_failed",
+                new
+                {
+                    taskId = task.Id,
+                    decisionApprovalId = approvalId,
+                    worktreePath = run.WorktreePath,
+                    branch = run.BranchName,
+                    error = prune.Error
+                },
+                CancellationToken.None);
+        }
+        else
+        {
+            await EmitSafeAsync(
+                run.Id,
+                "review.pruned",
+                new
+                {
+                    taskId = task.Id,
+                    decisionApprovalId = approvalId,
+                    worktreePath = run.WorktreePath,
+                    branch = run.BranchName,
+                    branchDeleted = prune.BranchDeleted
+                },
+                CancellationToken.None);
+        }
+
+        var message = automatic
+            ? prune.Error is null
+                ? "The reviewer-approved run was merged and pruned automatically."
+                : "The reviewer-approved run was merged automatically, but the worktree prune failed: " + prune.Error
+            : prune.Error is null
+                ? "The run was approved, merged and pruned."
+                : "The run was approved and merged, but the worktree prune failed: " + prune.Error;
+
+        return ReviewDecisionOutcome.Success(message, applied: true);
+    }
+
+    private async Task<ReviewDecisionOutcome> BlockAfterAutoMergeFailureAsync(
+        ReviewContext context,
+        ReviewApprovalPayload reviewerPayload,
+        Approval reviewerApproval,
+        string error,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var detail = Cap(
+            $"Autonomous review could not merge run {context.Run.Id}; the task is blocked for a human. {error}",
+            StopDetailCapBytes);
+        var payload = BuildDecisionPayload(
+            context,
+            reviewerPayload,
+            reviewerApproval,
+            ReviewDecisionKind.Reject,
+            ReviewActors.Supervisor,
+            feedback: null,
+            merged: false,
+            mergeCommitSha: null,
+            defaultBranch: context.Project.DefaultBranch,
+            decidedAt: now) with
+        {
+            ErrorCode = "AutoMergeFailed",
+            Error = Cap(error, StopDetailCapBytes)
+        };
+
+        var approvalId = Guid.CreateVersion7();
+        var applied = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {"Blocked"},
+                        "AvailableAt" = {now},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StartedAt" = NULL,
+                        "CompletedAt" = NULL,
+                        "StopReason" = {TaskStopReason.ReviewMergeFailed.ToString()},
+                        "StopDetail" = {detail}
+                    WHERE "Id" = {context.Task.Id}
+                      AND "Status" = {"Review"}
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<bool>(false, false);
+                }
+
+                db.Approvals.Add(new Approval
+                {
+                    Id = approvalId,
+                    RunId = context.Run.Id,
+                    Kind = ReviewSchema.DecisionKind,
+                    PayloadJson = ReviewJson.Serialize(payload),
+                    Status = ApprovalStatus.Rejected,
+                    CreatedAt = now,
+                    DecidedAt = now
+                });
+
+                await db.SaveChangesAsync(ct);
+                return new TransactionStep<bool>(true, true);
+            },
+            cancellationToken);
+
+        if (!applied)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                "The task changed while the autonomous merge failure was being blocked.");
+        }
+
+        await EmitSafeAsync(
+            context.Run.Id,
+            TransitionedEventType,
+            new
+            {
+                taskId = context.Task.Id,
+                from = "Review",
+                to = "Blocked",
+                actor = ReviewActors.Supervisor,
+                reason = "review.auto_merge_failed",
+                automatic = true,
+                detail,
+                stopReason = TaskStopReason.ReviewMergeFailed.ToString(),
+                runId = context.Run.Id,
+                decisionApprovalId = approvalId
+            },
+            CancellationToken.None);
+
+        await EmitSafeAsync(
+            context.Run.Id,
+            "review.auto_merge_failed",
+            new
+            {
+                taskId = context.Task.Id,
+                error = Cap(error, StopDetailCapBytes),
+                branch = context.Run.BranchName,
+                commitSha = context.Run.CommitSha,
+                defaultBranch = context.Project.DefaultBranch,
+                decisionApprovalId = approvalId
+            },
+            CancellationToken.None);
+
+        signal.Signal();
+        supervisorEvents.NotifyChanged();
+
+        logger.LogError(
+            "Autonomous merge for run {RunId} task {TaskId} failed; the task is blocked: {Error}",
+            context.Run.Id,
+            context.Task.Id,
+            error);
+
+        return ReviewDecisionOutcome.Failed(ReviewDecisionFailure.MergeFailed, detail, applied: true);
+    }
+
+    private async Task<ReviewDecisionOutcome> RejectCoreAsync(
+        ReviewContext context,
+        ReviewApprovalPayload reviewerPayload,
+        Approval reviewerApproval,
+        string actor,
+        string? feedback,
+        bool automatic,
+        CancellationToken cancellationToken)
+    {
+        var run = context.Run;
+        var task = context.Task;
+
+        var humanFeedback = feedback?.Trim() ?? string.Empty;
+        if (!automatic && humanFeedback.Length == 0)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Validation,
+                "A rejection needs explicit human feedback.");
+        }
+
+        var reviewerFeedback = reviewerPayload.Feedback?.Trim();
+        var reviewerSummary = reviewerPayload.Summary?.Trim();
+        var reviewerVerdict = reviewerPayload.Verdict;
+        var reviewerFallback = reviewerVerdict == ReviewVerdict.Error
+            ? FirstNonEmpty(reviewerPayload.Error, reviewerSummary, reviewerFeedback)
+            : FirstNonEmpty(reviewerFeedback, reviewerSummary);
+
+        if (automatic && string.IsNullOrWhiteSpace(reviewerFallback))
+        {
+            reviewerFallback = reviewerVerdict == ReviewVerdict.Error
+                ? "The reviewer failed without a message."
+                : "The reviewer rejected the run without feedback.";
+        }
+
+        var cappedHumanFeedback = humanFeedback.Length == 0
+            ? null
+            : Cap(humanFeedback, FeedbackCapBytes);
+        var detailFeedback = automatic ? reviewerFallback! : humanFeedback;
+        var feedbackLabel = automatic
+            ? reviewerVerdict == ReviewVerdict.Error ? "Reviewer error: " : "Reviewer feedback: "
+            : "Human feedback: ";
+        var now = time.GetUtcNow();
+        var block = task.Attempts >= task.MaxAttempts;
+        var target = block ? WorkItemStatus.Blocked : WorkItemStatus.Ready;
+        var availableAt = block
+            ? now
+            : now + TimeSpan.FromSeconds(options.Value.RetryBackoffSeconds);
+        var stopReason = block ? TaskStopReason.MaxAttempts : (TaskStopReason?)null;
+        var reason = automatic ? "review.auto_retry" : "review.rejected";
+        var detail = Cap(
+            block
+                ? automatic
+                    ? $"Review did not pass at attempt {task.Attempts} of {task.MaxAttempts}; the task is blocked and needs a human. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
+                    : $"Review rejected at attempt {task.Attempts} of {task.MaxAttempts}; the task is blocked and needs a human. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
+                : automatic
+                    ? $"The reviewer did not approve; the task returns to Ready for another attempt. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
+                    : $"Review rejected; the task returns to Ready for another attempt. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}",
+            StopDetailCapBytes);
+
+        var payload = BuildDecisionPayload(
+            context,
+            reviewerPayload,
+            reviewerApproval,
+            ReviewDecisionKind.Reject,
+            actor,
+            cappedHumanFeedback,
+            merged: false,
+            mergeCommitSha: null,
+            defaultBranch: context.Project.DefaultBranch,
+            decidedAt: now);
+
+        var approvalId = Guid.CreateVersion7();
+        var applied = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {target.ToString()},
+                        "AvailableAt" = {availableAt},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StartedAt" = NULL,
+                        "CompletedAt" = NULL,
+                        "StopReason" = {stopReason?.ToString()},
+                        "StopDetail" = {detail}
+                    WHERE "Id" = {task.Id}
+                      AND "Status" = {"Review"}
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<bool>(false, false);
+                }
+
+                db.Approvals.Add(new Approval
+                {
+                    Id = approvalId,
+                    RunId = run.Id,
+                    Kind = ReviewSchema.DecisionKind,
+                    PayloadJson = ReviewJson.Serialize(payload),
+                    Status = ApprovalStatus.Rejected,
+                    CreatedAt = now,
+                    DecidedAt = now
+                });
+
+                await db.SaveChangesAsync(ct);
+                return new TransactionStep<bool>(true, true);
+            },
+            cancellationToken);
+
+        if (!applied)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                "The task changed while the rejection was being applied; the task was not moved.");
+        }
+
+        await EmitSafeAsync(
+            run.Id,
+            TransitionedEventType,
+            new
+            {
+                taskId = task.Id,
+                from = "Review",
+                to = target.ToString(),
+                actor,
+                reason,
+                automatic,
+                detail,
+                feedback = cappedHumanFeedback,
+                reviewerFeedback,
+                reviewerSummary,
+                reviewerErrorCode = reviewerPayload.ErrorCode,
+                reviewerError = reviewerPayload.Error,
+                stopReason = stopReason?.ToString(),
+                availableAt = block ? (DateTimeOffset?)null : availableAt,
+                runId = run.Id,
+                decisionApprovalId = approvalId,
+                reviewerVerdict = reviewerVerdict.ToString()
+            },
+            CancellationToken.None);
+
+        await EmitSafeAsync(
+            run.Id,
+            automatic ? "review.auto_retry" : "review.rejected",
+            new
+            {
+                taskId = task.Id,
+                actor,
+                automatic,
+                target = target.ToString(),
+                feedback = cappedHumanFeedback,
+                reviewerFeedback,
+                reviewerSummary,
+                reviewerErrorCode = reviewerPayload.ErrorCode,
+                reviewerError = reviewerPayload.Error,
+                block,
+                decisionApprovalId = approvalId,
+                worktreePath = run.WorktreePath,
+                branch = run.BranchName
+            },
+            CancellationToken.None);
+
+        signal.Signal();
+        supervisorEvents.NotifyChanged();
+
+        logger.LogInformation(
+            "Review for run {RunId} task {TaskId} was {Action} by {Actor}; task is {Status}, worktree kept at {Worktree}.",
+            run.Id,
+            task.Id,
+            automatic ? "returned to the queue automatically" : "rejected",
+            actor,
+            target,
+            run.WorktreePath);
+
+        return ReviewDecisionOutcome.Success(
+            block
+                ? "The run was rejected and the task is blocked; the worktree was kept."
+                : automatic
+                    ? "The run did not pass review; the task returned to Ready automatically and the worktree was kept."
+                    : "The run was rejected; the task returned to Ready with the feedback and the worktree was kept.",
+            applied: true);
+    }
+
+    private async Task<ReviewDecisionOutcome> RepeatDecisionAsync(
+        ReviewContext context,
+        ApprovalSet approvals,
+        Approval existingDecision,
+        ReviewDecisionKind requested,
+        CancellationToken cancellationToken)
+    {
+        var existingPayload = ReviewJson.Deserialize<ReviewDecisionPayload>(existingDecision.PayloadJson);
+        if (existingPayload is null)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                "A decision is already persisted for this run but its payload could not be read; no action was applied.");
+        }
+
+        if (existingPayload.Decision != requested)
+        {
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.Conflict,
+                $"This run was already {existingPayload.Decision.ToString().ToLowerInvariant()} by {existingPayload.Actor}; a second decision was not applied.");
+        }
+
+        var retriedPrune = false;
+        if (requested == ReviewDecisionKind.Approve &&
+            (!existingPayload.WorktreePruned || !existingPayload.BranchDeleted))
+        {
+            retriedPrune = true;
+            var retry = await PruneAsync(context.Run, context.Project, CancellationToken.None);
+            existingPayload = existingPayload with
+            {
+                WorktreePruned = retry.WorktreePruned,
+                BranchDeleted = retry.BranchDeleted,
+                PruneError = retry.Error
+            };
+            await UpdateDecisionPayloadAsync(existingDecision.Id, existingPayload, CancellationToken.None);
+
+            if (retry.Error is not null)
+            {
+                await EmitSafeAsync(
+                    context.Run.Id,
+                    "review.prune_failed",
+                    new
+                    {
+                        decisionApprovalId = existingDecision.Id,
+                        error = retry.Error,
+                        retried = true
+                    },
+                    CancellationToken.None);
+            }
+            else
+            {
+                await EmitSafeAsync(
+                    context.Run.Id,
+                    "review.pruned",
+                    new
+                    {
+                        taskId = context.Task.Id,
+                        decisionApprovalId = existingDecision.Id,
+                        worktreePath = context.Run.WorktreePath,
+                        branch = context.Run.BranchName,
+                        branchDeleted = retry.BranchDeleted,
+                        retried = true
+                    },
+                    CancellationToken.None);
+            }
+        }
+
+        var message = !retriedPrune
+            ? "The decision was already applied; nothing changed."
+            : existingPayload.PruneError is null
+                ? "The decision was already applied; the worktree and branch prune completed on retry."
+                : "The decision was already applied, but the worktree prune still failed: " + existingPayload.PruneError;
+
+        return ReviewDecisionOutcome.Success(message);
+    }
+
+    private static ReviewDecisionPayload BuildDecisionPayload(
+        ReviewContext context,
+        ReviewApprovalPayload? reviewerPayload,
+        Approval? reviewerApproval,
+        ReviewDecisionKind decision,
+        string actor,
+        string? feedback,
+        bool merged,
+        string? mergeCommitSha,
+        string defaultBranch,
+        DateTimeOffset decidedAt) =>
+        new()
+        {
+            TaskId = context.Task.Id,
+            RunId = context.Run.Id,
+            Decision = decision,
+            Actor = actor,
+            Feedback = feedback,
+            ReviewerVerdict = reviewerPayload?.Verdict,
+            ReviewerSummary = reviewerPayload?.Summary,
+            ReviewerFeedback = reviewerPayload?.Feedback,
+            ReviewerFindings = reviewerPayload?.Findings ?? [],
+            ReviewerErrorCode = reviewerPayload?.ErrorCode,
+            ReviewerError = reviewerPayload?.Error,
+            ReviewerApprovalId = reviewerApproval?.Id,
+            CommitSha = context.Run.CommitSha,
+            BranchName = context.Run.BranchName,
+            WorktreePath = context.Run.WorktreePath,
+            DefaultBranch = defaultBranch,
+            Merged = merged,
+            MergeCommitSha = mergeCommitSha,
+            DecidedAt = decidedAt
+        };
+
+    private async Task<PruneOutcome> PruneAsync(
+        Run run,
+        Project project,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(run.WorktreePath) || string.IsNullOrWhiteSpace(run.BranchName))
+        {
+            return new PruneOutcome(false, false, "The run has no worktree or branch to prune.");
+        }
+
+        var handle = new WorktreeHandle(run.WorktreePath, run.BranchName, project.DefaultBranch);
+
+        try
+        {
+            await worktrees.RemoveAsync(handle, force: false, cancellationToken);
+        }
+        catch (WorktreeException ex) when (ex.Reason == WorktreeFailureReason.WorktreeNotFound)
+        {
+            // Already gone, which is the desired end state.
+        }
+        catch (WorktreeException ex)
+        {
+            return new PruneOutcome(false, false, $"{ex.Reason}: {ex.Message}");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new PruneOutcome(false, false, ex.Message);
+        }
+
+        try
+        {
+            var deleted = await worktrees.DeleteBranchAsync(
+                project,
+                run.BranchName,
+                force: true,
+                cancellationToken);
+            return new PruneOutcome(true, deleted, null);
+        }
+        catch (WorktreeException ex)
+        {
+            return new PruneOutcome(true, false, $"{ex.Reason}: {ex.Message}");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new PruneOutcome(true, false, ex.Message);
+        }
+    }
+
+    private async Task UpdateDecisionPayloadAsync(
+        Guid approvalId,
+        ReviewDecisionPayload payload,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+            var approval = await db.Approvals.SingleOrDefaultAsync(row => row.Id == approvalId, cancellationToken);
+            if (approval is null)
+            {
+                return;
+            }
+
+            approval.PayloadJson = ReviewJson.Serialize(payload);
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                ex,
+                "The decision payload for approval {ApprovalId} could not be updated with the prune result.",
+                approvalId);
+        }
+    }
+
+    private static async Task<ReviewContext?> LoadContextAsync(
+        AtriumDbContext db,
+        Guid runId,
+        CancellationToken cancellationToken)
+    {
+        var run = await db.Runs
+            .AsNoTracking()
+            .Include(row => row.Task)
+            .ThenInclude(task => task.Project)
+            .SingleOrDefaultAsync(row => row.Id == runId, cancellationToken);
+
+        return run is null ? null : new ReviewContext(run);
+    }
+
+    private static async Task<ApprovalSet> LoadApprovalsAsync(
+        AtriumDbContext db,
+        Guid runId,
+        CancellationToken cancellationToken)
+    {
+        var approvals = await db.Approvals
+            .AsNoTracking()
+            .Where(row => row.RunId == runId &&
+                          (row.Kind == ReviewSchema.ReviewKind ||
+                           row.Kind == ReviewSchema.DecisionKind))
+            .OrderBy(row => row.CreatedAt)
+            .ThenBy(row => row.Id)
+            .ToListAsync(cancellationToken);
+
+        return new ApprovalSet(
+            approvals.Where(row => row.Kind == ReviewSchema.ReviewKind).LastOrDefault(),
+            approvals.Where(row => row.Kind == ReviewSchema.DecisionKind).LastOrDefault());
+    }
+
+    private static Task<Guid> LatestRunIdAsync(
+        AtriumDbContext db,
+        Guid taskId,
+        CancellationToken cancellationToken) =>
+        db.Runs
+            .AsNoTracking()
+            .Where(row => row.TaskId == taskId)
+            .OrderByDescending(row => row.Attempt)
+            .ThenByDescending(row => row.StartedAt)
+            .ThenByDescending(row => row.Id)
+            .Select(row => row.Id)
+            .FirstAsync(cancellationToken);
+
+    private async Task EmitSafeAsync(
+        Guid runId,
+        string type,
+        object payload,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await events.EmitAsync(runId, type, payload, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                ex,
+                "The {EventType} event for run {RunId} could not be persisted; the approval row remains the primary evidence.",
+                type,
+                runId);
+        }
+    }
+
+    private async Task<T> ExecuteInTransactionAsync<T>(
+        Func<AtriumDbContext, CancellationToken, Task<TransactionStep<T>>> step,
+        CancellationToken cancellationToken)
+    {
+        await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
+
+        return await strategy.ExecuteAsync(
+            async ct =>
+            {
+                await using var db = await factory.CreateDbContextAsync(ct);
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+
+                var result = await step(db, ct);
+
+                if (result.Commit)
+                {
+                    await transaction.CommitAsync(CancellationToken.None);
+                }
+                else
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                }
+
+                return result.Value;
+            },
+            cancellationToken);
+    }
+
+    internal static string Cap(string? value, int maxBytes)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var bytes = Encoding.UTF8.GetBytes(value);
+        if (bytes.Length <= maxBytes)
+        {
+            return value;
+        }
+
+        var marker = $"\n…[truncated: {bytes.Length} bytes]";
+        var budget = Math.Max(0, maxBytes - Encoding.UTF8.GetByteCount(marker));
+        var length = Math.Min(budget, bytes.Length);
+        while (length > 0 && (bytes[length] & 0xC0) == 0x80)
+        {
+            length--;
+        }
+
+        return Encoding.UTF8.GetString(bytes, 0, length) + marker;
+    }
+
+    private static string? FirstNonEmpty(params string?[] values) =>
+        values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim();
+
+    private sealed record ReviewContext(Run Run)
+    {
+        public TaskItem Task => Run.Task;
+
+        public Project Project => Run.Task.Project;
+    }
+
+    private sealed record ApprovalSet(Approval? Review, Approval? Decision);
+
+    private sealed record PruneOutcome(bool WorktreePruned, bool BranchDeleted, string? Error);
+
+    private sealed record TransactionStep<T>(bool Commit, T Value);
+}

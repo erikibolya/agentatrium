@@ -284,8 +284,8 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
                 TaskId = task.Id,
                 RunId = run.Id,
                 Attempt = 1,
-                Verdict = ReviewVerdict.Reject,
-                Summary = "The regression test is missing.",
+                Verdict = ReviewVerdict.Approve,
+                Summary = "The regression test is present.",
                 Findings =
                 [
                     new ReviewFinding(
@@ -324,7 +324,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
                 RunId = run.Id,
                 Kind = ReviewSchema.ReviewKind,
                 PayloadJson = ReviewJson.Serialize(reviewPayload),
-                Status = ApprovalStatus.Rejected,
+                Status = ApprovalStatus.Approved,
                 CreatedAt = now,
                 DecidedAt = now
             });
@@ -338,8 +338,8 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("Reviewable task", rendered);
-        Assert.Contains("reviewer rejected", rendered, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("The regression test is missing.", rendered);
+        Assert.Contains("reviewer approved", rendered, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("The regression test is present.", rendered);
         Assert.Contains("Add the regression test and re-run verify.", rendered);
         Assert.Contains("Add a test for the rejected retry prompt.", rendered);
         Assert.Contains("src/AgentAtrium.Web/Program.cs:42", rendered);
@@ -640,6 +640,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("data-loop-action=\"start\"", html);
         Assert.Contains("Start loop", rendered);
         Assert.Contains(graph.Project.Name, rendered);
+        Assert.Contains("href=\"/settings\"", html);
         Assert.DoesNotContain("Loop controls need a persisted project", rendered);
     }
 

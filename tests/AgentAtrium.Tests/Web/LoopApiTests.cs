@@ -85,6 +85,46 @@ public sealed class LoopApiTests(PostgresFixture fixture) : DatabaseTestBase(fix
     }
 
     [Fact]
+    public async Task ReviewMode_SwitchesBetweenHumanAndAutonomousAndRejectsUnknownModes()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Stopped);
+        await using var host = await LoopApiHost.StartAsync(Database);
+
+        var initial = await host.Client.GetFromJsonAsync<LoopStatusResponse>(
+            $"/api/loop/{graph.Project.Id}");
+        Assert.NotNull(initial);
+        Assert.Equal("Human", initial.ReviewMode);
+
+        var autonomous = await host.Client.PostAsJsonAsync(
+            $"/api/loop/{graph.Project.Id}/review-mode",
+            new ReviewModeRequest("autonomous"));
+        Assert.Equal(HttpStatusCode.OK, autonomous.StatusCode);
+        var autonomousBody = await autonomous.Content.ReadFromJsonAsync<LoopStatusResponse>();
+        Assert.NotNull(autonomousBody);
+        Assert.Equal("Autonomous", autonomousBody.ReviewMode);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                ReviewMode.Autonomous,
+                (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
+        }
+
+        var human = await host.Client.PostAsJsonAsync(
+            $"/api/loop/{graph.Project.Id}/review-mode",
+            new ReviewModeRequest("human"));
+        Assert.Equal(HttpStatusCode.OK, human.StatusCode);
+        var humanBody = await human.Content.ReadFromJsonAsync<LoopStatusResponse>();
+        Assert.NotNull(humanBody);
+        Assert.Equal("Human", humanBody.ReviewMode);
+
+        var invalid = await host.Client.PostAsJsonAsync(
+            $"/api/loop/{graph.Project.Id}/review-mode",
+            new ReviewModeRequest("whatever"));
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+    }
+
+    [Fact]
     public async Task UnknownProject_ReturnsNotFoundForReadsAndActions()
     {
         await using var host = await LoopApiHost.StartAsync(Database);

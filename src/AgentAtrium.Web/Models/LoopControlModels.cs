@@ -33,6 +33,7 @@ public enum LoopControlError
 public sealed record LoopStatusView(
     Guid ProjectId,
     string ProjectName,
+    ReviewMode ReviewMode,
     LoopStatus Status,
     LoopStopReason? StopReason,
     string? StopDetail,

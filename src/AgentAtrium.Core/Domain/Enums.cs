@@ -73,5 +73,22 @@ public enum TaskStopReason
     Cancelled,
     HumanBlocked,
     EmptyDiff,
-    SessionDirectory
+    SessionDirectory,
+
+    /// <summary>Autonomous review could not merge the approved run; a human must resolve the branch.</summary>
+    ReviewMergeFailed
+}
+
+/// <summary>
+/// How much of the review gate a project delegates to AgentAtrium. Reviewer rejects and reviewer
+/// errors always return the task to the queue automatically; this setting only controls the
+/// reviewer-approved path.
+/// </summary>
+public enum ReviewMode
+{
+    /// <summary>Reviewer-approved work stays in Review until a human approves or rejects it.</summary>
+    Human,
+
+    /// <summary>Reviewer-approved work is merged and moved to Done by the supervisor.</summary>
+    Autonomous
 }

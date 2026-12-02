@@ -66,6 +66,7 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Equal active-run start times are tie-broken by run id | `QueueSchemaMigrationTests.Migration_UsesIdAsTheTieBreakerWhenActiveRunsStartAtTheSameTime` | ✅ |
 | M2 migration upgrades the real demo seed without losing rows | `QueueSchemaMigrationTests.Migration_OnTheRealDemoSeed_PreservesRowsAndCreatesOneLoopPerProject` | ✅ |
 | Migrated columns keep their database defaults | `QueueSchemaMigrationTests.MigratedColumns_KeepTheirDatabaseDefaults` | ✅ |
+| Existing projects get `ReviewMode=Human` and `ReviewerRoleName=Reviewer` on migration | `QueueSchemaMigrationTests.Migration_FromTheM2Schema_BackfillsReviewDefaultsOnExistingProjects` | ✅ |
 | Down migration removes the M2 table, columns and raw indexes (schema only, not the data repair) | `QueueSchemaMigrationTests.DownMigration_RemovesTheAddedTableColumnsAndIndexes` | ✅ |
 | Queue and run indexes exist with their partial predicates | `QueueIndexTests.QueueIndexes_ExistWithTheirPartialPredicates` | ✅ |
 | One active run per task is enforced | `QueueIndexTests.ActiveRunIndex_RejectsASecondActiveRunForTheSameTask` | ✅ |
@@ -447,14 +448,33 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Event projection into agent state | — | ⏳ M1 |
 | Supervisor runs the project verify command in the worktree | `RunExecutorTests.Execute_HappyPath_PersistsEveryCheckpointAndRetainsTheWorktree` / `Execute_VerifyFailure_KeepsTheWorktreeAndRecordsStderr` | ✅ |
 | Post-exit child containment (background child outlives the shell) | `ProcessCommandRunnerTests.RunAsync_PostExitBackgroundChild_DefaultKillsIt` / `RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell` / `RunAsync_UnixShell_IsASessionAndProcessGroupLeader` | ✅ |
-| Review rejection returns to Ready | `ReviewDecisionServiceTests.Reject_ReturnsToReadyWithFeedbackKeepsTheWorktreeAndTheNextPromptCarriesIt` | ✅ |
+| Human reject of reviewer-approved work returns to Ready with feedback | `ReviewDecisionServiceTests.Reject_ReturnsToReadyWithFeedbackKeepsTheWorktreeAndTheNextPromptCarriesIt` | ✅ |
+| Reviewer reject auto-retries without a human decision | `ReviewDecisionServiceTests.ReviewerReject_IsAutoRetriedWithoutHumanFeedbackAndKeepsReviewerEvidence` / `ReviewGateTests.ExecuteOnce_WithPolicy_ReviewerReject_AutoRetriesTheTask` | ✅ |
+| Reviewer error auto-retries with the typed error in the next prompt | `ReviewDecisionServiceTests.ReviewerError_IsAutoRetriedWithTheTypedErrorInTheNextPrompt` / `ReviewGateTests.ExecuteOnce_WithPolicy_ReviewerError_AutoRetriesTheTask` | ✅ |
+| Reviewer-approved work is the only human-decidable state | `ReviewDecisionServiceTests.HumanDecision_CannotApproveOrRejectAReviewerRejectedRun` / `ReviewPanelRenderingTests.ReviewerReject_HidesTheHumanControlsAndExplainsTheAutomaticRetry` | ✅ |
+| Autonomous mode merges and prunes a reviewer-approved run | `ReviewGateTests.ExecuteOnce_WithAutonomousMode_ReviewerApproves_AutoMergesAndPrunes` / `ReviewDecisionServiceTests.AutonomousApprove_WithAMergeConflict_BlocksTheTaskInsteadOfWaitingForAHuman` | ✅ |
+| Review mode is a persisted project setting with an API and panel toggle | `LoopApiTests.ReviewMode_SwitchesBetweenHumanAndAutonomousAndRejectsUnknownModes` / `LoopPanelRenderingTests.ReviewMode_DefaultsToHumanAndTogglesFullAutonomyThroughThePanel` | ✅ |
+| Screenshot evidence is ignored, captured, listed and streamed | `ReviewEvidenceStoreTests.PrepareAsync_CreatesASelfIgnoringEvidenceFolder` / `CaptureAsync_CopiesImagesAndNormalizesTheManifestCaptions` / `OpenAsync_RejectsPathTraversalAndUnknownFiles` / `ReviewApiTests.Evidence_ListsAndStreamsTheCapturedScreenshot` / `ReviewPanelRenderingTests.Screenshots_RenderAGalleryWithTitlesCaptionsAndTheEvidenceUrl` | ✅ |
 | Reviewer verdict, human merge and prune | `ReviewGateTests.ExecuteOnce_Success_LeavesTheTaskInReviewAndPersistsTheReviewerVerdict` / `ReviewDecisionServiceTests.Approve_MergesIntoTheDefaultBranchTransitionsToDoneAndPrunes` / `ReviewApiTests.Approve_MergesPrunesAndASecondApproveIsIdempotent` | ✅ |
+| Project settings read/write, validation and the real settings page | `ProjectSettingsServiceTests.GetAsync_ReturnsTheProjectRolesAndAgents` / `UpdateProjectAsync_PersistsEveryEditableField` / `AddUpdateAndRemoveAgent_PersistsTheProjectRosterAndModelOverride` / `Validation_RejectsDuplicateDeskInvalidModelAndAnUnknownReviewerRole` / `UpdateRoleAsync_ChangesTheFallbackModelAndValidatesThePermissionsJson` / `RemoveAgentAsync_RefusesAnAgentWithRunHistory` / `SettingsPage_RendersThePersistedProjectAndSavesThroughTheRealFormMethod` | ✅ |
+| Per-project agent model override is used by the executor | `RunExecutorTests.Execute_UsesTheAgentModelOverrideForThisProject` | ✅ |
+| Per-project reviewer role is used by the review gate | `ReviewGateTests.ExecuteOnce_UsesTheProjectReviewerRoleInsteadOfTheSupervisorDefault` | ✅ |
 | Per-task budget caps and budget alerts | — | ⏳ M4 |
 | Office canvas mounts and destroys | — | ⏳ M1 |
 | OpenCode Basic auth sends the configured credentials | `OpenCodeBasicAuthTests.Configure_SendsTheBasicAuthorizationHeaderOnARealRequest` / `HealthAndRunApiClientsAuthenticateAgainstAServerThatRequiresBasicAuth` / `EventStreamClientAuthenticatesAgainstAServerThatRequiresBasicAuth` / `AllThreeHttpClientsUseTheSharedBasicAuthConfiguration` | ✅ |
 | OpenCode Basic auth rejects wrong or empty credentials | `OpenCodeBasicAuthTests.Health_IsOffline_WhenBasicAuthIsRejected` / `RunApi_FailsWithUnauthorized_WhenBasicAuthIsRejected` | ✅ |
 | Seed options/defaults/demo suppression | `AtriumSeederTests.SeedAsync_WithoutOptions_KeepsTheDocumentedDefaults` / `SeedAsync_AppliesConfiguredOverridesToTheProjectAndEveryRole` / `SeedAsync_WithoutDemoData_CreatesOnlyTheProjectTeamAndStoppedLoop` / `SeedAsync_LeavesExistingProjectsUntouchedOnARerun` / `SeedAsync_RejectsAnInvalidModelOverrideWithoutWritingAnything` / `SeedAsync_RejectsABlankAgentNameOverrideWithoutWritingAnything` / `DatabaseInitializer_RejectsAnInvalidModelBeforeTouchingTheDatabase` | ✅ |
 | Forwarded HTTPS uses the production port and trust boundary | `ForwardedHeadersTests.ProductionHttpsConfiguration_DirectHttpRedirectsTo443_AndForwardedHttpsPasses` | ✅ |
+
+### Settings manual path
+
+1. Open `/settings` with a seeded project.
+2. Change the project name, review mode and reviewer role; save and reload.
+3. Add an agent with a model override, edit it, and reload; the persisted row and the effective
+   model must match. Try deleting an agent with run history; it must be refused.
+4. Edit a role's fallback model; an agent without an override must show the new effective model.
+5. Run a task through `/settings`-configured agents and confirm the run detail shows the selected
+   model and the project reviewer role produced the verdict.
 
 ### Runs view manual path (M2.15)
 
@@ -601,30 +621,37 @@ builder and reviewer sessions return different answers.
 - Success -> Review: after a verified builder run the task is `Review`, the run is `Succeeded` with
   its commit/diff/worktree, the lifecycle reports `ReviewPending`, the reviewer gate reports
   `Approved`, and one `Approval Kind="review"` row carries the typed verdict, findings, reviewer
-  role/agent/session, commit/branch/worktree, diff and verify evidence. The task is never `Done`
-  and no `task.transitioned` event exists. Two sessions are recorded: the builder and the reviewer.
-  The reviewer ran in the run worktree, selected the `reviewer` agent and its prompt contains the
-  read-only constraint, the commit and the verify evidence. A second gate pass is idempotent: one
-  approval and no second session.
+  role/agent/session, commit/branch/worktree, diff and verify evidence. In Human mode the task is
+  never `Done` and no `task.transitioned` event exists. Two sessions are recorded: the builder and
+  the reviewer. The reviewer ran in the run worktree, selected the `reviewer` agent and its prompt
+  contains the read-only constraint, the commit and the verify evidence. A second gate pass is
+  idempotent: one approval and no second session.
 - A `Review` task keeps the loop Running: the next tick returns `NoWork` with a review wait detail
   and the project loop row stays `Running` instead of stopping `QueueEmpty`.
 - A missing review approval (a crash during the reviewer session) is recovered by the next tick:
-  the gate runs again, writes the verdict and the loop returns the review wait; no second builder
-  run is created. A human decision on that task before the verdict exists is `ReviewPending`.
-- A reviewer reject verdict is persisted as `ApprovalStatus.Rejected` with its findings.
+  the gate runs again, writes the verdict and the policy advances the task; no second builder run
+  is created. A human decision on that task before the verdict exists is `ReviewPending`.
+- A reviewer reject or reviewer error with policy enabled returns the task to `Ready` with a
+  `review.decision` row whose actor is `supervisor`, no human feedback, and a `review.auto_retry`
+  event. The worktree is kept and the next prompt labels the evidence as reviewer evidence.
+- Autonomous mode merges a reviewer-approved run, moves it to `Done`, prunes and records
+  `review.merged`; a merge conflict blocks it with `ReviewMergeFailed` and `AutoMergeFailed`.
+- A human cannot approve or reject a reviewer-rejected/errored run; the API returns `InvalidState`
+  and the panel hides the controls.
 - A human decision while the reviewer session is still running is `ReviewPending` and writes
   neither a review nor a decision row; the gate is cancelled and interrupted after the assertion.
 - A hanging reviewer wait times out after `ReviewTimeoutSeconds`, interrupts the session and writes
-  a `ReviewTimeout` pending approval. Caller cancellation interrupts the session and rethrows
-  without writing an approval.
+  a `ReviewTimeout` error; the policy auto-retries it.
 - Malformed reviewer output: the gate records `ReviewGateOutcome.Error` / `MalformedVerdict`, an
   `ApprovalStatus.Pending` approval with `Verdict=Error` and the raw output, and a
-  `review.completed` event with the error; the task stays `Review` and the run stays `Succeeded`.
+  `review.completed` event with the error; the run stays `Succeeded` and the policy retries it.
 - Reviewer writes the worktree: a decorator writes a file when the reviewer prompt is sent; the
   post-session HEAD/dirty check fails with `ReviewerModifiedWorktree`, the verdict is discarded,
   no approval exists and the worktree is kept.
 - Missing reviewer role: typed `ReviewerRoleMissing`, a pending approval, one builder session and
-  the task stays in `Review`.
+  the policy retries it automatically.
+- The evidence store test runs against a real git repository: `.agentatrium/evidence` is ignored,
+  the manifest captions survive the durable copy, and path traversal is rejected.
 - Default options: `AutoCompleteReview=false`, `ReviewTimeoutSeconds=900`,
   `ReviewerRoleName="Reviewer"`.
 

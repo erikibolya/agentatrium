@@ -2,6 +2,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
@@ -31,7 +32,9 @@ internal static class ReviewScenarioFactory
         ReviewVerdict reviewerVerdict = ReviewVerdict.Reject,
         string reviewerFeedback = "Add the missing regression test.",
         string? reviewerSummary = null,
-        bool includeConflictFile = false)
+        bool includeConflictFile = false,
+        string? reviewerErrorCode = null,
+        string? reviewerError = null)
     {
         var suffix = Guid.NewGuid().ToString("N");
         var now = DateTimeOffset.UtcNow;
@@ -173,6 +176,8 @@ internal static class ReviewScenarioFactory
             WorktreePath = handle.Path,
             DiffStat = diffStat,
             Verify = new ReviewVerifyEvidence(project.VerifyCommand, 0, 12, "verified\n", string.Empty),
+            ErrorCode = reviewerErrorCode,
+            Error = reviewerError,
             CreatedAt = now.AddMinutes(-1),
             CostUsd = 0.01m,
             Tokens = 200
@@ -214,10 +219,17 @@ internal static class ReviewScenarioFactory
         DatabaseHarness database,
         TimeProvider time,
         IWorktreeService? worktrees = null,
+        SupervisorOptions? options = null) =>
+        new(database.CreateFactory(), CreateCoordinator(database, time, worktrees, options));
+
+    public static ReviewDecisionCoordinator CreateCoordinator(
+        DatabaseHarness database,
+        TimeProvider time,
+        IWorktreeService? worktrees = null,
         SupervisorOptions? options = null)
     {
         var factory = database.CreateFactory();
-        return new ReviewService(
+        return new ReviewDecisionCoordinator(
             factory,
             worktrees ?? new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
             new AgentAtrium.Infrastructure.Data.RunEventStore(factory, time),
@@ -229,8 +241,11 @@ internal static class ReviewScenarioFactory
             new SupervisorSignal(time),
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             time,
-            NullLogger<ReviewService>.Instance);
+            NullLogger<ReviewDecisionCoordinator>.Instance);
     }
+
+    public static ReviewEvidenceStore CreateEvidenceStore() =>
+        new(NullLogger<ReviewEvidenceStore>.Instance);
 }
 
 internal sealed record ReviewScenario(

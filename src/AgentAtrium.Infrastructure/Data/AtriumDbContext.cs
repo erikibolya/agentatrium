@@ -27,6 +27,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.WorktreeRoot).HasMaxLength(1024);
             entity.Property(x => x.BudgetUsd).HasPrecision(18, 2);
             entity.Property(x => x.DailyBudgetUsd).HasPrecision(18, 2);
+            entity.Property(x => x.ReviewMode).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.ReviewerRoleName).HasMaxLength(120).IsRequired();
             entity.HasIndex(x => x.Name).IsUnique();
         });
 
@@ -47,6 +49,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.DisplayName).HasMaxLength(120).IsRequired();
             entity.Property(x => x.Initials).HasMaxLength(8).IsRequired();
             entity.Property(x => x.Color).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Model).HasMaxLength(200);
             entity.Property(x => x.State).HasConversion<string>().HasMaxLength(32);
             entity.Property(x => x.CurrentTask).HasMaxLength(500);
             entity.Property(x => x.CostToday).HasPrecision(18, 4);

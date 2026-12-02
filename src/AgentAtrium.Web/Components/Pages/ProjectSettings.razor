@@ -1,0 +1,476 @@
+@page "/settings"
+@page "/settings/{ProjectId:guid}"
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Models
+@inject ProjectSettingsService Settings
+@inject ILogger<ProjectSettings> Logger
+
+<PageTitle>AgentAtrium — Settings</PageTitle>
+
+<div class="min-h-screen bg-[#080b11] text-slate-100 antialiased">
+    <header class="flex h-16 items-center justify-between border-b border-white/10 bg-[#0b0f17]/90 px-4 backdrop-blur lg:px-6">
+        <div class="flex items-center gap-4">
+            <a href="/" class="flex items-center gap-3">
+                <div class="grid h-9 w-9 place-items-center rounded-xl bg-lime-300 text-[11px] font-black text-[#080b11]">AA</div>
+                <div>
+                    <p class="font-mono text-xs font-bold uppercase tracking-[0.26em] text-white">AgentAtrium</p>
+                    <p class="text-[10px] uppercase tracking-[0.18em] text-slate-500">Project settings</p>
+                </div>
+            </a>
+            <nav class="flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.02] p-1">
+                <a class="rounded-lg px-3 py-1.5 text-[11px] font-medium text-slate-500 transition hover:text-slate-200" href="/">Board</a>
+                <a class="rounded-lg px-3 py-1.5 text-[11px] font-medium text-slate-500 transition hover:text-slate-200" href="/office">Office</a>
+                <a class="rounded-lg px-3 py-1.5 text-[11px] font-medium text-slate-500 transition hover:text-slate-200" href="/runs">Runs</a>
+                <a class="rounded-lg bg-white/[0.08] px-3 py-1.5 text-[11px] font-medium text-white" href="/settings" aria-current="page">Settings</a>
+            </nav>
+        </div>
+        <a href="/" class="rounded-xl border border-white/10 px-3 py-2 text-[11px] text-slate-400 transition hover:border-white/20 hover:text-white">Back to board</a>
+    </header>
+
+    <main class="mx-auto max-w-6xl p-4 lg:p-6">
+        @if (_settings is null)
+        {
+            <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-6">
+                <p class="text-sm text-slate-400">No project is persisted yet. Settings are available after the first project exists.</p>
+            </section>
+        }
+        else
+        {
+            @if (_message is not null)
+            {
+                <p data-testid="settings-message" role="status" class="mb-4 rounded-xl border border-lime-300/20 bg-lime-300/[0.06] px-3 py-2 text-[11px] text-lime-100">@_message</p>
+            }
+            @if (_error is not null)
+            {
+                <p data-testid="settings-error" role="alert" class="mb-4 rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_error</p>
+            }
+
+            <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300/80">Project</p>
+                        <h1 class="mt-2 text-2xl font-semibold text-white">@_settings.Name</h1>
+                        <p class="mt-1 max-w-2xl text-sm leading-6 text-slate-400">
+                            Everything on this page is persisted in PostgreSQL. The model on an agent overrides the role model for this project only.
+                        </p>
+                    </div>
+                    <span class="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 font-mono text-[9px] uppercase tracking-[0.16em] text-slate-400">@_settings.ReviewMode review</span>
+                </div>
+
+                <form class="mt-5 grid gap-4 md:grid-cols-2" @onsubmit="SaveProjectAsync" @onsubmit:preventDefault>
+                    <label class="block">
+                        <span class="@LabelClass">Project name</span>
+                        <input data-testid="settings-project-name" class="@InputClass" @bind="_project.Name" />
+                    </label>
+                    <label class="block">
+                        <span class="@LabelClass">Repository path</span>
+                        <input data-testid="settings-project-repo" class="@InputClass" @bind="_project.RepoPath" />
+                    </label>
+                    <label class="block">
+                        <span class="@LabelClass">Default branch</span>
+                        <input data-testid="settings-project-branch" class="@InputClass" @bind="_project.DefaultBranch" />
+                    </label>
+                    <label class="block">
+                        <span class="@LabelClass">Worktree root (optional)</span>
+                        <input class="@InputClass" @bind="_project.WorktreeRoot" />
+                    </label>
+                    <label class="block">
+                        <span class="@LabelClass">Setup command (optional)</span>
+                        <input class="@InputClass" @bind="_project.SetupCommand" />
+                    </label>
+                    <label class="block">
+                        <span class="@LabelClass">Verify command (optional)</span>
+                        <input data-testid="settings-project-verify" class="@InputClass" @bind="_project.VerifyCommand" />
+                    </label>
+                    <label class="block">
+                        <span class="@LabelClass">Project budget (USD)</span>
+                        <input class="@InputClass" type="number" min="0" step="0.01" @bind="_project.BudgetUsd" />
+                    </label>
+                    <label class="block">
+                        <span class="@LabelClass">Daily budget (USD, empty = disabled)</span>
+                        <input class="@InputClass" type="number" min="0" step="0.01" @bind="_project.DailyBudgetUsd" />
+                    </label>
+                    <label class="block">
+                        <span class="@LabelClass">Review mode</span>
+                        <select data-testid="settings-review-mode" class="@InputClass" @bind="_project.ReviewMode">
+                            @foreach (var mode in Enum.GetValues<ReviewMode>())
+                            {
+                                <option value="@mode">@(mode == ReviewMode.Human ? "Human approval" : "Full autonomy")</option>
+                            }
+                        </select>
+                    </label>
+                    <label class="block">
+                        <span class="@LabelClass">Reviewer role</span>
+                        <select data-testid="settings-reviewer-role" class="@InputClass" @bind="_project.ReviewerRoleName">
+                            @foreach (var role in _settings.Roles)
+                            {
+                                <option value="@role.Name">@role.Name</option>
+                            }
+                        </select>
+                    </label>
+                    @if (_project.ReviewMode == ReviewMode.Autonomous &&
+                         (_project.DefaultBranch.Equals("main", StringComparison.OrdinalIgnoreCase) ||
+                          _project.DefaultBranch.Equals("master", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        <p data-testid="settings-autonomy-warning" class="md:col-span-2 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-2 text-[10px] leading-4 text-amber-100">
+                            Autonomous merge is refused on main/master. Approved runs will block with ReviewMergeFailed; use a dev/release branch or keep Human approval.
+                        </p>
+                    }
+                    <div class="md:col-span-2">
+                        <button type="submit" data-testid="settings-save-project" class="@ButtonClass">Save project</button>
+                    </div>
+                </form>
+            </section>
+
+            <section class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <div class="flex flex-wrap items-end justify-between gap-3">
+                    <div>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-violet-300/80">Agents</p>
+                        <h2 class="mt-1 text-xl font-semibold text-white">Who is connected to this project</h2>
+                    </div>
+                    <p class="text-[11px] text-slate-500">An empty model uses the role model. A non-empty model overrides it for this project.</p>
+                </div>
+
+                <div class="mt-4 space-y-3">
+                    @foreach (var draft in _agents)
+                    {
+                        <form data-testid="settings-agent" class="rounded-2xl border border-white/10 bg-black/20 p-3" @onsubmit="() => SaveAgentAsync(draft)" @onsubmit:preventDefault>
+                            <div class="grid gap-3 md:grid-cols-12">
+                                <label class="md:col-span-3">
+                                    <span class="@LabelClass">Display name</span>
+                                    <input class="@InputClass" @bind="draft.Input.DisplayName" />
+                                </label>
+                                <label class="md:col-span-1">
+                                    <span class="@LabelClass">Initials</span>
+                                    <input class="@InputClass" @bind="draft.Input.Initials" />
+                                </label>
+                                <label class="md:col-span-2">
+                                    <span class="@LabelClass">Role</span>
+                                    <select class="@InputClass" @bind="draft.Input.RoleId">
+                                        @foreach (var role in _settings.Roles)
+                                        {
+                                            <option value="@role.Id">@role.Name</option>
+                                        }
+                                    </select>
+                                </label>
+                                <label class="md:col-span-3">
+                                    <span class="@LabelClass">Model override (optional)</span>
+                                    <input class="@InputClass" placeholder="@draft.View.EffectiveModel" @bind="draft.Input.Model" />
+                                </label>
+                                <label class="md:col-span-1">
+                                    <span class="@LabelClass">Desk</span>
+                                    <input class="@InputClass" type="number" min="0" @bind="draft.Input.DeskIndex" />
+                                </label>
+                                <label class="md:col-span-2">
+                                    <span class="@LabelClass">Colour</span>
+                                    <input class="@InputClass" @bind="draft.Input.Color" />
+                                </label>
+                            </div>
+                            <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+                                <p class="font-mono text-[9px] text-slate-500">
+                                    @draft.View.RoleName · @draft.View.RunCount run(s) · effective @draft.View.EffectiveModel
+                                </p>
+                                <div class="flex gap-2">
+                                    <button type="submit" class="@SmallButtonClass">Save agent</button>
+                                    <button type="button" class="@DangerButtonClass" disabled="@(!draft.View.CanDelete)" @onclick="() => RemoveAgentAsync(draft)">Remove</button>
+                                </div>
+                            </div>
+                        </form>
+                    }
+                </div>
+
+                <form class="mt-4 rounded-2xl border border-dashed border-white/15 bg-white/[0.02] p-3" @onsubmit="AddAgentAsync" @onsubmit:preventDefault>
+                    <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Add an agent</p>
+                    <div class="mt-3 grid gap-3 md:grid-cols-12">
+                        <label class="md:col-span-3">
+                            <span class="@LabelClass">Display name</span>
+                            <input data-testid="settings-new-agent-name" class="@InputClass" @bind="_newAgent.DisplayName" />
+                        </label>
+                        <label class="md:col-span-1">
+                            <span class="@LabelClass">Initials</span>
+                            <input class="@InputClass" @bind="_newAgent.Initials" />
+                        </label>
+                        <label class="md:col-span-2">
+                            <span class="@LabelClass">Role</span>
+                            <select class="@InputClass" @bind="_newAgent.RoleId">
+                                @foreach (var role in _settings.Roles)
+                                {
+                                    <option value="@role.Id">@role.Name</option>
+                                }
+                            </select>
+                        </label>
+                        <label class="md:col-span-3">
+                            <span class="@LabelClass">Model override (optional)</span>
+                            <input class="@InputClass" @bind="_newAgent.Model" />
+                        </label>
+                        <label class="md:col-span-1">
+                            <span class="@LabelClass">Desk</span>
+                            <input class="@InputClass" type="number" min="0" @bind="_newAgent.DeskIndex" />
+                        </label>
+                        <label class="md:col-span-2">
+                            <span class="@LabelClass">Colour</span>
+                            <input class="@InputClass" @bind="_newAgent.Color" />
+                        </label>
+                    </div>
+                    <button type="submit" data-testid="settings-add-agent" class="@ButtonClass mt-3">Add agent</button>
+                </form>
+            </section>
+
+            <section class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-300/80">Role library</p>
+                <h2 class="mt-1 text-xl font-semibold text-white">Reusable agent definitions</h2>
+                <p class="mt-1 text-[11px] leading-5 text-slate-500">A role is shared by every project. A change here is the fallback for every agent that has no model override.</p>
+
+                <div class="mt-4 space-y-2">
+                    @foreach (var role in _roles)
+                    {
+                        <form data-testid="settings-role" class="rounded-2xl border border-white/10 bg-black/20 p-3" @onsubmit="() => SaveRoleAsync(role)" @onsubmit:preventDefault>
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <p class="text-sm font-semibold text-white">@role.View.Name</p>
+                                <span class="font-mono text-[9px] text-slate-500">@role.View.AgentsInProject agent(s) in this project</span>
+                            </div>
+                            <div class="mt-3 grid gap-3 md:grid-cols-2">
+                                <label>
+                                    <span class="@LabelClass">OpenCode agent name</span>
+                                    <input class="@InputClass" @bind="role.Input.AgentName" />
+                                </label>
+                                <label>
+                                    <span class="@LabelClass">Model</span>
+                                    <input class="@InputClass" placeholder="provider/model" @bind="role.Input.Model" />
+                                </label>
+                                <label class="md:col-span-2">
+                                    <span class="@LabelClass">System prompt</span>
+                                    <textarea class="@InputClass min-h-20" @bind="role.Input.SystemPrompt"></textarea>
+                                </label>
+                                <label class="md:col-span-2">
+                                    <span class="@LabelClass">Permissions JSON</span>
+                                    <input class="@InputClass font-mono" @bind="role.Input.PermissionsJson" />
+                                </label>
+                            </div>
+                            <button type="submit" class="@SmallButtonClass mt-3">Save role</button>
+                        </form>
+                    }
+                </div>
+            </section>
+        }
+    </main>
+</div>
+
+@code {
+    private const string LabelClass = "mb-1 block font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500";
+    private const string InputClass = "w-full rounded-xl border border-white/10 bg-black/30 px-2.5 py-2 text-[11px] text-slate-100 outline-none transition focus:border-lime-300/40";
+    private const string ButtonClass = "rounded-xl border border-lime-300/30 bg-lime-300/10 px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-lime-100 transition hover:border-lime-300/50 disabled:cursor-not-allowed disabled:opacity-40";
+    private const string SmallButtonClass = "rounded-xl border border-lime-300/30 bg-lime-300/10 px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-lime-100 transition hover:border-lime-300/50";
+    private const string DangerButtonClass = "rounded-xl border border-red-300/30 bg-red-300/10 px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-red-100 transition hover:border-red-300/50 disabled:cursor-not-allowed disabled:opacity-30";
+
+    [Parameter] public Guid? ProjectId { get; set; }
+
+    /// <summary>Test/automation seam for the project form; the page binds the same object.</summary>
+    public ProjectSettingsUpdate ProjectDraft => _project;
+
+    /// <summary>Test/automation seam for the add-agent form; the page binds the same object.</summary>
+    public AgentSettingsInput NewAgentDraft => _newAgent;
+
+    private ProjectSettingsView? _settings;
+    private ProjectSettingsUpdate _project = new();
+    private AgentSettingsInput _newAgent = new();
+    private readonly List<AgentDraft> _agents = [];
+    private readonly List<RoleDraft> _roles = [];
+    private string? _message;
+    private string? _error;
+    private bool _busy;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            var settings = await Settings.GetAsync(ProjectId);
+            if (settings is null)
+            {
+                _settings = null;
+                return;
+            }
+
+            Apply(settings);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Project settings could not be read.");
+            _error = "Project settings could not be read from the database.";
+        }
+    }
+
+    private void Apply(ProjectSettingsView settings)
+    {
+        _settings = settings;
+        _project = new ProjectSettingsUpdate
+        {
+            Name = settings.Name,
+            RepoPath = settings.RepoPath,
+            DefaultBranch = settings.DefaultBranch,
+            SetupCommand = settings.SetupCommand,
+            VerifyCommand = settings.VerifyCommand,
+            WorktreeRoot = settings.WorktreeRoot,
+            BudgetUsd = settings.BudgetUsd,
+            DailyBudgetUsd = settings.DailyBudgetUsd,
+            ReviewMode = settings.ReviewMode,
+            ReviewerRoleName = settings.ReviewerRoleName
+        };
+
+        _agents.Clear();
+        foreach (var agent in settings.Agents)
+        {
+            _agents.Add(new AgentDraft(agent));
+        }
+
+        _roles.Clear();
+        foreach (var role in settings.Roles)
+        {
+            _roles.Add(new RoleDraft(role));
+        }
+
+        var nextDesk = settings.Agents.Count == 0 ? 0 : settings.Agents.Max(agent => agent.DeskIndex) + 1;
+        _newAgent = new AgentSettingsInput
+        {
+            RoleId = settings.Roles.FirstOrDefault()?.Id ?? Guid.Empty,
+            DeskIndex = nextDesk,
+            DisplayName = string.Empty,
+            Initials = string.Empty,
+            Color = "#b8f36b"
+        };
+    }
+
+    public async Task SaveProjectAsync()
+    {
+        if (_settings is null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        await RunAsync(() => Settings.UpdateProjectAsync(_settings.ProjectId, _project), "Project saved.");
+        _busy = false;
+    }
+
+    private async Task SaveAgentAsync(AgentDraft draft)
+    {
+        if (_settings is null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        await RunAsync(
+            () => Settings.UpdateAgentAsync(_settings.ProjectId, draft.View.Id, draft.Input),
+            "Agent saved.");
+        _busy = false;
+    }
+
+    public async Task AddAgentAsync()
+    {
+        if (_settings is null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        await RunAsync(() => Settings.AddAgentAsync(_settings.ProjectId, _newAgent), "Agent added.");
+        _busy = false;
+    }
+
+    private async Task RemoveAgentAsync(AgentDraft draft)
+    {
+        if (_settings is null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        await RunAsync(
+            () => Settings.RemoveAgentAsync(_settings.ProjectId, draft.View.Id),
+            "Agent removed.");
+        _busy = false;
+    }
+
+    private async Task SaveRoleAsync(RoleDraft draft)
+    {
+        if (_settings is null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        await RunAsync(
+            () => Settings.UpdateRoleAsync(_settings.ProjectId, draft.View.Id, draft.Input),
+            "Role saved.");
+        _busy = false;
+    }
+
+    private async Task RunAsync(Func<Task<ProjectSettingsResult>> operation, string success)
+    {
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await operation();
+            if (!result.Succeeded)
+            {
+                _error = result.Error ?? "The change was not applied.";
+                return;
+            }
+
+            Apply(result.Settings!);
+            _message = success;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "A project settings write failed.");
+            _error = "The change failed. Reload and try again.";
+        }
+    }
+
+    private sealed class AgentDraft
+    {
+        public AgentDraft(AgentSettingsView view)
+        {
+            View = view;
+            Input = new AgentSettingsInput
+            {
+                RoleId = view.RoleId,
+                DisplayName = view.DisplayName,
+                Initials = view.Initials,
+                Color = view.Color,
+                DeskIndex = view.DeskIndex,
+                Model = view.Model
+            };
+        }
+
+        public AgentSettingsView View { get; }
+
+        public AgentSettingsInput Input { get; }
+    }
+
+    private sealed class RoleDraft
+    {
+        public RoleDraft(RoleSettingsView view)
+        {
+            View = view;
+            Input = new RoleSettingsInput
+            {
+                AgentName = view.AgentName,
+                Model = view.Model,
+                SystemPrompt = view.SystemPrompt,
+                PermissionsJson = view.PermissionsJson
+            };
+        }
+
+        public RoleSettingsView View { get; }
+
+        public RoleSettingsInput Input { get; }
+    }
+}

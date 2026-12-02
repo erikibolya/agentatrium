@@ -67,6 +67,44 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task Migration_FromTheM2Schema_BackfillsReviewDefaultsOnExistingProjects()
+    {
+        await using var temp = await TemporaryDatabase.CreateAsync(Fixture.ConnectionString);
+        var projectId = Guid.NewGuid();
+
+        await using (var db = temp.CreateDbContext())
+        {
+            var m2 = db.Database.GetMigrations()
+                .Single(migration => migration.EndsWith("_M2QueueAndRuns", StringComparison.Ordinal));
+            await db.GetService<IMigrator>().MigrateAsync(m2);
+
+            await using var connection = new NpgsqlConnection(temp.ConnectionString);
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand(
+                """
+                INSERT INTO "Projects" ("Id", "Name", "RepoPath", "DefaultBranch", "BudgetUsd", "CreatedAt")
+                VALUES (@id, @name, @repo, @branch, 25, now())
+                """,
+                connection);
+            command.Parameters.AddWithValue("id", projectId);
+            command.Parameters.AddWithValue("name", "pre-settings-project");
+            command.Parameters.AddWithValue("repo", "/tmp/pre-settings");
+            command.Parameters.AddWithValue("branch", "dev");
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await db.Database.MigrateAsync();
+        }
+
+        await using var verify = temp.CreateDbContext();
+        var project = await verify.Projects.AsNoTracking().SingleAsync(row => row.Id == projectId);
+        Assert.Equal(ReviewMode.Human, project.ReviewMode);
+        Assert.Equal("Reviewer", project.ReviewerRoleName);
+    }
+
+    [Fact]
     public async Task Migration_OnTheInitialSchemaWithRows_PreservesDataAndBackfillsOneLoopPerProject()
     {
         await using var temp = await TemporaryDatabase.CreateAsync(Fixture.ConnectionString);

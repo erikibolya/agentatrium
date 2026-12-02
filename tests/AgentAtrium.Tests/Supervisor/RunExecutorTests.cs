@@ -7,6 +7,7 @@ using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Infrastructure.Processes;
@@ -1075,6 +1076,27 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_UsesTheAgentModelOverrideForThisProject()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+
+        var seeded = await SeedAsync(repo, configureAgent: agent => agent.Model = "deepseek/deepseek-flash");
+        var executor = CreateExecutor(new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.True(outcome.Succeeded, $"{outcome.Status} {outcome.FailureReason} {outcome.Feedback}");
+        var session = Assert.Single(server.Sessions);
+        Assert.NotNull(session.Model);
+        Assert.Equal("deepseek", session.Model!.ProviderId);
+        Assert.Equal("deepseek-flash", session.Model.Id);
+    }
+
+    [Fact]
     public async Task Execute_InvalidModel_ReturnsPromptFailedWithoutARunOrSession()
     {
         using var repo = new ToyRepoFixture();
@@ -1397,7 +1419,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         bool claimed = true,
         Action<TaskItem>? task = null,
         Action<Project>? configureProject = null,
-        Action<Role>? configureRole = null)
+        Action<Role>? configureRole = null,
+        Action<AgentInstance>? configureAgent = null)
     {
         var suffix = Guid.NewGuid().ToString("N");
         var project = new Project
@@ -1431,6 +1454,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             Color = "#ffffff",
             DeskIndex = 0
         };
+
+        configureAgent?.Invoke(agent);
 
         // Most tests create their claim directly, so the row must already look like the
         // post-claim state the queue writes. The happy path asks the real queue to claim instead.
@@ -1495,6 +1520,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             openCode,
             new ProcessCommandRunner(),
             events ?? new RunEventStore(factory, time),
+            new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
             Options.Create(settings ?? Settings()),
             time,
             NullLogger<RunExecutor>.Instance);
