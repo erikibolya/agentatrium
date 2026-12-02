@@ -212,11 +212,11 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Office layout stacks below xl and keeps the 360/380 px sidebar at xl/2xl | `PixelOfficeViewRenderingTests.OfficeChrome_StacksBelowXlAndUsesTheWideRoundedSidebarPanel` / `UiPolishContractTests.PixelOfficeView_ShowsTheWidePanelAtXlAndStacksBelowIt` | ✅ |
 | The canvas keeps the 1600x900 4 px grid and drops decorative clutter | `UiPolishContractTests.PixelCanvas_KeepsThe1600x900GridAndDropsTheDecorativeClutter` | ✅ |
 | The global project switcher lists persisted projects and preserves the page in the URL | `ProjectSwitcherTests.ProjectSwitcher_RendersPersistedProjectsAndNavigatesWithTheQuery` / `HomeLiveRenderingTests.Home_ProjectSwitcher_ListsEveryProjectAndLoadsTheSelectedBoard` | ✅ |
-| The board's new-task panel persists a Ready task and reloads the board | `TaskServiceTests.CreateAsync_PersistsAReadyTaskWithTheChosenRoleAndPriority` / `HomeLiveRenderingTests.Home_NewTask_SubmitsThePanelAndReloadsTheBoard` | ✅ |
+| The chat intake persists one Orchestrator goal and stores its attachment | `TaskIntakeServiceTests.CreateAsync_PersistsAnOrchestratorGoalAndStoresTheAttachment` / `HomeLiveRenderingTests.Home_NewTask_ModalSendsTheMessageToAriaAndReloadsTheBoard` | ✅ |
 | The orchestrator plan parser accepts a valid plan and rejects unknown roles, blank fields and duplicates | `TaskDelegationParserTests.Parse_AcceptsAFencedPlanAndResolvesRolesCaseInsensitively` / `Parse_RejectsMalformedPlans` / `Parse_RejectsDuplicateTitles` | ✅ |
 | An orchestrator run produces a plan without a diff, verify or review and leaves the goal for the lifecycle | `RunExecutorTests.Execute_Orchestrator_ReturnsADelegationPlanWithoutAWorktreeOrVerify` | ✅ |
 | Delegation completes the goal, inserts Ready children and adds the run cost once | `RunLifecycleTests.Apply_Delegation_CompletesTheGoalInsertsChildrenAndAddsCostOnce` | ✅ |
-| The new-task panel explains that an Orchestrator delegates to specialist agents | `HomeLiveRenderingTests.Home_NewTask_WithOrchestrator_ExplainsTheDelegation` | ✅ |
+| The chat intake modal explains that Aria owns the request | `HomeLiveRenderingTests.Home_NewTask_ModalExplainsThatAriaOwnsTheIntake` | ✅ |
 | The board maps a goal's child count and a child's parent title from persisted rows | `DashboardServiceTests.GetSnapshot_MapsTheGoalChildCountAndTheParentTitle` | ✅ |
 | The board card shows the Goal and From goal badges | `TaskCardViewRenderingTests.GoalAndChildCards_RenderTheFeatureLink` | ✅ |
 | An incomplete goal stays Active as Delegated until its children finish | `TaskCardViewRenderingTests.RowView_ShowsTheStatusAndTheFeatureLink` | ✅ |

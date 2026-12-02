@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.JSInterop;
+using Microsoft.JSInterop.Infrastructure;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -80,7 +81,16 @@ internal sealed class FakeJSRuntime : IJSRuntime
         object?[]? args)
     {
         RuntimeCalls.Add(new JsCall(identifier, args));
+        if (typeof(TValue) == typeof(IJSVoidResult))
+        {
+            return ValueTask.FromResult((TValue)(object)new FakeJsVoidResult());
+        }
+
         return ValueTask.FromResult((TValue)(object)Module);
+    }
+
+    private sealed class FakeJsVoidResult : IJSVoidResult
+    {
     }
 }
 
@@ -206,4 +216,16 @@ internal sealed class StubNavigationManager : NavigationManager
     public List<string> Navigations { get; } = [];
 
     protected override void NavigateToCore(string uri, bool forceLoad) => Navigations.Add(uri);
+}
+
+/// <summary>An intake service that never persists; rendering tests that only open the modal.</summary>
+internal sealed class StubTaskIntakeService : AgentAtrium.Web.Services.ITaskIntakeService
+{
+    public Task<AgentAtrium.Web.Services.IntakeResult> CreateAsync(
+        Guid projectId,
+        string message,
+        IReadOnlyList<AgentAtrium.Web.Services.IntakeAttachment> attachments,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Services.IntakeResult.Failed(
+            "The intake service is not exercised by this rendering test."));
 }

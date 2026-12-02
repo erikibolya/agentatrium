@@ -129,12 +129,13 @@ screenshots, fonts or AGPL code from the reference project.
 
 The operations floor is editable from the app, not only from SQL:
 
-- **New task** on the board opens a panel with title, description, acceptance criteria, role,
-  priority and max attempts. `TaskService` validates the fields, requires an agent for the chosen
-  role in that project, and persists a `Ready` task at `AvailableAt = now`. The panel reloads the
-  board and reports the new task in the Ready column. Selecting **Orchestrator** shows the
-  delegation hint: Aria plans in a read-only worktree and creates child tasks; the goal itself has
-  no diff, verify or review.
+- **New request** opens a chat-style modal with one text composer, image previews and file chips.
+  The user can attach up to five files (5 MB each, 10 MB total); the modal shows an image thumbnail
+  for images and a file tile for everything else. Sending persists one `Orchestrator` goal and
+  writes the attachments to `<repo>/.atrium/intake/<goalId>` on the project worker; Aria receives
+  the message and decides how to split it into child tasks. There is no role, priority or
+  acceptance form: the orchestrator is always the intake owner.
+
 - **Projects** (`/projects`) lists every persisted project and opens its board, office, runs or
   settings. The **New project** form persists the repository, branch, worker, verify command,
   review mode and budget, and creates the default roster from the global role library: Aria

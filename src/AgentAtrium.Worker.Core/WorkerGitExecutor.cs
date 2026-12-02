@@ -115,6 +115,25 @@ public sealed class WorkerGitExecutor
                     payload.Force,
                     cancellationToken));
             }
+            case WorkerCommandKinds.FileWrite:
+            {
+                var payload = Deserialize<WorkerFileWriteRequest>(payloadJson);
+                var path = _paths.Map(payload.Path);
+                var bytes = Convert.FromBase64String(payload.Base64);
+                if (bytes.Length > 20 * 1024 * 1024)
+                {
+                    throw new InvalidOperationException("The attachment is larger than the 20 MB worker limit.");
+                }
+
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                if (!payload.Overwrite && File.Exists(path))
+                {
+                    throw new InvalidOperationException($"The attachment '{path}' already exists.");
+                }
+
+                await File.WriteAllBytesAsync(path, bytes, cancellationToken);
+                return Serialize(new WorkerFileWriteResult(path, bytes.Length));
+            }
             case WorkerCommandKinds.CommandRun:
             {
                 var payload = Deserialize<WorkerProcessRequest>(payloadJson);

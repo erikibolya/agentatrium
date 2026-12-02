@@ -86,6 +86,7 @@ public static class WorkerCommandKinds
     public const string GitRemove = "git.remove";
     public const string GitDeleteBranch = "git.deleteBranch";
     public const string CommandRun = "command.run";
+    public const string FileWrite = "files.write";
 }
 
 /// <summary>Request to create a worker and its one-time token.</summary>

@@ -3,7 +3,7 @@
 @using AgentAtrium.Web.Models
 @inject IDashboardService Dashboard
 @inject IRunQueryService RunQuery
-@inject ITaskService Tasks
+@inject ITaskIntakeService Intake
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @implements IAsyncDisposable
@@ -179,69 +179,7 @@ else
 
                     @if (_taskMessage is not null)
                     {
-                        <p data-testid="new-task-message" role="status" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_taskMessage</p>
-                    }
-
-                    @if (_showNewTask)
-                    {
-                        <section data-testid="new-task-panel" class="mt-4 rounded-2xl border border-[#38bdf8]/25 bg-[#111827]/90 p-4 lg:p-5">
-                            <div class="flex items-start justify-between gap-3">
-                                <div>
-                                    <p class="font-mono text-[11px] uppercase tracking-[0.18em] text-[#38bdf8]">New task</p>
-                                    <h2 class="mt-1 text-[17px] font-semibold text-white">Add work to the queue</h2>
-                                </div>
-                                <button type="button" class="rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTask">Close</button>
-                            </div>
-
-                            @if (_taskError is not null)
-                            {
-                                <p data-testid="new-task-error" role="alert" class="mt-3 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_taskError</p>
-                            }
-
-                            <form class="mt-4 grid gap-3 lg:grid-cols-2" @onsubmit="CreateTaskAsync" @onsubmit:preventDefault>
-                                <label class="lg:col-span-2">
-                                    <span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Title</span>
-                                    <input data-testid="new-task-title" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_newTask.Title" />
-                                </label>
-                                <label class="lg:col-span-2">
-                                    <span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Description</span>
-                                    <textarea data-testid="new-task-description" rows="3" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] leading-5 text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_newTask.Description"></textarea>
-                                </label>
-                                <label class="lg:col-span-2">
-                                    <span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Acceptance criteria</span>
-                                    <textarea data-testid="new-task-acceptance" rows="2" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] leading-5 text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_newTask.AcceptanceCriteria"></textarea>
-                                </label>
-                                <label>
-                                    <span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Role</span>
-                                    <select data-testid="new-task-role" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_newTask.RoleId">
-                                        @foreach (var role in _taskRoles)
-                                        {
-                                            <option value="@role.RoleId">@role.RoleName · @role.AgentName</option>
-                                        }
-                                    </select>
-                                </label>
-                                <div class="grid grid-cols-2 gap-3">
-                                    <label>
-                                        <span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Priority</span>
-                                        <input data-testid="new-task-priority" type="number" min="1" max="5" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_newTask.Priority" />
-                                    </label>
-                                    <label>
-                                        <span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Max attempts</span>
-                                        <input data-testid="new-task-attempts" type="number" min="1" max="10" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_newTask.MaxAttempts" />
-                                    </label>
-                                </div>
-                                @if (IsOrchestratorSelected)
-                                {
-                                    <p data-testid="new-task-orchestrator-hint" class="rounded-xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] px-3 py-2 text-[12px] leading-5 text-[#bae6fd] lg:col-span-2">
-                                        Aria will read this goal in a planning worktree and create child tasks for the specialist agents. The goal itself does not need a code change, verify command or review; each child task gets its own worktree, run and reviewer.
-                                    </p>
-                                }
-                                <div class="flex items-center justify-end gap-2 lg:col-span-2">
-                                    <button type="button" class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTask">Cancel</button>
-                                    <button type="submit" data-testid="new-task-submit" disabled="@_taskBusy" class="rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/70 disabled:opacity-40">Add task</button>
-                                </div>
-                            </form>
-                        </section>
+                        <p data-testid="task-message" role="status" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_taskMessage</p>
                     }
 
                     <section class="mt-4 space-y-2" data-testid="board">
@@ -521,6 +459,86 @@ else
             </aside>
             }
         </div>
+
+        @if (_showNewTask)
+        {
+            <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+                 data-testid="new-task-modal"
+                 @onclick="CloseNewTask">
+                <div role="dialog"
+                     aria-modal="true"
+                     aria-labelledby="new-task-title"
+                     class="w-full max-w-2xl rounded-2xl border border-[#334155] bg-[#111827] p-4 shadow-2xl lg:p-5"
+                     @onclick:stopPropagation>
+                    <div class="flex items-start justify-between gap-3">
+                        <div>
+                            <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">New request</p>
+                            <h2 id="new-task-title" class="mt-1 text-[18px] font-semibold text-white">Talk to Aria</h2>
+                            <p class="mt-1 text-[12px] leading-5 text-[#94a3b8]">Describe the feature in one message. Aria will read it, split it into tasks for the right specialists, and keep the steps under one goal.</p>
+                        </div>
+                        <button type="button" class="rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTask">Close</button>
+                    </div>
+
+                    <div class="mt-4 rounded-2xl border border-[#334155] bg-[#0b1120]">
+                        <textarea data-testid="new-task-message"
+                                  rows="6"
+                                  class="w-full resize-none rounded-t-2xl border-0 bg-transparent px-3 py-3 text-[13px] leading-6 text-[#e2e8f0] outline-none placeholder:text-[#64748b]"
+                                  placeholder="What should we build? Add screenshots, files or context…"
+                                  @bind="_intakeText"
+                                  @bind:event="oninput"></textarea>
+
+                        @if (_intakeAttachments.Count > 0)
+                        {
+                            <div class="flex flex-wrap gap-2 border-t border-[#334155] p-2">
+                                @foreach (var attachment in _intakeAttachments)
+                                {
+                                    <div data-testid="intake-attachment" class="flex max-w-full items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] p-1.5">
+                                        @if (attachment.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            <img src="data:@attachment.ContentType;base64,@Convert.ToBase64String(attachment.Bytes)" alt="@attachment.FileName" class="h-10 w-10 rounded-lg object-cover" />
+                                        }
+                                        else
+                                        {
+                                            <span class="grid h-10 w-10 place-items-center rounded-lg bg-[#0b1120] font-mono text-[9px] uppercase text-[#94a3b8]">FILE</span>
+                                        }
+                                        <span class="max-w-[220px] truncate text-[11px] text-[#cbd5e1]">@attachment.FileName</span>
+                                        <button type="button" class="rounded-md px-1 text-[13px] text-[#94a3b8] hover:text-white" aria-label="Remove @attachment.FileName" @onclick="() => RemoveIntakeAttachment(attachment)">×</button>
+                                    </div>
+                                }
+                            </div>
+                        }
+
+                        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[#334155] p-2">
+                            <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">
+                                + Attach
+                                <InputFile OnChange="OnFilesSelectedAsync"
+                                           multiple
+                                           class="hidden"
+                                           accept="image/*,.pdf,.txt,.md,.json,.log,.zip,.csv" />
+                            </label>
+                            <span class="font-mono text-[10px] text-[#64748b]">@_intakeAttachments.Count/5 · max 10 MB</span>
+                        </div>
+                    </div>
+
+                    @if (_taskError is not null)
+                    {
+                        <p data-testid="new-task-error" role="alert" class="mt-3 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_taskError</p>
+                    }
+
+                    <div class="mt-4 flex items-center justify-between gap-3">
+                        <p class="text-[11px] leading-4 text-[#64748b]">The goal gets its own planning run; every child task gets a worktree, reviewer and merge.</p>
+                        <div class="flex shrink-0 items-center gap-2">
+                            <button type="button" class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTask">Cancel</button>
+                            <button type="button"
+                                    data-testid="new-task-send"
+                                    disabled="@_intakeBusy"
+                                    class="rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/70 disabled:opacity-40"
+                                    @onclick="SendIntakeAsync">Send to Aria</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        }
     </div>
 }
 
@@ -547,16 +565,12 @@ else
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
     private bool _showNewTask;
-    private bool _taskBusy;
+    private bool _intakeBusy;
     private string? _taskError;
     private string? _taskMessage;
-    private TaskCreateInput _newTask = new();
-    private IReadOnlyList<TaskRoleOption> _taskRoles = [];
+    private string _intakeText = string.Empty;
+    private readonly List<IntakeAttachment> _intakeAttachments = [];
     private readonly HashSet<Guid> _expandedGoalIds = [];
-
-    private bool IsOrchestratorSelected =>
-        _taskRoles.FirstOrDefault(role => role.RoleId == _newTask.RoleId) is { } role &&
-        string.Equals(role.RoleName, "Orchestrator", StringComparison.OrdinalIgnoreCase);
 
     private DashboardSnapshot Snapshot => _snapshot!;
 
@@ -640,8 +654,15 @@ else
     [Parameter]
     public Guid? ProjectId { get; set; }
 
-    /// <summary>Test seam for the new-task form; the panel binds the same object.</summary>
-    public TaskCreateInput NewTaskDraft => _newTask;
+    /// <summary>Test seam for the chat composer.</summary>
+    public string IntakeText
+    {
+        get => _intakeText;
+        set => _intakeText = value;
+    }
+
+    /// <summary>Test seam for the intake attachments.</summary>
+    public IReadOnlyList<IntakeAttachment> IntakeAttachments => _intakeAttachments;
 
     protected override async Task OnInitializedAsync()
     {
@@ -1029,42 +1050,14 @@ else
         StateHasChanged();
     }
 
-    /// <summary>Opens the new-task panel and loads the roles that have an agent in this project.</summary>
-    public async Task OpenNewTaskAsync()
+    /// <summary>Opens the chat intake; Aria is always the receiving role.</summary>
+    public void OpenNewTaskAsync()
     {
         _taskError = null;
         _taskMessage = null;
+        _intakeText = string.Empty;
+        _intakeAttachments.Clear();
         _showNewTask = true;
-
-        if (Snapshot.ProjectId is not { } projectId)
-        {
-            _taskError = "The board has no persisted project.";
-            return;
-        }
-
-        try
-        {
-            var form = await Tasks.GetFormAsync(projectId);
-            _taskRoles = form.Roles;
-            _newTask = new TaskCreateInput
-            {
-                RoleId = _taskRoles.FirstOrDefault()?.RoleId ?? Guid.Empty,
-                Priority = 2,
-                MaxAttempts = 3
-            };
-
-            if (_taskRoles.Count == 0)
-            {
-                _taskError = "This project has no agents. Add an agent in Settings before creating a task.";
-            }
-        }
-        catch (Exception)
-        {
-            _taskRoles = [];
-            _taskError = "The task form could not be loaded from the database.";
-        }
-
-        StateHasChanged();
     }
 
     public void CloseNewTask()
@@ -1073,28 +1066,74 @@ else
         _taskError = null;
     }
 
-    /// <summary>Persists the new task and reloads the board so the card appears in Ready.</summary>
-    public async Task CreateTaskAsync()
+    /// <summary>Reads the composer's files into memory, bounded by the service limits.</summary>
+    public async Task OnFilesSelectedAsync(InputFileChangeEventArgs args)
     {
-        if (_taskBusy)
+        _taskError = null;
+
+        try
+        {
+            foreach (var file in args.GetMultipleFiles(5))
+            {
+                if (_intakeAttachments.Count >= 5)
+                {
+                    _taskError = "At most 5 attachments are allowed.";
+                    break;
+                }
+
+                if (file.Size > 5 * 1024 * 1024)
+                {
+                    _taskError = $"{file.Name} is larger than the 5 MB limit.";
+                    continue;
+                }
+
+                var total = _intakeAttachments.Sum(attachment => attachment.Bytes.Length) + file.Size;
+                if (total > 10 * 1024 * 1024)
+                {
+                    _taskError = "Attachments exceed the 10 MB total limit.";
+                    break;
+                }
+
+                await using var stream = file.OpenReadStream(5 * 1024 * 1024);
+                using var buffer = new MemoryStream();
+                await stream.CopyToAsync(buffer);
+                _intakeAttachments.Add(new IntakeAttachment(
+                    file.Name,
+                    file.ContentType ?? "application/octet-stream",
+                    buffer.ToArray()));
+            }
+        }
+        catch (Exception)
+        {
+            _taskError = "The selected file could not be read.";
+        }
+    }
+
+    public void RemoveIntakeAttachment(IntakeAttachment attachment) =>
+        _intakeAttachments.Remove(attachment);
+
+    /// <summary>Sends the chat message to Aria and lets the orchestrator plan the tasks.</summary>
+    public async Task SendIntakeAsync()
+    {
+        if (_intakeBusy)
         {
             return;
         }
 
-        _taskBusy = true;
+        _intakeBusy = true;
         _taskError = null;
         _taskMessage = null;
 
         if (Snapshot.ProjectId is not { } projectId)
         {
-            _taskBusy = false;
+            _intakeBusy = false;
             _taskError = "The board has no persisted project.";
             return;
         }
 
         try
         {
-            var result = await Tasks.CreateAsync(projectId, _newTask);
+            var result = await Intake.CreateAsync(projectId, _intakeText, _intakeAttachments);
             if (!result.Succeeded)
             {
                 _taskError = result.Error;
@@ -1102,16 +1141,16 @@ else
             }
 
             _showNewTask = false;
-            _taskMessage = $"Task added to Ready ({result.TaskId!.Value.ToString()[..8]}).";
+            _taskMessage = "Sent to Aria · the orchestrator is planning the tasks.";
             await RefreshAsync();
         }
         catch (Exception)
         {
-            _taskError = "The task could not be saved to the database.";
+            _taskError = "The request could not be saved to the database.";
         }
         finally
         {
-            _taskBusy = false;
+            _intakeBusy = false;
             StateHasChanged();
         }
     }

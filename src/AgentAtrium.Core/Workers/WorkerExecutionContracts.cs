@@ -57,6 +57,12 @@ public sealed record WorkerProcessRequest(
     int TimeoutMilliseconds,
     IReadOnlyDictionary<string, string>? Environment);
 
+/// <summary>Write one attachment into a worker-local path.</summary>
+public sealed record WorkerFileWriteRequest(string Path, string Base64, bool Overwrite);
+
+/// <summary>Result of a worker file write.</summary>
+public sealed record WorkerFileWriteResult(string Path, int Bytes);
+
 /// <summary>Result of a worker process command.</summary>
 public sealed record WorkerProcessResult(
     int ExitCode,
