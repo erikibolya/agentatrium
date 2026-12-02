@@ -13,9 +13,14 @@
         </nav>
     </div>
     <div class="flex items-center gap-2 sm:gap-3">
-        <span class="hidden rounded-full border border-white/10 bg-white/[0.02] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400 sm:inline-flex">Read-only</span>
+        <span class="hidden rounded-full border border-white/10 bg-white/[0.02] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400 sm:inline-flex">@Badge</span>
         <a href="https://github.com/erikibolya/agentatrium" target="_blank" rel="noreferrer"
            class="hidden rounded-xl border border-white/10 px-3 py-2 text-[11px] text-slate-400 transition hover:border-white/20 hover:text-white sm:block">GitHub</a>
         <div class="grid h-9 w-9 place-items-center rounded-xl border border-white/10 bg-white/[0.04] font-mono text-[11px] font-bold text-slate-300">EI</div>
     </div>
 </header>
+
+@code {
+    /// <summary>Header badge. The run detail owns the human review actions, so it is not read-only.</summary>
+    [Parameter] public string Badge { get; set; } = "Read-only";
+}

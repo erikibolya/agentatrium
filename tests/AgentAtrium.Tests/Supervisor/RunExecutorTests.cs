@@ -1479,8 +1479,9 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public virtual Task<bool> DeleteBranchAsync(
             Project project,
             string branch,
+            bool force = false,
             CancellationToken cancellationToken = default) =>
-            Inner.DeleteBranchAsync(project, branch, cancellationToken);
+            Inner.DeleteBranchAsync(project, branch, force, cancellationToken);
     }
 
     private sealed class BlockingCommitWorktreeService(IWorktreeService inner)

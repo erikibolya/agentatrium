@@ -98,6 +98,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         }
 
         Assert.Contains("Newest persisted task", rendered);
+        Assert.Contains("Read-only", rendered);
         Assert.Contains("Older persisted task", rendered);
         Assert.Contains("Milo", rendered);
         Assert.Contains("MI", rendered);
@@ -205,6 +206,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("Rendered detail task", rendered);
+        Assert.Contains("Review gate", rendered);
         Assert.Contains("Show the persisted run.", rendered);
         Assert.Contains("Exit code and stderr are visible.", rendered);
         Assert.Contains("Milo", rendered);

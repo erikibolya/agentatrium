@@ -157,8 +157,15 @@ public interface IWorktreeService
     /// never discarded.
     /// </summary>
     /// <exception cref="WorktreeException">The branch is checked out or git refused the deletion.</exception>
+    /// <summary>
+    /// Deletes a run branch. <paramref name="force"/> uses <c>git branch -D</c> and is only for a
+    /// caller that has already merged and verified the branch tip; the default <c>-d</c> keeps
+    /// git's unmerged-branch safety net. An already-missing branch is the desired end state and
+    /// returns <see langword="true"/>.
+    /// </summary>
     Task<bool> DeleteBranchAsync(
         Project project,
         string branch,
+        bool force = false,
         CancellationToken cancellationToken = default);
 }

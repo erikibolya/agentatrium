@@ -25,8 +25,25 @@ public sealed class ForwardedHeadersTests
 
         var app = builder.Build();
         app.UseAtriumForwardedHeaders();
-        app.UseHttpsRedirection();
+        app.UseWhen(
+            context => !context.WebSockets.IsWebSocketRequest,
+            branch => branch.UseHttpsRedirection());
+        app.UseWebSockets();
         app.MapGet("/probe", (HttpRequest request) => Results.Text(request.Scheme));
+        app.Map("/ws", async context =>
+        {
+            if (!context.WebSockets.IsWebSocketRequest)
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            using var socket = await context.WebSockets.AcceptWebSocketAsync();
+            await socket.CloseAsync(
+                System.Net.WebSockets.WebSocketCloseStatus.NormalClosure,
+                "done",
+                CancellationToken.None);
+        });
 
         await app.StartAsync();
         try
@@ -54,6 +71,14 @@ public sealed class ForwardedHeadersTests
 
             Assert.Equal(HttpStatusCode.OK, forwarded.StatusCode);
             Assert.Equal("https", await forwarded.Content.ReadAsStringAsync());
+
+            // A Blazor circuit uses a WebSocket upgrade. The HTTPS redirect must not intercept the
+            // upgrade and turn it into a 307; the forwarded loopback request is trusted.
+            var wsAddress = new Uri(address.Replace("http://", "ws://", StringComparison.Ordinal).TrimEnd('/') + "/ws");
+            using var socket = new System.Net.WebSockets.ClientWebSocket();
+            socket.Options.SetRequestHeader("X-Forwarded-Proto", "https");
+            // A 307 here would throw; a successful upgrade is the regression fence.
+            await socket.ConnectAsync(wsAddress, CancellationToken.None);
         }
         finally
         {
