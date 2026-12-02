@@ -36,7 +36,8 @@ if (!app.Environment.IsDevelopment())
     // upgrade over HTTP; redirecting the upgrade breaks the WebSocket handshake (the client then
     // falls back to long polling). Keep the redirect for ordinary HTTP requests.
     app.UseWhen(
-        context => !context.WebSockets.IsWebSocketRequest,
+        context => !context.Request.Headers.Upgrade.Any(
+            value => string.Equals(value, "websocket", StringComparison.OrdinalIgnoreCase)),
         branch => branch.UseHttpsRedirection());
 }
 

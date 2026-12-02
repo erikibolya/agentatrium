@@ -26,7 +26,8 @@ public sealed class ForwardedHeadersTests
         var app = builder.Build();
         app.UseAtriumForwardedHeaders();
         app.UseWhen(
-            context => !context.WebSockets.IsWebSocketRequest,
+            context => !context.Request.Headers.Upgrade.Any(
+                value => string.Equals(value, "websocket", StringComparison.OrdinalIgnoreCase)),
             branch => branch.UseHttpsRedirection());
         app.UseWebSockets();
         app.MapGet("/probe", (HttpRequest request) => Results.Text(request.Scheme));
@@ -73,10 +74,10 @@ public sealed class ForwardedHeadersTests
             Assert.Equal("https", await forwarded.Content.ReadAsStringAsync());
 
             // A Blazor circuit uses a WebSocket upgrade. The HTTPS redirect must not intercept the
-            // upgrade and turn it into a 307; the forwarded loopback request is trusted.
+            // upgrade and turn it into a 307. The upgrade itself is the trust signal; the
+            // forwarded-proto header is deliberately absent here.
             var wsAddress = new Uri(address.Replace("http://", "ws://", StringComparison.Ordinal).TrimEnd('/') + "/ws");
             using var socket = new System.Net.WebSockets.ClientWebSocket();
-            socket.Options.SetRequestHeader("X-Forwarded-Proto", "https");
             // A 307 here would throw; a successful upgrade is the regression fence.
             await socket.ConnectAsync(wsAddress, CancellationToken.None);
         }
