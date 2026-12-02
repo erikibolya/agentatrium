@@ -23,6 +23,9 @@
     /// <summary>The project currently being viewed; null means the default oldest project.</summary>
     [Parameter] public Guid? ProjectId { get; set; }
 
+    /// <summary>When set, the board switches in place instead of navigating and reloading.</summary>
+    [Parameter] public EventCallback<Guid> OnSelect { get; set; }
+
     private IReadOnlyList<ProjectOption> Projects { get; set; } = [];
 
     protected override async Task OnParametersSetAsync()
@@ -40,10 +43,16 @@
     }
 
     /// <summary>Test seam and the select handler; it preserves the current page.</summary>
-    public void SelectAsync(ChangeEventArgs args)
+    public async Task SelectAsync(ChangeEventArgs args)
     {
         if (!Guid.TryParse(args.Value?.ToString(), out var projectId))
         {
+            return;
+        }
+
+        if (OnSelect.HasDelegate)
+        {
+            await OnSelect.InvokeAsync(projectId);
             return;
         }
 

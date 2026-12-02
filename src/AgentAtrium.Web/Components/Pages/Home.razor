@@ -54,7 +54,7 @@ else
             </div>
 
             <div class="flex items-center gap-2 sm:gap-3">
-                <ProjectSwitcher ProjectId="Snapshot.ProjectId" />
+                <ProjectSwitcher ProjectId="Snapshot.ProjectId" OnSelect="SelectProjectByIdAsync" />
                 <span data-testid="live-indicator"
                       data-live="@LiveState"
                       title="@LiveTitle"
@@ -877,11 +877,15 @@ else
     /// <summary>Switches the board to another persisted project and reloads it.</summary>
     public async Task SelectProjectAsync(ChangeEventArgs args)
     {
-        if (!Guid.TryParse(args.Value?.ToString(), out var projectId))
+        if (Guid.TryParse(args.Value?.ToString(), out var projectId))
         {
-            return;
+            await SelectProjectByIdAsync(projectId);
         }
+    }
 
+    /// <summary>Switches in place, keeps the URL addressable and keeps the live circuit.</summary>
+    public async Task SelectProjectByIdAsync(Guid projectId)
+    {
         ProjectId = projectId;
         _selectedAgentId = null;
         _selectedTaskId = null;
