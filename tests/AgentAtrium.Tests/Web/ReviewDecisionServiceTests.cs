@@ -228,6 +228,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             new ProcessCommandRunner(),
             new RunEventStore(factory, clock),
             new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(factory),
             Options.Create(new SupervisorOptions
             {
                 WorkerId = "retry-worker",
@@ -657,6 +658,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             new ProcessCommandRunner(),
             new RunEventStore(factory, clock),
             new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(factory),
             Options.Create(new SupervisorOptions
             {
                 WorkerId = "retry-worker",
@@ -798,6 +800,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             new ProcessCommandRunner(),
             new RunEventStore(factory, clock),
             new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(factory),
             Options.Create(new SupervisorOptions
             {
                 WorkerId = "retry-worker",

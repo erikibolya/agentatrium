@@ -16,7 +16,9 @@ public sealed record ProjectSettingsView(
     ReviewMode ReviewMode,
     string ReviewerRoleName,
     IReadOnlyList<AgentSettingsView> Agents,
-    IReadOnlyList<RoleSettingsView> Roles);
+    IReadOnlyList<RoleSettingsView> Roles,
+    Guid? DefaultWorkerId = null,
+    IReadOnlyList<WorkerOption>? Workers = null);
 
 /// <summary>One agent attached to the project.</summary>
 public sealed record AgentSettingsView(
@@ -29,10 +31,15 @@ public sealed record AgentSettingsView(
     string RoleName,
     string? Model,
     string EffectiveModel,
-    int RunCount)
+    int RunCount,
+    Guid? WorkerId = null,
+    string? WorkerName = null)
 {
     public bool CanDelete => RunCount == 0;
 }
+
+/// <summary>One worker choice on the project settings page.</summary>
+public sealed record WorkerOption(Guid Id, string Name, bool Online);
 
 /// <summary>One reusable role. A role is global; the agent's Model is the per-project override.</summary>
 public sealed record RoleSettingsView(
@@ -57,6 +64,7 @@ public sealed class ProjectSettingsUpdate
     public decimal? DailyBudgetUsd { get; set; }
     public ReviewMode ReviewMode { get; set; } = ReviewMode.Human;
     public string ReviewerRoleName { get; set; } = "Reviewer";
+    public Guid? DefaultWorkerId { get; set; }
 }
 
 /// <summary>Mutable form model for adding or editing one agent.</summary>
@@ -68,6 +76,7 @@ public sealed class AgentSettingsInput
     public string Color { get; set; } = "#b8f36b";
     public int DeskIndex { get; set; }
     public string? Model { get; set; }
+    public Guid? WorkerId { get; set; }
 }
 
 /// <summary>Mutable form model for the reusable role library.</summary>

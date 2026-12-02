@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\AgentAtrium.Core\AgentAtrium.Core.csproj" />
+    <ProjectReference Include="..\AgentAtrium.Infrastructure\AgentAtrium.Infrastructure.csproj" />
   </ItemGroup>
 
 </Project>

@@ -65,7 +65,8 @@ public sealed record RunDetail(
     ReviewEvidence? Review = null,
     ReviewDecisionEvidence? Decision = null,
     bool IsLatestRun = true,
-    IReadOnlyList<ReviewScreenshot>? Screenshots = null)
+    IReadOnlyList<ReviewScreenshot>? Screenshots = null,
+    string? WorkerName = null)
 {
     /// <summary>
     /// A human may decide only while the task is still in Review, the run is Succeeded, the

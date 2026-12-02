@@ -72,9 +72,14 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<DateTimeOffset?>("StateChangedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("WorkerId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
 
                     b.HasIndex("RoleId");
+
+                    b.HasIndex("WorkerId");
 
                     b.HasIndex("ProjectId", "DeskIndex")
                         .IsUnique();
@@ -140,6 +145,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)");
 
+                    b.Property<Guid?>("DefaultWorkerId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(160)
@@ -173,6 +181,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasColumnType("character varying(1024)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("DefaultWorkerId");
 
                     b.HasIndex("Name")
                         .IsUnique();
@@ -346,6 +356,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<string>("VerifyStdout")
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("WorkerId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("WorktreePath")
                         .HasMaxLength(1024)
                         .HasColumnType("character varying(1024)");
@@ -355,6 +368,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasIndex("AgentInstanceId");
 
                     b.HasIndex("OpenCodeSessionId");
+
+                    b.HasIndex("WorkerId");
 
                     b.HasIndex("TaskId", "StartedAt");
 
@@ -467,6 +482,55 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("TaskItems");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.WorkerCommand", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Error")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<DateTimeOffset?>("LeaseUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("ResultJson")
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("WorkerId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("WorkerId", "Status", "CreatedAt");
+
+                    b.ToTable("WorkerCommands");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.WorkerNode", b =>
                 {
                     b.Property<Guid>("Id")
@@ -499,6 +563,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<string>("OperatingSystem")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
+
+                    b.Property<string>("PathMappingsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
 
                     b.Property<string>("RepositoriesJson")
                         .IsRequired()
@@ -537,9 +605,16 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("AgentAtrium.Core.Domain.WorkerNode", "Worker")
+                        .WithMany()
+                        .HasForeignKey("WorkerId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Project");
 
                     b.Navigation("Role");
+
+                    b.Navigation("Worker");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.Approval", b =>
@@ -551,6 +626,16 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Run");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.Project", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.WorkerNode", "DefaultWorker")
+                        .WithMany()
+                        .HasForeignKey("DefaultWorkerId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("DefaultWorker");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.ProjectLoop", b =>
@@ -578,9 +663,16 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("AgentAtrium.Core.Domain.WorkerNode", "Worker")
+                        .WithMany()
+                        .HasForeignKey("WorkerId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Agent");
 
                     b.Navigation("Task");
+
+                    b.Navigation("Worker");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.RunEvent", b =>
@@ -610,6 +702,17 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Project");
 
                     b.Navigation("Role");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.WorkerCommand", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.WorkerNode", "Worker")
+                        .WithMany()
+                        .HasForeignKey("WorkerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Worker");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.AgentInstance", b =>

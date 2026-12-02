@@ -341,6 +341,7 @@ public sealed class SupervisorPipelineTests(PostgresFixture fixture) : DatabaseT
             new ProcessCommandRunner(),
             events,
             new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(factory),
             options,
             time,
             NullLogger<RunExecutor>.Instance);

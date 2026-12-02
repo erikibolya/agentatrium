@@ -4,6 +4,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
@@ -1076,6 +1077,45 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_WithAnAssignedWorker_StoresTheWorkerAndRendersTheMappedPromptPaths()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+
+        var workerId = Guid.NewGuid();
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Workers.Add(new WorkerNode
+            {
+                Id = workerId,
+                Name = "test-pc-" + Guid.NewGuid().ToString("N"),
+                TokenHash = WorkerTokens.Hash(WorkerTokens.Create()),
+                LastSeenAt = DateTimeOffset.UtcNow,
+                PathMappingsJson = System.Text.Json.JsonSerializer.Serialize(new[]
+                {
+                    new WorkerPathMapping(repo.Path, @"Z:\mapped")
+                })
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var seeded = await SeedAsync(repo, configureAgent: agent => agent.WorkerId = workerId);
+        var executor = CreateExecutor(new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.True(outcome.Succeeded, $"{outcome.Status} {outcome.FailureReason} {outcome.Feedback}");
+        await using var verify = Database.CreateDbContext();
+        var run = await verify.Runs.AsNoTracking().SingleAsync(row => row.Id == outcome.RunId!.Value);
+        Assert.Equal(workerId, run.WorkerId);
+        Assert.Contains(@"Z:\mapped", run.PromptText);
+        Assert.DoesNotContain(repo.Path, run.PromptText);
+    }
+
+    [Fact]
     public async Task Execute_UsesTheAgentModelOverrideForThisProject()
     {
         using var repo = new ToyRepoFixture();
@@ -1521,6 +1561,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             new ProcessCommandRunner(),
             events ?? new RunEventStore(factory, time),
             new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(factory),
             Options.Create(settings ?? Settings()),
             time,
             NullLogger<RunExecutor>.Instance);

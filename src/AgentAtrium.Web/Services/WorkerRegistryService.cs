@@ -81,6 +81,7 @@ public sealed class WorkerRegistryService(
             TokenHash = WorkerTokens.Hash(token),
             RepositoriesJson = "[]",
             CapabilitiesJson = """["worker"]""",
+            PathMappingsJson = "[]",
             CreatedAt = time.GetUtcNow()
         };
 
@@ -157,6 +158,7 @@ public sealed class WorkerRegistryService(
         worker.OperatingSystem = Cap(request.OperatingSystem, 100);
         worker.AppVersion = Cap(request.AppVersion, 40);
         worker.RepositoriesJson = JsonSerializer.Serialize(NormalizeRepositories(request.Repositories));
+        worker.PathMappingsJson = JsonSerializer.Serialize(NormalizePathMappings(request.PathMappings));
         worker.CapabilitiesJson = """["worker"]""";
         worker.LastSeenAt = now;
         await db.SaveChangesAsync(cancellationToken);
@@ -183,7 +185,8 @@ public sealed class WorkerRegistryService(
             now - lastSeen <= TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds),
             worker.LastSeenAt,
             worker.CreatedAt,
-            worker.RevokedAt);
+            worker.RevokedAt,
+            ParsePathMappings(worker.PathMappingsJson));
 
     private static IReadOnlyList<WorkerRepositoryInfo> NormalizeRepositories(
         IReadOnlyList<WorkerRepositoryInfo>? repositories)
@@ -216,6 +219,48 @@ public sealed class WorkerRegistryService(
         }
 
         return result;
+    }
+
+    private static IReadOnlyList<WorkerPathMapping> NormalizePathMappings(
+        IReadOnlyList<WorkerPathMapping>? mappings)
+    {
+        if (mappings is null || mappings.Count == 0)
+        {
+            return [];
+        }
+
+        var result = new List<WorkerPathMapping>();
+        foreach (var mapping in mappings.Take(10))
+        {
+            var server = mapping.ServerPrefix?.Trim();
+            var local = mapping.LocalPrefix?.Trim();
+            if (string.IsNullOrWhiteSpace(server) || string.IsNullOrWhiteSpace(local) ||
+                server.Length > 1024 || local.Length > 1024)
+            {
+                continue;
+            }
+
+            result.Add(new WorkerPathMapping(server, local));
+        }
+
+        return result;
+    }
+
+    private static IReadOnlyList<WorkerPathMapping> ParsePathMappings(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<WorkerPathMapping[]>(json) ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
     }
 
     private static IReadOnlyList<WorkerRepositoryInfo> ParseRepositories(string? json)

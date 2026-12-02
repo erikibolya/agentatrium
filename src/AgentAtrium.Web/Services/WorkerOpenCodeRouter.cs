@@ -1,0 +1,352 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Workers;
+using AgentAtrium.Infrastructure;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.OpenCode;
+using Microsoft.EntityFrameworkCore;
+
+namespace AgentAtrium.Web.Services;
+
+/// <summary>
+/// Routes OpenCode calls to the worker assigned to a run, or to the server-local OpenCode when the
+/// run has no worker. The worker executes the same OpenCode HTTP calls against its local server;
+/// the server keeps all run, review and git authority.
+/// </summary>
+public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly IDbContextFactory<AtriumDbContext> _factory;
+    private readonly WorkerCommandService _commands;
+    private readonly IOpenCodeRunApi _local;
+    private readonly ConcurrentDictionary<string, Guid> _sessionWorkers = new(StringComparer.Ordinal);
+
+    public WorkerOpenCodeRouter(
+        IDbContextFactory<AtriumDbContext> factory,
+        WorkerCommandService commands,
+        IHttpClientFactory httpClientFactory,
+        ILogger<OpenCodeRunApi> localLogger)
+    {
+        _factory = factory;
+        _commands = commands;
+        _local = new OpenCodeRunApi(
+            httpClientFactory.CreateClient(DependencyInjection.RunApiHttpClientName),
+            localLogger);
+    }
+
+    public async Task<OpenCodeCreatedSession> CreateSessionAsync(
+        string directory,
+        string title,
+        CancellationToken cancellationToken = default)
+    {
+        var workerId = await FindWorkerForDirectoryAsync(directory, cancellationToken);
+        if (workerId is null)
+        {
+            return await _local.CreateSessionAsync(directory, title, cancellationToken);
+        }
+
+        var result = await SendAsync<OpenCodeCreatedSession>(
+            workerId.Value,
+            WorkerCommandKinds.OpenCodeCreateSession,
+            new { directory, title },
+            TimeSpan.FromMinutes(2),
+            cancellationToken);
+        _sessionWorkers[result.Id] = workerId.Value;
+
+        // The caller asserts that the returned directory is its server worktree. The worker
+        // created the session in its mapped local directory; the server path remains the record.
+        return new OpenCodeCreatedSession(result.Id, directory, result.Title);
+    }
+
+    public Task SetAgentAsync(
+        string sessionId,
+        string agent,
+        OpenCodeModelRef? model,
+        CancellationToken cancellationToken = default) =>
+        SendVoidAsync(
+            sessionId,
+            WorkerCommandKinds.OpenCodeSetAgent,
+            new { sessionId, agent, model },
+            TimeSpan.FromMinutes(2),
+            cancellationToken);
+
+    public Task PromptAsync(
+        string sessionId,
+        string text,
+        CancellationToken cancellationToken = default) =>
+        SendVoidAsync(
+            sessionId,
+            WorkerCommandKinds.OpenCodePrompt,
+            new { sessionId, text },
+            TimeSpan.FromMinutes(5),
+            cancellationToken);
+
+    public async Task WaitAsync(
+        string sessionId,
+        DateTimeOffset deadline,
+        CancellationToken cancellationToken = default)
+    {
+        var timeout = deadline - DateTimeOffset.UtcNow + TimeSpan.FromMinutes(6);
+        if (timeout < TimeSpan.FromMinutes(1))
+        {
+            timeout = TimeSpan.FromMinutes(1);
+        }
+
+        var workerId = await ResolveWorkerAsync(sessionId, cancellationToken);
+        if (workerId is null)
+        {
+            await _local.WaitAsync(sessionId, deadline, cancellationToken);
+            return;
+        }
+
+        try
+        {
+            await SendRawAsync(
+                workerId.Value,
+                WorkerCommandKinds.OpenCodeWait,
+                new { sessionId, deadline },
+                timeout,
+                cancellationToken);
+        }
+        catch (WorkerCommandTimeoutException)
+        {
+            throw new OpenCodeTimeoutException(
+                "The worker's OpenCode reviewer did not become idle before the deadline.",
+                deadline);
+        }
+    }
+
+    public Task<OpenCodeMessages> GetMessagesAsync(
+        string sessionId,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<OpenCodeMessages>(
+            sessionId,
+            WorkerCommandKinds.OpenCodeMessages,
+            new { sessionId },
+            TimeSpan.FromMinutes(2),
+            cancellationToken);
+
+    public Task<OpenCodeStats> GetStatsAsync(
+        string sessionId,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<OpenCodeStats>(
+            sessionId,
+            WorkerCommandKinds.OpenCodeStats,
+            new { sessionId },
+            TimeSpan.FromMinutes(2),
+            cancellationToken);
+
+    public Task<OpenCodeDiff> GetDiffAsync(
+        string sessionId,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<OpenCodeDiff>(
+            sessionId,
+            WorkerCommandKinds.OpenCodeDiff,
+            new { sessionId },
+            TimeSpan.FromMinutes(2),
+            cancellationToken);
+
+    public Task InterruptAsync(
+        string sessionId,
+        CancellationToken cancellationToken = default) =>
+        SendVoidAsync(
+            sessionId,
+            WorkerCommandKinds.OpenCodeInterrupt,
+            new { sessionId },
+            TimeSpan.FromMinutes(1),
+            cancellationToken);
+
+    private async Task SendVoidAsync(
+        string sessionId,
+        string kind,
+        object payload,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var workerId = await ResolveWorkerAsync(sessionId, cancellationToken);
+        if (workerId is null)
+        {
+            await InvokeLocalAsync(sessionId, kind, payload, cancellationToken);
+            return;
+        }
+
+        try
+        {
+            await SendRawAsync(workerId.Value, kind, payload, timeout, cancellationToken);
+        }
+        catch (WorkerCommandTimeoutException ex)
+        {
+            throw new OpenCodeUnavailableException(ex.Message);
+        }
+    }
+
+    private async Task<T> SendAsync<T>(
+        string sessionId,
+        string kind,
+        object payload,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var workerId = await ResolveWorkerAsync(sessionId, cancellationToken);
+        if (workerId is not { } id)
+        {
+            return await InvokeLocalAsync<T>(sessionId, kind, payload, cancellationToken);
+        }
+
+        return await SendAsync<T>(id, kind, payload, timeout, cancellationToken);
+    }
+
+    private async Task<T> SendAsync<T>(
+        Guid workerId,
+        string kind,
+        object payload,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        string json;
+        try
+        {
+            json = await SendRawAsync(workerId, kind, payload, timeout, cancellationToken);
+        }
+        catch (WorkerCommandTimeoutException ex)
+        {
+            throw new OpenCodeUnavailableException(ex.Message);
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<T>(json, JsonOptions)
+                ?? throw new OpenCodeUnavailableException(
+                    $"The worker returned an empty result for '{kind}'.");
+        }
+        catch (JsonException ex)
+        {
+            throw new OpenCodeUnavailableException(
+                $"The worker returned malformed JSON for '{kind}': {ex.Message}",
+                innerException: ex);
+        }
+    }
+
+    private async Task<string> SendRawAsync(
+        Guid workerId,
+        string kind,
+        object payload,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _commands.EnqueueAndWaitAsync(
+                workerId,
+                kind,
+                payload,
+                timeout,
+                cancellationToken);
+        }
+        catch (WorkerUnavailableException ex)
+        {
+            throw new OpenCodeUnavailableException(ex.Message);
+        }
+        catch (WorkerCommandFailedException ex)
+        {
+            throw new OpenCodeUnavailableException(ex.Message);
+        }
+    }
+
+    private async Task InvokeLocalAsync(
+        string sessionId,
+        string kind,
+        object payload,
+        CancellationToken cancellationToken)
+    {
+        _ = kind;
+        _ = payload;
+        switch (kind)
+        {
+            case WorkerCommandKinds.OpenCodeSetAgent:
+            {
+                var request = JsonSerializer.Deserialize<SetAgentPayload>(JsonSerializer.Serialize(payload), JsonOptions)!;
+                await _local.SetAgentAsync(sessionId, request.Agent, request.Model, cancellationToken);
+                return;
+            }
+            case WorkerCommandKinds.OpenCodePrompt:
+            {
+                var request = JsonSerializer.Deserialize<PromptPayload>(JsonSerializer.Serialize(payload), JsonOptions)!;
+                await _local.PromptAsync(sessionId, request.Text, cancellationToken);
+                return;
+            }
+            case WorkerCommandKinds.OpenCodeWait:
+            {
+                var request = JsonSerializer.Deserialize<WaitPayload>(JsonSerializer.Serialize(payload), JsonOptions)!;
+                await _local.WaitAsync(sessionId, request.Deadline, cancellationToken);
+                return;
+            }
+            case WorkerCommandKinds.OpenCodeInterrupt:
+                await _local.InterruptAsync(sessionId, cancellationToken);
+                return;
+            default:
+                throw new OpenCodeUnavailableException($"No local OpenCode command mapping for '{kind}'.");
+        }
+    }
+
+    private async Task<T> InvokeLocalAsync<T>(
+        string sessionId,
+        string kind,
+        object payload,
+        CancellationToken cancellationToken)
+    {
+        _ = payload;
+        return kind switch
+        {
+            WorkerCommandKinds.OpenCodeMessages => (T)(object)await _local.GetMessagesAsync(sessionId, cancellationToken),
+            WorkerCommandKinds.OpenCodeStats => (T)(object)await _local.GetStatsAsync(sessionId, cancellationToken),
+            WorkerCommandKinds.OpenCodeDiff => (T)(object)await _local.GetDiffAsync(sessionId, cancellationToken),
+            _ => throw new OpenCodeUnavailableException($"No local OpenCode command mapping for '{kind}'.")
+        };
+    }
+
+    private async Task<Guid?> ResolveWorkerAsync(
+        string sessionId,
+        CancellationToken cancellationToken)
+    {
+        if (_sessionWorkers.TryGetValue(sessionId, out var cached))
+        {
+            return cached;
+        }
+
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+        var workerId = await db.Runs
+            .AsNoTracking()
+            .Where(run => run.OpenCodeSessionId == sessionId && run.WorkerId != null)
+            .OrderByDescending(run => run.Attempt)
+            .ThenByDescending(run => run.StartedAt)
+            .Select(run => run.WorkerId)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (workerId is { } id)
+        {
+            _sessionWorkers[sessionId] = id;
+        }
+
+        return workerId;
+    }
+
+    private async Task<Guid?> FindWorkerForDirectoryAsync(
+        string directory,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+        var latest = await db.Runs
+            .AsNoTracking()
+            .Where(run => run.WorktreePath == directory)
+            .OrderByDescending(run => run.Attempt)
+            .ThenByDescending(run => run.StartedAt)
+            .Select(run => new { run.WorkerId })
+            .FirstOrDefaultAsync(cancellationToken);
+        return latest?.WorkerId;
+    }
+
+    private sealed record SetAgentPayload(string SessionId, string Agent, OpenCodeModelRef? Model);
+    private sealed record PromptPayload(string SessionId, string Text);
+    private sealed record WaitPayload(string SessionId, DateTimeOffset Deadline);
+}

@@ -1,3 +1,4 @@
+using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Infrastructure;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Api;
@@ -22,6 +23,9 @@ builder.Services.AddScoped<ReviewService>();
 builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
 builder.Services.AddScoped<WorkerRegistryService>();
+builder.Services.AddSingleton<WorkerCommandService>();
+builder.Services.AddSingleton<WorkerOpenCodeRouter>();
+builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
 
 var app = builder.Build();
 

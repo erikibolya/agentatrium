@@ -171,6 +171,14 @@ public sealed class RunQueryService(
             .AsNoTracking()
             .FirstOrDefaultAsync(candidate => candidate.Id == run.AgentInstanceId, cancellationToken);
 
+        var workerName = run.WorkerId is { } workerId
+            ? await db.Workers
+                .AsNoTracking()
+                .Where(worker => worker.Id == workerId)
+                .Select(worker => worker.Name)
+                .FirstOrDefaultAsync(cancellationToken)
+            : null;
+
         var events = await db.RunEvents
             .AsNoTracking()
             .Where(runEvent => runEvent.RunId == runId)
@@ -252,6 +260,7 @@ public sealed class RunQueryService(
             review,
             decision,
             latestRunId == run.Id,
-            screenshots);
+            screenshots,
+            workerName);
     }
 }

@@ -70,6 +70,61 @@ public sealed class WorkerApiTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
+    public async Task CommandQueue_NextAndComplete_ReturnTheWorkerResult()
+    {
+        await using var host = await WorkerApiHost.StartAsync(Database);
+        var created = await host.Client.PostAsJsonAsync(
+            "/api/workers",
+            new WorkerCreateRequest("erik-pc"));
+        created.EnsureSuccessStatusCode();
+        var worker = (await created.Content.ReadFromJsonAsync<WorkerCreateResponse>())!;
+
+        var heartbeat = new HttpRequestMessage(HttpMethod.Post, "/api/worker/heartbeat")
+        {
+            Content = JsonContent.Create(new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", []))
+        };
+        heartbeat.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+        Assert.Equal(HttpStatusCode.OK, (await host.Client.SendAsync(heartbeat)).StatusCode);
+
+        var commands = host.Services.GetRequiredService<WorkerCommandService>();
+        var wait = commands.EnqueueAndWaitAsync(
+            worker.Worker.Id,
+            "opencode.diff",
+            new { sessionId = "ses_test" },
+            TimeSpan.FromSeconds(10));
+
+        WorkerCommandView? command = null;
+        for (var attempt = 0; attempt < 100 && command is null; attempt++)
+        {
+            var next = new HttpRequestMessage(HttpMethod.Post, "/api/worker/commands/next");
+            next.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+            var response = await host.Client.SendAsync(next);
+            if (response.StatusCode == HttpStatusCode.OK)
+            {
+                command = await response.Content.ReadFromJsonAsync<WorkerCommandView>();
+            }
+            else
+            {
+                await Task.Delay(20);
+            }
+        }
+
+        Assert.NotNull(command);
+        var complete = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/api/worker/commands/{command!.Id}/complete")
+        {
+            Content = JsonContent.Create(new WorkerCommandResultRequest(
+                true,
+                """{"files":[]}""",
+                null))
+        };
+        complete.Headers.Authorization = new AuthenticationHeaderValue("Bearer", worker.Token);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.Client.SendAsync(complete)).StatusCode);
+        Assert.Equal("""{"files": []}""", await wait);
+    }
+
+    [Fact]
     public async Task HeartbeatWithoutAValidToken_IsUnauthorized()
     {
         await using var host = await WorkerApiHost.StartAsync(Database);
@@ -97,6 +152,8 @@ public sealed class WorkerApiTests(PostgresFixture fixture) : DatabaseTestBase(f
 
         public HttpClient Client => _client;
 
+        public IServiceProvider Services => _app.Services;
+
         public static async Task<WorkerApiHost> StartAsync(DatabaseHarness database)
         {
             var builder = WebApplication.CreateBuilder();
@@ -106,6 +163,7 @@ public sealed class WorkerApiTests(PostgresFixture fixture) : DatabaseTestBase(f
             builder.Services.AddSingleton<IDbContextFactory<AtriumDbContext>>(database.CreateFactory());
             builder.Services.AddSingleton(TimeProvider.System);
             builder.Services.AddScoped<WorkerRegistryService>();
+            builder.Services.AddSingleton<WorkerCommandService>();
 
             var app = builder.Build();
             app.MapWorkerApi();

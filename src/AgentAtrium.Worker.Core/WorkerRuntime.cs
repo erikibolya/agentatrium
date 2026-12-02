@@ -20,7 +20,8 @@ public sealed record WorkerRuntimeStatus(
     string? WorkerName = null,
     IReadOnlyList<WorkerRepositoryInfo>? Repositories = null,
     DateTimeOffset? LastHeartbeatAt = null,
-    string? LastError = null)
+    string? LastError = null,
+    string? ActiveCommand = null)
 {
     public bool IsOnline => State == WorkerRuntimeState.Online;
 }
@@ -35,7 +36,9 @@ public sealed class WorkerRuntime : IAsyncDisposable
     private readonly SemaphoreSlim _beatGate = new(1, 1);
     private CancellationTokenSource? _cts;
     private Task? _loop;
+    private Task? _commandLoop;
     private IWorkerApiClient? _client;
+    private WorkerOpenCodeExecutor? _openCode;
     private WorkerConfig? _config;
 
     public WorkerRuntime(Func<WorkerConfig, IWorkerApiClient>? clientFactory = null)
@@ -76,9 +79,12 @@ public sealed class WorkerRuntime : IAsyncDisposable
         try
         {
             _client = _clientFactory(_config);
+            _openCode = new WorkerOpenCodeExecutor(_config);
         }
         catch (Exception ex)
         {
+            _client?.Dispose();
+            _client = null;
             _cts.Dispose();
             _cts = null;
             _config = null;
@@ -94,23 +100,31 @@ public sealed class WorkerRuntime : IAsyncDisposable
             "Connecting to the Atrium server…",
             Repositories: RepoScanner.Scan(_config.RepoRoot)));
         _loop = RunAsync(_cts.Token);
+        _commandLoop = RunCommandsAsync(_client, _openCode, _cts.Token);
     }
 
     public async Task StopAsync()
     {
         var cts = _cts;
         var loop = _loop;
+        var commandLoop = _commandLoop;
         _cts = null;
         _loop = null;
+        _commandLoop = null;
 
         if (cts is not null)
         {
             await cts.CancelAsync();
-            if (loop is not null)
+            foreach (var task in new[] { loop, commandLoop })
             {
+                if (task is null)
+                {
+                    continue;
+                }
+
                 try
                 {
-                    await loop;
+                    await task;
                 }
                 catch (OperationCanceledException)
                 {
@@ -121,6 +135,8 @@ public sealed class WorkerRuntime : IAsyncDisposable
             cts.Dispose();
         }
 
+        _openCode?.Dispose();
+        _openCode = null;
         _client?.Dispose();
         _client = null;
         _config = null;
@@ -140,6 +156,113 @@ public sealed class WorkerRuntime : IAsyncDisposable
         }
 
         await BeatAsync(_client, _config, cancellationToken);
+    }
+
+    private async Task RunCommandsAsync(
+        IWorkerApiClient client,
+        WorkerOpenCodeExecutor openCode,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                WorkerCommandView? command;
+                try
+                {
+                    command = await client.NextCommandAsync(cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    SetStatus(Status with
+                    {
+                        State = WorkerRuntimeState.Error,
+                        Message = "The command poll failed; retrying.",
+                        ActiveCommand = null,
+                        LastError = ex.Message
+                    });
+                    await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
+                    continue;
+                }
+
+                if (command is null)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+                    continue;
+                }
+
+                SetStatus(Status with
+                {
+                    State = WorkerRuntimeState.Online,
+                    Message = $"Running {command.Kind}.",
+                    ActiveCommand = command.Kind,
+                    LastError = null
+                });
+
+                try
+                {
+                    var result = await openCode.ExecuteAsync(
+                        command.Kind,
+                        command.PayloadJson,
+                        cancellationToken);
+                    await client.CompleteCommandAsync(
+                        command.Id,
+                        new WorkerCommandResultRequest(true, result, null),
+                        cancellationToken);
+                    SetStatus(Status with
+                    {
+                        State = WorkerRuntimeState.Online,
+                        Message = "Command completed.",
+                        ActiveCommand = null,
+                        LastError = null
+                    });
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    try
+                    {
+                        await client.CompleteCommandAsync(
+                            command.Id,
+                            new WorkerCommandResultRequest(false, null, ex.Message),
+                            CancellationToken.None);
+                    }
+                    catch (Exception)
+                    {
+                        // The lease will expire and the server waiter will fail.
+                    }
+
+                    SetStatus(Status with
+                    {
+                        State = WorkerRuntimeState.Online,
+                        Message = "Command failed; heartbeat continues.",
+                        ActiveCommand = null,
+                        LastError = ex.Message
+                    });
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Normal shutdown.
+        }
+        catch (Exception ex)
+        {
+            SetStatus(Status with
+            {
+                State = WorkerRuntimeState.Error,
+                Message = "The command loop stopped unexpectedly.",
+                ActiveCommand = null,
+                LastError = ex.Message
+            });
+        }
     }
 
     private async Task RunAsync(CancellationToken cancellationToken)
@@ -188,7 +311,8 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 Environment.MachineName,
                 RuntimeInformation.OSDescription,
                 Assembly.GetExecutingAssembly().GetName().Version?.ToString(3),
-                repositories);
+                repositories,
+                config.PathMappings);
 
             var response = await client.HeartbeatAsync(request, cancellationToken);
             SetStatus(new WorkerRuntimeStatus(

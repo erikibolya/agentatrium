@@ -249,7 +249,8 @@
             ("Duration", RunDisplay.Duration(_detail.Duration)),
             ("Cost", RunDisplay.Cost(_detail.CostUsd)),
             ("Tokens", RunDisplay.Tokens(_detail.Tokens)),
-            ("Attempt", $"#{_detail.Attempt}")
+            ("Attempt", $"#{_detail.Attempt}"),
+            ("Worker", RunDisplay.Text(_detail.WorkerName))
         ];
 
     protected override async Task OnParametersSetAsync()

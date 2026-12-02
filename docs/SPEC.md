@@ -195,7 +195,10 @@ Residual M3 risks: the merge is a local git merge in the project's main checkout
 
 - `/workers` creates a worker token (shown once, stored as SHA-256) and lists every worker with online/offline state, machine/OS/version, last heartbeat and reported repositories.
 - `AgentAtrium.Worker` is a Windows tray app: it stores the server URL, token, repository root and heartbeat interval, scans direct child git repositories and sends `POST /api/worker/heartbeat` with a bearer token every 30 seconds. The tray shows Online/Error, last heartbeat, repositories, **Send heartbeat now**, **Settings…**, **Open Atrium** and **Exit**.
-- The registry API is a local/LAN control surface until M5; the worker token only authorizes that worker's own heartbeat/read. Revocation takes effect on the next call. This slice does not claim tasks or run OpenCode; those are the next worker-fabric slices in `docs/WORKERS.md`.
+- The registry API is a local/LAN control surface until M5; the worker token only authorizes that worker's own heartbeat/read and its command queue. Revocation takes effect on the next call.
+- **Assignment.** A project has a default worker; an agent can override it. A run records the worker actually chosen. A null worker keeps the run on the server-local OpenCode.
+- **OpenCode execution.** The server enqueues typed OpenCode commands in `WorkerCommands`; the worker polls, executes them against its local OpenCode and posts the result. `WorkerOpenCodeRouter` routes by run worktree/session and falls back to the local OpenCode when no worker is assigned. The worker reports `server prefix -> local prefix` mappings; the server renders prompts with worker-local paths and the worker maps the session directory.
+- **Scope.** Git worktree, verify, commit, reviewer read-only checks, merge and prune still run on the server. A worker must see the shared worktree (for example `/mnt/user/Development` mapped to `Z:\`). A worker-owned local checkout and worker-side git are the next slices in `docs/WORKERS.md`.
 
 ### Project settings
 
@@ -269,15 +272,16 @@ Core tables:
 
 | Table | Key fields |
 |---|---|
-| `Projects` | `Id`, `Name`, `RepoPath`, `DefaultBranch`, `SetupCommand`, `VerifyCommand`, `WorktreeRoot`, `BudgetUsd`, `DailyBudgetUsd`, `ReviewMode`, `ReviewerRoleName` |
+| `Projects` | `Id`, `Name`, `RepoPath`, `DefaultBranch`, `SetupCommand`, `VerifyCommand`, `WorktreeRoot`, `DefaultWorkerId`, `BudgetUsd`, `DailyBudgetUsd`, `ReviewMode`, `ReviewerRoleName` |
 | `Roles` | `Id`, `Name`, `AgentName`, `Model`, `SystemPrompt`, `PermissionsJson` |
-| `Agents` | `Id`, `ProjectId`, `RoleId`, `Model` (optional override), `DisplayName`, `Initials`, `Color`, `DeskIndex`, `State`, `CurrentTask`, `CostToday` |
+| `Agents` | `Id`, `ProjectId`, `RoleId`, `WorkerId`, `Model` (optional override), `DisplayName`, `Initials`, `Color`, `DeskIndex`, `State`, `CurrentTask`, `CostToday` |
 | `TaskItems` | `Id`, `ProjectId`, `RoleId`, `Title`, `Description`, `AcceptanceCriteria`, `Status`, `Priority`, `Attempts`, `MaxAttempts`, `AvailableAt`, `LeaseOwner`, `LeaseUntil`, `StopReason`, `StopDetail` |
-| `Runs` | `Id`, `TaskId`, `AgentInstanceId`, `OpenCodeSessionId`, `Status`, `Attempt`, `WorktreePath`, `BranchName`, `CommitSha`, `PromptText`, `UsageJson`, `DiffStat`, `VerifyCommand`, `VerifyExitCode`, `VerifyStdout`, `VerifyStderr`, `VerifyDurationMs`, `FailureReason`, `Feedback`, `StartedAt`, `EndedAt`, `CostUsd`, `Tokens`, `Summary` |
+| `Runs` | `Id`, `TaskId`, `AgentInstanceId`, `WorkerId`, `OpenCodeSessionId`, `Status`, `Attempt`, `WorktreePath`, `BranchName`, `CommitSha`, `PromptText`, `UsageJson`, `DiffStat`, `VerifyCommand`, `VerifyExitCode`, `VerifyStdout`, `VerifyStderr`, `VerifyDurationMs`, `FailureReason`, `Feedback`, `StartedAt`, `EndedAt`, `CostUsd`, `Tokens`, `Summary` |
 | `RunEvents` | `Id` (UUIDv7), `RunId`, `Type`, `PayloadJson`, `CreatedAt` |
 | `ProjectLoops` | `Id`, `ProjectId` (unique), `Status`, `StopReason`, `StopDetail`, `StartedAt`, `DeadlineAt`, `UpdatedAt`, `UpdatedBy`, `LastHeartbeatAt` |
 | `Approvals` | `Id`, `RunId`, `Kind`, `PayloadJson`, `Status`, `CreatedAt`, `DecidedAt` — stores the reviewer verdict (`Kind="review"`) and the human or supervisor decision (`Kind="review.decision"`) without a schema change |
-| `Workers` | `Id`, `Name` (unique), `TokenHash` (unique, SHA-256), `MachineName`, `OperatingSystem`, `AppVersion`, `RepositoriesJson`, `CapabilitiesJson`, `LastSeenAt`, `CreatedAt`, `RevokedAt` — worker registry; online for 180 s after the last heartbeat |
+| `Workers` | `Id`, `Name` (unique), `TokenHash` (unique, SHA-256), `MachineName`, `OperatingSystem`, `AppVersion`, `RepositoriesJson`, `CapabilitiesJson`, `PathMappingsJson`, `LastSeenAt`, `CreatedAt`, `RevokedAt` — worker registry; online for 180 s after the last heartbeat |
+| `WorkerCommands` | `Id`, `WorkerId`, `Kind`, `PayloadJson`, `Status`, `ResultJson`, `Error`, `CreatedAt`, `StartedAt`, `CompletedAt`, `LeaseUntil` — reverse-RPC queue for OpenCode calls |
 
 Queue claim (Postgres):
 

@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
@@ -235,6 +236,51 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
 
         await using var verify = Database.CreateDbContext();
         Assert.True(await verify.Agents.AnyAsync(row => row.Id == seed.Graph.Agent.Id));
+    }
+
+    [Fact]
+    public async Task WorkerAssignments_PersistOnTheProjectAndAgent()
+    {
+        var seed = await SeedAsync();
+        var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
+        var created = await registry.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
+        var service = CreateService();
+
+        var project = await service.UpdateProjectAsync(
+            seed.Graph.Project.Id,
+            new ProjectSettingsUpdate
+            {
+                Name = seed.Graph.Project.Name,
+                RepoPath = seed.Graph.Project.RepoPath,
+                DefaultBranch = seed.Graph.Project.DefaultBranch,
+                BudgetUsd = 25m,
+                ReviewerRoleName = "Reviewer",
+                DefaultWorkerId = created.Worker!.Id
+            });
+        Assert.True(project.Succeeded, project.Error);
+        Assert.Equal(created.Worker.Id, project.Settings!.DefaultWorkerId);
+        Assert.Contains(project.Settings.Workers!, worker => worker.Id == created.Worker.Id && worker.Online);
+
+        var agent = await service.UpdateAgentAsync(
+            seed.Graph.Project.Id,
+            seed.Graph.Agent.Id,
+            new AgentSettingsInput
+            {
+                RoleId = seed.Graph.Role.Id,
+                DisplayName = seed.Graph.Agent.DisplayName,
+                Initials = seed.Graph.Agent.Initials,
+                Color = seed.Graph.Agent.Color,
+                DeskIndex = seed.Graph.Agent.DeskIndex,
+                WorkerId = created.Worker.Id
+            });
+        Assert.True(agent.Succeeded, agent.Error);
+        var assigned = Assert.Single(agent.Settings!.Agents);
+        Assert.Equal(created.Worker.Id, assigned.WorkerId);
+        Assert.Equal("erik-pc", assigned.WorkerName);
     }
 
     [Fact]

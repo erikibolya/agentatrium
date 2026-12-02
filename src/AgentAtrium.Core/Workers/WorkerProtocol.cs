@@ -9,12 +9,18 @@ public sealed record WorkerRepositoryInfo(
     string Name,
     string Path);
 
+/// <summary>Maps a server path prefix to the same directory as seen on the worker.</summary>
+public sealed record WorkerPathMapping(
+    string ServerPrefix,
+    string LocalPrefix);
+
 /// <summary>One heartbeat from a worker. The token identifies the worker; the body is state only.</summary>
 public sealed record WorkerHeartbeatRequest(
     string? MachineName,
     string? OperatingSystem,
     string? AppVersion,
-    IReadOnlyList<WorkerRepositoryInfo> Repositories);
+    IReadOnlyList<WorkerRepositoryInfo> Repositories,
+    IReadOnlyList<WorkerPathMapping>? PathMappings = null);
 
 /// <summary>The authoritative worker identity returned after a heartbeat.</summary>
 public sealed record WorkerHeartbeatResponse(
@@ -36,9 +42,37 @@ public sealed record WorkerView(
     bool Online,
     DateTimeOffset? LastSeenAt,
     DateTimeOffset CreatedAt,
-    DateTimeOffset? RevokedAt)
+    DateTimeOffset? RevokedAt,
+    IReadOnlyList<WorkerPathMapping>? PathMappings = null)
 {
     public string Status => RevokedAt is not null ? "Revoked" : Online ? "Online" : "Offline";
+}
+
+/// <summary>One command returned to a worker. The payload is a JSON object owned by its kind.</summary>
+public sealed record WorkerCommandView(
+    Guid Id,
+    string Kind,
+    string PayloadJson,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? LeaseUntil);
+
+/// <summary>The worker's result for one command.</summary>
+public sealed record WorkerCommandResultRequest(
+    bool Success,
+    string? ResultJson,
+    string? Error);
+
+/// <summary>Stable command kinds exchanged with a worker.</summary>
+public static class WorkerCommandKinds
+{
+    public const string OpenCodeCreateSession = "opencode.createSession";
+    public const string OpenCodeSetAgent = "opencode.setAgent";
+    public const string OpenCodePrompt = "opencode.prompt";
+    public const string OpenCodeWait = "opencode.wait";
+    public const string OpenCodeMessages = "opencode.messages";
+    public const string OpenCodeStats = "opencode.stats";
+    public const string OpenCodeDiff = "opencode.diff";
+    public const string OpenCodeInterrupt = "opencode.interrupt";
 }
 
 /// <summary>Request to create a worker and its one-time token.</summary>

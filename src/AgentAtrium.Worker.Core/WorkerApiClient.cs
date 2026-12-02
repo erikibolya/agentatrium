@@ -12,6 +12,13 @@ public interface IWorkerApiClient : IDisposable
         CancellationToken cancellationToken = default);
 
     Task<WorkerView> GetMeAsync(CancellationToken cancellationToken = default);
+
+    Task<WorkerCommandView?> NextCommandAsync(CancellationToken cancellationToken = default);
+
+    Task CompleteCommandAsync(
+        Guid commandId,
+        WorkerCommandResultRequest result,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>HTTP implementation. The bearer token is attached per client and never logged.</summary>
@@ -67,6 +74,36 @@ public sealed class WorkerApiClient : IWorkerApiClient
     {
         using var response = await _http.GetAsync("api/worker/me", cancellationToken);
         return await ReadAsync<WorkerView>(response, cancellationToken);
+    }
+
+    public async Task<WorkerCommandView?> NextCommandAsync(CancellationToken cancellationToken = default)
+    {
+        using var response = await _http.PostAsync("api/worker/commands/next", null, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NoContent)
+        {
+            return null;
+        }
+
+        return await ReadAsync<WorkerCommandView>(response, cancellationToken);
+    }
+
+    public async Task CompleteCommandAsync(
+        Guid commandId,
+        WorkerCommandResultRequest result,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        using var response = await _http.PostAsJsonAsync(
+            $"api/worker/commands/{commandId}/complete",
+            result,
+            cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            throw new WorkerApiException(
+                response.StatusCode,
+                $"The command result was rejected: {Cap(body)}");
+        }
     }
 
     private static async Task<T> ReadAsync<T>(

@@ -8,6 +8,7 @@ using AgentAtrium.Core.Prompts;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -58,6 +59,7 @@ public sealed class RunExecutor(
     ICommandRunner commands,
     IRunEventSink events,
     IReviewEvidenceStore reviewEvidence,
+    IWorkerPathMapper workerPaths,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<RunExecutor> logger) : IRunExecutor
@@ -91,11 +93,12 @@ public sealed class RunExecutor(
         var agent = resolution.Agent!;
         var role = resolution.Role!;
         var model = resolution.Model;
+        var workerId = resolution.WorkerId;
 
         Run? run;
         try
         {
-            run = await InsertRunAsync(claim, agent, cancellationToken);
+            run = await InsertRunAsync(claim, agent, workerId, cancellationToken);
         }
         catch (Exception ex) when (IsConstraintViolation(ex, "ux_runs_active_task"))
         {
@@ -171,6 +174,7 @@ public sealed class RunExecutor(
                 taskId = claim.TaskId,
                 attempt = claim.Attempt,
                 agentInstanceId = agent.Id,
+                workerId = run.WorkerId,
                 startedAt = run.StartedAt
             },
             cancellationToken);
@@ -179,7 +183,15 @@ public sealed class RunExecutor(
 
         try
         {
-            return await ExecuteRunAsync(claim, project, role.AgentName, model, run, execution, cancellationToken);
+            return await ExecuteRunAsync(
+                claim,
+                project,
+                role.AgentName,
+                agent.DisplayName,
+                model,
+                run,
+                execution,
+                cancellationToken);
         }
         catch (Exception ex) when (!IsDatabaseUnavailable(ex))
         {
@@ -192,6 +204,7 @@ public sealed class RunExecutor(
         TaskClaim claim,
         Project project,
         string agentName,
+        string agentDisplayName,
         OpenCodeModelRef? model,
         Run run,
         ExecutionState execution,
@@ -219,7 +232,18 @@ public sealed class RunExecutor(
         }
 
         var evidencePath = await reviewEvidence.PrepareAsync(handle.Path, cancellationToken);
-        var prompt = RenderPrompt(project, claim.Task, handle, claim.Attempt, previous, previousReview, evidencePath);
+        var promptWorktree = await workerPaths.MapAsync(run.WorkerId, handle.Path, cancellationToken);
+        var promptRepository = await workerPaths.MapAsync(run.WorkerId, project.RepoPath, cancellationToken);
+        var promptEvidence = await workerPaths.MapAsync(run.WorkerId, evidencePath, cancellationToken);
+        var prompt = RenderPrompt(
+            project,
+            claim.Task,
+            promptWorktree,
+            promptRepository,
+            claim.Attempt,
+            previous,
+            previousReview,
+            promptEvidence);
         if (prompt.Error is not null)
         {
             return await FailAsync(execution,
@@ -253,7 +277,13 @@ public sealed class RunExecutor(
         SessionResult session;
         try
         {
-            session = await CreateSessionAsync(run, handle, claim.Task, execution, heartbeat.Token);
+            session = await CreateSessionAsync(
+                run,
+                handle,
+                claim.Task,
+                agentDisplayName,
+                execution,
+                heartbeat.Token);
         }
         catch (OperationCanceledException) when (heartbeat.LeaseLost)
         {
@@ -665,12 +695,37 @@ public sealed class RunExecutor(
                     $"Agent.Model/Role.Model is not a valid model reference: {modelError}"));
         }
 
-        return new Resolution(project, role, agent, model, null);
+        var workerId = agent.WorkerId ?? project.DefaultWorkerId;
+        if (workerId is { } assignedWorkerId)
+        {
+            var worker = await db.Workers
+                .AsNoTracking()
+                .SingleOrDefaultAsync(row => row.Id == assignedWorkerId, cancellationToken);
+            if (worker is null || worker.RevokedAt is not null)
+            {
+                return Resolution.Failed(
+                    RunOutcome.NotStarted(
+                        RunFailureReason.OpenCodeFailed,
+                        "The assigned worker does not exist or is revoked."));
+            }
+
+            if (worker.LastSeenAt is not { } seen ||
+                time.GetUtcNow() - seen > TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))
+            {
+                return Resolution.Failed(
+                    RunOutcome.NotStarted(
+                        RunFailureReason.OpenCodeFailed,
+                        $"The assigned worker '{worker.Name}' is offline."));
+            }
+        }
+
+        return new Resolution(project, role, agent, model, null, workerId);
     }
 
     private async Task<Run?> InsertRunAsync(
         TaskClaim claim,
         AgentInstance agent,
+        Guid? workerId,
         CancellationToken cancellationToken)
     {
         var runId = Guid.CreateVersion7();
@@ -685,8 +740,8 @@ public sealed class RunExecutor(
         // Starting run that could adopt the worktree.
         var inserted = await db.Database.ExecuteSqlInterpolatedAsync(
             $"""
-            INSERT INTO "Runs" ("Id", "TaskId", "AgentInstanceId", "Status", "Attempt", "StartedAt", "CostUsd", "Tokens")
-            SELECT {runId}, {claim.TaskId}, {agent.Id}, {starting}, {claim.Attempt}, {startedAt}, 0, 0
+            INSERT INTO "Runs" ("Id", "TaskId", "AgentInstanceId", "WorkerId", "Status", "Attempt", "StartedAt", "CostUsd", "Tokens")
+            SELECT {runId}, {claim.TaskId}, {agent.Id}, {workerId}, {starting}, {claim.Attempt}, {startedAt}, 0, 0
             FROM "TaskItems"
             WHERE "Id" = {claim.TaskId}
               AND "Status" = {running}
@@ -892,7 +947,8 @@ public sealed class RunExecutor(
     private static PromptResult RenderPrompt(
         Project project,
         TaskItem task,
-        WorktreeHandle handle,
+        string worktreePath,
+        string repositoryPath,
         int attempt,
         Run? previous,
         string? previousReviewFeedback,
@@ -903,9 +959,9 @@ public sealed class RunExecutor(
             var text = TaskPromptRenderer.Render(new TaskPromptInput
             {
                 ProjectName = project.Name,
-                RepositoryPath = project.RepoPath,
+                RepositoryPath = repositoryPath,
                 BaseBranch = project.DefaultBranch,
-                WorktreePath = handle.Path,
+                WorktreePath = worktreePath,
                 EvidencePath = evidencePath,
                 TaskTitle = task.Title,
                 TaskDescription = task.Description,
@@ -930,13 +986,17 @@ public sealed class RunExecutor(
         Run run,
         WorktreeHandle handle,
         TaskItem task,
+        string agentDisplayName,
         ExecutionState execution,
         CancellationToken cancellationToken)
     {
         OpenCodeCreatedSession created;
         try
         {
-            created = await openCode.CreateSessionAsync(handle.Path, task.Title, cancellationToken);
+            created = await openCode.CreateSessionAsync(
+                handle.Path,
+                $"{agentDisplayName} · {task.Title}",
+                cancellationToken);
         }
         catch (OpenCodeException ex)
         {
@@ -1891,7 +1951,8 @@ public sealed class RunExecutor(
         Role? Role,
         AgentInstance? Agent,
         OpenCodeModelRef? Model,
-        RunOutcome? Failure)
+        RunOutcome? Failure,
+        Guid? WorkerId = null)
     {
         public static Resolution Failed(RunOutcome failure) =>
             new(null, null, null, null, failure);

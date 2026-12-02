@@ -60,6 +60,7 @@ public static class DependencyInjection
 
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<IReviewEvidenceStore, NullReviewEvidenceStore>();
+        services.TryAddSingleton<IWorkerPathMapper, WorkerPathMapper>();
         services.TryAddSingleton<IWorkSource, QueueWorkSource>();
         services.AddSingleton<SupervisorState>();
         services.AddSingleton<SupervisorSignal>();

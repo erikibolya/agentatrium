@@ -117,7 +117,9 @@ public sealed class TrayApplicationContext : ApplicationContext
     {
         var previous = _lastState;
         _lastState = status.State;
-        _statusItem.Text = $"{status.State}: {status.Message}";
+        _statusItem.Text = status.ActiveCommand is { Length: > 0 } command
+            ? $"{status.State}: running {command}"
+            : $"{status.State}: {status.Message}";
         _heartbeatItem.Enabled = status.State is WorkerRuntimeState.Online or WorkerRuntimeState.Error;
         _icon.Text = Truncate($"AgentAtrium Worker — {status.State}", 63);
 

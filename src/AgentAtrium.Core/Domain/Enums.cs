@@ -92,3 +92,12 @@ public enum ReviewMode
     /// <summary>Reviewer-approved work is merged and moved to Done by the supervisor.</summary>
     Autonomous
 }
+
+/// <summary>The lifecycle of one command sent to a worker.</summary>
+public enum WorkerCommandStatus
+{
+    Pending,
+    Running,
+    Completed,
+    Failed
+}

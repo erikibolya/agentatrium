@@ -1,6 +1,7 @@
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Models;
@@ -40,6 +41,7 @@ public sealed class ProjectSettingsService(
         return project is null
             ? null
             : await BuildViewAsync(db, project, supervisorOptions.Value.ReviewerRoleName, cancellationToken);
+
     }
 
     public async Task<ProjectSettingsResult> UpdateProjectAsync(
@@ -124,6 +126,17 @@ public sealed class ProjectSettingsService(
             return Failure($"Reviewer role '{reviewerRole}' has no OpenCode agent name.");
         }
 
+        if (update.DefaultWorkerId is { } defaultWorkerId)
+        {
+            var worker = await db.Workers
+                .AsNoTracking()
+                .SingleOrDefaultAsync(row => row.Id == defaultWorkerId, cancellationToken);
+            if (worker is null || worker.RevokedAt is not null)
+            {
+                return Failure("The selected default worker does not exist or is revoked.");
+            }
+        }
+
         project.Name = name;
         project.RepoPath = repoPath;
         project.DefaultBranch = branch;
@@ -134,6 +147,7 @@ public sealed class ProjectSettingsService(
         project.DailyBudgetUsd = update.DailyBudgetUsd;
         project.ReviewMode = update.ReviewMode;
         project.ReviewerRoleName = reviewerRole;
+        project.DefaultWorkerId = update.DefaultWorkerId;
 
         await db.SaveChangesAsync(cancellationToken);
         return await ReloadAsync(projectId, cancellationToken);
@@ -168,6 +182,7 @@ public sealed class ProjectSettingsService(
             Color = Clean(input.Color),
             DeskIndex = input.DeskIndex,
             Model = NullIfEmpty(input.Model),
+            WorkerId = input.WorkerId,
             State = AgentState.Idle,
             StateChangedAt = time.GetUtcNow(),
             CostToday = 0m
@@ -206,6 +221,7 @@ public sealed class ProjectSettingsService(
         agent.Color = Clean(input.Color);
         agent.DeskIndex = input.DeskIndex;
         agent.Model = NullIfEmpty(input.Model);
+        agent.WorkerId = input.WorkerId;
 
         await db.SaveChangesAsync(cancellationToken);
         return await ReloadAsync(projectId, cancellationToken);
@@ -342,6 +358,17 @@ public sealed class ProjectSettingsService(
             return $"Desk {input.DeskIndex} is already occupied by another agent.";
         }
 
+        if (input.WorkerId is { } workerId)
+        {
+            var worker = await db.Workers
+                .AsNoTracking()
+                .SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
+            if (worker is null || worker.RevokedAt is not null)
+            {
+                return "The selected agent worker does not exist or is revoked.";
+            }
+        }
+
         var model = Clean(input.Model);
         if (model.Length > MaxModelLength ||
             (model.Length > 0 && !OpenCodeModelRefParser.TryParse(model, out _, out _)))
@@ -377,7 +404,7 @@ public sealed class ProjectSettingsService(
                 .ThenBy(row => row.Id)
                 .FirstOrDefaultAsync(cancellationToken);
 
-    private static async Task<ProjectSettingsView> BuildViewAsync(
+    private async Task<ProjectSettingsView> BuildViewAsync(
         AtriumDbContext db,
         Project project,
         string defaultReviewerRole,
@@ -386,6 +413,7 @@ public sealed class ProjectSettingsService(
         var agents = await db.Agents
             .AsNoTracking()
             .Include(agent => agent.Role)
+            .Include(agent => agent.Worker)
             .Where(agent => agent.ProjectId == project.Id)
             .OrderBy(agent => agent.DeskIndex)
             .ThenBy(agent => agent.Id)
@@ -402,6 +430,19 @@ public sealed class ProjectSettingsService(
             .AsNoTracking()
             .OrderBy(role => role.Name)
             .ToListAsync(cancellationToken);
+
+        var now = time.GetUtcNow();
+        var workers = await db.Workers
+            .AsNoTracking()
+            .Where(worker => worker.RevokedAt == null)
+            .OrderBy(worker => worker.Name)
+            .ToListAsync(cancellationToken);
+        var workerOptions = workers.Select(worker => new WorkerOption(
+            worker.Id,
+            worker.Name,
+            worker.RevokedAt is null &&
+            worker.LastSeenAt is { } seen &&
+            now - seen <= TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))).ToArray();
 
         var agentCounts = agents
             .GroupBy(agent => agent.RoleId)
@@ -431,7 +472,9 @@ public sealed class ProjectSettingsService(
                 agent.Role.Name,
                 agent.Model,
                 string.IsNullOrWhiteSpace(agent.Model) ? agent.Role.Model ?? string.Empty : agent.Model,
-                runCounts.GetValueOrDefault(agent.Id))).ToArray(),
+                runCounts.GetValueOrDefault(agent.Id),
+                agent.WorkerId,
+                agent.Worker?.Name)).ToArray(),
             roles.Select(role => new RoleSettingsView(
                 role.Id,
                 role.Name,
@@ -439,7 +482,9 @@ public sealed class ProjectSettingsService(
                 role.Model,
                 role.SystemPrompt,
                 role.PermissionsJson,
-                agentCounts.GetValueOrDefault(role.Id))).ToArray());
+                agentCounts.GetValueOrDefault(role.Id))).ToArray(),
+            project.DefaultWorkerId,
+            workerOptions);
     }
 
     private static ProjectSettingsResult Failure(string message) => new(null, message);

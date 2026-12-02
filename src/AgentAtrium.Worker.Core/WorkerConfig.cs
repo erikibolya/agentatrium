@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AgentAtrium.Core.Workers;
 
 namespace AgentAtrium.Worker.Core;
 
@@ -11,8 +12,12 @@ public sealed class WorkerConfig
     public string OpenCodeUrl { get; set; } = "http://127.0.0.1:4096";
     public int HeartbeatSeconds { get; set; } = 30;
 
+    /// <summary>Server-to-worker path mappings for shared worktrees (e.g. /mnt/user -> Z:\).</summary>
+    public List<WorkerPathMapping> PathMappings { get; set; } = [];
+
     public bool IsConfigured =>
         Uri.TryCreate(ServerUrl, UriKind.Absolute, out _) &&
+        Uri.TryCreate(OpenCodeUrl, UriKind.Absolute, out _) &&
         !string.IsNullOrWhiteSpace(Token) &&
         !string.IsNullOrWhiteSpace(RepoRoot);
 
@@ -22,7 +27,10 @@ public sealed class WorkerConfig
         Token = Token,
         RepoRoot = RepoRoot,
         OpenCodeUrl = OpenCodeUrl,
-        HeartbeatSeconds = HeartbeatSeconds
+        HeartbeatSeconds = HeartbeatSeconds,
+        PathMappings = PathMappings.Select(mapping => new WorkerPathMapping(
+            mapping.ServerPrefix,
+            mapping.LocalPrefix)).ToList()
     };
 }
 

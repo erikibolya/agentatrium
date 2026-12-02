@@ -1,3 +1,4 @@
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Worker.Core;
 
 namespace AgentAtrium.Worker;
@@ -10,6 +11,8 @@ public sealed class SettingsForm : Form
     private readonly TextBox _token;
     private readonly TextBox _repoRoot;
     private readonly TextBox _openCodeUrl;
+    private readonly TextBox _serverPathPrefix;
+    private readonly TextBox _localPathPrefix;
     private readonly NumericUpDown _heartbeatSeconds;
     private readonly Label _status;
     private readonly Label _detail;
@@ -32,6 +35,9 @@ public sealed class SettingsForm : Form
         _token.UseSystemPasswordChar = true;
         _repoRoot = Input(config.RepoRoot);
         _openCodeUrl = Input(config.OpenCodeUrl);
+        var mapping = config.PathMappings.FirstOrDefault();
+        _serverPathPrefix = Input(mapping?.ServerPrefix ?? string.Empty);
+        _localPathPrefix = Input(mapping?.LocalPrefix ?? string.Empty);
         _heartbeatSeconds = new NumericUpDown
         {
             Minimum = 5,
@@ -59,6 +65,8 @@ public sealed class SettingsForm : Form
         var repoRow = AddRow(layout, "Repository root", _repoRoot);
         layout.Controls.Add(browse, 2, repoRow);
         AddRow(layout, "OpenCode URL", _openCodeUrl);
+        AddRow(layout, "Server path prefix", _serverPathPrefix);
+        AddRow(layout, "Local path prefix", _localPathPrefix);
         AddRow(layout, "Heartbeat (s)", _heartbeatSeconds);
 
         var save = new Button { Text = "Save & start", AutoSize = true };
@@ -119,7 +127,9 @@ public sealed class SettingsForm : Form
             return;
         }
 
-        _status.Text = $"{status.State}: {status.Message}";
+        _status.Text = status.ActiveCommand is { Length: > 0 } command
+            ? $"{status.State}: running {command}"
+            : $"{status.State}: {status.Message}";
         _status.ForeColor = status.State switch
         {
             WorkerRuntimeState.Online => Color.ForestGreen,
@@ -152,7 +162,14 @@ public sealed class SettingsForm : Form
             Token = _token.Text.Trim(),
             RepoRoot = _repoRoot.Text.Trim(),
             OpenCodeUrl = _openCodeUrl.Text.Trim(),
-            HeartbeatSeconds = (int)_heartbeatSeconds.Value
+            HeartbeatSeconds = (int)_heartbeatSeconds.Value,
+            PathMappings =
+                !string.IsNullOrWhiteSpace(_serverPathPrefix.Text) &&
+                !string.IsNullOrWhiteSpace(_localPathPrefix.Text)
+                    ? [new WorkerPathMapping(
+                        _serverPathPrefix.Text.Trim(),
+                        _localPathPrefix.Text.Trim())]
+                    : []
         };
 
         if (!config.IsConfigured)

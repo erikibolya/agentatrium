@@ -109,6 +109,16 @@
                             }
                         </select>
                     </label>
+                    <label class="block">
+                        <span class="@LabelClass">Default worker</span>
+                        <select data-testid="settings-default-worker" class="@InputClass" @bind="_project.DefaultWorkerId">
+                            <option value="">Local OpenCode (server)</option>
+                            @foreach (var worker in _settings.Workers ?? [])
+                            {
+                                <option value="@worker.Id">@worker.Name @(worker.Online ? "· online" : "· offline")</option>
+                            }
+                        </select>
+                    </label>
                     @if (_project.ReviewMode == ReviewMode.Autonomous &&
                          (_project.DefaultBranch.Equals("main", StringComparison.OrdinalIgnoreCase) ||
                           _project.DefaultBranch.Equals("master", StringComparison.OrdinalIgnoreCase)))
@@ -166,6 +176,16 @@
                                     <span class="@LabelClass">Colour</span>
                                     <input class="@InputClass" @bind="draft.Input.Color" />
                                 </label>
+                                <label class="md:col-span-6">
+                                    <span class="@LabelClass">Worker</span>
+                                    <select class="@InputClass" @bind="draft.Input.WorkerId">
+                                        <option value="">Project default</option>
+                                        @foreach (var worker in _settings.Workers ?? [])
+                                        {
+                                            <option value="@worker.Id">@worker.Name @(worker.Online ? "· online" : "· offline")</option>
+                                        }
+                                    </select>
+                                </label>
                             </div>
                             <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
                                 <p class="font-mono text-[9px] text-slate-500">
@@ -211,6 +231,16 @@
                         <label class="md:col-span-2">
                             <span class="@LabelClass">Colour</span>
                             <input class="@InputClass" @bind="_newAgent.Color" />
+                        </label>
+                        <label class="md:col-span-6">
+                            <span class="@LabelClass">Worker</span>
+                            <select class="@InputClass" @bind="_newAgent.WorkerId">
+                                <option value="">Project default</option>
+                                @foreach (var worker in _settings.Workers ?? [])
+                                {
+                                    <option value="@worker.Id">@worker.Name @(worker.Online ? "· online" : "· offline")</option>
+                                }
+                            </select>
                         </label>
                     </div>
                     <button type="submit" data-testid="settings-add-agent" class="@ButtonClass mt-3">Add agent</button>
@@ -320,7 +350,8 @@
             BudgetUsd = settings.BudgetUsd,
             DailyBudgetUsd = settings.DailyBudgetUsd,
             ReviewMode = settings.ReviewMode,
-            ReviewerRoleName = settings.ReviewerRoleName
+            ReviewerRoleName = settings.ReviewerRoleName,
+            DefaultWorkerId = settings.DefaultWorkerId
         };
 
         _agents.Clear();
@@ -342,7 +373,8 @@
             DeskIndex = nextDesk,
             DisplayName = string.Empty,
             Initials = string.Empty,
-            Color = "#b8f36b"
+            Color = "#b8f36b",
+            WorkerId = null
         };
     }
 
@@ -447,7 +479,8 @@
                 Initials = view.Initials,
                 Color = view.Color,
                 DeskIndex = view.DeskIndex,
-                Model = view.Model
+                Model = view.Model,
+                WorkerId = view.WorkerId
             };
         }
 

@@ -92,6 +92,68 @@ public sealed class WorkerCoreTests
     }
 
     [Fact]
+    public async Task WorkerOpenCodeExecutor_MapsTheSharedDirectoryAndRunsASession()
+    {
+        await using var server = await AgentAtrium.Tests.Fixtures.FakeOpenCodeServer.StartAsync(
+            AgentAtrium.Tests.Fixtures.FakeOpenCodeMode.Succeed);
+        using var executor = new WorkerOpenCodeExecutor(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = Path.GetTempPath(),
+            OpenCodeUrl = server.BaseAddress.ToString().TrimEnd('/'),
+            PathMappings =
+            [
+                new WorkerPathMapping("/server/worktree", @"Z:\mapped")
+            ]
+        });
+
+        var createdJson = await executor.ExecuteAsync(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/server/worktree","title":"Milo · test"}""");
+        var session = JsonSerializer.Deserialize<AgentAtrium.Core.OpenCode.OpenCodeCreatedSession>(
+            createdJson,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.NotNull(session);
+        var fake = Assert.Single(server.Sessions);
+        Assert.Contains(@"Z:\mapped", fake.RequestedDirectory);
+
+        await executor.ExecuteAsync(
+            WorkerCommandKinds.OpenCodeSetAgent,
+            JsonSerializer.Serialize(
+                new { sessionId = session!.Id, agent = "build", model = (object?)null },
+                new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        await executor.ExecuteAsync(
+            WorkerCommandKinds.OpenCodePrompt,
+            JsonSerializer.Serialize(
+                new { sessionId = session.Id, text = "Do the task" },
+                new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        await executor.ExecuteAsync(
+            WorkerCommandKinds.OpenCodeWait,
+            JsonSerializer.Serialize(
+                new { sessionId = session.Id, deadline = DateTimeOffset.UtcNow.AddMinutes(1) },
+                new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+
+        var after = Assert.Single(server.Sessions);
+        Assert.Equal("build", after.Agent);
+        Assert.Equal("Do the task", after.Prompt);
+    }
+
+    [Fact]
+    public void WorkerPathMapper_UsesTheLongestPrefixAndLeavesUnmappedPathsAlone()
+    {
+        var mapper = new WorkerPathMapper(
+        [
+            new WorkerPathMapping("/mnt/user", @"Z:\"),
+            new WorkerPathMapping("/mnt/user/Development", @"Y:\dev")
+        ]);
+
+        Assert.Equal(@"Y:\dev\repos\app", mapper.Map("/mnt/user/Development/repos/app"));
+        Assert.Equal(@"Z:\other", mapper.Map("/mnt/user/other"));
+        Assert.Equal("/not/mapped", mapper.Map("/not/mapped"));
+    }
+
+    [Fact]
     public async Task WorkerRuntime_BeatsImmediatelyAndReportsOnline()
     {
         using var directory = new TemporaryDirectory();
@@ -201,6 +263,15 @@ public sealed class WorkerCoreTests
                 DateTimeOffset.UtcNow,
                 DateTimeOffset.UtcNow,
                 null));
+
+        public Task<WorkerCommandView?> NextCommandAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<WorkerCommandView?>(null);
+
+        public Task CompleteCommandAsync(
+            Guid commandId,
+            WorkerCommandResultRequest result,
+            CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
 
         public void Dispose()
         {

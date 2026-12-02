@@ -42,13 +42,18 @@ public static class WorkerApi
             HttpContext context,
             WorkerHeartbeatRequest request,
             WorkerRegistryService workers,
+            WorkerCommandService commands,
             CancellationToken cancellationToken) =>
         {
             var token = ReadBearerToken(context);
             var result = await workers.HeartbeatAsync(token, request, cancellationToken);
-            return result is null
-                ? Results.Unauthorized()
-                : Results.Ok(result);
+            if (result is null)
+            {
+                return Results.Unauthorized();
+            }
+
+            await commands.ExtendLeasesAsync(result.WorkerId, cancellationToken);
+            return Results.Ok(result);
         });
 
         worker.MapGet("/me", async (
@@ -61,6 +66,40 @@ public static class WorkerApi
             return result is null
                 ? Results.Unauthorized()
                 : Results.Ok(result);
+        });
+
+        worker.MapPost("/commands/next", async (
+            HttpContext context,
+            WorkerRegistryService workers,
+            WorkerCommandService commands,
+            CancellationToken cancellationToken) =>
+        {
+            var worker = await workers.GetByTokenAsync(ReadBearerToken(context), cancellationToken);
+            if (worker is null)
+            {
+                return Results.Unauthorized();
+            }
+
+            var command = await commands.NextAsync(worker.Id, cancellationToken);
+            return command is null ? Results.NoContent() : Results.Ok(command);
+        });
+
+        worker.MapPost("/commands/{commandId:guid}/complete", async (
+            Guid commandId,
+            HttpContext context,
+            WorkerCommandResultRequest request,
+            WorkerRegistryService workers,
+            WorkerCommandService commands,
+            CancellationToken cancellationToken) =>
+        {
+            var worker = await workers.GetByTokenAsync(ReadBearerToken(context), cancellationToken);
+            if (worker is null)
+            {
+                return Results.Unauthorized();
+            }
+
+            var applied = await commands.CompleteAsync(worker.Id, commandId, request, cancellationToken);
+            return applied ? Results.NoContent() : Results.NotFound();
         });
 
         return app;

@@ -751,6 +751,7 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
             new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
             new RunEventStore(factory, time),
             new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(factory),
             options,
             time,
             NullLogger<ReviewGate>.Instance);
@@ -929,6 +930,7 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
             new ProcessCommandRunner(),
             events,
             evidence,
+            new WorkerPathMapper(factory),
             options,
             time,
             NullLogger<RunExecutor>.Instance);
@@ -945,6 +947,7 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
             worktrees,
             events,
             evidence,
+            new WorkerPathMapper(factory),
             options,
             time,
             NullLogger<ReviewGate>.Instance);
@@ -997,6 +1000,7 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
             new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
             new RunEventStore(factory, time),
             new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(factory),
             options,
             time,
             NullLogger<ReviewGate>.Instance);
