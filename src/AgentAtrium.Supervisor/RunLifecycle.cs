@@ -15,11 +15,12 @@ namespace AgentAtrium.Supervisor;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The executor owns the run row and the successful <see cref="WorkItemStatus.Running"/> ->
-/// <see cref="WorkItemStatus.Review"/> transaction. This class owns everything after that:
-/// leaving the task in Review for the M3 reviewer gate (the default), the explicit legacy
-/// auto-complete policy, failure retry/block, the agent's state and cost, and the transition
-/// evidence. It never changes the executor, the queue schema or the run row.
+/// The executor owns the run row, the successful <see cref="WorkItemStatus.Running"/> ->
+/// <see cref="WorkItemStatus.Review"/> transaction and the live <see cref="AgentState.Working"/>
+/// start state. This class owns everything after that: leaving the task in Review for the M3
+/// reviewer gate (the default), the explicit legacy auto-complete policy, failure retry/block, the
+/// terminal agent state and cost, and the transition evidence. It never changes the executor, the
+/// queue schema or the run row.
 /// </para>
 /// <para>
 /// Every durable decision is guarded first: a successful task completes only while it is still

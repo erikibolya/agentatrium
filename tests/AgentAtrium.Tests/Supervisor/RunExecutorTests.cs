@@ -13,6 +13,7 @@ using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
+using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -97,9 +98,14 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             Assert.Null(task.StopReason);
 
             var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
-            Assert.Equal(AgentState.Idle, agent.State);
-            Assert.Null(agent.CurrentTask);
-            Assert.Null(agent.StateChangedAt);
+
+            // The executor leaves the live start state; RunLifecycle owns the final Idle/Error
+            // state and the cost. The happy-path completion is asserted by
+            // ExecuteAndApply_HappyPath_ShowsTheActiveRunThenReturnsToIdle below.
+            Assert.Equal(AgentState.Working, agent.State);
+            Assert.Equal(seeded.Task.Title, agent.CurrentTask);
+            Assert.NotNull(agent.StateChangedAt);
+            Assert.Equal(0m, agent.CostToday);
         }
 
         Assert.Equal(
@@ -119,6 +125,156 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         using var usage = JsonDocument.Parse(stored.Run.UsageJson!);
         Assert.Equal(1000, usage.RootElement
             .GetProperty("session").GetProperty("usage").GetProperty("inputTokens").GetInt64());
+    }
+
+    [Fact]
+    public async Task ExecuteAndApply_HappyPath_ShowsTheActiveRunThenReturnsToIdle()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo);
+
+        using var client = CreateClient(server);
+        var gated = new GatedWaitRunApi(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+        var executor = CreateExecutor(gated);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var runTask = executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        await gated.WaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+        // The run is Running and the prompt is accepted: the board/office read model must show
+        // the agent Working on the task, not Idle.
+        await using (var db = Database.CreateDbContext())
+        {
+            var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+            Assert.Equal(AgentState.Working, agent.State);
+            Assert.Equal(seeded.Task.Title, agent.CurrentTask);
+            Assert.NotNull(agent.StateChangedAt);
+
+            var run = await db.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
+            Assert.Equal(RunStatus.Running, run.Status);
+        }
+
+        var dashboard = new DashboardService(
+            Database.CreateFactory(),
+            new OfflineOpenCodeClient(),
+            new SupervisorState(TimeProvider.System));
+        var snapshot = await dashboard.GetSnapshotAsync(timeout.Token);
+        Assert.NotNull(snapshot);
+        var agentCard = Assert.Single(snapshot!.Agents, card => card.Id == seeded.Agent.Id);
+        Assert.Equal(AgentState.Working, agentCard.State);
+        Assert.Equal(seeded.Task.Title, agentCard.CurrentTask);
+
+        gated.Release();
+        var outcome = await runTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(
+            outcome.Succeeded,
+            $"The gated happy path failed: {outcome.Status} {outcome.FailureReason} {outcome.Feedback}");
+
+        // The lifecycle is the completion authority: Idle, no current task, and the run cost once.
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(outcome, seeded.Claim, timeout.Token);
+        Assert.Equal(RunLifecycleAction.ReviewPending, applied.Action);
+        Assert.True(applied.AgentUpdated);
+        Assert.Equal(0.01m, applied.CostAddedUsd);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+            Assert.Equal(AgentState.Idle, agent.State);
+            Assert.Null(agent.CurrentTask);
+            Assert.NotNull(agent.StateChangedAt);
+            Assert.Equal(0.01m, agent.CostToday);
+
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+            Assert.Equal(WorkItemStatus.Review, task.Status);
+        }
+
+        var second = await lifecycle.ApplyAsync(outcome, seeded.Claim, timeout.Token);
+        Assert.Equal(RunLifecycleAction.NoOp, second.Action);
+        Assert.False(second.AgentUpdated);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+            Assert.Equal(0.01m, agent.CostToday);
+        }
+    }
+
+    [Fact]
+    public async Task Execute_RetryOnTheSameAgent_ReplacesTheOlderWorkingStateAndEndsIdle()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo, attempt: 2);
+        var previousChangedAt = DateTimeOffset.UtcNow.AddMinutes(-10);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Runs.Add(new Run
+            {
+                TaskId = seeded.Task.Id,
+                AgentInstanceId = seeded.Agent.Id,
+                Status = RunStatus.Failed,
+                Attempt = 1,
+                FailureReason = RunFailureReason.VerifyFailed.ToString(),
+                Feedback = "the first attempt failed",
+                StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+                EndedAt = DateTimeOffset.UtcNow.AddMinutes(-4),
+                CostUsd = 0.02m
+            });
+
+            await db.SaveChangesAsync();
+
+            // A stale start state from the previous attempt: the new run must replace it.
+            await db.Agents
+                .Where(row => row.Id == seeded.Agent.Id)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.State, AgentState.Working)
+                    .SetProperty(row => row.CurrentTask, (string?)"A task from the previous run")
+                    .SetProperty(row => row.StateChangedAt, previousChangedAt)
+                    .SetProperty(row => row.CostToday, 0.02m));
+        }
+
+        using var client = CreateClient(server);
+        var gated = new GatedWaitRunApi(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+        var executor = CreateExecutor(gated);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var runTask = executor.ExecuteAsync(seeded.Claim, timeout.Token);
+        await gated.WaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+            Assert.Equal(AgentState.Working, agent.State);
+            Assert.Equal(seeded.Task.Title, agent.CurrentTask);
+            Assert.True(agent.StateChangedAt > previousChangedAt);
+        }
+
+        gated.Release();
+        var outcome = await runTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(
+            outcome.Succeeded,
+            $"The retried run failed: {outcome.Status} {outcome.FailureReason} {outcome.Feedback}");
+
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(outcome, seeded.Claim, timeout.Token);
+        Assert.True(applied.AgentUpdated);
+        Assert.Equal(0.01m, applied.CostAddedUsd);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+            Assert.Equal(AgentState.Idle, agent.State);
+            Assert.Null(agent.CurrentTask);
+            Assert.Equal(0.03m, agent.CostToday);
+        }
     }
 
     [Fact]
@@ -161,8 +317,10 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Null(task.LeaseOwner);
 
         var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
-        Assert.Equal(AgentState.Idle, agent.State);
-        Assert.Null(agent.StateChangedAt);
+        Assert.Equal(AgentState.Working, agent.State);
+        Assert.Equal(seeded.Task.Title, agent.CurrentTask);
+        Assert.NotNull(agent.StateChangedAt);
+        Assert.Equal(0m, agent.CostToday);
     }
 
     [Fact]
@@ -602,6 +760,12 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
                        request.Path.Split('?')[0].EndsWith("/interrupt", StringComparison.Ordinal));
         Assert.Contains("session.created", stored.Events);
         Assert.Contains("run.failed", stored.Events);
+
+        await using var verify = Database.CreateDbContext();
+        var agent = await verify.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Null(agent.StateChangedAt);
     }
 
     [Fact]
@@ -677,6 +841,13 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Contains("DuplicatePath", stored.Run.Feedback, StringComparison.Ordinal);
         Assert.Contains("run.failed", stored.Events);
         Assert.True(File.Exists(path));
+
+        // The run failed before the prompt: the start state must never have been written.
+        await using var verify = Database.CreateDbContext();
+        var agent = await verify.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Null(agent.StateChangedAt);
     }
 
     [Fact]
@@ -706,6 +877,12 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Equal("test-worker", task.LeaseOwner);
 
         Assert.Equal(1, queue.RenewCalls);
+
+        // No session was created, so the agent still carries its pre-run state.
+        var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Null(agent.StateChangedAt);
     }
 
     [Fact]
@@ -864,6 +1041,13 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Contains("InvalidOperationException", stored.Run.Feedback, StringComparison.Ordinal);
         Assert.True(Directory.Exists(stored.Run.WorktreePath));
         Assert.Contains("run.failed", stored.Events);
+
+        // Session creation threw before the prompt/run transition: no start state.
+        await using var db = Database.CreateDbContext();
+        var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Null(agent.StateChangedAt);
     }
 
     [Fact]
@@ -1316,10 +1500,28 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             NullLogger<RunExecutor>.Instance);
     }
 
+    private RunLifecycle CreateLifecycle(
+        bool autoCompleteReview = false,
+        IDbContextFactory<AtriumDbContext>? factory = null,
+        TimeProvider? clock = null)
+    {
+        factory ??= Database.CreateFactory();
+        var time = clock ?? TimeProvider.System;
+
+        return new RunLifecycle(
+            factory,
+            new DapperTaskQueue(factory, time),
+            new RunEventStore(factory, time),
+            Options.Create(Settings(autoCompleteReview: autoCompleteReview)),
+            time,
+            NullLogger<RunLifecycle>.Instance);
+    }
+
     private static SupervisorOptions Settings(
         int leaseSeconds = 300,
         int runTimeoutSeconds = 30,
-        int verifyTimeoutSeconds = 30) => new()
+        int verifyTimeoutSeconds = 30,
+        bool autoCompleteReview = false) => new()
     {
         WorkerId = "test-worker",
         PollIntervalSeconds = 1,
@@ -1329,7 +1531,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         MaxLoopHours = 1,
         RetryBackoffSeconds = 0,
         MaxConsecutiveFailures = 3,
-        RequireNonEmptyDiff = true
+        RequireNonEmptyDiff = true,
+        AutoCompleteReview = autoCompleteReview
     };
 
     private static HttpClient CreateClient(FakeOpenCodeServer server)
@@ -1622,6 +1825,70 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             DateTimeOffset deadline,
             CancellationToken cancellationToken = default) =>
             inner.WaitAsync(sessionId, deadline, cancellationToken);
+
+        public Task<OpenCodeMessages> GetMessagesAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetMessagesAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeStats> GetStatsAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetStatsAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeDiff> GetDiffAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetDiffAsync(sessionId, cancellationToken);
+
+        public Task InterruptAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.InterruptAsync(sessionId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Blocks the wait after the prompt is accepted, so a test can read the persisted agent state
+    /// while the run is genuinely Running and then release the scripted success.
+    /// </summary>
+    private sealed class GatedWaitRunApi(IOpenCodeRunApi inner) : IOpenCodeRunApi
+    {
+        private readonly TaskCompletionSource _release =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource WaitStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Release() => _release.TrySetResult();
+
+        public Task<OpenCodeCreatedSession> CreateSessionAsync(
+            string directory,
+            string title,
+            CancellationToken cancellationToken = default) =>
+            inner.CreateSessionAsync(directory, title, cancellationToken);
+
+        public Task SetAgentAsync(
+            string sessionId,
+            string agent,
+            OpenCodeModelRef? model,
+            CancellationToken cancellationToken = default) =>
+            inner.SetAgentAsync(sessionId, agent, model, cancellationToken);
+
+        public Task PromptAsync(
+            string sessionId,
+            string text,
+            CancellationToken cancellationToken = default) =>
+            inner.PromptAsync(sessionId, text, cancellationToken);
+
+        public async Task WaitAsync(
+            string sessionId,
+            DateTimeOffset deadline,
+            CancellationToken cancellationToken = default)
+        {
+            WaitStarted.TrySetResult();
+            await _release.Task.WaitAsync(cancellationToken);
+            await inner.WaitAsync(sessionId, deadline, cancellationToken);
+        }
 
         public Task<OpenCodeMessages> GetMessagesAsync(
             string sessionId,
@@ -2092,5 +2359,15 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             throw new InvalidOperationException(
                 $"git {string.Join(' ', arguments)} failed with {process.ExitCode}: {error}{output}");
         }
+    }
+
+    private sealed class OfflineOpenCodeClient : IOpenCodeClient
+    {
+        public Task<OpenCodeHealth> GetHealthAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new OpenCodeHealth(false, null, "offline"));
+
+        public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>([]);
     }
 }

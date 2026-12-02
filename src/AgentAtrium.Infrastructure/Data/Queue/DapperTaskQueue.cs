@@ -151,7 +151,7 @@ public sealed class DapperTaskQueue(
         """;
 
     private const string FailOrphanRunsSql = """
-        UPDATE "Runs"
+        UPDATE "Runs" AS r
         SET "Status" = 'Failed',
             "EndedAt" = @now,
             "FailureReason" = 'LeaseExpired',
@@ -159,9 +159,23 @@ public sealed class DapperTaskQueue(
                 WHEN "Summary" IS NULL OR "Summary" = '' THEN @summary
                 ELSE "Summary" || E'\n\n' || @summary
             END
-        WHERE "TaskId" = @taskId
-          AND "Status" IN ('Starting', 'Running', 'WaitingForApproval')
-        RETURNING "Id";
+        WHERE r."TaskId" = @taskId
+          AND r."Status" IN ('Starting', 'Running', 'WaitingForApproval')
+        RETURNING r."Id", r."AgentInstanceId";
+        """;
+
+    private const string ResetRecoveredAgentSql = """
+        UPDATE "Agents" AS a
+        SET "State" = @state,
+            "CurrentTask" = NULL,
+            "StateChangedAt" = @now
+        WHERE a."Id" = @agentId
+          AND NOT EXISTS (
+              SELECT 1
+              FROM "Runs" AS r
+              WHERE r."AgentInstanceId" = a."Id"
+                AND r."Status" IN ('Starting', 'Running', 'WaitingForApproval')
+          );
         """;
 
     private const string ExpirePendingApprovalsSql = """
@@ -431,7 +445,7 @@ public sealed class DapperTaskQueue(
                         continue;
                     }
 
-                    var failedRunIds = (await connection.QueryAsync<Guid>(
+                    var failedRuns = (await connection.QueryAsync<OrphanRunRow>(
                         new CommandDefinition(
                             FailOrphanRunsSql,
                             new
@@ -443,11 +457,11 @@ public sealed class DapperTaskQueue(
                             transaction,
                             cancellationToken: cancellationToken))).ToList();
 
-                    if (failedRunIds.Count > 0)
+                    if (failedRuns.Count > 0)
                     {
-                        for (var index = 0; index < failedRunIds.Count; index++)
+                        for (var index = 0; index < failedRuns.Count; index++)
                         {
-                            var runId = failedRunIds[index];
+                            var runId = failedRuns[index].Id;
 
                             await connection.ExecuteAsync(
                                 new CommandDefinition(
@@ -504,6 +518,32 @@ public sealed class DapperTaskQueue(
                             new CommandDefinition(
                                 RequeueExpiredSql,
                                 new { taskId = task.Id, availableAt = now + RecoveryBackoff },
+                                transaction,
+                                cancellationToken: cancellationToken));
+                    }
+
+                    // The executor publishes Working before it waits for the session, so a crash
+                    // can leave the start state behind. Recovery owns the task's final decision and
+                    // must also return each recovered run's agent to the matching terminal state:
+                    // Idle for a retry, Error for a block. The NOT EXISTS guard leaves an agent
+                    // that is still running another active run untouched.
+                    var recoveredState = task.Attempts >= task.MaxAttempts
+                        ? AgentState.Error
+                        : AgentState.Idle;
+
+                    foreach (var agentId in failedRuns
+                                 .Select(run => run.AgentInstanceId)
+                                 .Distinct())
+                    {
+                        await connection.ExecuteAsync(
+                            new CommandDefinition(
+                                ResetRecoveredAgentSql,
+                                new
+                                {
+                                    agentId,
+                                    state = recoveredState.ToString(),
+                                    now
+                                },
                                 transaction,
                                 cancellationToken: cancellationToken));
                     }
@@ -608,5 +648,11 @@ public sealed class DapperTaskQueue(
         public Guid Id { get; set; }
         public int Attempts { get; set; }
         public int MaxAttempts { get; set; }
+    }
+
+    private sealed class OrphanRunRow
+    {
+        public Guid Id { get; set; }
+        public Guid AgentInstanceId { get; set; }
     }
 }

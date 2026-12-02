@@ -150,7 +150,7 @@ The queue-empty decision is a snapshot, not a reservation. With more than one su
 
 A task in `Review` is also not an empty queue. When nothing is claimable, no run is active and no retry backoff is pending, the loop checks for a Review task in the project. If one exists it returns `NoWork` with a "waiting for a human review decision" detail and leaves the loop `Running`; the human decision (approve or reject) is outside the loop, and a rejection's signal wakes the worker into the retry. The loop stops `QueueEmpty` only when there is no claimable Ready task, no active run, no retry backoff and no Review task.
 
-Lease recovery is part of the supervisor, not a manual repair. On worker startup, before the first claim, and then every `Supervisor:RecoveryIntervalSeconds` (default 60), the worker calls `ITaskQueue.RecoverExpiredAsync` for the supervised project (the loop's project selection: the oldest project). The recovery timer is independent of `ProjectLoops`: it runs while the loop is Running, Paused or Stopped, because an expired lease left by a crashed worker must not keep a task Running forever just because a human stopped the loop. It never claims work and never touches another project. A failed attempt is logged, reported in `SupervisorState` as the latest recovery error and retried on the next interval; it does not stop the worker or the host. Recovery itself is the queue transaction in section 10: the orphan run becomes `Failed`/`LeaseExpired` with a `run.failed` event, its pending approvals expire, and the task returns to `Ready` after the 30-second recovery backoff (or is blocked at the attempt limit). A live lease and a Running row without a lease are untouched. The recovered task is claimable on the next tick after its backoff, as a new attempt with no duplicate run.
+Lease recovery is part of the supervisor, not a manual repair. On worker startup, before the first claim, and then every `Supervisor:RecoveryIntervalSeconds` (default 60), the worker calls `ITaskQueue.RecoverExpiredAsync` for the supervised project (the loop's project selection: the oldest project). The recovery timer is independent of `ProjectLoops`: it runs while the loop is Running, Paused or Stopped, because an expired lease left by a crashed worker must not keep a task Running forever just because a human stopped the loop. It never claims work and never touches another project. A failed attempt is logged, reported in `SupervisorState` as the latest recovery error and retried on the next interval; it does not stop the worker or the host. Recovery itself is the queue transaction in section 10: the orphan run becomes `Failed`/`LeaseExpired` with a `run.failed` event, its pending approvals expire, the task returns to `Ready` after the 30-second recovery backoff (or is blocked at the attempt limit), and the recovered run's agent becomes `Idle` (retry) or `Error` (block) with `CurrentTask = null` and `StateChangedAt = now`; an agent that still has another active run is left alone. A live lease and a Running row without a lease are untouched. The recovered task is claimable on the next tick after its backoff, as a new attempt with no duplicate run.
 
 The gates run in a fixed order: deadline, budget, repeated failure. The first one that fires is persisted in `ProjectLoops.StopReason` (`LoopStopReason.Deadline`, `BudgetExhausted` or `RepeatedFailure`) with a human-readable `StopDetail`, the supervisor actor and the tick time, in one conditional update that never overwrites a human's pause or stop. A stop detail includes the deadline or the exhausted limit and spend.
 
@@ -193,15 +193,21 @@ A task is done only when:
 5. Merge follows the project policy: a local merge into the project default branch, never `main`/`master`; the worktree is pruned only after the merge succeeds.
 
 The run executor owns exactly one task transition: after a verified commit it moves the task
-`Running -> Review` in the same lease-guarded transaction that marks the run `Succeeded`. The
-reviewer gate then records its verdict on an `Approval` row and the task stays in `Review`. The
-human decision service owns the later transitions: `Review -> Done` with the merge, or
-`Review -> Ready|Blocked` with the feedback. A failure before review returns the task to `Ready`
-with `RetryBackoffSeconds` until `Attempts >= MaxAttempts`, then blocks with a mapped
-`TaskStopReason` (`HumanBlocked` for configuration failures). The lifecycle also updates the run's
-agent instance (`Idle` for a retry or a completed review, `Error` for a block) and adds the
-persisted run cost exactly once. The task's worktree and branch are retained after the run, success
-or failure, until the human approval merges and prunes them; a rejection keeps them for the retry.
+`Running -> Review` in the same lease-guarded transaction that marks the run `Succeeded`. While the
+run is actually executing (the prompt is accepted and the run is `Running`), the executor also
+publishes the agent's live state: `Working`, `CurrentTask` = the task title (bounded to 500
+characters) and `StateChangedAt`. Nothing is written before that point, so a configuration,
+worktree or session failure cannot leave an agent Working. The reviewer gate then records its
+verdict on an `Approval` row and the task stays in `Review`. The human decision service owns the
+later transitions: `Review -> Done` with the merge, or `Review -> Ready|Blocked` with the feedback.
+A failure before review returns the task to `Ready` with `RetryBackoffSeconds` until
+`Attempts >= MaxAttempts`, then blocks with a mapped `TaskStopReason` (`HumanBlocked` for
+configuration failures). The lifecycle owns the terminal agent state: it sets `Idle` for a retry or
+a completed review and `Error` for a block, clears `CurrentTask`, stamps `StateChangedAt` and adds
+the persisted run cost exactly once. Lease recovery applies the same `Idle`/`Error` state to an
+orphan run it reclaims, unless that agent still has another active run. The task's worktree and
+branch are retained after the run, success or failure, until the human approval merges and prunes
+them; a rejection keeps them for the retry.
 
 ## 9. OpenCode integration
 

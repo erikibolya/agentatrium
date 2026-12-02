@@ -25,17 +25,20 @@ namespace AgentAtrium.Supervisor;
 /// <para>
 /// The executor owns the run and its evidence. Its only task transition is the successful
 /// <see cref="WorkItemStatus.Running"/> -> <see cref="WorkItemStatus.Review"/> update inside the
-/// lease-guarded success transaction. It never changes an agent instance and never reviews or
-/// merges; failure, retry and review decisions belong to M2.11 and later.
+/// lease-guarded success transaction. It marks the run's agent <see cref="AgentState.Working"/>
+/// with the task title once the prompt is accepted and the run is <see cref="RunStatus.Running"/>,
+/// so the board and office show the active run. It never reviews or merges and never writes a
+/// terminal agent state; failure, retry, review and the final Idle/Error state belong to
+/// <see cref="RunLifecycle"/>.
 /// </para>
 /// <para>
 /// Checkpoints are persisted before the next external call: the run row first, then the resolved
-/// worktree handle, the created worktree, prompt, session, prompt-send, idle result, diff, verify
-/// result and terminal status. The worktree handle is written with <c>CancellationToken.None</c>
-/// before git runs, and <c>EnsureWithResultAsync</c> adopts or recreates state left by a crash.
-/// Terminal status writes are conditional on the expected active status, so a recovery writer
-/// always wins over a late executor update. The worktree is never removed here: it is retained as
-/// the review artifact until M3 prunes it after review/merge.
+/// worktree handle, the created worktree, prompt, session, prompt-send (with the live agent state),
+/// idle result, diff, verify result and terminal status. The worktree handle is written with
+/// <c>CancellationToken.None</c> before git runs, and <c>EnsureWithResultAsync</c> adopts or
+/// recreates state left by a crash. Terminal status writes are conditional on the expected active
+/// status, so a recovery writer always wins over a late executor update. The worktree is never
+/// removed here: it is retained as the review artifact until M3 prunes it after review/merge.
 /// </para>
 /// <para>
 /// Agent selection is deliberately simple in M2.10: the first <see cref="AgentInstance"/> of the
@@ -61,6 +64,7 @@ public sealed class RunExecutor(
     internal const int FeedbackCapBytes = 4 * 1024;
     internal const int VerifyStreamCapBytes = 64 * 1024;
     internal const int DiffStatCap = 4000;
+    internal const int CurrentTaskCap = 500;
 
     private static readonly TimeSpan EvidenceTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan InterruptTimeout = TimeSpan.FromSeconds(5);
@@ -319,6 +323,12 @@ public sealed class RunExecutor(
                 stored.Status);
             return RunOutcome.FromRun(stored);
         }
+
+        // The prompt is accepted and the run is Running: this is the first moment the agent is
+        // actually executing. Resolution, worktree, prompt rendering and session creation never
+        // touch the agent, so a failure before this point cannot leave it Working. The lifecycle
+        // remains the only terminal-state writer.
+        await MarkAgentWorkingAsync(run.Id, run.AgentInstanceId, claim.Task, CancellationToken.None);
 
         var wait = await WaitForIdleAsync(execution, created.Id, handle, heartbeat, settings);
         if (wait is not null)
@@ -1690,6 +1700,53 @@ public sealed class RunExecutor(
                 cancellationToken);
 
         return affected == 1;
+    }
+
+    /// <summary>
+    /// Publishes the active run on the agent row in one durable conditional update. It is called
+    /// only after the prompt is accepted and the run is <see cref="RunStatus.Running"/>, so a
+    /// configuration, worktree or session failure before that point leaves the agent untouched.
+    /// The run-status predicate makes a concurrent recovery win: if the run is no longer Running,
+    /// no Working state is written. The lifecycle overwrites this state with Idle or Error and
+    /// clears <c>CurrentTask</c> when the run reaches its terminal outcome.
+    /// </summary>
+    private async Task MarkAgentWorkingAsync(
+        Guid runId,
+        Guid agentId,
+        TaskItem task,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var currentTask = task.Title.Length <= CurrentTaskCap
+            ? task.Title
+            : task.Title[..CurrentTaskCap];
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var rows = await db.Agents
+            .Where(agent => agent.Id == agentId &&
+                            db.Runs.Any(run => run.Id == runId && run.Status == RunStatus.Running))
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(agent => agent.State, AgentState.Working)
+                    .SetProperty(agent => agent.CurrentTask, (string?)currentTask)
+                    .SetProperty(agent => agent.StateChangedAt, now),
+                cancellationToken);
+
+        if (rows != 1)
+        {
+            logger.LogWarning(
+                "Run {RunId} was no longer Running when it tried to mark agent {AgentId} Working; the stored state was kept.",
+                runId,
+                agentId);
+            return;
+        }
+
+        logger.LogDebug(
+            "Agent {AgentId} is Working on task {TaskId} ({Title}) for run {RunId}.",
+            agentId,
+            task.Id,
+            currentTask,
+            runId);
     }
 
     private async Task EmitSafeAsync(
