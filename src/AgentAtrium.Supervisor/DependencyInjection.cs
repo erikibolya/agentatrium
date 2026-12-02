@@ -66,6 +66,7 @@ public static class DependencyInjection
         services.AddSingleton<SupervisorSignal>();
         services.AddSingleton<SupervisorEvents>();
         services.AddSingleton<SupervisorRecovery>();
+        services.AddSingleton<SupervisorKeepAlive>();
         services.AddSingleton<SupervisorLoop>();
 
         // The executor borrows every dependency per call and keeps no state between runs. The loop

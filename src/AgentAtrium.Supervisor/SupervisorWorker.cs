@@ -31,6 +31,7 @@ namespace AgentAtrium.Supervisor;
 public sealed class SupervisorWorker(
     SupervisorLoop loop,
     SupervisorRecovery recovery,
+    SupervisorKeepAlive keepAlive,
     SupervisorState state,
     SupervisorSignal signal,
     SupervisorEvents events,
@@ -207,8 +208,18 @@ public sealed class SupervisorWorker(
         state.MarkAlive(options.Value.WorkerId);
         state.Tick();
 
-        // Every project whose loop a human started is scheduled, oldest project first. A project
-        // without a Running loop is not read at all; starting its loop is the user-facing switch.
+        // A loop that stopped only because its queue was empty is restarted as soon as work
+        // appears. Human stops and budget/deadline/failure gates are never overridden.
+        var restarted = await keepAlive.RestartAsync(cancellationToken);
+        if (restarted > 0)
+        {
+            logger.LogInformation(
+                "Supervisor {WorkerId} restarted {Count} stopped loop(s) because work appeared.",
+                options.Value.WorkerId,
+                restarted);
+        }
+
+        // Every project whose loop is Running is scheduled, oldest project first.
         var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
             factory,
             cancellationToken);

@@ -449,9 +449,10 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         RecordingRunExecutor? executor = null)
     {
         var factory = Database.CreateFactory();
+        var loopStore = new ProjectLoopStore(factory, time);
         var loop = new SupervisorLoop(
             factory,
-            new ProjectLoopStore(factory, time),
+            loopStore,
             queue,
             source,
             executor ?? new RecordingRunExecutor(),
@@ -472,6 +473,7 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         return new SupervisorWorker(
             loop,
             recovery,
+            new SupervisorKeepAlive(factory, loopStore, time, NullLogger<SupervisorKeepAlive>.Instance),
             state,
             new SupervisorSignal(time),
             events,
@@ -493,6 +495,7 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         {
             ProjectId = graph.Project.Id,
             Status = status,
+            StopReason = status == LoopStatus.Stopped ? LoopStopReason.StoppedByHuman : null,
             StartedAt = status is LoopStatus.Running or LoopStatus.Paused ? Now.AddHours(-1) : null,
             DeadlineAt = status is LoopStatus.Running or LoopStatus.Paused ? Now.AddHours(7) : null,
             UpdatedAt = Now.AddMinutes(-1),

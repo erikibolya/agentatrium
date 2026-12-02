@@ -419,9 +419,10 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         var taskQueue = queue ?? new DapperTaskQueue(factory, time);
         var supervisorSignal = signal ?? new SupervisorSignal(time);
         var supervisorEvents = events ?? new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
+        var loopStore = new ProjectLoopStore(factory, time);
         var loop = new SupervisorLoop(
             factory,
-            new ProjectLoopStore(factory, time),
+            loopStore,
             taskQueue,
             source,
             executor ?? new RecordingRunExecutor(),
@@ -442,6 +443,7 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         return new SupervisorWorker(
             loop,
             recovery,
+            new SupervisorKeepAlive(factory, loopStore, time, NullLogger<SupervisorKeepAlive>.Instance),
             state,
             supervisorSignal,
             supervisorEvents,
