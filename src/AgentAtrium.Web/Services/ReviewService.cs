@@ -699,7 +699,14 @@ public sealed class ReviewService(
 
         try
         {
-            var deleted = await worktrees.DeleteBranchAsync(project, run.BranchName, cancellationToken);
+            // The decision already merged and verified the exact commit into the default branch.
+            // Use the force delete so a local merge ahead of origin/dev is not refused by -d's
+            // upstream check; the branch delete still follows the successful merge.
+            var deleted = await worktrees.DeleteBranchAsync(
+                project,
+                run.BranchName,
+                force: true,
+                cancellationToken);
             return new PruneOutcome(true, deleted, null);
         }
         catch (WorktreeException ex)

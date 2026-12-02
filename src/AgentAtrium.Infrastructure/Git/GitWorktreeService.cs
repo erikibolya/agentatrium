@@ -980,6 +980,7 @@ public sealed class GitWorktreeService : IWorktreeService
     public async Task<bool> DeleteBranchAsync(
         Project project,
         string branch,
+        bool force = false,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(project);
@@ -991,21 +992,28 @@ public sealed class GitWorktreeService : IWorktreeService
 
         if (!await BranchExistsAsync(repositoryPath, branch, cancellationToken))
         {
-            return false;
+            // The already-deleted branch is the desired end state, not a failure. A prune retry
+            // must be able to persist BranchDeleted=true after a crash between the delete and the
+            // decision payload update.
+            _logger.LogInformation("Run branch {Branch} is already gone in {RepositoryPath}; prune is complete.", branch, repositoryPath);
+            return true;
         }
 
-        // -d refuses an unmerged branch. A reviewed branch is merged first, so this is a safety
-        // net: a bug or a stale decision can never discard unmerged work.
-        var delete = await RunGitAsync(repositoryPath, ["branch", "-d", branch], cancellationToken);
+        // -d refuses a branch that is not merged into the checked-out default branch's upstream.
+        // The preview's local dev is ahead of origin/dev after a local merge, so -d incorrectly
+        // refuses a branch that is merged into HEAD. The review caller has already merged and
+        // verified the exact commit, so it passes force:true (-D); everyone else keeps -d.
+        var flag = force ? "-D" : "-d";
+        var delete = await RunGitAsync(repositoryPath, ["branch", flag, branch], cancellationToken);
         if (!delete.Succeeded)
         {
             throw Failure(
                 WorktreeFailureReason.CommandFailed,
-                $"git branch -d '{branch}' failed",
+                $"git branch {flag} '{branch}' failed",
                 delete);
         }
 
-        _logger.LogInformation("Deleted merged run branch {Branch} in {RepositoryPath}", branch, repositoryPath);
+        _logger.LogInformation("Deleted run branch {Branch} in {RepositoryPath}", branch, repositoryPath);
         return true;
     }
 

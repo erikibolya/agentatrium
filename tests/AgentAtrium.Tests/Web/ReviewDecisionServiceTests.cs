@@ -735,7 +735,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             return result;
         }
 
-        public Task<bool> DeleteBranchAsync(Project project, string branch, CancellationToken cancellationToken = default) =>
-            inner.DeleteBranchAsync(project, branch, cancellationToken);
+        public Task<bool> DeleteBranchAsync(Project project, string branch, bool force = false, CancellationToken cancellationToken = default) =>
+            inner.DeleteBranchAsync(project, branch, force, cancellationToken);
     }
 }

@@ -31,7 +31,13 @@ if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Error", createScopeForErrors: true);
     app.UseHsts();
-    app.UseHttpsRedirection();
+
+    // Blazor Server uses a WebSocket for the circuit. Traefik terminates TLS and forwards the
+    // upgrade over HTTP; redirecting the upgrade breaks the WebSocket handshake (the client then
+    // falls back to long polling). Keep the redirect for ordinary HTTP requests.
+    app.UseWhen(
+        context => !context.WebSockets.IsWebSocketRequest,
+        branch => branch.UseHttpsRedirection());
 }
 
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);

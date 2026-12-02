@@ -874,7 +874,55 @@ public sealed class GitWorktreeServiceTests
         Assert.True(await service.DeleteBranchAsync(project, handle.Branch));
         Assert.False(
             repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{handle.Branch}").Succeeded);
-        Assert.False(await service.DeleteBranchAsync(project, handle.Branch));
+        // Already deleted is the desired prune end state; a retry must report success.
+        Assert.True(await service.DeleteBranchAsync(project, handle.Branch));
+    }
+
+    [Fact]
+    public async Task DeleteBranch_ForceDeletesABranchMergedToHeadButNotTheRemote()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var handle = await service.CreateAsync(project, task);
+        await File.WriteAllTextAsync(Path.Combine(handle.Path, "reviewed.txt"), "reviewed\n");
+        var sha = await service.CommitAllAsync(handle, "feat: reviewed work");
+        var baseSha = repo.RunGit("rev-parse", $"refs/heads/{ToyRepoFixture.BaseBranch}")
+            .StandardOutput.Trim();
+
+        var merge = await service.MergeIntoDefaultBranchAsync(project, handle.Branch, sha);
+        Assert.Equal(WorktreeMergeKind.Merged, merge.Kind);
+        await service.RemoveAsync(handle, force: false);
+
+        // Simulate the preview clone: origin/<default> still points before the local merge, and
+        // the run branch tracks it. git branch -d checks that upstream, not HEAD, and refuses.
+        var remote = repo.RunGit("remote", "add", "origin", repo.Path);
+        Assert.True(remote.Succeeded, remote.StandardError);
+        var originRef = $"refs/remotes/origin/{ToyRepoFixture.BaseBranch}";
+        var update = repo.RunGit("update-ref", originRef, baseSha);
+        Assert.True(update.Succeeded, update.StandardError);
+        var remoteConfig = repo.RunGit(
+            "config",
+            $"branch.{handle.Branch}.remote",
+            "origin");
+        Assert.True(remoteConfig.Succeeded, remoteConfig.StandardError);
+        var mergeConfig = repo.RunGit(
+            "config",
+            $"branch.{handle.Branch}.merge",
+            $"refs/heads/{ToyRepoFixture.BaseBranch}");
+        Assert.True(mergeConfig.Succeeded, mergeConfig.StandardError);
+
+        var exception = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.DeleteBranchAsync(project, handle.Branch));
+        Assert.Equal(WorktreeFailureReason.CommandFailed, exception.Reason);
+        Assert.True(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{handle.Branch}").Succeeded);
+
+        // The review caller has already merged and verified the exact commit, so -D is safe.
+        Assert.True(await service.DeleteBranchAsync(project, handle.Branch, force: true));
+        Assert.False(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{handle.Branch}").Succeeded);
     }
 
     [Fact]
