@@ -142,6 +142,69 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_SelectedGoal_ListsItsFeatureChildrenAndTheChildLinksBack()
+    {
+        var parent = new TaskCard(
+            TaskId,
+            "Vrchní menu",
+            "Orchestrator",
+            WorkItemStatus.Done,
+            2,
+            null,
+            null,
+            null,
+            Now.AddMinutes(-5),
+            "Make the menu stable.",
+            Now.AddHours(-1),
+            LatestRun: null,
+            ChildTaskCount: 2,
+            ChildTasksDone: 1);
+        var child = new TaskCard(
+            Guid.Parse("66666666-6666-4666-8666-666666666666"),
+            "Unify the top menu",
+            "Programmer",
+            WorkItemStatus.Ready,
+            2,
+            null,
+            null,
+            null,
+            null,
+            "Implement the shared header.",
+            Now.AddMinutes(-2),
+            LatestRun: null,
+            ParentTaskId: TaskId,
+            ParentTitle: "Vrchní menu");
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")) with
+        {
+            Tasks = BoardOrdering.Sort([parent, child])
+        };
+        var dashboard = new SequenceDashboardService(snapshot);
+
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(parent));
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"goal-children\""),
+            "the goal's feature children");
+        Assert.Contains("Unify the top menu", host.Html);
+        Assert.Contains("Feature tasks", host.Html);
+
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(child));
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"task-parent-link\""),
+            "the child's parent link");
+        Assert.Contains("Part of goal", host.Html);
+    }
+
+    [Fact]
     public async Task Home_NewTask_SubmitsThePanelAndReloadsTheBoard()
     {
         var snapshot = BuildSnapshot(

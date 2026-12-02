@@ -9,6 +9,18 @@
         <div class="min-w-0">
             <p class="truncate text-[15px] font-semibold leading-5 text-white">@Task.Title</p>
             <p class="mt-1 truncate text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">@Task.Role</p>
+            @if (Task.ChildTaskCount > 0)
+            {
+                <span data-testid="task-goal-badge" class="mt-1.5 inline-flex items-center gap-1 rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] text-[#7dd3fc]">
+                    Goal · @Task.ChildTasksDone/@Task.ChildTaskCount done
+                </span>
+            }
+            @if (Task.ParentTaskId is not null)
+            {
+                <span data-testid="task-parent-badge" title="Part of goal: @Task.ParentTitle" class="mt-1.5 inline-flex max-w-full items-center gap-1 truncate rounded-full border border-[#f472b6]/30 bg-[#f472b6]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] text-[#fbcfe8]">
+                    From goal · @(Task.ParentTitle ?? "delegated")
+                </span>
+            }
         </div>
         <span class="shrink-0 rounded-lg border border-[#334155] bg-black/20 px-2 py-1 font-mono text-[11px] text-[#94a3b8]">P@(Task.Priority)</span>
     </div>

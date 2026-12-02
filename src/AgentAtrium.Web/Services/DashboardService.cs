@@ -95,6 +95,8 @@ public sealed class DashboardService(
                 t.StartedAt,
                 t.Description,
                 t.CreatedAt,
+                t.ParentTaskId,
+                ParentTitle = t.ParentTask != null ? t.ParentTask.Title : null,
                 LatestRun = t.Runs
                     .Where(r => r.Task.ProjectId == project.Id)
                     .OrderByDescending(r => r.StartedAt)
@@ -128,6 +130,20 @@ public sealed class DashboardService(
                     .FirstOrDefault()
             })
             .ToListAsync(cancellationToken);
+
+        // Child progress is a separate grouped read so the board card can say "2/3 done"
+        // without shipping every child row or inventing a count from the visible columns.
+        var childStats = await db.TaskItems
+            .AsNoTracking()
+            .Where(t => t.ProjectId == project.Id && t.ParentTaskId != null)
+            .GroupBy(t => t.ParentTaskId!.Value)
+            .Select(group => new
+            {
+                ParentId = group.Key,
+                Total = group.Count(),
+                Done = group.Count(child => child.Status == WorkItemStatus.Done)
+            })
+            .ToDictionaryAsync(row => row.ParentId, row => (row.Total, row.Done), cancellationToken);
 
         var agentCards = agents
             .Select(a => new AgentCard(
@@ -180,7 +196,11 @@ public sealed class DashboardService(
                             : ReviewDecisionEvidence.FromPayload(
                                 t.LatestRun.Decision.Id,
                                 t.LatestRun.Decision.PayloadJson,
-                                t.LatestRun.Decision.CreatedAt)))));
+                                t.LatestRun.Decision.CreatedAt)),
+                t.ParentTaskId,
+                t.ParentTitle,
+                childStats.TryGetValue(t.Id, out var child) ? child.Total : 0,
+                childStats.TryGetValue(t.Id, out var childDone) ? childDone.Done : 0)));
 
         return new DashboardSnapshot(
             project.Id,

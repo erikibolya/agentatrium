@@ -206,6 +206,24 @@ public sealed class TaskCardViewRenderingTests
         Assert.DoesNotContain("P@Task.Priority", rendered);
     }
 
+    [Fact]
+    public async Task GoalAndChildCards_RenderTheFeatureLink()
+    {
+        var goal = BuildTask(null) with { ChildTaskCount = 3, ChildTasksDone = 1 };
+        var goalHtml = WebUtility.HtmlDecode(await RenderAsync(goal));
+        Assert.Contains("data-testid=\"task-goal-badge\"", goalHtml);
+        Assert.Contains("Goal · 1/3 done", goalHtml);
+
+        var child = BuildTask(null) with
+        {
+            ParentTaskId = TaskId,
+            ParentTitle = "Vrchní menu"
+        };
+        var childHtml = WebUtility.HtmlDecode(await RenderAsync(child));
+        Assert.Contains("data-testid=\"task-parent-badge\"", childHtml);
+        Assert.Contains("From goal · Vrchní menu", childHtml);
+    }
+
     private static TaskCard BuildTask(TaskRunEvidence? latestRun) => new(
         TaskId,
         "Wire the live board",

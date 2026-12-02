@@ -143,6 +143,10 @@ The operations floor is editable from the app, not only from SQL:
 - The shared **project switcher** in the Home and Settings headers preserves the current page and
   writes the selected project to `?project=` (or `/settings/{id}`). The old project card remains a
   read-only summary.
+- **Goal and feature tasks:** a goal card shows `Goal · 1/3 done` with its child count; each child
+  card shows `From goal · <goal title>`. Selecting a goal in the detail panel lists its `Feature
+  tasks` with status and priority, and selecting a child shows a `Part of goal` link back to the
+  parent. The link is persisted in `TaskItems.ParentTaskId`.
 
 ## Settings density
 
