@@ -224,6 +224,43 @@ public sealed class TaskCardViewRenderingTests
         Assert.Contains("From goal · Vrchní menu", childHtml);
     }
 
+    [Fact]
+    public async Task RowView_ShowsTheStatusAndTheFeatureLink()
+    {
+        var goal = BuildTask(null) with { ChildTaskCount = 2, ChildTasksDone = 1 };
+        var goalHtml = WebUtility.HtmlDecode(await RenderRowAsync(goal));
+        Assert.Contains("data-testid=\"row-goal-badge\"", goalHtml);
+        Assert.Contains("Goal 1/2", goalHtml);
+        Assert.Contains("data-task-status=\"Running\"", goalHtml);
+
+        var child = BuildTask(null) with { ParentTaskId = TaskId, ParentTitle = "Vrchní menu" };
+        var childHtml = WebUtility.HtmlDecode(await RenderRowAsync(child));
+        Assert.Contains("data-testid=\"row-parent-badge\"", childHtml);
+        Assert.Contains("From goal · Vrchní menu", childHtml);
+    }
+
+    private static async Task<string> RenderRowAsync(TaskCard task)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
+        services.AddRazorComponents();
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
+
+        return await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Task"] = task
+            });
+            var output = await renderer.RenderComponentAsync<TaskRowView>(parameters);
+            return output.ToHtmlString();
+        });
+    }
+
     private static TaskCard BuildTask(TaskRunEvidence? latestRun) => new(
         TaskId,
         "Wire the live board",

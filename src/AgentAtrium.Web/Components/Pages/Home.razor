@@ -244,32 +244,51 @@ else
                         </section>
                     }
 
-                    <div class="mt-4 flex gap-4 overflow-x-auto pb-4 scrollbar-thin" data-testid="board">
-                        @foreach (var column in Columns)
+                    <section class="mt-4 space-y-2" data-testid="board">
+                        <div class="flex items-end justify-between gap-3 px-1">
+                            <div>
+                                <p class="font-mono text-[11px] uppercase tracking-[0.18em] text-[#94a3b8]">Active tasks</p>
+                                <p class="mt-0.5 text-[11px] text-[#64748b]">Everything that is not finished yet · review and blocked first</p>
+                            </div>
+                            <span class="rounded-full border border-[#334155] bg-[#172033] px-2 py-0.5 font-mono text-[11px] text-[#94a3b8]">@ActiveTasks.Count</span>
+                        </div>
+
+                        @if (ActiveTasks.Count == 0)
                         {
-                            var tasks = TasksFor(column.Status);
-                            <section class="flex min-h-[540px] w-[324px] shrink-0 flex-col rounded-2xl border border-[#334155] bg-[#111827]/70 p-3">
-                                <div class="flex items-start justify-between gap-2 px-1 py-1">
-                                    <div class="flex items-center gap-2">
-                                        <span class="h-2 w-2 rounded-full @column.Accent"></span>
-                                        <h2 class="text-[12px] font-semibold uppercase tracking-[0.16em] text-[#e2e8f0]">@column.Title</h2>
-                                        <span class="rounded-full border border-[#334155] bg-[#1e293b] px-1.5 py-0.5 font-mono text-[10px] text-[#94a3b8]">@tasks.Count</span>
-                                    </div>
-                                    <span class="max-w-[110px] text-right text-[10px] leading-4 text-[#64748b]">@column.Hint</span>
-                                </div>
-                                <div class="mt-2 flex flex-1 flex-col gap-2.5">
-                                    @foreach (var task in tasks)
-                                    {
-                                        <TaskCardView Task="task" Selected="IsTaskSelected(task)" OnSelect="SelectTaskAsync" />
-                                    }
-                                    @if (tasks.Count == 0)
-                                    {
-                                        <div class="flex flex-1 items-center justify-center rounded-2xl border border-dashed border-[#334155] px-4 py-8 text-center text-[12px] text-[#64748b]">No tasks here.</div>
-                                    }
-                                </div>
-                            </section>
+                            <div class="rounded-xl border border-dashed border-[#334155] px-4 py-8 text-center text-[12px] text-[#64748b]">No active tasks.</div>
                         }
-                    </div>
+                        else
+                        {
+                            @foreach (var task in ActiveTasks)
+                            {
+                                <TaskRowView Task="task" Selected="IsTaskSelected(task)" OnSelect="SelectTaskAsync" />
+                            }
+                        }
+
+                        <details class="mt-5 rounded-2xl border border-[#334155] bg-[#111827]/70" data-testid="done-tasks">
+                            <summary class="flex cursor-pointer list-none items-center justify-between gap-3 px-3 py-2.5 [&::-webkit-details-marker]:hidden">
+                                <span class="flex items-center gap-2">
+                                    <span class="h-2 w-2 rounded-full bg-emerald-400"></span>
+                                    <span class="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#e2e8f0]">Done</span>
+                                    <span class="rounded-full border border-[#334155] bg-[#1e293b] px-1.5 py-0.5 font-mono text-[10px] text-[#94a3b8]">@DoneTasks.Count</span>
+                                </span>
+                                <span class="text-[10px] text-[#64748b]">Newest first · click to expand</span>
+                            </summary>
+                            <div class="space-y-2 border-t border-[#334155] p-2">
+                                @if (DoneTasks.Count == 0)
+                                {
+                                    <p class="px-2 py-4 text-center text-[12px] text-[#64748b]">Nothing has shipped yet.</p>
+                                }
+                                else
+                                {
+                                    @foreach (var task in DoneTasks)
+                                    {
+                                        <TaskRowView Task="task" Selected="IsTaskSelected(task)" OnSelect="SelectTaskAsync" />
+                                    }
+                                }
+                            </div>
+                        </details>
+                    </section>
                 </div>
             </main>
             }
@@ -581,14 +600,6 @@ else
             new Stat("Spend today", $"${SpendToday:0.00}", "sum of agent cost today")
         };
 
-    private static readonly ColumnDefinition[] Columns =
-    [
-        new("Ready", WorkItemStatus.Ready, "bg-sky-400", "Queued for an agent"),
-        new("Working", WorkItemStatus.Running, "bg-lime-400", "Agents are on it"),
-        new("Review", WorkItemStatus.Review, "bg-[#f472b6]", "Waiting for a human"),
-        new("Done", WorkItemStatus.Done, "bg-emerald-400", "Shipped this cycle")
-    ];
-
     /// <summary>
     /// The shared navigation links to <c>/office</c> from the runs pages. The office route renders
     /// this same page with <c>InitialView="office"</c>; Board is the default for <c>/</c>.
@@ -879,10 +890,35 @@ else
         (snapshot.Agents.FirstOrDefault(agent => agent.State == AgentState.Working)
             ?? snapshot.Agents.FirstOrDefault())?.Id;
 
-    private IReadOnlyList<TaskCard> TasksFor(WorkItemStatus status) =>
+    /// <summary>Not finished yet; review and blocked work is surfaced before the queue.</summary>
+    private IReadOnlyList<TaskCard> ActiveTasks =>
         _snapshot is null
             ? []
-            : BoardOrdering.Sort(_snapshot.Tasks.Where(t => t.Status == status));
+            : _snapshot.Tasks
+                .Where(task => task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled)
+                .OrderBy(task => StatusRank(task.Status))
+                .ThenBy(task => task.Priority)
+                .ThenBy(task => task.CreatedAt)
+                .ToArray();
+
+    /// <summary>Finished work, newest first by the run end time, then creation.</summary>
+    private IReadOnlyList<TaskCard> DoneTasks =>
+        _snapshot is null
+            ? []
+            : _snapshot.Tasks
+                .Where(task => task.Status is WorkItemStatus.Done or WorkItemStatus.Cancelled)
+                .OrderByDescending(task => task.LatestRun?.EndedAt ?? task.CreatedAt)
+                .ThenBy(task => task.Priority)
+                .ToArray();
+
+    private static int StatusRank(WorkItemStatus status) => status switch
+    {
+        WorkItemStatus.Review or WorkItemStatus.Blocked => 0,
+        WorkItemStatus.Running => 1,
+        WorkItemStatus.Ready => 2,
+        WorkItemStatus.Backlog => 3,
+        _ => 4
+    };
 
     private bool IsTaskSelected(TaskCard task) => _selectedTaskId == task.Id;
 

@@ -148,6 +148,15 @@ The operations floor is editable from the app, not only from SQL:
   tasks` with status and priority, and selecting a child shows a `Part of goal` link back to the
   parent. The link is persisted in `TaskItems.ParentTaskId`.
 
+## Board list
+
+The board is a list, not a four-column Kanban. **Active tasks** contains everything that is not
+Done/Cancelled, ordered Review/Blocked first, then Running, Ready and Backlog. The **Done** section
+is a collapsed `details` panel, newest first. A compact row shows the title, status pill, role,
+priority, agent, the newest run/verify/review evidence, and the `Goal`/`From goal` feature link.
+Selecting a row opens the same detail sidebar; the full run evidence stays there instead of being
+duplicated on every card.
+
 ## Settings density
 
 The project form stays a two-column grid. Agents and roles are compact `details` cards: the

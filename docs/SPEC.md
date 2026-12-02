@@ -361,7 +361,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 
 ### Board (default)
 
-- Columns: Ready, Working, Review, Done.
+- Two sections: **Active tasks** (everything not Done/Cancelled; Review and Blocked first) and a collapsed **Done** section (newest first). Each compact row shows title, role, priority, agent, a status pill, the newest run/verify/review badges and the Goal/From goal feature link. The old four-column Kanban duplicated the same cards and spent a column on each state.
 - Order: ascending priority (1 is highest), then `CreatedAt`; `StartedAt` does not affect the order, so a released or recovered task returns to its queue position.
 - Card: title, role, priority, agent avatar, elapsed time, and the newest persisted run of that task: run id, status, attempt, verify result (`verified`, `verify failed`, `no verify`), exit code, commit (short), branch, cost, ended time and the failure reason. A task without a run says `No run yet`; the card never invents evidence.
 - **New task** opens a panel with title, description, acceptance criteria, role, priority and max attempts. The task is validated, persisted as `Ready` at `AvailableAt = now` and appears in the Ready column; the chosen role must have an agent in the project. Choosing the **Orchestrator** role shows a hint that the goal will be decomposed into child tasks.
