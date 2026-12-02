@@ -131,8 +131,8 @@ public sealed class DapperTaskQueue(
         FOR UPDATE SKIP LOCKED;
         """;
 
-    private const string SelectLatestRunStatusSql = """
-        SELECT "Status"
+    private const string SelectLatestRunSql = """
+        SELECT "Status", "AgentInstanceId"
         FROM "Runs"
         WHERE "TaskId" = @taskId
         ORDER BY "Attempt" DESC, "StartedAt" DESC, "Id" DESC
@@ -412,21 +412,23 @@ public sealed class DapperTaskQueue(
 
                 foreach (var task in expired)
                 {
-                    var latestRunStatus = await connection.ExecuteScalarAsync<string?>(
+                    var latestRun = await connection.QuerySingleOrDefaultAsync<LatestRunRow>(
                         new CommandDefinition(
-                            SelectLatestRunStatusSql,
+                            SelectLatestRunSql,
                             new { taskId = task.Id },
                             transaction,
                             cancellationToken: cancellationToken));
 
-                    if (string.Equals(
-                        latestRunStatus,
-                        RunStatus.Succeeded.ToString(),
-                        StringComparison.Ordinal))
+                    if (latestRun is not null &&
+                        string.Equals(
+                            latestRun.Status,
+                            RunStatus.Succeeded.ToString(),
+                            StringComparison.Ordinal))
                     {
                         // A run finished successfully just before its executor could commit the
                         // task transition. Success wins over expiry: move the task to Review and
-                        // never requeue a task whose latest run succeeded.
+                        // never requeue a task whose latest run succeeded. The run is terminal, so
+                        // its agent is Idle; a crash may have left the Working start state behind.
                         if (!TaskStateMachine.CanTransition(
                                 WorkItemStatus.Running,
                                 WorkItemStatus.Review))
@@ -441,6 +443,14 @@ public sealed class DapperTaskQueue(
                                 new { taskId = task.Id },
                                 transaction,
                                 cancellationToken: cancellationToken));
+
+                        await ResetRecoveredAgentAsync(
+                            connection,
+                            transaction,
+                            latestRun.AgentInstanceId,
+                            AgentState.Idle,
+                            now,
+                            cancellationToken);
 
                         continue;
                     }
@@ -523,29 +533,35 @@ public sealed class DapperTaskQueue(
                     }
 
                     // The executor publishes Working before it waits for the session, so a crash
-                    // can leave the start state behind. Recovery owns the task's final decision and
-                    // must also return each recovered run's agent to the matching terminal state:
-                    // Idle for a retry, Error for a block. The NOT EXISTS guard leaves an agent
-                    // that is still running another active run untouched.
+                    // can leave the start state behind. The latest run may already be terminal
+                    // (Failed/TimedOut/Cancelled) when the process died before the lifecycle ran,
+                    // so its agent is part of the reset set even though no new run was failed here.
+                    // Recovery owns the task's final decision and returns every recovered agent to
+                    // the matching terminal state: Idle for a retry, Error for a block. The
+                    // NOT EXISTS guard leaves an agent that is still running another active run
+                    // untouched.
                     var recoveredState = task.Attempts >= task.MaxAttempts
                         ? AgentState.Error
                         : AgentState.Idle;
 
-                    foreach (var agentId in failedRuns
-                                 .Select(run => run.AgentInstanceId)
-                                 .Distinct())
+                    var agentIds = failedRuns
+                        .Select(run => run.AgentInstanceId)
+                        .ToList();
+
+                    if (latestRun is not null)
                     {
-                        await connection.ExecuteAsync(
-                            new CommandDefinition(
-                                ResetRecoveredAgentSql,
-                                new
-                                {
-                                    agentId,
-                                    state = recoveredState.ToString(),
-                                    now
-                                },
-                                transaction,
-                                cancellationToken: cancellationToken));
+                        agentIds.Add(latestRun.AgentInstanceId);
+                    }
+
+                    foreach (var agentId in agentIds.Distinct())
+                    {
+                        await ResetRecoveredAgentAsync(
+                            connection,
+                            transaction,
+                            agentId,
+                            recoveredState,
+                            now,
+                            cancellationToken);
                     }
                 }
 
@@ -553,6 +569,25 @@ public sealed class DapperTaskQueue(
             },
             cancellationToken);
     }
+
+    private static Task<int> ResetRecoveredAgentAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        Guid agentId,
+        AgentState state,
+        DateTimeOffset now,
+        CancellationToken cancellationToken) =>
+        connection.ExecuteAsync(
+            new CommandDefinition(
+                ResetRecoveredAgentSql,
+                new
+                {
+                    agentId,
+                    state = state.ToString(),
+                    now
+                },
+                transaction,
+                cancellationToken: cancellationToken));
 
     private async Task<int> ExecuteAsync(
         string sql,
@@ -653,6 +688,12 @@ public sealed class DapperTaskQueue(
     private sealed class OrphanRunRow
     {
         public Guid Id { get; set; }
+        public Guid AgentInstanceId { get; set; }
+    }
+
+    private sealed class LatestRunRow
+    {
+        public string? Status { get; set; }
         public Guid AgentInstanceId { get; set; }
     }
 }

@@ -28,8 +28,8 @@ namespace AgentAtrium.Supervisor;
 /// lease-guarded success transaction. It marks the run's agent <see cref="AgentState.Working"/>
 /// with the task title once the prompt is accepted and the run is <see cref="RunStatus.Running"/>,
 /// so the board and office show the active run. It never reviews or merges and never writes a
-/// terminal agent state; failure, retry, review and the final Idle/Error state belong to
-/// <see cref="RunLifecycle"/>.
+/// terminal agent state; normal failure, retry, review and the final Idle/Error state belong to
+/// <see cref="RunLifecycle"/>, and lease recovery writes the same terminal state for a crashed run.
 /// </para>
 /// <para>
 /// Checkpoints are persisted before the next external call: the run row first, then the resolved
@@ -327,7 +327,7 @@ public sealed class RunExecutor(
         // The prompt is accepted and the run is Running: this is the first moment the agent is
         // actually executing. Resolution, worktree, prompt rendering and session creation never
         // touch the agent, so a failure before this point cannot leave it Working. The lifecycle
-        // remains the only terminal-state writer.
+        // (or lease recovery for an orphaned run) remains the terminal-state writer.
         await MarkAgentWorkingAsync(run.Id, run.AgentInstanceId, claim.Task, CancellationToken.None);
 
         var wait = await WaitForIdleAsync(execution, created.Id, handle, heartbeat, settings);
@@ -1734,6 +1734,19 @@ public sealed class RunExecutor(
 
         if (rows != 1)
         {
+            var agentExists = await db.Agents
+                .AsNoTracking()
+                .AnyAsync(agent => agent.Id == agentId, cancellationToken);
+
+            if (!agentExists)
+            {
+                logger.LogWarning(
+                    "Agent {AgentId} no longer exists; run {RunId} cannot publish its Working state.",
+                    agentId,
+                    runId);
+                return;
+            }
+
             logger.LogWarning(
                 "Run {RunId} was no longer Running when it tried to mark agent {AgentId} Working; the stored state was kept.",
                 runId,

@@ -234,6 +234,56 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
+    public async Task Apply_SuccessWhileAnotherRunForTheAgentIsActive_AddsCostButKeepsTheLiveState()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistSucceededRunAsync(graph, claim, cost: 0.25m);
+        await PersistOtherActiveRunAsync(graph, "newer task on the same agent");
+
+        var lifecycle = CreateLifecycle();
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.Completed, result.Action);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.25m, result.CostAddedUsd);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Working, agent.State);
+        Assert.Equal("newer task on the same agent", agent.CurrentTask);
+        Assert.Equal(Clock.AddMinutes(1), agent.StateChangedAt);
+        Assert.Equal(SeedCost + 0.25m, agent.CostToday);
+    }
+
+    [Fact]
+    public async Task Apply_FailureWhileAnotherRunForTheAgentIsActive_AddsCostButKeepsTheLiveState()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistFailedRunAsync(
+            graph,
+            claim,
+            RunStatus.Failed,
+            RunFailureReason.VerifyFailed,
+            cost: 0.4m,
+            feedback: "the verify command exited 1");
+        await PersistOtherActiveRunAsync(graph, "newer task on the same agent");
+
+        var lifecycle = CreateLifecycle();
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.Retried, result.Action);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.4m, result.CostAddedUsd);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Working, agent.State);
+        Assert.Equal("newer task on the same agent", agent.CurrentTask);
+        Assert.Equal(Clock.AddMinutes(1), agent.StateChangedAt);
+        Assert.Equal(SeedCost + 0.4m, agent.CostToday);
+    }
+
+    [Fact]
     public async Task Apply_FailureBelowMaxAttempts_RequeuesWithBackoffAndUpdatesTheAgent()
     {
         var graph = await SeedGraphAsync();
@@ -717,7 +767,51 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         return run;
     }
 
-    /// <summary>Simulates <c>RecoverExpiredAsync</c> moving the task before the lifecycle applies.</summary>
+    /// <summary>
+    /// Adds a second ongoing run for the same agent on another task and publishes its live state.
+    /// The agent already has another active run when the older run's lifecycle is applied.
+    /// </summary>
+    private async Task<Guid> PersistOtherActiveRunAsync(TaskGraph graph, string title)
+    {
+        await using var db = Database.CreateDbContext();
+        var task = new TaskItem
+        {
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            Title = title,
+            Description = "test",
+            AcceptanceCriteria = "test",
+            Status = WorkItemStatus.Running,
+            Attempts = 1,
+            MaxAttempts = 3,
+            CreatedAt = Clock,
+            AvailableAt = Clock,
+            StartedAt = Clock,
+            LeaseOwner = "other-worker",
+            LeaseUntil = Clock.AddMinutes(10)
+        };
+
+        db.TaskItems.Add(task);
+        db.Runs.Add(new Run
+        {
+            TaskId = task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Running,
+            Attempt = 1,
+            StartedAt = Clock.AddMinutes(1)
+        });
+
+        await db.SaveChangesAsync();
+
+        await db.Agents
+            .Where(agent => agent.Id == graph.Agent.Id)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(agent => agent.State, AgentState.Working)
+                .SetProperty(agent => agent.CurrentTask, (string?)title)
+                .SetProperty(agent => agent.StateChangedAt, Clock.AddMinutes(1)));
+
+        return task.Id;
+    }
     private async Task SimulateRecoveryAsync(Guid taskId)
     {
         await using var db = Database.CreateDbContext();

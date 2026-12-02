@@ -475,10 +475,12 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         var claim = await ClaimAsync(graph);
         await ExpireLeaseAsync(graph.Task.Id);
         await AddActiveRunAsync(graph, claim.Attempt, RunStatus.Succeeded);
+        await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
 
+        var now = DateTimeOffset.UtcNow;
         var recovered = await Queue.RecoverExpiredAsync(
             graph.Project.Id,
-            DateTimeOffset.UtcNow);
+            now);
 
         Assert.Equal(1, recovered);
         var stored = await ReadTaskAsync(graph.Task.Id);
@@ -496,6 +498,77 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
 
         var run = await ReadRunAsync(graph.Task.Id);
         Assert.Equal(RunStatus.Succeeded, run.Status);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(now, agent.StateChangedAt!.Value, TimeSpan.FromMilliseconds(1));
+    }
+
+    [Fact]
+    public async Task RecoverExpired_WhenTheLatestRunIsAlreadyFailed_RequeuesAndResetsTheAgent()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+        await AddTerminalRunAsync(
+            graph,
+            claim.Attempt,
+            RunStatus.Failed,
+            RunFailureReason.VerifyFailed);
+        await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
+
+        var now = DateTimeOffset.UtcNow;
+        var recovered = await Queue.RecoverExpiredAsync(graph.Project.Id, now);
+
+        Assert.Equal(1, recovered);
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Null(task.LeaseOwner);
+        Assert.Equal(now + DapperTaskQueue.RecoveryBackoff, task.AvailableAt, TimeSpan.FromMilliseconds(1));
+
+        // The run was already terminal before recovery; its failure evidence must stay intact.
+        var run = await ReadRunAsync(graph.Task.Id);
+        Assert.Equal(RunStatus.Failed, run.Status);
+        Assert.Equal("VerifyFailed", run.FailureReason);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(now, agent.StateChangedAt!.Value, TimeSpan.FromMilliseconds(1));
+    }
+
+    [Fact]
+    public async Task RecoverExpired_WhenTheLatestRunIsAlreadyFailedAtMaxAttempts_BlocksAndSetsAgentError()
+    {
+        var graph = await SeedGraphAsync(maxAttempts: 3, attempts: 2);
+        var claim = await ClaimAsync(graph);
+        Assert.Equal(3, claim.Attempt);
+        await ExpireLeaseAsync(graph.Task.Id);
+        await AddTerminalRunAsync(
+            graph,
+            claim.Attempt,
+            RunStatus.Failed,
+            RunFailureReason.VerifyFailed);
+        await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
+
+        var now = DateTimeOffset.UtcNow;
+        var recovered = await Queue.RecoverExpiredAsync(graph.Project.Id, now);
+
+        Assert.Equal(1, recovered);
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.MaxAttempts, task.StopReason);
+        Assert.Null(task.LeaseOwner);
+
+        var run = await ReadRunAsync(graph.Task.Id);
+        Assert.Equal(RunStatus.Failed, run.Status);
+        Assert.Equal("VerifyFailed", run.FailureReason);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Error, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(now, agent.StateChangedAt!.Value, TimeSpan.FromMilliseconds(1));
     }
 
     [Fact]
@@ -769,6 +842,32 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         await db.TaskItems
             .Where(task => task.Id == taskId)
             .ExecuteUpdateAsync(setters => setters.SetProperty(task => task.LeaseUntil, DateTimeOffset.UtcNow.AddMinutes(-1)));
+    }
+
+    private async Task<Run> AddTerminalRunAsync(
+        TaskGraph graph,
+        int attempt,
+        RunStatus status,
+        RunFailureReason reason)
+    {
+        await using var db = Database.CreateDbContext();
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            OpenCodeSessionId = $"ses_test_{Guid.NewGuid():N}",
+            Status = status,
+            Attempt = attempt,
+            WorktreePath = "/tmp/agentatrium-tests/worktree",
+            BranchName = "feat/test",
+            FailureReason = reason.ToString(),
+            StartedAt = DateTimeOffset.UtcNow.AddMinutes(-2),
+            EndedAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+            CostUsd = 0.01m
+        };
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+        return run;
     }
 
     private async Task<Run> AddActiveRunAsync(
