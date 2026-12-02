@@ -1,0 +1,189 @@
+@page "/projects"
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Core.Workers
+@inject IProjectDirectory Directory
+@inject IProjectService ProjectWriter
+@inject WorkerRegistryService Workers
+@inject NavigationManager Navigation
+
+<PageTitle>AgentAtrium — Projects</PageTitle>
+
+<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased">
+    <header class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 backdrop-blur lg:px-6">
+        <a href="/" class="flex items-center gap-3">
+            <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
+            <div>
+                <p class="font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
+                <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Projects</p>
+            </div>
+        </a>
+        <div class="order-3 w-full md:order-none md:w-auto">
+            <AppNavigation Current="projects" />
+        </div>
+        <a href="/" class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Back to board</a>
+    </header>
+
+    <main class="mx-auto max-w-5xl p-4 lg:p-6">
+        <section class="rounded-2xl border border-[#334155] bg-[#111827]/80 p-5 lg:p-6">
+            <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">Workspace</p>
+            <h1 class="mt-2 text-[26px] font-semibold text-white">Projects</h1>
+            <p class="mt-2 max-w-2xl text-[13px] leading-6 text-[#94a3b8]">
+                Every project owns a repository, a worker assignment, an agent roster and its own review policy.
+                Open a project on the board, or create a new one below.
+            </p>
+        </section>
+
+        @if (_error is not null)
+        {
+            <p data-testid="projects-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_error</p>
+        }
+        @if (_message is not null)
+        {
+            <p data-testid="projects-message" role="status" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_message</p>
+        }
+
+        <div class="mt-4 grid gap-3 md:grid-cols-2" data-testid="projects-list">
+            @foreach (var project in _projects)
+            {
+                <article data-testid="project-card" class="flex flex-col rounded-2xl border border-[#334155] bg-[#172033] p-4">
+                    <div class="flex items-start justify-between gap-3">
+                        <div class="min-w-0">
+                            <h2 class="truncate text-[16px] font-semibold text-white">@project.Name</h2>
+                            <p class="mt-1 font-mono text-[11px] text-[#64748b]">@project.Id</p>
+                        </div>
+                        <a href="/?project=@project.Id" class="rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70">Open</a>
+                    </div>
+                    <div class="mt-4 flex items-center gap-2">
+                        <a href="/settings/@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Settings</a>
+                        <a href="/office?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Office</a>
+                        <a href="/runs?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Runs</a>
+                    </div>
+                </article>
+            }
+        </div>
+
+        <details data-testid="new-project-panel" class="mt-4 rounded-2xl border border-[#334155] bg-[#111827]/80 p-4 lg:p-5">
+            <summary class="cursor-pointer list-none rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70">
+                + New project
+            </summary>
+
+            <form class="mt-4 grid gap-3 md:grid-cols-2" @onsubmit="CreateAsync" @onsubmit:preventDefault>
+                <label>
+                    <span class="@LabelClass">Project name</span>
+                    <input data-testid="new-project-name" class="@InputClass" @bind="_input.Name" />
+                </label>
+                <label>
+                    <span class="@LabelClass">Repository path (worker-local)</span>
+                    <input data-testid="new-project-repo" class="@InputClass font-mono" @bind="_input.RepoPath" placeholder="D:\dev\MyProject" />
+                </label>
+                <label>
+                    <span class="@LabelClass">Default branch</span>
+                    <input data-testid="new-project-branch" class="@InputClass" @bind="_input.DefaultBranch" />
+                </label>
+                <label>
+                    <span class="@LabelClass">Default worker</span>
+                    <select data-testid="new-project-worker" class="@InputClass" @bind="_input.DefaultWorkerId">
+                        <option value="">Local OpenCode (server)</option>
+                        @foreach (var worker in _workers)
+                        {
+                            <option value="@worker.Id">@worker.Name @(worker.Online ? "· online" : "· offline")</option>
+                        }
+                    </select>
+                </label>
+                <label>
+                    <span class="@LabelClass">Setup command (optional)</span>
+                    <input class="@InputClass font-mono" @bind="_input.SetupCommand" />
+                </label>
+                <label>
+                    <span class="@LabelClass">Verify command (optional)</span>
+                    <input data-testid="new-project-verify" class="@InputClass font-mono" @bind="_input.VerifyCommand" placeholder="dotnet build MyProject.slnx" />
+                </label>
+                <label>
+                    <span class="@LabelClass">Review mode</span>
+                    <select data-testid="new-project-review-mode" class="@InputClass" @bind="_input.ReviewMode">
+                        @foreach (var mode in Enum.GetValues<ReviewMode>())
+                        {
+                            <option value="@mode">@(mode == ReviewMode.Human ? "Human approval" : "Full autonomy")</option>
+                        }
+                    </select>
+                </label>
+                <label>
+                    <span class="@LabelClass">Project budget (USD)</span>
+                    <input type="number" min="0" step="0.01" class="@InputClass" @bind="_input.BudgetUsd" />
+                </label>
+                <p class="text-[11px] leading-5 text-[#94a3b8] md:col-span-2">
+                    A new project gets the default roster from the global role library (Aria, Milo, Nova, Iris, Lina).
+                    The loop starts stopped; start it on the board when the first task is ready.
+                </p>
+                <div class="md:col-span-2">
+                    <button type="submit" data-testid="new-project-submit" disabled="@_busy" class="@ButtonClass">Create project</button>
+                </div>
+            </form>
+        </details>
+    </main>
+</div>
+
+@code {
+    private const string LabelClass = "mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]";
+    private const string InputClass = "w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60";
+    private const string ButtonClass = "rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/70 disabled:cursor-not-allowed disabled:opacity-40";
+
+    private IReadOnlyList<ProjectOption> _projects = [];
+    private IReadOnlyList<WorkerView> _workers = [];
+    private ProjectCreateInput _input = new();
+    private string? _error;
+    private string? _message;
+    private bool _busy;
+
+    /// <summary>Test seam; the form binds the same object.</summary>
+    public ProjectCreateInput Input => _input;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    public async Task LoadAsync()
+    {
+        try
+        {
+            _projects = await Directory.ListAsync();
+            _workers = await Workers.GetAllAsync();
+        }
+        catch (Exception)
+        {
+            _error = "Projects could not be read from the database.";
+        }
+    }
+
+    /// <summary>Creates the project and opens its board; the roster is persisted with it.</summary>
+    public async Task CreateAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        _message = null;
+
+        try
+        {
+            var result = await ProjectWriter.CreateAsync(_input);
+            if (!result.Succeeded)
+            {
+                _error = result.Error;
+                return;
+            }
+
+            _input = new ProjectCreateInput();
+            Navigation.NavigateTo($"/?project={result.ProjectId}");
+        }
+        catch (Exception)
+        {
+            _error = "The project could not be saved to the database.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

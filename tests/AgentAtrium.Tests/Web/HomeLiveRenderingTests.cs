@@ -134,6 +134,46 @@ public sealed class HomeLiveRenderingTests
             "the selected project's team");
         Assert.Equal(projectB, dashboard.LastProjectId);
         Assert.DoesNotContain("Aria", host.Html);
+        Assert.Contains(
+            host.Js.RuntimeCalls,
+            call => call.Identifier == "history.replaceState" &&
+                call.Args is { Length: >= 3 } &&
+                call.Args[2]?.ToString() == $"/?project={projectB}");
+    }
+
+    [Fact]
+    public async Task Home_NewTask_SubmitsThePanelAndReloadsTheBoard()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var dashboard = new SequenceDashboardService(snapshot, snapshot);
+        var tasks = new RecordingTaskService();
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            tasks);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        Assert.Contains("data-testid=\"new-task-panel\"", host.Html);
+        Assert.Contains("data-testid=\"new-task-title\"", host.Html);
+
+        host.Page.NewTaskDraft.Title = "Created from the UI";
+        host.Page.NewTaskDraft.Description = "The board form persists this.";
+        host.Page.NewTaskDraft.AcceptanceCriteria = "The card exists in Ready.";
+        host.Page.NewTaskDraft.Priority = 2;
+        host.Page.NewTaskDraft.MaxAttempts = 3;
+
+        await host.InvokeAsync(() => host.Page.CreateTaskAsync());
+
+        Assert.NotNull(tasks.LastProjectId);
+        Assert.Equal("Created from the UI", tasks.LastInput?.Title);
+        Assert.Contains("Task added to Ready", host.Html);
+        Assert.Equal(2, dashboard.Calls);
     }
 
     [Fact]
@@ -612,6 +652,7 @@ public sealed class HomeLiveRenderingTests
         services.AddSingleton<NavigationManager>(new TestNavigationManager());
         services.AddSingleton(dashboard);
         services.AddSingleton(runQuery);
+        services.AddSingleton<ITaskService>(new StubTaskService());
         AddBoardServices(services);
         services.AddRazorComponents();
 
@@ -787,6 +828,30 @@ public sealed class HomeLiveRenderingTests
         }
     }
 
+    private sealed class RecordingTaskService : ITaskService
+    {
+        public Guid? LastProjectId { get; private set; }
+        public TaskCreateInput? LastInput { get; private set; }
+
+        public Task<TaskFormOptions> GetFormAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new TaskFormOptions(
+            [
+                new TaskRoleOption(Guid.Parse("99999999-9999-4999-8999-999999999999"), "Programmer", "Milo")
+            ]));
+
+        public Task<TaskCreateResult> CreateAsync(
+            Guid projectId,
+            TaskCreateInput input,
+            CancellationToken cancellationToken = default)
+        {
+            LastProjectId = projectId;
+            LastInput = input;
+            return Task.FromResult(TaskCreateResult.Created(Guid.NewGuid()));
+        }
+    }
+
     private sealed class SelectingDashboardService(DashboardSnapshot first, DashboardSnapshot second) : IDashboardService
     {
         public Guid? LastProjectId { get; private set; }
@@ -926,7 +991,8 @@ public sealed class HomeLiveRenderingTests
         public static async Task<HomeHost> StartAsync(
             IDashboardService dashboard,
             IRunQueryService runQuery,
-            TimeSpan refreshInterval)
+            TimeSpan refreshInterval,
+            ITaskService? tasks = null)
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -938,6 +1004,7 @@ public sealed class HomeLiveRenderingTests
             services.AddSingleton(dashboard);
             services.AddSingleton(runQuery);
             AddBoardServices(services);
+            services.AddSingleton<ITaskService>(tasks ?? new StubTaskService());
             services.AddRazorComponents();
 
             var provider = services.BuildServiceProvider();

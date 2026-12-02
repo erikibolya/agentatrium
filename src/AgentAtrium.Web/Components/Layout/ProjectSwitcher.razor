@@ -39,7 +39,8 @@
         }
     }
 
-    private void SelectAsync(ChangeEventArgs args)
+    /// <summary>Test seam and the select handler; it preserves the current page.</summary>
+    public void SelectAsync(ChangeEventArgs args)
     {
         if (!Guid.TryParse(args.Value?.ToString(), out var projectId))
         {

@@ -39,6 +39,23 @@
        data-testid="nav-runs"
        aria-current="@(Current == "runs" ? "page" : null)"
        class="@ItemClass(Current == "runs")">Runs</a>
+
+    <a href="/projects"
+       data-testid="nav-projects"
+       aria-current="@(Current == "projects" ? "page" : null)"
+       class="@ItemClass(Current == "projects")">Projects</a>
+
+    <a href="/settings"
+       data-testid="nav-settings"
+       aria-current="@(Current == "settings" ? "page" : null)"
+       class="@ItemClass(Current == "settings")">Settings</a>
+
+    <a href="/workers"
+       data-testid="nav-workers"
+       aria-current="@(Current == "workers" ? "page" : null)"
+       class="@ItemClass(Current == "workers")">Workers</a>
+
+    <ThemeToggle />
 </nav>
 
 @code {

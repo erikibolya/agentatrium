@@ -229,7 +229,8 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("No verdict", rendered);
         Assert.Contains(">Diff stat</h2>", html);
         Assert.Contains("bg-[#f87171]", html);
-        Assert.DoesNotContain("<button", html);
+        Assert.DoesNotContain("data-testid=\"review-approve\"", html);
+        Assert.DoesNotContain("data-testid=\"review-reject\"", html);
         Assert.DoesNotContain("_detail.AgentInitials", html);
         Assert.DoesNotContain("_detail.AgentColor", html);
 
@@ -740,6 +741,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         services.AddSingleton<LoopControlService>();
         services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
         services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
+        services.AddSingleton<AgentAtrium.Web.Services.ITaskService>(new StubTaskService());
         services.AddSingleton<DashboardService>();
         services.AddSingleton<IDashboardService>(services => services.GetRequiredService<DashboardService>());
         services.AddSingleton<NavigationManager>(navigation);

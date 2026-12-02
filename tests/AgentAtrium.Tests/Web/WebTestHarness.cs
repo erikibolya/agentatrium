@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.JSInterop;
@@ -179,4 +180,30 @@ internal sealed class EmptyProjectDirectory : AgentAtrium.Web.Services.IProjectD
     public Task<IReadOnlyList<AgentAtrium.Web.Services.ProjectOption>> ListAsync(
         CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<AgentAtrium.Web.Services.ProjectOption>>([]);
+}
+
+/// <summary>A task service that never touches Postgres; rendering tests that only read the board.</summary>
+internal sealed class StubTaskService : AgentAtrium.Web.Services.ITaskService
+{
+    public Task<AgentAtrium.Web.Services.TaskFormOptions> GetFormAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AgentAtrium.Web.Services.TaskFormOptions([]));
+
+    public Task<AgentAtrium.Web.Services.TaskCreateResult> CreateAsync(
+        Guid projectId,
+        AgentAtrium.Web.Services.TaskCreateInput input,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Services.TaskCreateResult.Failed(
+            "The task service is not exercised by this rendering test."));
+}
+
+/// <summary>A navigation manager that satisfies the project switcher without a browser.</summary>
+internal sealed class StubNavigationManager : NavigationManager
+{
+    public StubNavigationManager() => Initialize("http://localhost/", "http://localhost/");
+
+    public List<string> Navigations { get; } = [];
+
+    protected override void NavigateToCore(string uri, bool forceLoad) => Navigations.Add(uri);
 }

@@ -103,6 +103,21 @@ public sealed class UiPolishContractTests
     }
 
     [Fact]
+    public void LightMode_HasAToggleAndAPaletteOverride()
+    {
+        var navigation = ReadRepoFile("src/AgentAtrium.Web/Components/Layout/AppNavigation.razor");
+        Assert.Contains("ThemeToggle", navigation);
+
+        var css = ReadRepoFile("web/src/app.css");
+        Assert.Contains("html.light", css);
+        Assert.Contains("--color-atrium-bg: #f4f7fb", css);
+        Assert.Contains("[class^=\"bg-[#0b1120]\"]", css);
+
+        var script = ReadRepoFile("src/AgentAtrium.Web/wwwroot/js/theme.js");
+        Assert.Contains("atriumToggleTheme", script);
+    }
+
+    [Fact]
     public void OfficeRoute_ExistsForTheSharedNavigation()
     {
         var route = typeof(AgentAtrium.Web.Components.Pages.OfficePage)

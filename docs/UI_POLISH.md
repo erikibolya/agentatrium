@@ -124,3 +124,36 @@ padding. The canvas is intentionally lower density than the first version.
 Every shape is drawn procedurally with PixiJS `Graphics` in `web/src/office-pixel.ts`. The
 reference is used only for composition and palette inspiration. Do not add ripped sprite sheets,
 screenshots, fonts or AGPL code from the reference project.
+
+## Project and task creation
+
+The operations floor is editable from the app, not only from SQL:
+
+- **New task** on the board opens a panel with title, description, acceptance criteria, role,
+  priority and max attempts. `TaskService` validates the fields, requires an agent for the chosen
+  role in that project, and persists a `Ready` task at `AvailableAt = now`. The panel reloads the
+  board and reports the new task in the Ready column.
+- **Projects** (`/projects`) lists every persisted project and opens its board, office, runs or
+  settings. The **New project** form persists the repository, branch, worker, verify command,
+  review mode and budget, and creates the default roster from the global role library: Aria
+  (Orchestrator), Milo (Programmer), Nova (Designer), Iris (Reviewer) and Lina (QA). The new
+  loop starts Stopped; start it on the board.
+- The shared **project switcher** in the Home and Settings headers preserves the current page and
+  writes the selected project to `?project=` (or `/settings/{id}`). The old project card remains a
+  read-only summary.
+
+## Settings density
+
+The project form stays a two-column grid. Agents and roles are compact `details` cards: the
+summary shows the avatar/initials, name, role, effective model and run count; opening the card
+reveals the editable fields. **+ Add agent** is a visible expander instead of a full-width form.
+Roles are global (one library shared by every project); the per-project override is the agent's
+model. A role edit is the fallback for agents without an override.
+
+## Light mode
+
+The header has a `◐ Theme` toggle. The choice is stored in `localStorage` under `atrium-theme` and
+applied before the first paint. `web/src/app.css` defines a light palette under `html.light` and
+overrides the dark chrome classes for backgrounds, borders and primary/muted text. Accent colours
+(cyan, lime, pink, amber, emerald, red) keep their meaning. The office canvas is already a light
+floor with a dark wall; it is intentionally unchanged by the chrome toggle.

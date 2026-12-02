@@ -3,6 +3,7 @@
 @using AgentAtrium.Web.Models
 @inject IDashboardService Dashboard
 @inject IRunQueryService RunQuery
+@inject ITaskService Tasks
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
@@ -155,6 +156,12 @@ else
                                 <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">@Snapshot.ProjectName</h1>
                                 <p class="mt-2 max-w-2xl text-[14px] leading-6 text-[#94a3b8]">A live operations floor for autonomous agents. Board first, office second, real OpenCode sessions underneath.</p>
                             </div>
+                            <button type="button"
+                                    data-testid="new-task-button"
+                                    class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
+                                    @onclick="OpenNewTaskAsync">
+                                <span class="text-[15px] leading-none">+</span> New task
+                            </button>
                         </div>
                     </section>
 
@@ -168,6 +175,67 @@ else
                             </div>
                         }
                     </section>
+
+                    @if (_taskMessage is not null)
+                    {
+                        <p data-testid="new-task-message" role="status" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_taskMessage</p>
+                    }
+
+                    @if (_showNewTask)
+                    {
+                        <section data-testid="new-task-panel" class="mt-4 rounded-2xl border border-[#38bdf8]/25 bg-[#111827]/90 p-4 lg:p-5">
+                            <div class="flex items-start justify-between gap-3">
+                                <div>
+                                    <p class="font-mono text-[11px] uppercase tracking-[0.18em] text-[#38bdf8]">New task</p>
+                                    <h2 class="mt-1 text-[17px] font-semibold text-white">Add work to the queue</h2>
+                                </div>
+                                <button type="button" class="rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTask">Close</button>
+                            </div>
+
+                            @if (_taskError is not null)
+                            {
+                                <p data-testid="new-task-error" role="alert" class="mt-3 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_taskError</p>
+                            }
+
+                            <form class="mt-4 grid gap-3 lg:grid-cols-2" @onsubmit="CreateTaskAsync" @onsubmit:preventDefault>
+                                <label class="lg:col-span-2">
+                                    <span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Title</span>
+                                    <input data-testid="new-task-title" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_newTask.Title" />
+                                </label>
+                                <label class="lg:col-span-2">
+                                    <span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Description</span>
+                                    <textarea data-testid="new-task-description" rows="3" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] leading-5 text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_newTask.Description"></textarea>
+                                </label>
+                                <label class="lg:col-span-2">
+                                    <span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Acceptance criteria</span>
+                                    <textarea data-testid="new-task-acceptance" rows="2" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] leading-5 text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_newTask.AcceptanceCriteria"></textarea>
+                                </label>
+                                <label>
+                                    <span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Role</span>
+                                    <select data-testid="new-task-role" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_newTask.RoleId">
+                                        @foreach (var role in _taskRoles)
+                                        {
+                                            <option value="@role.RoleId">@role.RoleName · @role.AgentName</option>
+                                        }
+                                    </select>
+                                </label>
+                                <div class="grid grid-cols-2 gap-3">
+                                    <label>
+                                        <span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Priority</span>
+                                        <input data-testid="new-task-priority" type="number" min="1" max="5" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_newTask.Priority" />
+                                    </label>
+                                    <label>
+                                        <span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Max attempts</span>
+                                        <input data-testid="new-task-attempts" type="number" min="1" max="10" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_newTask.MaxAttempts" />
+                                    </label>
+                                </div>
+                                <div class="flex items-center justify-end gap-2 lg:col-span-2">
+                                    <button type="button" class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTask">Cancel</button>
+                                    <button type="submit" data-testid="new-task-submit" disabled="@_taskBusy" class="rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/70 disabled:opacity-40">Add task</button>
+                                </div>
+                            </form>
+                        </section>
+                    }
 
                     <div class="mt-4 flex gap-4 overflow-x-auto pb-4 scrollbar-thin" data-testid="board">
                         @foreach (var column in Columns)
@@ -394,6 +462,12 @@ else
     private long _loadVersion;
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
+    private bool _showNewTask;
+    private bool _taskBusy;
+    private string? _taskError;
+    private string? _taskMessage;
+    private TaskCreateInput _newTask = new();
+    private IReadOnlyList<TaskRoleOption> _taskRoles = [];
 
     private DashboardSnapshot Snapshot => _snapshot!;
 
@@ -484,6 +558,9 @@ else
     /// <summary>The project selected by the URL (<c>?project=</c>) or the default oldest project.</summary>
     [SupplyParameterFromQuery(Name = "project")]
     public Guid? ProjectId { get; set; }
+
+    /// <summary>Test seam for the new-task form; the panel binds the same object.</summary>
+    public TaskCreateInput NewTaskDraft => _newTask;
 
     protected override async Task OnInitializedAsync()
     {
@@ -778,6 +855,93 @@ else
         await ReplaceUrlAsync(projectId);
         await RefreshAsync();
         StateHasChanged();
+    }
+
+    /// <summary>Opens the new-task panel and loads the roles that have an agent in this project.</summary>
+    public async Task OpenNewTaskAsync()
+    {
+        _taskError = null;
+        _taskMessage = null;
+        _showNewTask = true;
+
+        if (Snapshot.ProjectId is not { } projectId)
+        {
+            _taskError = "The board has no persisted project.";
+            return;
+        }
+
+        try
+        {
+            var form = await Tasks.GetFormAsync(projectId);
+            _taskRoles = form.Roles;
+            _newTask = new TaskCreateInput
+            {
+                RoleId = _taskRoles.FirstOrDefault()?.RoleId ?? Guid.Empty,
+                Priority = 2,
+                MaxAttempts = 3
+            };
+
+            if (_taskRoles.Count == 0)
+            {
+                _taskError = "This project has no agents. Add an agent in Settings before creating a task.";
+            }
+        }
+        catch (Exception)
+        {
+            _taskRoles = [];
+            _taskError = "The task form could not be loaded from the database.";
+        }
+
+        StateHasChanged();
+    }
+
+    public void CloseNewTask()
+    {
+        _showNewTask = false;
+        _taskError = null;
+    }
+
+    /// <summary>Persists the new task and reloads the board so the card appears in Ready.</summary>
+    public async Task CreateTaskAsync()
+    {
+        if (_taskBusy)
+        {
+            return;
+        }
+
+        _taskBusy = true;
+        _taskError = null;
+        _taskMessage = null;
+
+        if (Snapshot.ProjectId is not { } projectId)
+        {
+            _taskBusy = false;
+            _taskError = "The board has no persisted project.";
+            return;
+        }
+
+        try
+        {
+            var result = await Tasks.CreateAsync(projectId, _newTask);
+            if (!result.Succeeded)
+            {
+                _taskError = result.Error;
+                return;
+            }
+
+            _showNewTask = false;
+            _taskMessage = $"Task added to Ready ({result.TaskId!.Value.ToString()[..8]}).";
+            await RefreshAsync();
+        }
+        catch (Exception)
+        {
+            _taskError = "The task could not be saved to the database.";
+        }
+        finally
+        {
+            _taskBusy = false;
+            StateHasChanged();
+        }
     }
 
     /// <summary>Switches to the board and keeps the address bar addressable.</summary>

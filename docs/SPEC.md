@@ -339,13 +339,14 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - Deep navy chrome (`#0f172a` / `#111827`), `#172033` cards, `#334155` borders, `#e2e8f0` text and `#94a3b8` muted text.
 - Cyan `#38bdf8` is the brand, link and selection accent; lime `#a3e635` is working/healthy, pink `#f472b6` is review/thinking, amber `#fbbf24` needs a human, emerald `#34d399` is done and red `#f87171` is a failure.
 - Cards use `rounded-2xl` with 16-20 px padding; section labels are 10-11 px uppercase, body 12-13 px, titles 15-16 px and buttons 12 px. The full contract is in `docs/UI_POLISH.md`.
-- `Components/Layout/AppNavigation.razor` renders Board / Office / Runs on every page. Board is `/`, Office is `/office`, Runs is `/runs`; the active item uses a cyan tint and `aria-current="page"`. The run pages keep the read-only / review-gate badge.
+- `Components/Layout/AppNavigation.razor` renders Board / Office / Runs / Projects / Settings / Workers on every page. Board is `/`, Office is `/office`, Runs is `/runs`, Projects is `/projects`; the active item uses a cyan tint and `aria-current="page"`. The run pages keep the read-only / review-gate badge. A `◐ Theme` button toggles the light palette; the choice is stored in `localStorage` and applied before the first paint.
 
 ### Board (default)
 
 - Columns: Ready, Working, Review, Done.
 - Order: ascending priority (1 is highest), then `CreatedAt`; `StartedAt` does not affect the order, so a released or recovered task returns to its queue position.
 - Card: title, role, priority, agent avatar, elapsed time, and the newest persisted run of that task: run id, status, attempt, verify result (`verified`, `verify failed`, `no verify`), exit code, commit (short), branch, cost, ended time and the failure reason. A task without a run says `No run yet`; the card never invents evidence.
+- **New task** opens a panel with title, description, acceptance criteria, role, priority and max attempts. The task is validated, persisted as `Ready` at `AvailableAt = now` and appears in the Ready column; the chosen role must have an agent in the project.
 - Click a card: select the task (and its agent when one is persisted) in the detail panel.
 - Detail panel: for a selected task, the latest persisted run from `RunQueryService.GetAsync(runId)` — summary, diff stat, commit/branch/worktree, verify command/exit/stdout/stderr excerpt, failure and feedback, and the real `RunEvents` timeline (type + time, or `No run events recorded.`). For an agent selection it shows the persisted state, current task and cost with `No run selected.`. The panel is read-only and has no role scripts, tool-call list or disabled controls.
 - Supervisor card: loop state pill, stop reason/detail, claimable queue depth, active task, last supervisor tick, last lease recovery count/time or its error, and worker-alive dot. Start is offered only while Stopped, Pause/Stop while Running, and Resume/Stop while Paused. An action re-reads the durable row; an invalid or lost race shows a message and the real state instead of an optimistic change.
@@ -375,8 +376,10 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 
 ### Settings (M3+)
 
-- Projects, roles, agent instances, budgets, OpenCode servers, theme.
-- Start/Pause/Stop the loop per project is available on the board from M2.12a; Settings will add the project-level configuration behind it.
+- `/settings` (or `/settings/{projectId}`) edits the selected project, its agents, and the global role library. A global project switcher in the header preserves the page and selects the project; `/projects` lists every project and creates a new one with its default Aria/Milo/Nova/Iris/Lina roster.
+- Agents and roles are compact collapsible cards; opening a card reveals the fields, and `+ Add agent` is a visible expander. Roles are global; the per-project override is the agent's model.
+- Themes: the dark operations floor is the default; the header toggle switches the chrome to the documented light palette. The office canvas keeps its own light floor in both themes.
+- Start/Pause/Stop the loop per project is available on the board from M2.12a.
 
 ## 12. Safety and budgets
 

@@ -299,6 +299,8 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
             ReviewerRoleName = "Reviewer"
         }));
         services.AddSingleton<ProjectSettingsService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
+        services.AddSingleton<NavigationManager>(new StubNavigationManager());
 
         await using var provider = services.BuildServiceProvider();
         await using var renderer = new ComponentTestRenderer(provider);
