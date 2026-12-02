@@ -82,6 +82,28 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task TickAsync_StartsAStoppedLoopWhenWorkAppears()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Stopped,
+            taskStatus: WorkItemStatus.Ready);
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var source = new RecordingWorkSource { Next = ClaimedWork(graph) };
+        var executor = new RecordingRunExecutor();
+        var worker = CreateWorker(state, time, source, executor: executor);
+
+        var outcome = await worker.TickAsync();
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Single(executor.Claims);
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Null(loop.StopReason);
+    }
+
+    [Fact]
     public async Task TickAsync_WhenTheLoopIsIdle_ClearsTheActiveTask()
     {
         await SeedProjectWithLoopAsync(LoopStatus.Stopped);

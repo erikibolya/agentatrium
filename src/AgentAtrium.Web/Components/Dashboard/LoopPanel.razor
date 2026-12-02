@@ -85,7 +85,13 @@
         </p>
 
         <div class="mt-3 flex gap-2">
-            @if (_status.Status == LoopStatus.Stopped)
+            @if (_status.Status == LoopStatus.Stopped && _status.StopReason == LoopStopReason.QueueEmpty)
+            {
+                <p data-testid="loop-auto-wait" class="rounded-xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] px-3 py-2 text-[11px] leading-4 text-[#bae6fd]">
+                    Waiting for work · the loop restarts automatically when a task is ready.
+                </p>
+            }
+            else if (_status.Status == LoopStatus.Stopped)
             {
                 <button type="button"
                         data-loop-action="start"
