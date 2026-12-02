@@ -184,10 +184,13 @@ live**; if not, check `opencode` logs and the dedicated password, never print th
 auth file.
 
 First-run seed values are in `compose.yaml`: project `AgentAtrium Preview`, repo `/workspace`,
-verify `dotnet build AgentAtrium.slnx`, model `opencode/big-pickle`, agent `build`, and demo data
-disabled. A non-empty database is not reseeded. The dedicated server exposes the free
-`opencode/*` models; the shared server's `anthropic/*` list is not available to the isolated
-service.
+verify `dotnet build AgentAtrium.slnx`, model `deepseek/deepseek-flash`, agent `build`, and demo
+data disabled. A non-empty database is not reseeded.
+
+The dedicated server must carry the same paid OpenCode account data as the main server (`opencode.db`
++ `-wal`/`-shm` copied into its data volume while stopped, `chown 1000:1000`). Without it the
+model list only exposes the free `opencode/*` catalog and runs hit `provider.free-limit`. Confirm
+`opencode models` lists `deepseek/deepseek-flash` before the first Start.
 
 If the dedicated OpenCode data volume is root-owned on first start, initialize it once:
 

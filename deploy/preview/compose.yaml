@@ -65,10 +65,11 @@ services:
       # here. The preview verifies with a build; a full `dotnet test` verify needs a Docker-enabled
       # runner, which is later work. The local default seed still uses `dotnet test`.
       AgentAtrium__Seed__VerifyCommand: dotnet build AgentAtrium.slnx
-      # The dedicated server's model list in this environment contains the free opencode/*
-      # models, not the local anthropic/openai defaults. Pin one exposed model for every role;
-      # a mismatch fails at model selection during the run.
-      AgentAtrium__Seed__Model: opencode/big-pickle
+      # Use the same paid DeepSeek/OpenCode account as the main OpenCode server. The dedicated
+      # service must carry the main account data (opencode.db) in its data volume; with only the
+      # free opencode/* catalog, runs hit provider.free-limit. Pin the account's model for every
+      # role; a mismatch fails at model selection during the run.
+      AgentAtrium__Seed__Model: deepseek/deepseek-flash
 
       OpenCode__BaseUrl: http://opencode:4096
       OpenCode__Username: opencode

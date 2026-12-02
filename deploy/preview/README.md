@@ -247,17 +247,19 @@ The `stat` output is metadata only; never print the auth file contents.
    | Repo path (host) | `/mnt/user/Development/repos/AgentAtrium-preview` |
    | Default branch | `dev` |
    | Verify | `dotnet build AgentAtrium.slnx` |
-   | Model | `opencode/big-pickle` |
+   | Model | `deepseek/deepseek-flash` |
    | Agent name | `build` |
    | Demo data | disabled |
 
-   **Model.** The isolated dedicated server's model list in this environment contains the free
-   `opencode/*` models; it does not expose the local `anthropic/claude-sonnet-5-5` or the
-   Designer/QA `openai/*` defaults. The preview therefore pins every seeded role to
-   `opencode/big-pickle`. If the target server exposes different models, override
-   `AgentAtrium__Seed__Model` deliberately before the first seed; a model the server does not
-   expose fails at model selection during the run. The model can also be corrected per role in
-   the existing database only before the next claim; the env override applies to a fresh seed.
+   **Model.** The dedicated server must carry the **same paid OpenCode account data as the main
+   server**; otherwise its model list only exposes the free `opencode/*` catalog and every run
+   ends with `provider.free-limit: Free usage limit reached`. Copy the main server's
+   `opencode.db` (and `-wal`/`-shm`) into the dedicated OpenCode data volume while the dedicated
+   service is stopped, `chown 1000:1000`, start it, and confirm `opencode models` lists
+   `deepseek/deepseek-flash`. The preview pins every seeded role to that model. If the target
+   server exposes different models, override `AgentAtrium__Seed__Model` deliberately before the
+   first seed. The model can also be corrected per role in the existing database before the next
+   claim; the env override applies to a fresh seed.
 
    **Agent name.** The dedicated server exposes only the built-in agents `build`, `general`,
    `explore` and `plan`. The seeded role names (`programmer`, `reviewer`, `qa`, …) do not exist
