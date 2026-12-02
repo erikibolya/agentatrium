@@ -132,6 +132,7 @@ public sealed class SupervisorPipelineTests(PostgresFixture fixture) : DatabaseT
         var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
         Assert.Equal(AgentState.Idle, agent.State);
         Assert.Null(agent.CurrentTask);
+        Assert.NotNull(agent.StateChangedAt);
         Assert.Equal(FakeCostPerSession * runs.Count, agent.CostToday);
 
         var loopRow = await db.ProjectLoops.AsNoTracking().SingleAsync(row => row.ProjectId == seeded.Project.Id);
@@ -223,6 +224,7 @@ public sealed class SupervisorPipelineTests(PostgresFixture fixture) : DatabaseT
 
         var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
         Assert.Equal(AgentState.Error, agent.State);
+        Assert.Null(agent.CurrentTask);
 
         var loopRow = await db.ProjectLoops.AsNoTracking().SingleAsync();
         Assert.Equal(LoopStatus.Stopped, loopRow.Status);

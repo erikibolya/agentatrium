@@ -15,11 +15,13 @@ namespace AgentAtrium.Supervisor;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The executor owns the run row and the successful <see cref="WorkItemStatus.Running"/> ->
-/// <see cref="WorkItemStatus.Review"/> transaction. This class owns everything after that:
-/// leaving the task in Review for the M3 reviewer gate (the default), the explicit legacy
-/// auto-complete policy, failure retry/block, the agent's state and cost, and the transition
-/// evidence. It never changes the executor, the queue schema or the run row.
+/// The executor owns the run row, the successful <see cref="WorkItemStatus.Running"/> ->
+/// <see cref="WorkItemStatus.Review"/> transaction and the live <see cref="AgentState.Working"/>
+/// start state. This class owns everything after that on a normal completion: leaving the task in
+/// Review for the M3 reviewer gate (the default), the explicit legacy auto-complete policy, failure
+/// retry/block, the terminal agent state and cost, and the transition evidence. Lease recovery
+/// writes the same terminal agent state when a crash left the run terminal but the lifecycle never
+/// ran. This class never changes the executor, the queue schema or the run row.
 /// </para>
 /// <para>
 /// Every durable decision is guarded first: a successful task completes only while it is still
@@ -187,6 +189,7 @@ public sealed class RunLifecycle(
                 {
                     agentRows = await UpdateAgentAsync(
                         db,
+                        run.Id,
                         run.AgentInstanceId,
                         AgentState.Idle,
                         run.CostUsd,
@@ -345,6 +348,7 @@ public sealed class RunLifecycle(
                 {
                     agentRows = await UpdateAgentAsync(
                         db,
+                        run.Id,
                         run.AgentInstanceId,
                         AgentState.Idle,
                         run.CostUsd,
@@ -664,7 +668,14 @@ public sealed class RunLifecycle(
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var rows = await UpdateAgentAsync(db, run.AgentInstanceId, state, run.CostUsd, now, cancellationToken);
+        var rows = await UpdateAgentAsync(
+            db,
+            run.Id,
+            run.AgentInstanceId,
+            state,
+            run.CostUsd,
+            now,
+            cancellationToken);
 
         if (rows != 1)
         {
@@ -677,22 +688,61 @@ public sealed class RunLifecycle(
         return new AgentUpdate(rows == 1, rows == 1 ? run.CostUsd : 0m);
     }
 
+    /// <summary>
+    /// Adds the completed run's cost and, when no other run for the same agent is still active,
+    /// publishes the terminal state. If a newer run owns the agent, its live Working state and
+    /// current task win; the older run still adds its cost. One conditional statement keeps the
+    /// cost and the state decision together.
+    /// </summary>
     private static Task<int> UpdateAgentAsync(
         AtriumDbContext db,
+        Guid completedRunId,
         Guid agentId,
         AgentState state,
         decimal cost,
         DateTimeOffset now,
-        CancellationToken cancellationToken) =>
-        db.Agents
-            .Where(agent => agent.Id == agentId)
-            .ExecuteUpdateAsync(
-                setters => setters
-                    .SetProperty(agent => agent.State, state)
-                    .SetProperty(agent => agent.CurrentTask, (string?)null)
-                    .SetProperty(agent => agent.StateChangedAt, now)
-                    .SetProperty(agent => agent.CostToday, agent => agent.CostToday + cost),
-                cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        var stateName = state.ToString();
+
+        return db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "Agents" AS a
+            SET "State" = CASE
+                    WHEN EXISTS (
+                        SELECT 1
+                        FROM "Runs" AS active
+                        WHERE active."AgentInstanceId" = a."Id"
+                          AND active."Id" <> {completedRunId}
+                          AND active."Status" IN ('Starting', 'Running', 'WaitingForApproval')
+                    ) THEN a."State"
+                    ELSE CAST({stateName} AS character varying(32))
+                END,
+                "CurrentTask" = CASE
+                    WHEN EXISTS (
+                        SELECT 1
+                        FROM "Runs" AS active
+                        WHERE active."AgentInstanceId" = a."Id"
+                          AND active."Id" <> {completedRunId}
+                          AND active."Status" IN ('Starting', 'Running', 'WaitingForApproval')
+                    ) THEN a."CurrentTask"
+                    ELSE NULL
+                END,
+                "StateChangedAt" = CASE
+                    WHEN EXISTS (
+                        SELECT 1
+                        FROM "Runs" AS active
+                        WHERE active."AgentInstanceId" = a."Id"
+                          AND active."Id" <> {completedRunId}
+                          AND active."Status" IN ('Starting', 'Running', 'WaitingForApproval')
+                    ) THEN a."StateChangedAt"
+                    ELSE {now}
+                END,
+                "CostToday" = a."CostToday" + {cost}
+            WHERE a."Id" = {agentId}
+            """,
+            cancellationToken);
+    }
 
     private async Task<Run?> LoadRunAsync(Guid? runId, CancellationToken cancellationToken)
     {

@@ -25,10 +25,11 @@ namespace AgentAtrium.Supervisor;
 /// </para>
 /// <para>
 /// The pipeline is <see cref="IRunExecutor.ExecuteAsync"/> followed by
-/// <see cref="IRunLifecycle.ApplyAsync"/>. The executor persists the run and the
-/// <see cref="WorkItemStatus.Running"/> -> <see cref="WorkItemStatus.Review"/> success transition;
-/// the lifecycle applies the temporary M2 review completion, retry, blocking and the agent state
-/// and cost. The loop only reports the resulting value.
+/// <see cref="IRunLifecycle.ApplyAsync"/>. The executor persists the run, the
+/// <see cref="WorkItemStatus.Running"/> -> <see cref="WorkItemStatus.Review"/> success transition
+/// and the live <see cref="AgentState.Working"/> start state; the lifecycle applies the temporary
+/// M2 review completion, retry, blocking and the terminal agent state and cost. The loop only
+/// reports the resulting value.
 /// </para>
 /// <para>
 /// Before asking for work, a Running loop evaluates three stop gates in order: the
