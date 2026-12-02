@@ -1685,8 +1685,9 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public virtual Task<WorktreeHandle> ResolveHandleAsync(
             Project project,
             TaskItem task,
-            CancellationToken cancellationToken = default) =>
-            Inner.ResolveHandleAsync(project, task, cancellationToken);
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.ResolveHandleAsync(project, task, cancellationToken, workerId);
 
         public virtual Task<WorktreeHandle> CreateAsync(
             Project project,
@@ -1697,14 +1698,16 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public virtual Task<WorktreeHandle> EnsureAsync(
             Project project,
             TaskItem task,
-            CancellationToken cancellationToken = default) =>
-            Inner.EnsureAsync(project, task, cancellationToken);
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.EnsureAsync(project, task, cancellationToken, workerId);
 
         public virtual Task<WorktreeEnsureResult> EnsureWithResultAsync(
             Project project,
             TaskItem task,
-            CancellationToken cancellationToken = default) =>
-            Inner.EnsureWithResultAsync(project, task, cancellationToken);
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
 
         public virtual Task<bool> IsDirtyAsync(
             WorktreeHandle handle,
@@ -1743,15 +1746,17 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             string sourceBranch,
             string expectedCommitSha,
             string? message = null,
-            CancellationToken cancellationToken = default) =>
-            Inner.MergeIntoDefaultBranchAsync(project, sourceBranch, expectedCommitSha, message, cancellationToken);
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.MergeIntoDefaultBranchAsync(project, sourceBranch, expectedCommitSha, message, cancellationToken, workerId);
 
         public virtual Task<bool> DeleteBranchAsync(
             Project project,
             string branch,
             bool force = false,
-            CancellationToken cancellationToken = default) =>
-            Inner.DeleteBranchAsync(project, branch, force, cancellationToken);
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.DeleteBranchAsync(project, branch, force, cancellationToken, workerId);
     }
 
     private sealed class BlockingCommitWorktreeService(IWorktreeService inner)

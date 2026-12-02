@@ -1,5 +1,9 @@
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Processes;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure;
+using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Api;
 using AgentAtrium.Web.Components;
@@ -26,6 +30,14 @@ builder.Services.AddScoped<WorkerRegistryService>();
 builder.Services.AddSingleton<WorkerCommandService>();
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
+
+// Worker-owned git/verify. Projects without an assigned worker still use the local services.
+builder.Services.AddSingleton<GitWorktreeService>();
+builder.Services.AddSingleton<WorkerGitWorktreeService>();
+builder.Services.AddSingleton<IWorktreeService>(services => services.GetRequiredService<WorkerGitWorktreeService>());
+builder.Services.AddSingleton<ProcessCommandRunner>();
+builder.Services.AddSingleton<WorkerCommandRunner>();
+builder.Services.AddSingleton<ICommandRunner>(services => services.GetRequiredService<WorkerCommandRunner>());
 
 var app = builder.Build();
 

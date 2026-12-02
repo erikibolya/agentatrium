@@ -290,7 +290,8 @@ public sealed class ReviewDecisionCoordinator(
                 run.BranchName!,
                 run.CommitSha!,
                 $"chore: merge reviewed run {run.BranchName}",
-                cancellationToken);
+                cancellationToken,
+                run.WorkerId);
         }
         catch (WorktreeException ex)
         {
@@ -930,7 +931,11 @@ public sealed class ReviewDecisionCoordinator(
             return new PruneOutcome(false, false, "The run has no worktree or branch to prune.");
         }
 
-        var handle = new WorktreeHandle(run.WorktreePath, run.BranchName, project.DefaultBranch);
+        var handle = new WorktreeHandle(
+            run.WorktreePath,
+            run.BranchName,
+            project.DefaultBranch,
+            run.WorkerId);
 
         try
         {
@@ -959,7 +964,8 @@ public sealed class ReviewDecisionCoordinator(
                 project,
                 run.BranchName,
                 force: true,
-                cancellationToken);
+                cancellationToken: cancellationToken,
+                workerId: run.WorkerId);
             return new PruneOutcome(true, deleted, null);
         }
         catch (WorktreeException ex)

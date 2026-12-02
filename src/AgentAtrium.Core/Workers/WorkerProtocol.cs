@@ -73,6 +73,19 @@ public static class WorkerCommandKinds
     public const string OpenCodeStats = "opencode.stats";
     public const string OpenCodeDiff = "opencode.diff";
     public const string OpenCodeInterrupt = "opencode.interrupt";
+
+    public const string GitResolveHandle = "git.resolveHandle";
+    public const string GitCreate = "git.create";
+    public const string GitEnsure = "git.ensure";
+    public const string GitIsDirty = "git.isDirty";
+    public const string GitCommitAll = "git.commitAll";
+    public const string GitDiffStat = "git.diffStat";
+    public const string GitDiffStatAgainstBase = "git.diffStatAgainstBase";
+    public const string GitResolveHead = "git.resolveHead";
+    public const string GitMerge = "git.merge";
+    public const string GitRemove = "git.remove";
+    public const string GitDeleteBranch = "git.deleteBranch";
+    public const string CommandRun = "command.run";
 }
 
 /// <summary>Request to create a worker and its one-time token.</summary>

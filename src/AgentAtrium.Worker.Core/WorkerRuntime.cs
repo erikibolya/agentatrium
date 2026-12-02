@@ -39,6 +39,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
     private Task? _commandLoop;
     private IWorkerApiClient? _client;
     private WorkerOpenCodeExecutor? _openCode;
+    private WorkerGitExecutor? _git;
     private WorkerConfig? _config;
 
     public WorkerRuntime(Func<WorkerConfig, IWorkerApiClient>? clientFactory = null)
@@ -80,11 +81,15 @@ public sealed class WorkerRuntime : IAsyncDisposable
         {
             _client = _clientFactory(_config);
             _openCode = new WorkerOpenCodeExecutor(_config);
+            _git = new WorkerGitExecutor(_config);
         }
         catch (Exception ex)
         {
             _client?.Dispose();
             _client = null;
+            _openCode?.Dispose();
+            _openCode = null;
+            _git = null;
             _cts.Dispose();
             _cts = null;
             _config = null;
@@ -100,7 +105,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
             "Connecting to the Atrium server…",
             Repositories: RepoScanner.Scan(_config.RepoRoot)));
         _loop = RunAsync(_cts.Token);
-        _commandLoop = RunCommandsAsync(_client, _openCode, _cts.Token);
+        _commandLoop = RunCommandsAsync(_client, _openCode, _git, _cts.Token);
     }
 
     public async Task StopAsync()
@@ -137,6 +142,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
 
         _openCode?.Dispose();
         _openCode = null;
+        _git = null;
         _client?.Dispose();
         _client = null;
         _config = null;
@@ -161,6 +167,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
     private async Task RunCommandsAsync(
         IWorkerApiClient client,
         WorkerOpenCodeExecutor openCode,
+        WorkerGitExecutor git,
         CancellationToken cancellationToken)
     {
         try
@@ -205,10 +212,15 @@ public sealed class WorkerRuntime : IAsyncDisposable
 
                 try
                 {
-                    var result = await openCode.ExecuteAsync(
-                        command.Kind,
-                        command.PayloadJson,
-                        cancellationToken);
+                    var result = command.Kind.StartsWith("opencode.", StringComparison.Ordinal)
+                        ? await openCode.ExecuteAsync(
+                            command.Kind,
+                            command.PayloadJson,
+                            cancellationToken)
+                        : await git.ExecuteAsync(
+                            command.Kind,
+                            command.PayloadJson,
+                            cancellationToken);
                     await client.CompleteCommandAsync(
                         command.Id,
                         new WorkerCommandResultRequest(true, result, null),

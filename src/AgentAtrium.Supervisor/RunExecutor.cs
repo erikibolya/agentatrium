@@ -880,7 +880,11 @@ public sealed class RunExecutor(
             // Resolve is deterministic and has no worktree side effect. Persist the handle with
             // CancellationToken.None before git runs; a crash after creation can then adopt or
             // recreate the worktree on the next attempt instead of wedging on DuplicateBranch.
-            handle = await worktrees.ResolveHandleAsync(project, task, cancellationToken);
+            handle = await worktrees.ResolveHandleAsync(
+                project,
+                task,
+                cancellationToken,
+                run.WorkerId);
         }
         catch (WorktreeException ex)
         {
@@ -904,7 +908,11 @@ public sealed class RunExecutor(
         WorktreeEnsureResult ensured;
         try
         {
-            ensured = await worktrees.EnsureWithResultAsync(project, task, cancellationToken);
+            ensured = await worktrees.EnsureWithResultAsync(
+                project,
+                task,
+                cancellationToken,
+                run.WorkerId);
         }
         catch (WorktreeException ex)
         {

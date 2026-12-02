@@ -893,17 +893,17 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
     {
         public const string BlockerFile = "prune-blocker.txt";
 
-        public Task<WorktreeHandle> ResolveHandleAsync(Project project, TaskItem task, CancellationToken cancellationToken = default) =>
-            inner.ResolveHandleAsync(project, task, cancellationToken);
+        public Task<WorktreeHandle> ResolveHandleAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
+            inner.ResolveHandleAsync(project, task, cancellationToken, workerId);
 
         public Task<WorktreeHandle> CreateAsync(Project project, TaskItem task, CancellationToken cancellationToken = default) =>
             inner.CreateAsync(project, task, cancellationToken);
 
-        public Task<WorktreeHandle> EnsureAsync(Project project, TaskItem task, CancellationToken cancellationToken = default) =>
-            inner.EnsureAsync(project, task, cancellationToken);
+        public Task<WorktreeHandle> EnsureAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
+            inner.EnsureAsync(project, task, cancellationToken, workerId);
 
-        public Task<WorktreeEnsureResult> EnsureWithResultAsync(Project project, TaskItem task, CancellationToken cancellationToken = default) =>
-            inner.EnsureWithResultAsync(project, task, cancellationToken);
+        public Task<WorktreeEnsureResult> EnsureWithResultAsync(Project project, TaskItem task, CancellationToken cancellationToken = default, Guid? workerId = null) =>
+            inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
 
         public Task<bool> IsDirtyAsync(WorktreeHandle handle, CancellationToken cancellationToken = default) =>
             inner.IsDirtyAsync(handle, cancellationToken);
@@ -928,14 +928,16 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             string sourceBranch,
             string expectedCommitSha,
             string? message = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null)
         {
             var result = await inner.MergeIntoDefaultBranchAsync(
                 project,
                 sourceBranch,
                 expectedCommitSha,
                 message,
-                cancellationToken);
+                cancellationToken,
+                workerId);
 
             await File.WriteAllTextAsync(
                 Path.Combine(worktreePath, BlockerFile),
@@ -944,7 +946,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             return result;
         }
 
-        public Task<bool> DeleteBranchAsync(Project project, string branch, bool force = false, CancellationToken cancellationToken = default) =>
-            inner.DeleteBranchAsync(project, branch, force, cancellationToken);
+        public Task<bool> DeleteBranchAsync(Project project, string branch, bool force = false, CancellationToken cancellationToken = default, Guid? workerId = null) =>
+            inner.DeleteBranchAsync(project, branch, force, cancellationToken, workerId);
     }
 }

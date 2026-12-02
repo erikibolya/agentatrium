@@ -123,7 +123,8 @@ public sealed class ReviewGate(
         var handle = new WorktreeHandle(
             context.Run.WorktreePath!,
             context.Run.BranchName!,
-            context.Project.DefaultBranch);
+            context.Project.DefaultBranch,
+            context.Run.WorkerId);
 
         string headBefore;
         try
