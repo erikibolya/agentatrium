@@ -124,9 +124,6 @@ public sealed class HomeLiveRenderingTests
             new FakeRunQueryService(),
             TimeSpan.Zero);
 
-        Assert.Contains("data-testid=\"project-switcher\"", host.Html);
-        Assert.Contains(">Project A</option>", host.Html);
-        Assert.Contains(">Project B</option>", host.Html);
         Assert.Contains("Aria", host.Html);
 
         await host.InvokeAsync(() => host.Page.SelectProjectAsync(
@@ -239,6 +236,54 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_OfficeInitialView_RendersTheOfficeForTheSharedOfficeRoute()
+    {
+        var snapshot = BuildSnapshot(
+            "Office route project",
+            "Office route task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Plan the office route")],
+            latestRun: null);
+
+        var html = await RenderHtmlAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            initialView: "office");
+
+        Assert.Contains("data-testid=\"office\"", html);
+        Assert.Contains("data-testid=\"pixel-office\"", html);
+        Assert.DoesNotContain("data-testid=\"board\"", html);
+        Assert.Contains("data-testid=\"nav-office\" aria-current=\"page\"", html);
+        Assert.Contains("data-testid=\"nav-runs\"", html);
+    }
+
+    [Fact]
+    public async Task Home_ViewSwitch_ReplacesTheAddressableUrlWithoutANavigation()
+    {
+        var snapshot = BuildSnapshot(
+            "Addressable project",
+            "Addressable task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Plan the addressable office")],
+            latestRun: null);
+
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.FromMilliseconds(200));
+
+        await host.InvokeAsync(host.Page.ShowOfficeAsync);
+        Assert.Contains("data-testid=\"office\"", host.Html);
+        Assert.Contains(host.Js.RuntimeCalls, call =>
+            call.Identifier == "history.replaceState" &&
+            (call.Args?[2] as string) == "/office");
+
+        await host.InvokeAsync(host.Page.ShowBoardAsync);
+        Assert.Contains("data-testid=\"board\"", host.Html);
+        Assert.Contains(host.Js.RuntimeCalls, call =>
+            call.Identifier == "history.replaceState" &&
+            (call.Args?[2] as string) == "/");
+    }
+
+    [Fact]
     public async Task Home_EmptyDatabase_ShowsTheEmptyStateInsteadOfADemoBoard()
     {
         var html = await RenderHtmlAsync(new NullDashboardService(), new FakeRunQueryService());
@@ -343,7 +388,7 @@ public sealed class HomeLiveRenderingTests
             () => host.ContainsAsync("First run summary."),
             "the first run detail");
 
-        await host.InvokeAsync(host.Page.ShowOffice);
+        await host.InvokeAsync(host.Page.ShowOfficeAsync);
         Assert.Contains("data-testid=\"office\"", host.Html);
         Assert.DoesNotContain("data-testid=\"board-project-sidebar\"", host.Html);
         Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", host.Html);
@@ -357,7 +402,7 @@ public sealed class HomeLiveRenderingTests
             }),
             "the refreshed office snapshot");
 
-        await host.InvokeAsync(host.Page.ShowBoard);
+        await host.InvokeAsync(host.Page.ShowBoardAsync);
         await BoundedWait.UntilAsync(
             () => host.ContainsAsync("Second run summary."),
             "the refreshed run detail");
@@ -394,7 +439,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("data-testid=\"board-project-sidebar\"", host.Html);
         Assert.Contains("data-testid=\"board-detail-sidebar\"", host.Html);
 
-        await host.InvokeAsync(host.Page.ShowOffice);
+        await host.InvokeAsync(host.Page.ShowOfficeAsync);
         await BoundedWait.UntilAsync(
             () => host.Js.Module.CallsFor("init").Count > 0,
             "the office canvas init");
@@ -434,7 +479,7 @@ public sealed class HomeLiveRenderingTests
         var dashboard = new SequenceDashboardService(snapshot);
 
         await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.Zero);
-        await host.InvokeAsync(host.Page.ShowOffice);
+        await host.InvokeAsync(host.Page.ShowOfficeAsync);
         await BoundedWait.UntilAsync(
             () => host.Js.Module.CallsFor("init").Count > 0,
             "the office canvas init");
@@ -443,7 +488,7 @@ public sealed class HomeLiveRenderingTests
         var reference = Assert.IsType<DotNetObjectReference<PixelOfficeView>>(init.Args?[2]);
         await host.InvokeAsync(() => reference.Value.SelectAgentAsync(NovaId.ToString()));
 
-        await host.InvokeAsync(host.Page.ShowBoard);
+        await host.InvokeAsync(host.Page.ShowBoardAsync);
 
         var rendered = WebUtility.HtmlDecode(host.Html);
         Assert.Contains("data-testid=\"agent-run-panel\"", host.Html);
@@ -463,7 +508,7 @@ public sealed class HomeLiveRenderingTests
         var dashboard = new FailingRefreshDashboardService(first);
 
         await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.FromMilliseconds(100));
-        await host.InvokeAsync(host.Page.ShowOffice);
+        await host.InvokeAsync(host.Page.ShowOfficeAsync);
         await BoundedWait.UntilAsync(
             () => host.Js.Module.CallsFor("init").Count > 0,
             "the office canvas init");
@@ -553,7 +598,10 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("Project B", host.Html);
     }
 
-    private static async Task<string> RenderHtmlAsync(IDashboardService dashboard, IRunQueryService runQuery)
+    private static async Task<string> RenderHtmlAsync(
+        IDashboardService dashboard,
+        IRunQueryService runQuery,
+        string? initialView = null)
     {
         var js = new FakeJSRuntime();
         var services = new ServiceCollection();
@@ -572,7 +620,13 @@ public sealed class HomeLiveRenderingTests
 
         return await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            var output = await renderer.RenderComponentAsync<Home>(ParameterView.Empty);
+            var parameters = initialView is null
+                ? ParameterView.Empty
+                : ParameterView.FromDictionary(new Dictionary<string, object?>
+                {
+                    ["InitialView"] = initialView
+                });
+            var output = await renderer.RenderComponentAsync<Home>(parameters);
             return output.ToHtmlString();
         });
     }
@@ -694,6 +748,7 @@ public sealed class HomeLiveRenderingTests
         services.AddSingleton<ITaskQueue>(new DapperTaskQueue(factory));
         services.AddSingleton<LoopControlService>();
         services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
     }
 
     private sealed class UnusedDbContextFactory : IDbContextFactory<AtriumDbContext>

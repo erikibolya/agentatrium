@@ -201,7 +201,19 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Home renders the loop panel for the persisted project and its persisted avatars | `RunPageRenderingTests.BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars` | ✅ |
 | Home without a project shows the empty board, never demo data | `RunPageRenderingTests.Home_WithoutAProject_ShowsAnEmptyBoardAndNoDemoData` | ✅ |
 | Home renders the loop panel with Start for a persisted Stopped project | `RunPageRenderingTests.Home_RendersTheLoopPanelForThePersistedProject` | ✅ |
-| Run pages declare the documented routes | `RunPageRenderingTests.RunPages_DeclareTheDocumentedRoutes` | ✅ |
+| Run pages declare the documented routes, including `/office` | `RunPageRenderingTests.RunPages_DeclareTheDocumentedRoutes` / `UiPolishContractTests.OfficeRoute_ExistsForTheSharedNavigation` | ✅ |
+| Runs header keeps Board, Office and Runs visible on `/runs` and `/runs/{id}` | `RunPageRenderingTests.RunsHeader_KeepsBoardOfficeAndRunsVisibleOnBothRunPages` | ✅ |
+| Board header uses the same Board/Office/Runs navigation | `RunPageRenderingTests.BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars` | ✅ |
+| The `/office` route renders Home with the office view on first render and highlights Office | `HomeLiveRenderingTests.Home_OfficeInitialView_RendersTheOfficeForTheSharedOfficeRoute` | ✅ |
+| Switching Board/Office replaces the address bar without resetting the live circuit | `HomeLiveRenderingTests.Home_ViewSwitch_ReplacesTheAddressableUrlWithoutANavigation` | ✅ |
+| UI polish palette, typography and card utility tokens stay documented and generated | `UiPolishContractTests.UiPolishDoc_RecordsThePaletteTypographyAndOfficeLayout` / `GeneratedCss_ContainsTheSharedPaletteAndCardUtilities` | ✅ |
+| Office sidebar uses the shared rounded-2xl card language and larger type | `OfficeSidebarRenderingTests.Sidebar_UsesTheSharedCardLanguageAndLargerReadableType` / `UiPolishContractTests.OfficeSidebar_UsesTheSharedCardLanguageAndReadableType` | ✅ |
+| Office layout stacks below xl and keeps the 360/380 px sidebar at xl/2xl | `PixelOfficeViewRenderingTests.OfficeChrome_StacksBelowXlAndUsesTheWideRoundedSidebarPanel` / `UiPolishContractTests.PixelOfficeView_ShowsTheWidePanelAtXlAndStacksBelowIt` | ✅ |
+| The canvas keeps the 1600x900 4 px grid and drops decorative clutter | `UiPolishContractTests.PixelCanvas_KeepsThe1600x900GridAndDropsTheDecorativeClutter` | ✅ |
+| A top-row desk/plaque/bubble click never selects the second row; both pods are covered | `web/test/office-geometry.test.mjs` ("a top-row desk click…", "top-row name plaques…", "the right pod…") | ✅ |
+| Second-row characters start below the first-row plaque, and hit regions do not overlap | `web/test/office-geometry.test.mjs` ("desk hit regions never overlap…", "second-row characters…") | ✅ |
+| The 1024/1200/1280/1440 layouts keep canvas type at 12 px or more | `web/test/office-geometry.test.mjs` ("the 1024, 1200, 1280 and 1440 layouts…") | ✅ |
+| Translucent canvas fills use the PixiJS 8 style object and blend as pixels | `web/test/office-geometry.test.mjs` ("translucent fills are Pixi style objects…") | ✅ |
 | Board projects the newest run per task and leaves tasks without a run empty | `DashboardServiceTests.GetSnapshot_ProjectsTheNewestRunPerTaskAndLeavesTasksWithoutARunEmpty` | ✅ |
 | Board selects the newest run per task in SQL with a window function and breaks ties on id | `DashboardServiceTests.GetSnapshot_SelectsTheNewestRunPerTaskInSqlAndBreaksTiesOnId` | ✅ |
 | A database without a project reads as null instead of an invented board | `DashboardServiceTests.GetSnapshot_WithoutAProject_ReturnsNullInsteadOfAnInventedBoard` | ✅ |
@@ -814,9 +826,10 @@ dotnet test AgentAtrium.slnx --filter FullyQualifiedName~TaskStateMachineTests
 # Database tests only
 dotnet test AgentAtrium.slnx --filter FullyQualifiedName~AgentAtrium.Tests.Database
 
-# Build web assets
+# Build web assets and run the canvas geometry tests
 npm ci --prefix web
 npm run build --prefix web
+npm test --prefix web
 
 # Run the app against local Postgres
 docker compose up -d --wait db
@@ -834,7 +847,8 @@ The integration tests start their own `postgres:17` container through Testcontai
 3. `docker pull postgres:17` (warm the Testcontainers image)
 4. `dotnet test -c Release` (includes the Postgres integration tests; Docker is available on `ubuntu-latest`)
 5. `npm ci` + `npm run build` in `web/`
-6. asset existence check
+6. `npm test` in `web/` (Node's test runner on the shared canvas geometry)
+7. asset existence check
 
 The generated CSS and JS are committed so a clean checkout runs without Node. CI only verifies that the built files exist and are non-empty; it does not diff them against the committed files.
 

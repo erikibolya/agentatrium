@@ -6,6 +6,8 @@ namespace AgentAtrium.Web.Components.Office;
 /// <summary>
 /// Labels and Tailwind tone classes shared by the office sidebar. The canvas keeps its own pixel
 /// palette in <c>office-pixel.ts</c>; these classes are only for the HTML chrome around it.
+/// Cyan is the brand and selection accent, lime means working/healthy, pink covers review and
+/// thinking, amber needs a human and red is a failure.
 /// </summary>
 public static class OfficeDisplay
 {
@@ -24,24 +26,24 @@ public static class OfficeDisplay
 
     public static string StateDot(AgentState state) => state switch
     {
-        AgentState.Working => "bg-lime-300",
-        AgentState.Thinking => "bg-violet-300",
-        AgentState.WaitingForApproval => "bg-amber-300",
-        AgentState.Error => "bg-red-300",
-        AgentState.Done => "bg-emerald-300",
-        AgentState.Offline => "bg-slate-600",
-        _ => "bg-slate-500"
+        AgentState.Working => "bg-[#a3e635]",
+        AgentState.Thinking => "bg-[#f472b6]",
+        AgentState.WaitingForApproval => "bg-[#fbbf24]",
+        AgentState.Error => "bg-[#f87171]",
+        AgentState.Done => "bg-[#34d399]",
+        AgentState.Offline => "bg-[#475569]",
+        _ => "bg-[#94a3b8]"
     };
 
     public static string StateChip(AgentState state) => state switch
     {
-        AgentState.Working => "border-lime-300/30 bg-lime-300/10 text-lime-200",
-        AgentState.Thinking => "border-violet-300/30 bg-violet-300/10 text-violet-200",
-        AgentState.WaitingForApproval => "border-amber-300/30 bg-amber-300/10 text-amber-200",
-        AgentState.Error => "border-red-300/30 bg-red-300/10 text-red-200",
-        AgentState.Done => "border-emerald-300/30 bg-emerald-300/10 text-emerald-200",
-        AgentState.Offline => "border-white/10 bg-white/[0.03] text-slate-500",
-        _ => "border-white/10 bg-white/[0.03] text-slate-300"
+        AgentState.Working => "border-[#a3e635]/30 bg-[#a3e635]/10 text-[#d9f99d]",
+        AgentState.Thinking => "border-[#f472b6]/30 bg-[#f472b6]/10 text-[#fbcfe8]",
+        AgentState.WaitingForApproval => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
+        AgentState.Error => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+        AgentState.Done => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]",
+        AgentState.Offline => "border-[#334155] bg-[#1e293b] text-[#94a3b8]",
+        _ => "border-[#334155] bg-[#1e293b] text-[#e2e8f0]"
     };
 
     public static string TaskStatusLabel(WorkItemStatus status) => status switch
@@ -58,13 +60,13 @@ public static class OfficeDisplay
 
     public static string TaskStatusDot(WorkItemStatus status) => status switch
     {
-        WorkItemStatus.Ready => "bg-sky-300",
-        WorkItemStatus.Running => "bg-lime-300",
-        WorkItemStatus.Review => "bg-violet-300",
-        WorkItemStatus.Blocked => "bg-red-300",
-        WorkItemStatus.Done => "bg-emerald-300",
-        WorkItemStatus.Cancelled => "bg-slate-600",
-        _ => "bg-slate-500"
+        WorkItemStatus.Ready => "bg-[#38bdf8]",
+        WorkItemStatus.Running => "bg-[#a3e635]",
+        WorkItemStatus.Review => "bg-[#f472b6]",
+        WorkItemStatus.Blocked => "bg-[#f87171]",
+        WorkItemStatus.Done => "bg-[#34d399]",
+        WorkItemStatus.Cancelled => "bg-[#475569]",
+        _ => "bg-[#94a3b8]"
     };
 
     // The verify badge reports the persisted verify exit code of the newest run. A missing exit
@@ -85,9 +87,9 @@ public static class OfficeDisplay
 
     public static string VerifyTone(TaskRunEvidence? run) => VerifyState(run) switch
     {
-        "verified" => "border-emerald-300/30 bg-emerald-300/10 text-emerald-200",
-        "failed" => "border-red-300/30 bg-red-300/10 text-red-200",
-        _ => "border-white/10 bg-white/5 text-slate-400"
+        "verified" => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]",
+        "failed" => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+        _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
     };
 
     public static string ShortCommit(string? sha) =>
@@ -103,18 +105,18 @@ public static class OfficeDisplay
 
     public static string LiveDot(string? state) => state switch
     {
-        "live" => "bg-lime-300",
-        "paused" => "bg-amber-300",
-        "offline" => "bg-red-300",
-        _ => "bg-slate-500"
+        "live" => "bg-[#a3e635]",
+        "paused" => "bg-[#fbbf24]",
+        "offline" => "bg-[#f87171]",
+        _ => "bg-[#64748b]"
     };
 
     public static string LiveChip(string? state) => state switch
     {
-        "live" => "border-lime-300/25 bg-lime-300/[0.06] text-lime-200",
-        "paused" => "border-amber-300/30 bg-amber-300/10 text-amber-200",
-        "offline" => "border-red-300/30 bg-red-300/10 text-red-200",
-        _ => "border-white/10 bg-white/[0.03] text-slate-400"
+        "live" => "border-[#a3e635]/25 bg-[#a3e635]/10 text-[#d9f99d]",
+        "paused" => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
+        "offline" => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+        _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
     };
 
     public static string Timestamp(DateTimeOffset? value) => value is null

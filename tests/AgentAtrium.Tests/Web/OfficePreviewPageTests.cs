@@ -231,6 +231,7 @@ public sealed class OfficePreviewPageTests(PostgresFixture fixture) : DatabaseTe
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
         services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
         services.AddSingleton(dashboard);
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
         services.AddSingleton(Database.CreateFactory());
         services.AddSingleton(new OnlineOpenCodeClient());
         var time = TimeProvider.System;

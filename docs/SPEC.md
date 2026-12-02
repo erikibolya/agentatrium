@@ -334,6 +334,13 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 
 ## 11. UI
 
+### Design system (UI polish)
+
+- Deep navy chrome (`#0f172a` / `#111827`), `#172033` cards, `#334155` borders, `#e2e8f0` text and `#94a3b8` muted text.
+- Cyan `#38bdf8` is the brand, link and selection accent; lime `#a3e635` is working/healthy, pink `#f472b6` is review/thinking, amber `#fbbf24` needs a human, emerald `#34d399` is done and red `#f87171` is a failure.
+- Cards use `rounded-2xl` with 16-20 px padding; section labels are 10-11 px uppercase, body 12-13 px, titles 15-16 px and buttons 12 px. The full contract is in `docs/UI_POLISH.md`.
+- `Components/Layout/AppNavigation.razor` renders Board / Office / Runs on every page. Board is `/`, Office is `/office`, Runs is `/runs`; the active item uses a cyan tint and `aria-current="page"`. The run pages keep the read-only / review-gate badge.
+
 ### Board (default)
 
 - Columns: Ready, Working, Review, Done.
@@ -348,15 +355,15 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 ### Office
 
 - The Home "Office" tab is a full-bleed pixel floor under the app header. The board's project sidebar and run-detail sidebar are hidden; the office provides its own right sidebar and bottom toolbar. Switching back to Board preserves the selected agent/task and the live refresh.
-- The scene is drawn procedurally with PixiJS 8 from the same `DashboardSnapshot`: tiled floor, windows, lounge, kitchen, meeting room, two desk pods with eight indexed desks, plants and rugs. A bottom row of empty desks is decorative and does not add state.
-- Agents are placed by `AgentCard.DeskIndex`; the persisted state drives the pose: Working types, Thinking floats dots, WaitingForApproval raises a hand and gets an amber bubble, Error is red, Done gets a green check, Idle has coffee. Name plaques and state chips stay on the desk apron so both pod rows remain legible.
-- Clicking a desk selects the same agent as the board; the selected agent gets a lime ring, a marker and a larger bubble with the persisted `CurrentTask`. The office sidebar also selects that agent. A selection is page state shared by both modes and is preserved across refreshes.
-- Office sidebar: read-state badge, online count, Working/Idle/Needs you counts and a Done tasks count, agent list with states, project name/branch/path/task counts, latest tasks with the newest persisted `TaskCard.LatestRun` evidence, OpenCode and supervisor status, and the existing `LoopPanel` (Start/Pause/Resume/Stop, queue depth and real loop state). A run entry shows status, attempt, verify badge (`verified`/`verify failed`/`no verify`), branch, short commit, failure reason and a link to `/runs/{id}`; a task without a run says `No run yet`.
+- The scene is drawn procedurally with PixiJS 8 from the same `DashboardSnapshot` on a 1600x900, 4 px grid: light gray tiled floor, dark slate wall, cyan windows, three labelled rooms (LOUNGE / KITCHEN / MEETING), two desk pods with eight indexed desks, two pod rugs and a few plants. There is no decorative empty-desk row, vending machine or bookshelf clutter.
+- Agents are placed by `AgentCard.DeskIndex`; the persisted state drives the pose: Working types, Thinking floats pink dots, WaitingForApproval raises a hand and gets an amber bubble, Error is red, Done gets a green check. Large dark-outlined characters, cream name plaques and state chips stay on the desk apron; the 68 px row gap keeps the second-row characters below the first-row plaques.
+- Clicking a desk selects the same agent as the board; the selected agent gets a pulsing cyan ring, a marker and a larger bubble with the persisted `CurrentTask`. The office sidebar also selects that agent. A selection is page state shared by both modes and is preserved across refreshes.
+- Office sidebar: a rounded-2xl panel at 360 px on `xl` and 380 px on `2xl`, matching the board detail sidebar's card language and type scale. It shows the read-state badge, online count, Working/Idle/Needs you counts and a Done tasks count, agent list with states, project name/branch/path/task counts, the latest-task/run Activity section with the newest persisted `TaskCard.LatestRun` evidence, OpenCode and supervisor status, and the existing `LoopPanel` (Start/Pause/Resume/Stop, queue depth and real loop state). A run entry shows status, attempt, verify badge (`verified`/`verify failed`/`no verify`), branch, short commit, failure reason and a link to `/runs/{id}`; a task without a run says `No run yet`. Below `xl` the panel stacks under a 70 vh canvas at 50 vh instead of disappearing, so the canvas is full-width and readable at 1024 and 1200.
 - The office never invents meetings, leaderboard, chat, activity or branches. Room furniture is decoration; only agents, tasks, runs, project, OpenCode, supervisor and loop rows come from persisted state.
 - Live refresh and read state are the board's. `Home` passes `SnapshotAt` and `LiveState` (`live`/`paused`/`unknown`) to the office; the toolbar badge and sidebar badge both show `Paused` after a failed read, never `Live`. The canvas payload includes the same `liveState` and `snapshotAt`. When the circuit is disconnected the canvas reports `Canvas offline`.
 - The canvas is initialized once and then updated through `update(state)` without a remount; selection-only changes use `setSelection(id)`. A failed JS connection is reported as offline instead of throwing. Zoom (wheel and +/-), Fit, pan and resize are handled by the module.
 - `/office-preview` is a standalone preview of the same `PixelOfficeView` with the same `IDashboardService` read policy, empty state and paused last-good behaviour. It is a documented alias/preview route, not a second office implementation.
-- Limitations: the floor has eight interactive desk positions; agents beyond that range stay visible in the sidebar but are not drawn on the canvas. The sidebar is hidden below the `lg` breakpoint. Wider viewports constrain the 16:9 scene by height and pillarbox it with side margins; taller/narrower viewports letterbox it with top and bottom margins.
+- Limitations: the floor has eight interactive desk positions; agents beyond that range stay visible in the sidebar but are not drawn on the canvas. Below `xl` the sidebar is a stacked panel, not a collapsible drawer. Wider viewports constrain the 16:9 scene by height and pillarbox it with side margins; taller/narrower viewports letterbox it with top and bottom margins. The canvas hit regions are split into bubble and row-clamped desk rects, so a top-row click cannot resolve to the second row.
 
 ### Runs (M2.15 read-only history, M3 review actions)
 

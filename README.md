@@ -73,7 +73,7 @@ Then point AgentAtrium at it:
 OpenCode__BaseUrl=http://127.0.0.1:4096 dotnet run --project src/AgentAtrium.Web
 ```
 
-The header shows `OpenCode live` when the health endpoint answers. The board and office re-read the persisted snapshot every three seconds and show the time of the last successful read; the office hides the board sidebars and gives the floor its own sidebar and toolbar. The run history at `/runs` lists every persisted run with its evidence. If the server requires HTTP Basic auth, set `OpenCode__Username` (default `opencode`) and `OpenCode__Password`. An empty password sends no `Authorization` header, so unauthenticated local servers keep working. Read the password from the environment or a secret file — never commit it to `appsettings.json`.
+The header shows `OpenCode live` when the health endpoint answers. The board and office re-read the persisted snapshot every three seconds and show the time of the last successful read; the office hides the board sidebars and gives the floor its own rounded sidebar and toolbar. Board / Office / Runs stay visible on every page: Office is `/office` and remains available from `/runs` and `/runs/{id}`. The run history at `/runs` lists every persisted run with its evidence. If the server requires HTTP Basic auth, set `OpenCode__Username` (default `opencode`) and `OpenCode__Password`. An empty password sends no `Authorization` header, so unauthenticated local servers keep working. Read the password from the environment or a secret file — never commit it to `appsettings.json`.
 
 ### Review and merge
 
@@ -104,6 +104,7 @@ docs/
   SPEC.md                      product and behaviour specification
   ARCHITECTURE.md              system design and decisions
   TESTING.md                   test inventory and policy
+  UI_POLISH.md                 palette, type scale and office canvas contract
 ```
 
 ## Roadmap

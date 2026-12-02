@@ -172,3 +172,11 @@ internal sealed class StubReviewService : AgentAtrium.Web.Services.IReviewServic
             AgentAtrium.Web.Models.ReviewDecisionError.InvalidState,
             "The review service is not exercised by this rendering test."));
 }
+
+/// <summary>An empty project directory for hosts that only render the board's project switcher.</summary>
+internal sealed class EmptyProjectDirectory : AgentAtrium.Web.Services.IProjectDirectory
+{
+    public Task<IReadOnlyList<AgentAtrium.Web.Services.ProjectOption>> ListAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<AgentAtrium.Web.Services.ProjectOption>>([]);
+}

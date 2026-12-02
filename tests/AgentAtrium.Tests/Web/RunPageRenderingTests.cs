@@ -114,7 +114,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("$0.61", rendered);
         Assert.Contains("VerifyFailed", rendered);
         Assert.Contains("background-color:#67e8f9;width:24px;height:24px", html);
-        Assert.Contains("bg-red-300", html);
+        Assert.Contains("bg-[#f87171]", html);
         Assert.Contains($"/runs/{newerRunId}", html);
         Assert.DoesNotContain("run.AgentInitials", html);
         Assert.DoesNotContain("run.AgentColor", html);
@@ -228,7 +228,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("The reviewer verdict and the human decision are persisted above.", rendered);
         Assert.Contains("No verdict", rendered);
         Assert.Contains(">Diff stat</h2>", html);
-        Assert.Contains("bg-red-300", html);
+        Assert.Contains("bg-[#f87171]", html);
         Assert.DoesNotContain("<button", html);
         Assert.DoesNotContain("_detail.AgentInitials", html);
         Assert.DoesNotContain("_detail.AgentColor", html);
@@ -589,6 +589,52 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task RunsHeader_KeepsBoardOfficeAndRunsVisibleOnBothRunPages()
+    {
+        var graph = await SeedGraphAsync();
+        Guid runId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = new Run
+            {
+                TaskId = graph.Task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 1,
+                StartedAt = new DateTimeOffset(2026, 6, 7, 9, 0, 0, TimeSpan.Zero),
+                EndedAt = new DateTimeOffset(2026, 6, 7, 9, 5, 0, TimeSpan.Zero)
+            };
+
+            db.Runs.Add(run);
+            await db.SaveChangesAsync();
+            runId = run.Id;
+        }
+
+        var listHtml = await RenderAsync<RunHistory>(new RecordingNavigationManager());
+        var detailHtml = await RenderAsync<RunDetailPage>(
+            new RecordingNavigationManager(),
+            new Dictionary<string, object?> { ["Id"] = runId });
+
+        foreach (var html in new[] { listHtml, detailHtml })
+        {
+            var navStart = html.IndexOf("data-testid=\"app-nav\"", StringComparison.Ordinal);
+            Assert.True(navStart >= 0, "The run page must render the shared app navigation.");
+            var navEnd = html.IndexOf("</nav>", navStart, StringComparison.Ordinal);
+            Assert.True(navEnd > navStart);
+            var nav = html[navStart..navEnd];
+
+            Assert.Contains("data-testid=\"nav-board\"", nav);
+            Assert.Contains("data-testid=\"nav-office\"", nav);
+            Assert.Contains("href=\"/office\"", nav);
+            Assert.Contains(">Office</a>", nav);
+            Assert.Contains("data-testid=\"nav-runs\"", nav);
+            Assert.Contains("aria-current=\"page\"", nav);
+            Assert.DoesNotContain("hidden", nav);
+        }
+    }
+
+    [Fact]
     public async Task BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars()
     {
         await SeedGraphAsync();
@@ -598,6 +644,9 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("href=\"/runs\"", html);
+        Assert.Contains("data-testid=\"nav-board\"", html);
+        Assert.Contains("data-testid=\"nav-office\"", html);
+        Assert.Contains("data-testid=\"nav-runs\"", html);
         Assert.DoesNotContain("Runs</button>", html);
         Assert.Contains("data-testid=\"loop-panel\"", html);
         Assert.DoesNotContain("Loop controls need a persisted project", rendered);
@@ -649,9 +698,11 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
     {
         var listRoute = typeof(RunHistory).GetCustomAttributes<RouteAttribute>().Single();
         var detailRoute = typeof(RunDetailPage).GetCustomAttributes<RouteAttribute>().Single();
+        var officeRoute = typeof(OfficePage).GetCustomAttributes<RouteAttribute>().Single();
 
         Assert.Equal("/runs", listRoute.Template);
         Assert.Equal("/runs/{Id:guid}", detailRoute.Template);
+        Assert.Equal("/office", officeRoute.Template);
     }
 
     [Fact]
@@ -688,6 +739,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         services.AddSingleton<ITaskQueue>(new DapperTaskQueue(Database.CreateFactory()));
         services.AddSingleton<LoopControlService>();
         services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
         services.AddSingleton<DashboardService>();
         services.AddSingleton<IDashboardService>(services => services.GetRequiredService<DashboardService>());
         services.AddSingleton<NavigationManager>(navigation);
