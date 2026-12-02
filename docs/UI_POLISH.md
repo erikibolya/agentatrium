@@ -133,8 +133,10 @@ The operations floor is editable from the app, not only from SQL:
   The user can attach up to five files (5 MB each, 10 MB total); the modal shows an image thumbnail
   for images and a file tile for everything else. Sending persists one `Orchestrator` goal and
   writes the attachments to `<repo>/.atrium/intake/<goalId>` on the project worker; Aria receives
-  the message and decides how to split it into child tasks. There is no role, priority or
-  acceptance form: the orchestrator is always the intake owner.
+  the message and decides automatically: one specialist reassigns the goal itself, while a genuinely
+  separable request becomes a goal with nested child tasks. There is no role, priority or
+  acceptance form: the orchestrator is always the intake owner. A read-only reviewer runs for every
+  task; a separate QA task is created only when the plan needs independent verification.
 
 - **Projects** (`/projects`) lists every persisted project and opens its board, office, runs or
   settings. The **New project** form persists the repository, branch, worker, verify command,

@@ -968,7 +968,7 @@ public sealed class RunExecutor(
                 group.Key,
                 group.First().Name,
                 PurposeOf(group.First().SystemPrompt)))
-            .Where(role => !IsOrchestratorName(role.Name))
+            .Where(role => !IsOrchestratorName(role.Name) && !IsReviewerName(role.Name))
             .OrderBy(role => role.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
     }
@@ -988,6 +988,9 @@ public sealed class RunExecutor(
 
     private static bool IsOrchestratorName(string? roleName) =>
         string.Equals(roleName?.Trim(), "Orchestrator", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsReviewerName(string? roleName) =>
+        string.Equals(roleName?.Trim(), "Reviewer", StringComparison.OrdinalIgnoreCase);
 
     private sealed record AssignableRole(Guid Id, string Name, string Purpose);
 

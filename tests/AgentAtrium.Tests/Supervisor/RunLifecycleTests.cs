@@ -69,6 +69,56 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
+    public async Task Apply_OneTaskPlan_ReassignsTheGoalInsteadOfCreatingAChild()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistDelegatedRunAsync(graph, claim, cost: 0.12m);
+        var spec = new DelegatedTaskSpec(
+            graph.Role.Id,
+            graph.Role.Name,
+            "One specialist task",
+            "Do the whole request.",
+            "The specialist completes and verifies it.",
+            1,
+            3);
+        var outcome = new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = "One specialist can own this.",
+            CompletesTask = true,
+            DelegatedTasks = [spec]
+        };
+
+        var result = await CreateLifecycle().ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Reassigned, result.Action);
+        Assert.Equal(WorkItemStatus.Running, result.FromStatus);
+        Assert.Equal(WorkItemStatus.Ready, result.ToStatus);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.12m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(graph.Role.Id, task.RoleId);
+        Assert.Equal("One specialist task", task.Title);
+        Assert.Equal("Do the whole request.", task.Description);
+        Assert.Equal(1, task.Attempts);
+        Assert.Equal(4, task.MaxAttempts);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+        Assert.Null(task.StartedAt);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.False(await verify.TaskItems.AnyAsync(row => row.ParentTaskId == task.Id));
+
+        var events = await ReadEventsAsync(run.Id);
+        Assert.Contains(events, row => row.Type == "task.reassigned");
+        Assert.True((await ReadAgentAsync(graph.Agent.Id)).CostToday > SeedCost);
+    }
+
+    [Fact]
     public async Task Apply_Delegation_CompletesTheGoalInsertsChildrenAndAddsCostOnce()
     {
         var graph = await SeedGraphAsync();

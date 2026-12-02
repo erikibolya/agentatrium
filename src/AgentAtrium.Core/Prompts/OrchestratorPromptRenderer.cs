@@ -62,6 +62,7 @@ public static class OrchestratorPromptRenderer
             "## Available roles",
             "",
             "Use only these role names, exactly as written. Assign work to the role whose profession fits the task.",
+            "Do not assign a Reviewer task: a read-only reviewer runs automatically for every task. Do not list the Orchestrator as a task.",
             ""
         };
 
@@ -83,14 +84,14 @@ public static class OrchestratorPromptRenderer
             "",
             "Rules:",
             "",
-            "- 1 to 8 tasks. Prefer the smallest useful split.",
+            "- **One specialist is the default.** If one role can own the whole request, return exactly one task. The system then turns the goal into that task; no child task is created.",
+            "- Return 2 to 8 tasks only when the work is genuinely separable and benefits from different professions or independent verification.",
             "- Every task must be independently executable in its own git worktree by one agent.",
-            "- `role` must be one of the role names above; never use Orchestrator.",
+            "- `role` must be one of the role names above; never use Orchestrator or Reviewer.",
             "- `title` is at most 300 characters; `description` and `acceptanceCriteria` are required.",
             "- `priority` is 1 (highest) to 5; `maxAttempts` is 1 to 10.",
-            "- Include a testing or QA task when the change needs tests.",
-            "- Do not create secrets, credentials, pushes, merges, releases or destructive operations.",
-            "- If the goal is already a single specialist task, return one task."
+            "- Add a QA task only when behaviour, UI or new tests need independent verification. Docs-, config- and copy-only changes rely on the deterministic verify command and the automatic reviewer.",
+            "- Do not create secrets, credentials, pushes, merges, releases or destructive operations."
         ]);
 
         return string.Join("\n", lines);

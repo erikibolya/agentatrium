@@ -26,6 +26,9 @@ public enum RunLifecycleAction
     /// <summary>An orchestrator run completed the goal and inserted its child tasks.</summary>
     Delegated,
 
+    /// <summary>A one-task plan changed the goal into that specialist task instead of creating a child.</summary>
+    Reassigned,
+
     /// <summary>A failed attempt returned the task to the queue as <see cref="WorkItemStatus.Ready"/> with a backoff.</summary>
     Retried,
 

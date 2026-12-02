@@ -1,4 +1,5 @@
 using System.Text;
+using AgentAtrium.Core.Delegation;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
@@ -294,6 +295,11 @@ public sealed class RunLifecycle(
         var fromName = from.ToString();
         var toName = to.ToString();
         var specs = outcome.DelegatedTasks ?? [];
+        if (specs.Count == 1)
+        {
+            return await ReassignGoalAsync(outcome, claim, specs[0], cancellationToken);
+        }
+
         var detail = $"Orchestrator run {outcome.RunId} delegated {specs.Count} task(s); the goal moved {fromName} -> {toName}.";
 
         var completion = await ExecuteInTransactionAsync(
@@ -439,6 +445,153 @@ public sealed class RunLifecycle(
         return new RunLifecycleResult
         {
             Action = RunLifecycleAction.Delegated,
+            FromStatus = from,
+            ToStatus = to,
+            Detail = detail,
+            RunId = outcome.RunId,
+            AgentUpdated = completion.AgentRows == 1,
+            CostAddedUsd = costAdded
+        };
+    }
+
+    /// <summary>
+    /// A one-task plan means the goal is the task. Reassign the existing row to the specialist,
+    /// clear its lease and return it to Ready; the next run uses the same worktree and branch, so
+    /// no child task and no extra goal are created.
+    /// </summary>
+    private async Task<RunLifecycleResult> ReassignGoalAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        DelegatedTaskSpec spec,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var from = WorkItemStatus.Running;
+        var to = WorkItemStatus.Ready;
+        var fromName = from.ToString();
+        var toName = to.ToString();
+        var ready = toName;
+        var running = fromName;
+        var maxAttempts = claim.Attempt + spec.MaxAttempts;
+        var detail = $"Orchestrator run {outcome.RunId} assigned the goal to {spec.RoleName}; the goal moved {fromName} -> {toName} as the specialist task.";
+
+        var completion = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {ready},
+                        "RoleId" = {spec.RoleId},
+                        "Title" = {spec.Title},
+                        "Description" = {spec.Description},
+                        "AcceptanceCriteria" = {spec.AcceptanceCriteria},
+                        "Priority" = {spec.Priority},
+                        "MaxAttempts" = {maxAttempts},
+                        "Attempts" = {claim.Attempt},
+                        "AvailableAt" = {now},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StartedAt" = NULL,
+                        "CompletedAt" = NULL,
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL
+                    WHERE "Id" = {claim.TaskId}
+                      AND "Status" = {running}
+                      AND "LeaseOwner" = {claim.LeaseOwner}
+                      AND "Attempts" = {claim.Attempt}
+                      AND "LeaseUntil" > {now}
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<DelegationCompletion>(
+                        false,
+                        new DelegationCompletion(false, null, [], 0));
+                }
+
+                var run = outcome.RunId is { } completedRunId
+                    ? await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == completedRunId, ct)
+                    : null;
+
+                var agentRows = 0;
+                if (run is not null)
+                {
+                    agentRows = await UpdateAgentAsync(
+                        db,
+                        run.Id,
+                        run.AgentInstanceId,
+                        AgentState.Idle,
+                        run.CostUsd,
+                        now,
+                        ct);
+                }
+
+                return new TransactionStep<DelegationCompletion>(
+                    true,
+                    new DelegationCompletion(true, run, [], agentRows));
+            },
+            cancellationToken);
+
+        if (!completion.Applied)
+        {
+            var current = await ReadTaskStatusAsync(claim.TaskId, CancellationToken.None);
+            return NoOp(
+                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"}, not Running; the one-task assignment was already applied or the claim was lost.",
+                outcome.RunId);
+        }
+
+        var run = completion.Run;
+        var costAdded = run is not null && completion.AgentRows == 1 ? run.CostUsd : 0m;
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            "task.reassigned",
+            new
+            {
+                taskId = claim.TaskId,
+                from = fromName,
+                to = toName,
+                role = spec.RoleName,
+                title = spec.Title,
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded,
+                summary = outcome.Summary
+            },
+            CancellationToken.None);
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            TransitionedEventType,
+            new
+            {
+                taskId = claim.TaskId,
+                from = fromName,
+                to = toName,
+                actor = SupervisorActor,
+                reason = "Reassigned",
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                completedAt = now,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded
+            },
+            CancellationToken.None);
+
+        logger.LogInformation(
+            "Orchestrator run {RunId} reassigned goal {TaskId} to {Role}; one specialist task, no child created.",
+            outcome.RunId,
+            claim.TaskId,
+            spec.RoleName);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.Reassigned,
             FromStatus = from,
             ToStatus = to,
             Detail = detail,

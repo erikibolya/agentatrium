@@ -99,12 +99,21 @@ goal and returns one fenced JSON plan:
 {"summary":"...","tasks":[{"role":"Programmer","title":"...","description":"...","acceptanceCriteria":"...","priority":2,"maxAttempts":3}]}
 ```
 
+Aria decides the smallest useful shape every time. **One task is the default:** the lifecycle
+reassigns the goal itself to that specialist, clears the lease, returns it to `Ready` and keeps the
+same worktree/branch; no child task and no extra goal row are created. **Two to eight tasks** are
+only for genuinely separable work; they are inserted as `Ready` children with
+`ParentTaskId = goal`, and the goal is Done/Delegated until all children finish. A `Reviewer` task
+is never assignable: the read-only reviewer runs automatically for every task. A QA task is
+optional; Aria adds one when behaviour, UI or new tests need independent verification, while
+docs/config/copy-only changes rely on the deterministic verify command and the automatic reviewer.
+
 The plan is validated (1-8 tasks, a role with an agent in the project, required fields, priority
-1-5, max attempts 1-10, no duplicate titles). The lifecycle then completes the planning run
-`Running -> Done` (the persisted goal status), inserts the child tasks as `Ready` with
-`ParentTaskId = goal`, adds the orchestrator run cost once, and emits `task.delegated`. The board
-projects an incomplete goal as **Delegated** in the Active list until every child is Done; only
-then does the goal move to the Done section. Each child is a normal task: its own
+1-5, max attempts 1-10, no duplicate titles, no Reviewer role). The lifecycle then completes the
+planning run and either reassigns the goal (one task) or completes it and inserts children (2-8
+tasks), adds the orchestrator run cost once, and emits `task.reassigned` or `task.delegated`. The
+board projects an incomplete multi-task goal as **Delegated** in Active until every child is Done;
+only then does it move to Done. Each child is a normal task: its own
 worktree, run, reviewer verdict, human/autonomous decision and merge. An invalid plan fails the
 orchestrator run with a typed error and never creates a task. The orchestrator cannot create a task
 for itself; the goal's planning worktree is retained for inspection and is not merged.
