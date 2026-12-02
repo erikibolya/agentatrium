@@ -158,7 +158,7 @@ public static class ReviewDisplay
         ReviewFindingSeverity.Blocker => "border-[#f87171]/40 bg-[#f87171]/10 text-[#fecaca]",
         ReviewFindingSeverity.Major => "border-[#fb923c]/40 bg-[#fb923c]/10 text-[#fed7aa]",
         ReviewFindingSeverity.Minor => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
-        _ => "border-white/10 bg-white/5 text-slate-400"
+        _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
     };
 
     public static string? ShortCommit(string? sha) =>

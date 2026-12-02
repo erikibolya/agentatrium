@@ -55,8 +55,13 @@ Everything is one step larger than the pre-polish UI. Sizes are effective CSS pi
 | Card title / agent name | 15–16 px | semibold, white |
 | Stat values | 22–26 px | semibold, white or accent |
 | Buttons | 12 px | `atrium-button`, rounded-xl |
-| Office canvas plaques | 12-14 px effective | 20 px at the 1600×900 design scale |
-| Office canvas task bubbles | 13-14 px effective | 18–20 px at design scale |
+| Office canvas plaques | 12-14 px effective | 26 px at the 1600x900 design scale |
+| Office canvas task bubbles | 13-14 px effective | 26–28 px at the design scale |
+
+The canvas type contract is met at `xl` and above and in the 1024/1200 stacked layout: the sidebar
+stays below the canvas until `xl`, so the canvas gets the full width at 1024 and 1200. The canvas
+panel is 70 vh in the stacked layout and the sidebar is 50 vh below it. At 1024×768 the 26 px
+design plaque maps to about 12.7 px; at 1200×800 to about 13.3 px.
 
 Keep at least 12 px for any text a human must read in the sidebar, cards and run pages. Monospace
 is used for identifiers, timestamps, badges and labels; sans is used for prose and titles.
@@ -70,8 +75,10 @@ is used for identifiers, timestamps, badges and labels; sans is used for prose a
   `web/src/app.css`; prefer them for new chrome. The board and office both use the same radius,
   border and text tokens.
 - Board sidebars are 320 px (project) and 400 px (detail) at their breakpoints. The office sidebar
-  is 360 px at `lg` and 400 px at `xl`, so it never reads as a smaller panel than the board's.
-- The office stacks the sidebar under the canvas below `lg` (48 vh) instead of hiding it.
+  is 360 px at `xl` and 380 px at `2xl`; it uses the same rounded card language as the board detail
+  panel. The panel is not squeezed into the 1024–1279 range.
+- The office stacks the sidebar under a 70 vh canvas below `xl` (sidebar 50 vh) instead of hiding
+  it. This keeps the canvas readable at 1024 and 1200 and the panel one scroll away.
 
 ## Navigation
 
@@ -82,7 +89,8 @@ is used for identifiers, timestamps, badges and labels; sans is used for prose a
 - Runs → `/runs`
 
 The active item uses a cyan tint and `aria-current="page"`. On the Home page, Board and Office are
-buttons that switch in place; on the runs pages they are links, so Office stays available from
+buttons that switch in place and replace the history entry (`history.replaceState`), so the URL
+still says `/` or `/office`; on the runs pages they are links, so Office stays available from
 `/runs` and `/runs/{id}`. The run header keeps its read-only / review-gate badge.
 
 ## Office canvas
@@ -92,15 +100,21 @@ padding. The canvas is intentionally lower density than the first version.
 
 - Light gray floor (`#d9dde3` / `#cfd4dc`) against a dark slate wall (`#334155` / `#1e293b`).
 - Three shallow room bands on the wall: **LOUNGE**, **KITCHEN**, **MEETING**. Large room labels
-  (28 px at design scale) sit on cream plates with a cyan accent.
-- Two desk pods of four desks (2 × 2). Desks are 268 × 112 with a 32 px row gap and a wide central
-  aisle. Agents are placed by `DeskIndex`; there is no decorative empty-desk row.
+  (30 px at design scale) sit on cream plates with a cyan accent.
+- Two desk pods of four desks (2 × 2). Desks are 268 × 112 at rows 500 and 680 with a 68 px row
+  gap and a wide central aisle. Agents are placed by `DeskIndex`; there is no decorative empty-desk
+  row.
 - One blue rug under the left pod and one orange rug under the right pod. No bookshelf, vending
   machine, loose mugs or other prop clutter; three plants maximum.
-- Characters are dark-outlined, brighter-shirted figures with a 24 × 32-like silhouette at normal
-  zoom. Name plaques are cream/white with dark outlines and state chips; selected plaques use cyan.
+- Characters are dark-outlined, brighter-shirted figures. The second-row hair starts at `y - 54`,
+  below the first-row plaque bottom, so no name is covered. Name plaques are 26 px cream/white
+  plates with dark outlines and state chips; selected plaques use cyan.
 - Task bubbles are white with a dark 4 px outline and shadow; selected bubbles are larger and wrap
   the real persisted task title. Waiting/error/done states get an accent stripe and icon.
+- Hit regions are split: the bubble gets its own rect; the desk rect is clamped to its row
+  midpoint, so a top-row plaque or desk click can never resolve to the second row.
+- Translucent scene fills use the PixiJS 8 style object (`fill({ color, alpha })`), not the ignored
+  second argument to `fill(color, alpha)`.
 - The wall sign keeps the real project name, live/paused/offline read state and snapshot time; the
   clock hands use the real snapshot time. No invented activity enters the canvas.
 - State accents: working lime, thinking pink, waiting amber, error red, done emerald, idle slate.

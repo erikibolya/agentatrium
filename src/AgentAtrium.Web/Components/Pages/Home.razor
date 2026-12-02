@@ -3,6 +3,7 @@
 @using AgentAtrium.Web.Models
 @inject IDashboardService Dashboard
 @inject IRunQueryService RunQuery
+@inject IJSRuntime JS
 @implements IAsyncDisposable
 
 <PageTitle>AgentAtrium — @(_view == "office" ? "Office" : "Board")</PageTitle>
@@ -47,7 +48,7 @@ else
             </div>
 
             <div class="order-3 w-full md:order-none md:w-auto">
-                <AppNavigation Current="@_view" OnBoard="ShowBoard" OnOffice="ShowOffice" />
+                <AppNavigation Current="@_view" OnBoard="ShowBoardAsync" OnOffice="ShowOfficeAsync" />
             </div>
 
             <div class="flex items-center gap-2 sm:gap-3">
@@ -153,10 +154,6 @@ else
                                 <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">@Snapshot.ProjectName</h1>
                                 <p class="mt-2 max-w-2xl text-[14px] leading-6 text-[#94a3b8]">A live operations floor for autonomous agents. Board first, office second, real OpenCode sessions underneath.</p>
                             </div>
-                            <div class="flex items-center gap-2">
-                                <button class='@ViewButtonClass("board")' @onclick="ShowBoard">Board</button>
-                                <button class='@ViewButtonClass("office")' @onclick="ShowOffice">Office</button>
-                            </div>
                         </div>
                     </section>
 
@@ -209,7 +206,7 @@ else
                                      ProjectId="@Snapshot.ProjectId"
                                      SelectedAgentId="_selectedAgentId"
                                      OnSelectAgent="SelectAgent"
-                                     OnBackToBoard="ShowBoard" />
+                                     OnBackToBoard="ShowBoardAsync" />
                 </main>
             }
 
@@ -415,7 +412,7 @@ else
 
     private decimal SpendToday => _snapshot?.Agents.Sum(a => a.CostToday) ?? 0m;
 
-    private string OpenCodeDot => Snapshot.OpenCode.IsOnline ? "bg-lime-300" : "bg-amber-300";
+    private string OpenCodeDot => Snapshot.OpenCode.IsOnline ? "bg-[#a3e635]" : "bg-[#fbbf24]";
 
     private string LiveState => _refreshError is not null
         ? "paused"
@@ -425,15 +422,15 @@ else
 
     private string LiveTone => LiveState switch
     {
-        "live" => "border-lime-300/25 bg-lime-300/[0.06] text-lime-200",
-        "paused" => "border-amber-300/30 bg-amber-300/10 text-amber-200",
+        "live" => "border-[#a3e635]/25 bg-[#a3e635]/10 text-[#d9f99d]",
+        "paused" => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
         _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
     };
 
     private string LiveDot => LiveState switch
     {
-        "live" => "bg-lime-300",
-        "paused" => "bg-amber-300",
+        "live" => "bg-[#a3e635]",
+        "paused" => "bg-[#fbbf24]",
         _ => "bg-[#64748b]"
     };
 
@@ -761,21 +758,47 @@ else
 
     private bool IsTaskSelected(TaskCard task) => _selectedTaskId == task.Id;
 
-    /// <summary>Switches to the board; the tab and page buttons call the same method.</summary>
-    public void ShowBoard() => _view = "board";
+    /// <summary>Switches to the board and keeps the address bar addressable.</summary>
+    public Task ShowBoardAsync() => SetViewAsync("board");
 
-    /// <summary>Switches to the office; the tab and page buttons call the same method.</summary>
-    public void ShowOffice() => _view = "office";
+    /// <summary>Switches to the office and keeps the address bar addressable.</summary>
+    public Task ShowOfficeAsync() => SetViewAsync("office");
 
-    private string ViewButtonClass(string view) =>
-        $"rounded-xl border px-3.5 py-2 text-xs font-semibold transition {(view == _view ? "border-[#38bdf8]/50 bg-[#38bdf8]/15 text-[#7dd3fc]" : "border-[#334155] bg-[#172033] text-[#94a3b8] hover:border-[#475569] hover:text-white")}";
+    private async Task SetViewAsync(string view)
+    {
+        _view = view;
+        var path = view == "office" ? "/office" : "/";
+
+        // The same Home component serves both routes. Replace the history entry instead of
+        // navigating so the live circuit, selection and last-good snapshot survive the switch.
+        try
+        {
+            await JS.InvokeVoidAsync("history.replaceState", null, "", path);
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone; the view still switched for this render.
+        }
+        catch (JSException)
+        {
+            // A browser that blocks history replacement must not break the view switch.
+        }
+        catch (InvalidOperationException)
+        {
+            // Static prerendering has no JS runtime.
+        }
+        catch (InvalidCastException)
+        {
+            // Test JS runtimes do not implement IJSVoidResult.
+        }
+    }
 
     private string AgentRowClass(AgentCard agent) =>
         $"flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition {(_selectedAgentId == agent.Id && _selectedTaskId is null ? "border-[#38bdf8]/40 bg-[#38bdf8]/10" : "border-transparent hover:border-[#334155] hover:bg-[#172033]")}";
 
     private static string StateDot(AgentState state) => state switch
     {
-        AgentState.Working => "bg-lime-300",
+        AgentState.Working => "bg-[#a3e635]",
         AgentState.Thinking => "bg-[#f472b6]",
         AgentState.WaitingForApproval => "bg-[#fbbf24]",
         AgentState.Error => "bg-[#f87171]",

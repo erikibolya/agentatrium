@@ -1,4 +1,21 @@
 import { Application, Container, Graphics, Text, TextStyle } from "pixi.js";
+import {
+  bubbleHitAreaAt,
+  bubbleRectAt,
+  DESIGN_HEIGHT,
+  DESIGN_WIDTH,
+  DESK_COUNT,
+  DESK_HEIGHT,
+  DESK_POSITIONS,
+  DESK_WIDTH,
+  deskHitAreaAt,
+  fillStyle,
+  fitScale,
+  hitTest,
+  plaqueRectAt,
+  PIXEL
+} from "./office-geometry";
+import type { HitArea } from "./office-geometry";
 
 type OfficeAgentState =
   | "Offline"
@@ -38,14 +55,6 @@ type Camera = {
   scale: number;
 };
 
-type HitArea = {
-  id: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-};
-
 type Session = {
   app: Application;
   host: HTMLElement;
@@ -65,25 +74,6 @@ type Session = {
   cameraStartY: number;
   cleanup: Array<() => void>;
 };
-
-// 1600x900 on a 4 px grid. Everything is drawn at this scale and the camera fits it to the
-// viewport; the larger design keeps plaques and task bubbles readable at a normal zoom.
-const DESIGN_WIDTH = 1600;
-const DESIGN_HEIGHT = 900;
-const PIXEL = 4;
-const DESK_COUNT = 8;
-const DESK_WIDTH = 268;
-const DESK_HEIGHT = 112;
-const DESK_POSITIONS = [
-  { x: 72, y: 520 },
-  { x: 392, y: 520 },
-  { x: 72, y: 664 },
-  { x: 392, y: 664 },
-  { x: 1008, y: 520 },
-  { x: 1328, y: 520 },
-  { x: 1008, y: 664 },
-  { x: 1328, y: 664 }
-];
 
 // The canvas owns its own pixel palette; the HTML chrome uses the slate/cyan tokens from
 // web/src/app.css. Light floor, dark navy wall and bright state accents.
@@ -340,7 +330,7 @@ function installInput(current: Session): void {
     }
 
     const point = canvasPoint(canvas, event);
-    canvas.style.cursor = hitTest(current, point.x, point.y) ? "pointer" : "grab";
+    canvas.style.cursor = hitTestAt(current, point.x, point.y) ? "pointer" : "grab";
   };
 
   const pointerUp = (event: PointerEvent): void => {
@@ -362,7 +352,7 @@ function installInput(current: Session): void {
     }
 
     const point = canvasPoint(canvas, event);
-    const hit = hitTest(current, point.x, point.y);
+    const hit = hitTestAt(current, point.x, point.y);
     if (!hit || !current.dotNet) {
       return;
     }
@@ -411,11 +401,7 @@ function canvasPoint(canvas: HTMLCanvasElement, event: MouseEvent): { x: number;
 function fitCamera(current: Session): void {
   const width = current.app.screen.width;
   const height = current.app.screen.height;
-  const padding = 20;
-  const scale = Math.max(
-    0.12,
-    Math.min((width - padding * 2) / DESIGN_WIDTH, (height - padding * 2) / DESIGN_HEIGHT)
-  );
+  const scale = fitScale(width, height);
 
   current.fitScale = scale;
   current.camera.scale = scale;
@@ -441,23 +427,10 @@ function applyCamera(current: Session): void {
   current.world.position.set(Math.round(current.camera.x), Math.round(current.camera.y));
 }
 
-function hitTest(current: Session, screenX: number, screenY: number): HitArea | null {
+function hitTestAt(current: Session, screenX: number, screenY: number): HitArea | null {
   const worldX = (screenX - current.camera.x) / current.camera.scale;
   const worldY = (screenY - current.camera.y) / current.camera.scale;
-
-  for (let index = current.hits.length - 1; index >= 0; index -= 1) {
-    const hit = current.hits[index];
-    if (
-      worldX >= hit.x &&
-      worldX <= hit.x + hit.width &&
-      worldY >= hit.y &&
-      worldY <= hit.y + hit.height
-    ) {
-      return hit;
-    }
-  }
-
-  return null;
+  return hitTest(current.hits, worldX, worldY);
 }
 
 function buildScene(current: Session): void {
@@ -625,9 +598,9 @@ function drawRug(
 }
 
 function drawLounge(scene: Container): void {
-  rect(scene, 56, 196, 440, 152, PALETTE.rugOrange, 0.22);
-  rect(scene, 56, 196, 440, 8, PALETTE.rugOrangeDark, 0.5);
-  rect(scene, 56, 340, 440, 8, PALETTE.rugOrangeDark, 0.5);
+  rect(scene, 56, 188, 440, 148, PALETTE.rugOrange, 0.22);
+  rect(scene, 56, 188, 440, 8, PALETTE.rugOrangeDark, 0.5);
+  rect(scene, 56, 328, 440, 8, PALETTE.rugOrangeDark, 0.5);
 
   // Sofa against the left wall.
   rect(scene, 96, 212, 272, 28, PALETTE.sofaDark);
@@ -700,20 +673,20 @@ function drawMeetingRoom(scene: Container): void {
     rect(scene, x + 7, y + 24, 5, 8, PALETTE.outline);
     rect(scene, x + 22, y + 24, 5, 8, PALETTE.outline);
   };
-  chair(1204, 292);
-  chair(1302, 292);
-  chair(1400, 292);
-  chair(1204, 348);
-  chair(1302, 348);
-  chair(1400, 348);
+  chair(1204, 276);
+  chair(1302, 276);
+  chair(1400, 276);
+  chair(1204, 332);
+  chair(1302, 332);
+  chair(1400, 332);
 
-  rect(scene, 1180, 314, 300, 32, PALETTE.woodDark);
-  rect(scene, 1176, 306, 308, 14, PALETTE.woodLight);
-  rect(scene, 1176, 320, 308, 24, PALETTE.wood);
-  rect(scene, 1200, 344, 10, 18, PALETTE.woodDark);
-  rect(scene, 1450, 344, 10, 18, PALETTE.woodDark);
-  rect(scene, 1248, 312, 32, 8, PALETTE.paper);
-  rect(scene, 1340, 310, 20, 12, PALETTE.pink);
+  rect(scene, 1180, 298, 300, 32, PALETTE.woodDark);
+  rect(scene, 1176, 290, 308, 14, PALETTE.woodLight);
+  rect(scene, 1176, 304, 308, 24, PALETTE.wood);
+  rect(scene, 1200, 328, 10, 18, PALETTE.woodDark);
+  rect(scene, 1450, 328, 10, 18, PALETTE.woodDark);
+  rect(scene, 1248, 296, 32, 8, PALETTE.paper);
+  rect(scene, 1340, 294, 20, 12, PALETTE.pink);
 
   roomLabel(scene, "MEETING", 1320, 158, 216);
 }
@@ -785,6 +758,9 @@ function drawDesks(scene: Container, current: Session): void {
     const agent = current.state.agents.find((candidate) => candidate.deskIndex === index);
     const selected = agent !== undefined && agent.id === current.state.selectedAgentId;
     drawDesk(scene, current, position.x, position.y, agent, selected);
+    if (agent) {
+      current.hits.push(deskHitAreaAt(agent.id, position.x, position.y));
+    }
   }
 }
 
@@ -872,24 +848,25 @@ function drawDesk(
     const ring = new Graphics();
     ring.name = `selection-${agent?.id ?? ""}`;
     ring
-      .rect(x - 12, y - 86, width + 24, height + 112)
+      .rect(x - 12, y - 60, width + 24, height + 96)
       .stroke({ width: 5, color: PALETTE.cyan, alpha: 0.95 });
-    ring.rect(x - 20, y - 94, 28, 5).fill(PALETTE.cyan);
-    ring.rect(x + width - 8, y - 94, 28, 5).fill(PALETTE.cyan);
+    ring.rect(x - 20, y - 68, 28, 5).fill(PALETTE.cyan);
+    ring.rect(x + width - 8, y - 68, 28, 5).fill(PALETTE.cyan);
     scene.addChild(ring);
 
     const marker = new Graphics();
-    marker.rect(x + width / 2 - 16, y - 108, 32, 6).fill(PALETTE.cyan);
-    marker.rect(x + width / 2 - 10, y - 102, 20, 6).fill(PALETTE.cyan);
-    marker.rect(x + width / 2 - 4, y - 96, 8, 6).fill(PALETTE.cyan);
+    marker.rect(x + width / 2 - 16, y - 82, 32, 6).fill(PALETTE.cyan);
+    marker.rect(x + width / 2 - 10, y - 76, 20, 6).fill(PALETTE.cyan);
+    marker.rect(x + width / 2 - 4, y - 70, 8, 6).fill(PALETTE.cyan);
     scene.addChild(marker);
   }
 
   // Large name plaque on the desk apron. Both rows keep the same readable size.
-  const tagX = x + 10;
-  const tagY = y + height - 38;
-  const tagWidth = width - 20;
-  const tagHeight = 30;
+  const plaque = plaqueRectAt(x, y);
+  const tagX = plaque.x;
+  const tagY = plaque.y;
+  const tagWidth = plaque.width;
+  const tagHeight = plaque.height;
   rect(scene, tagX + 4, tagY + 4, tagWidth, tagHeight, PALETTE.outline, 0.22);
   rect(scene, tagX, tagY, tagWidth, tagHeight, selected ? PALETTE.cyan : PALETTE.cream);
   rect(scene, tagX, tagY, tagWidth, 4, selected ? PALETTE.windowLight : PALETTE.paper, 0.9);
@@ -916,19 +893,11 @@ function drawDesk(
       truncate(agent.name, 10),
       tagX + 10,
       tagY + 15,
-      22,
+      24,
       selected ? PALETTE.outline : PALETTE.ink,
       "700",
       0
     );
-
-    current.hits.push({
-      id: agent.id,
-      x: x - 16,
-      y: y - 188,
-      width: width + 32,
-      height: height + 270
-    });
   } else {
     label(scene, "OPEN DESK", tagX + tagWidth / 2, tagY + 15, 18, PALETTE.inkSoft, "700", 0.5);
   }
@@ -948,30 +917,31 @@ function drawCharacter(
   const offline = agent.state === "Offline";
 
   // Chair back behind the character.
-  rect(scene, centerX - 34, y - 76, 68, 46, PALETTE.outline, 0.22);
-  rect(scene, centerX - 30, y - 72, 60, 42, offline ? PALETTE.offline : PALETTE.sofaDark);
+  rect(scene, centerX - 34, y - 64, 68, 38, PALETTE.outline, 0.22);
+  rect(scene, centerX - 30, y - 60, 60, 34, offline ? PALETTE.offline : PALETTE.sofaDark);
 
   // Dark silhouette/outline so the character never blends into the desk.
-  rect(scene, centerX - 22, y - 38, 44, 34, PALETTE.outline);
-  rect(scene, centerX - 18, y - 34, 36, 28, offline ? PALETTE.offline : shirt);
-  rect(scene, centerX - 18, y - 34, 36, 6, PALETTE.white, 0.22);
-  rect(scene, centerX - 4, y - 26, 8, 20, PALETTE.outline, 0.32);
+  rect(scene, centerX - 22, y - 32, 44, 30, PALETTE.outline);
+  rect(scene, centerX - 18, y - 29, 36, 24, offline ? PALETTE.offline : shirt);
+  rect(scene, centerX - 18, y - 29, 36, 5, PALETTE.white, 0.22);
+  rect(scene, centerX - 4, y - 22, 8, 17, PALETTE.outline, 0.32);
 
-  // Head and hair with a 2-3 px dark outline.
-  rect(scene, centerX - 16, y - 66, 32, 30, PALETTE.outline);
-  rect(scene, centerX - 13, y - 63, 26, 24, skin);
-  rect(scene, centerX - 16, y - 68, 32, 9, hair);
-  rect(scene, centerX - 16, y - 63, 7, 12, hair);
-  rect(scene, centerX + 9, y - 63, 7, 12, hair);
-  rect(scene, centerX - 8, y - 54, 5, 5, PALETTE.outline);
-  rect(scene, centerX + 4, y - 54, 5, 5, PALETTE.outline);
-  rect(scene, centerX - 3, y - 46, 10, 4, PALETTE.inkSoft, 0.7);
+  // Head and hair with a 2-3 px dark outline. The hair starts at y - 54, leaving a 22 px gap
+  // below the plaque of the row above.
+  rect(scene, centerX - 16, y - 52, 32, 26, PALETTE.outline);
+  rect(scene, centerX - 13, y - 49, 26, 20, skin);
+  rect(scene, centerX - 16, y - 54, 32, 9, hair);
+  rect(scene, centerX - 16, y - 49, 7, 11, hair);
+  rect(scene, centerX + 9, y - 49, 7, 11, hair);
+  rect(scene, centerX - 8, y - 43, 5, 5, PALETTE.outline);
+  rect(scene, centerX + 4, y - 43, 5, 5, PALETTE.outline);
+  rect(scene, centerX - 3, y - 36, 10, 4, PALETTE.inkSoft, 0.7);
 
   // Arms rest on the desk.
-  rect(scene, centerX - 28, y - 28, 10, 22, PALETTE.outline);
-  rect(scene, centerX - 26, y - 26, 6, 18, skin);
-  rect(scene, centerX + 18, y - 28, 10, 22, PALETTE.outline);
-  rect(scene, centerX + 20, y - 26, 6, 18, skin);
+  rect(scene, centerX - 28, y - 24, 10, 20, PALETTE.outline);
+  rect(scene, centerX - 26, y - 22, 6, 16, skin);
+  rect(scene, centerX + 18, y - 24, 10, 20, PALETTE.outline);
+  rect(scene, centerX + 20, y - 22, 6, 16, skin);
 
   if (offline) {
     return;
@@ -981,7 +951,7 @@ function drawCharacter(
     const dots: Graphics[] = [];
     for (let index = 0; index < 3; index += 1) {
       const dot = new Graphics();
-      dot.rect(centerX - 22 + index * 14, y - 88, 8, 8).fill(PALETTE.pink);
+      dot.rect(centerX - 22 + index * 14, y - 76, 8, 8).fill(PALETTE.pink);
       scene.addChild(dot);
       dots.push(dot);
     }
@@ -996,8 +966,8 @@ function drawCharacter(
 
   if (agent.state === "WaitingForApproval" || agent.state === "Error") {
     const hand = new Graphics();
-    hand.rect(centerX + 30, y - 30, 10, 28).fill(skin);
-    hand.rect(centerX + 30, y - 38, 10, 10).fill(skin);
+    hand.rect(centerX + 30, y - 26, 10, 24).fill(skin);
+    hand.rect(centerX + 30, y - 34, 10, 10).fill(skin);
     scene.addChild(hand);
     current.animations.push((seconds) => {
       hand.y = Math.floor(seconds * 3) % 2 === 0 ? 0 : -5;
@@ -1019,8 +989,6 @@ function drawAgentBubbles(scene: Container, current: Session): void {
       current,
       position.x,
       position.y,
-      DESK_WIDTH,
-      DESK_HEIGHT,
       agent,
       stateColorFor(agent.state),
       selected
@@ -1033,22 +1001,17 @@ function drawAgentBubble(
   current: Session,
   x: number,
   y: number,
-  width: number,
-  deskHeight: number,
   agent: OfficeAgent,
   accent: string,
   selected: boolean
 ): void {
   const task = agent.task?.trim() ?? "";
-  const bubbleWidth = selected ? 340 : 270;
-  const bubbleHeight = selected ? 96 : 60;
+  const bubble = bubbleRectAt(x, y, selected);
+  const bubbleX = bubble.x;
+  const bubbleY = bubble.y;
+  const bubbleWidth = bubble.width;
+  const bubbleHeight = bubble.height;
   const secondRow = y >= 600;
-  const bubbleX = clamp(x + width / 2 - bubbleWidth / 2, 16, DESIGN_WIDTH - bubbleWidth - 16);
-  const bubbleY = secondRow
-    ? y + deskHeight + 16
-    : selected
-      ? y - 168
-      : y - 120;
 
   const tone =
     agent.state === "WaitingForApproval"
@@ -1072,6 +1035,10 @@ function drawAgentBubble(
     return;
   }
 
+  // The bubble has its own hit region. The desk hit region is clamped to its row, so a top-row
+  // plaque can never resolve to the second row.
+  current.hits.push(bubbleHitAreaAt(agent.id, x, y, selected));
+
   // Dark shadow and a 4 px outline keep bubbles readable over the light floor.
   rect(scene, bubbleX + 6, bubbleY + 8, bubbleWidth, bubbleHeight, PALETTE.outline, 0.28);
   rect(scene, bubbleX, bubbleY, bubbleWidth, bubbleHeight, PALETTE.paper);
@@ -1093,25 +1060,25 @@ function drawAgentBubble(
   if (selected) {
     label(
       scene,
-      truncate(task || "No current task", 48),
+      truncate(task || "No current task", 34),
       bubbleX + bubbleWidth / 2 + 4,
-      bubbleY + 36,
-      22,
+      bubbleY + 32,
+      26,
       PALETTE.ink,
       "700",
       0.5,
-      bubbleWidth - 40
+      bubbleWidth - 36
     );
     label(
       scene,
       `${agent.name.toUpperCase()} · ${stateLabel(agent.state).toUpperCase()}`,
       bubbleX + bubbleWidth / 2 + 4,
-      bubbleY + 70,
-      16,
+      bubbleY + 80,
+      20,
       PALETTE.inkSoft,
       "700",
       0.5,
-      bubbleWidth - 32
+      bubbleWidth - 28
     );
     if (agent.state === "Done") {
       drawCheck(scene, bubbleX + bubbleWidth - 34, bubbleY + 14, PALETTE.done);
@@ -1124,14 +1091,24 @@ function drawAgentBubble(
 
   const text =
     agent.state === "WaitingForApproval"
-      ? truncate(task || "Needs your approval", 30)
+      ? truncate(task || "Needs your approval", 28)
       : agent.state === "Error"
-        ? truncate(task || "Run failed", 30)
+        ? truncate(task || "Run failed", 28)
         : agent.state === "Done"
-          ? truncate(task || "Task done", 30)
-          : truncate(task, 30);
+          ? truncate(task || "Task done", 28)
+          : truncate(task, 28);
 
-  label(scene, text, bubbleX + bubbleWidth / 2 + 4, bubbleY + 30, 20, PALETTE.ink, "700", 0.5, bubbleWidth - 30);
+  label(
+    scene,
+    text,
+    bubbleX + bubbleWidth / 2 + 4,
+    bubbleY + 34,
+    26,
+    PALETTE.ink,
+    "700",
+    0.5,
+    bubbleWidth - 32
+  );
 
   if (agent.state === "Done") {
     drawCheck(scene, bubbleX + bubbleWidth - 28, bubbleY + 12, PALETTE.done);
@@ -1257,7 +1234,7 @@ function rect(
   const graphics = new Graphics();
   graphics
     .rect(Math.round(x / PIXEL) * PIXEL, Math.round(y / PIXEL) * PIXEL, width, height)
-    .fill(color, alpha);
+    .fill(fillStyle(color, alpha));
   parent.addChild(graphics);
   return graphics;
 }

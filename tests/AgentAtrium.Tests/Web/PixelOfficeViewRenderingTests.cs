@@ -76,7 +76,7 @@ public sealed class PixelOfficeViewRenderingTests
     }
 
     [Fact]
-    public async Task OfficeChrome_StacksBelowLgAndUsesTheWideRoundedSidebarPanel()
+    public async Task OfficeChrome_StacksBelowXlAndUsesTheWideRoundedSidebarPanel()
     {
         var snapshot = OfficeTestSupport.CreateSnapshot();
         var services = new ServiceCollection();
@@ -101,13 +101,14 @@ public sealed class PixelOfficeViewRenderingTests
         });
 
         Assert.Contains("data-layout=\"canvas-sidebar\"", html);
-        Assert.Contains("h-[52vh]", html);
-        Assert.Contains("lg:h-full", html);
-        Assert.Contains("lg:flex-row", html);
+        Assert.Contains("h-[70vh]", html);
+        Assert.Contains("xl:h-full", html);
+        Assert.Contains("xl:flex-row", html);
         Assert.Contains("data-testid=\"office-sidebar-panel\"", html);
-        Assert.Contains("lg:w-[360px]", html);
-        Assert.Contains("xl:w-[400px]", html);
-        Assert.Contains("h-[48vh]", html);
+        Assert.Contains("xl:w-[360px]", html);
+        Assert.Contains("2xl:w-[380px]", html);
+        Assert.Contains("h-[50vh]", html);
+        Assert.DoesNotContain("lg:flex-row", html);
 
         var panelStart = html.IndexOf("data-testid=\"office-sidebar-panel\"", StringComparison.Ordinal);
         Assert.True(panelStart >= 0);

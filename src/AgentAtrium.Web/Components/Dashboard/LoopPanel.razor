@@ -128,7 +128,7 @@
     private Guid? _loadedProjectId;
     private CancellationTokenSource? _pollCts;
 
-    private string WorkerDot => _status?.Worker.IsAlive == true ? "bg-lime-300" : "bg-[#64748b]";
+    private string WorkerDot => _status?.Worker.IsAlive == true ? "bg-[#a3e635]" : "bg-[#64748b]";
 
     private string WorkerTitle => _status?.Worker.IsAlive == true
         ? $"Supervisor {_status.Worker.WorkerId} is alive"

@@ -65,14 +65,16 @@ public sealed class UiPolishContractTests
     }
 
     [Fact]
-    public void PixelOfficeView_ShowsTheWidePanelAtLgAndStacksBelowIt()
+    public void PixelOfficeView_ShowsTheWidePanelAtXlAndStacksBelowIt()
     {
         var razor = ReadRepoFile("src/AgentAtrium.Web/Components/Office/PixelOfficeView.razor");
 
-        Assert.Contains("lg:flex-row", razor);
-        Assert.Contains("lg:w-[360px]", razor);
-        Assert.Contains("xl:w-[400px]", razor);
-        Assert.Contains("h-[48vh]", razor);
+        Assert.Contains("xl:flex-row", razor);
+        Assert.Contains("xl:w-[360px]", razor);
+        Assert.Contains("2xl:w-[380px]", razor);
+        Assert.Contains("h-[70vh]", razor);
+        Assert.Contains("h-[50vh]", razor);
+        Assert.DoesNotContain("lg:flex-row", razor);
         Assert.DoesNotContain("hidden w-[320px]", razor);
         Assert.Contains("data-testid=\"office-sidebar-panel\"", razor);
     }
@@ -81,12 +83,13 @@ public sealed class UiPolishContractTests
     public void PixelCanvas_KeepsThe1600x900GridAndDropsTheDecorativeClutter()
     {
         var canvas = ReadRepoFile("web/src/office-pixel.ts");
+        var geometry = ReadRepoFile("web/src/office-geometry.ts");
 
-        Assert.Contains("const DESIGN_WIDTH = 1600;", canvas);
-        Assert.Contains("const DESIGN_HEIGHT = 900;", canvas);
-        Assert.Contains("const PIXEL = 4;", canvas);
-        Assert.Contains("const DESK_WIDTH = 268;", canvas);
-        Assert.Contains("const DESK_HEIGHT = 112;", canvas);
+        Assert.Contains("export const DESIGN_WIDTH = 1600;", geometry);
+        Assert.Contains("export const DESIGN_HEIGHT = 900;", geometry);
+        Assert.Contains("export const PIXEL = 4;", geometry);
+        Assert.Contains("export const DESK_WIDTH = 268;", geometry);
+        Assert.Contains("export const DESK_HEIGHT = 112;", geometry);
         Assert.Contains("drawRoomRugs", canvas);
         Assert.Contains("LOUNGE", canvas);
         Assert.Contains("KITCHEN", canvas);
@@ -94,6 +97,9 @@ public sealed class UiPolishContractTests
         Assert.DoesNotContain("drawVending", canvas, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("drawBookshelf", canvas, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("drawEmptyRow", canvas);
+        Assert.Contains("fillStyle", canvas);
+        Assert.Contains("deskHitAreaAt", canvas);
+        Assert.Contains("bubbleHitAreaAt", canvas);
     }
 
     [Fact]

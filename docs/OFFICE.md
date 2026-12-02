@@ -59,11 +59,13 @@ evidence separately from `TaskCard.LatestRun`.
 - Three shallow, clearly labelled rooms: **LOUNGE**, **KITCHEN**, **MEETING**. They contain a sofa,
   counter/fridge, meeting table and whiteboard. They are decoration; no invented meeting is
   reported.
-- Two desk pods with eight indexed desks. Agents are placed by `AgentCard.DeskIndex`. There is no
-  decorative empty-desk row and no vending machine, bookshelf or prop clutter.
+- Two desk pods with eight indexed desks at rows 500 and 680, with a 68 px row gap. Agents are
+  placed by `AgentCard.DeskIndex`. There is no decorative empty-desk row and no vending machine,
+  bookshelf or prop clutter.
 - State poses: Working types with animated hands, Thinking floats pink dots, WaitingForApproval and
-  Error raise a hand, Done gets a green check, Idle has coffee steam. Large cream name plaques and
-  state chips sit on the desk apron so both pod rows stay readable.
+  Error raise a hand, Done gets a green check. Large cream name plaques and state chips sit on the
+  desk apron; the second-row character starts below the first-row plaque, so names are never
+  covered.
 - Selected agents get a pulsing cyan ring, a marker and a larger bubble with the persisted task
   title. Clicking the canvas or the sidebar selects the same shared agent.
 - Wheel zoom, drag pan, Fit, +/− and resize are handled by the module. The canvas starts fitted.
@@ -116,16 +118,17 @@ and no Tailwind-style rounded card UI is drawn inside the canvas.
 - `HomeLiveRenderingTests` — office full-bleed, board sidebars hidden, shared canvas selection,
   paused state reaching the canvas and the office refresh preserving the board selection.
 - `PixelOfficeViewRenderingTests` — one init with the payload/live state, update on snapshot or
-  live-state changes, `setSelection`, JSInvokable click, zoom/Fit/back callback, destroy on dispose.
+  live-state changes, `setSelection`, JSInvokable click, zoom/Fit/back callback, destroy on dispose,
+  and the stacked layout below `xl` with the 360/380 px sidebar panel.
 - `OfficeSidebarRenderingTests` — real counts, agents, project, latest run evidence and links,
   verify/failure states, selected highlight and callback, the shared card/type language, paused and
   empty states, no invented sections.
 - `OfficePreviewPageTests` — the preview route, real persisted snapshot and run evidence, empty
   database, first read failure and paused last-good update.
-- `PixelOfficeViewRenderingTests` — the stacked layout below `lg`, the 360/400 px sidebar panel and
-  the unchanged JS lifecycle.
-- `UiPolishContractTests` — the palette/typography doc, generated CSS tokens, canvas dimensions and
-  the `/office` route.
+- `UiPolishContractTests` — the palette/typography doc, generated CSS tokens, canvas dimensions,
+  split hit regions and the `/office` route.
+- `web/test/office-geometry.test.mjs` — real click resolution per pod row (desk, plaque and bubble),
+  no row overlap, plaque/character geometry and the 1024/1200/1280/1440 effective type scale.
 
 The JS bundle is built by esbuild; the repository has no separate TypeScript type-check
 dependency. CI verifies `wwwroot/app.css` and `wwwroot/js/office-pixel.js` exist after the build.
@@ -134,8 +137,12 @@ dependency. CI verifies `wwwroot/app.css` and `wwwroot/js/office-pixel.js` exist
 
 - Eight interactive desk positions. Agents with higher `DeskIndex` values remain in the sidebar but
   are not drawn on the floor.
-- Below `lg` the sidebar stacks under the canvas at 48 vh instead of disappearing; the canvas keeps
-  a 52 vh minimum. There is no separate mobile drawer yet.
+- Below `xl` the sidebar stacks under a 70 vh canvas at 50 vh instead of disappearing. There is no
+  separate mobile drawer yet.
+- The canvas hit regions are split into a bubble rect and a row-clamped desk rect; the geometry is
+  shared with `web/test/office-geometry.test.mjs`, not duplicated in the test.
+- Translucent fills use the PixiJS 8 style object so the pod rugs, walkway and bubble shadows keep
+  their alpha.
 - The 16:9 scene is pillarboxed on wider viewports (height-constrained with side margins); taller/narrower viewports letterbox it vertically.
 - Run evidence in the sidebar is a compact projection; the full timeline remains at `/runs/{id}`.
 - Later follow-up: a collapsible mobile sidebar, overflow-desk representation, and visual

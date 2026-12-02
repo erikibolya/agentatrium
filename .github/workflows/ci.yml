@@ -51,6 +51,9 @@ jobs:
       - name: Build web assets
         run: npm ci --prefix web && npm run build --prefix web
 
+      - name: Test office canvas geometry
+        run: npm test --prefix web
+
       # Tailwind's oklab() output can differ by host at the last digit, so we
       # build the assets as a smoke test instead of diffing them across platforms.
       - name: Verify web assets exist
