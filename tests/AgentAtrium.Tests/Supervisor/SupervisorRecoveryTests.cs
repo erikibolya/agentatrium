@@ -128,6 +128,30 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task RecoverAsync_RecoversAnExpiredLeaseInAStoppedProject()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Stopped);
+        var (taskId, runId) = await AddRunningTaskAsync(
+            graph,
+            "stopped-expired",
+            leaseOwner: "dead-worker",
+            leaseUntil: Now.AddMinutes(-1),
+            withRun: true);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var recovery = CreateRecovery(time, state);
+
+        Assert.Equal(1, await recovery.RecoverAsync());
+        Assert.Equal(1, state.Snapshot().LastRecoveredCount);
+        await AssertRecoveredAsync(taskId, runId);
+
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+    }
+
+    [Fact]
     public async Task RecoverAsync_WithNoExpiredLease_IsANoOp()
     {
         var time = new ManualTimeProvider(Now);
@@ -451,6 +475,7 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
             state,
             new SupervisorSignal(time),
             events,
+            factory,
             options,
             time,
             NullLogger<SupervisorWorker>.Instance);

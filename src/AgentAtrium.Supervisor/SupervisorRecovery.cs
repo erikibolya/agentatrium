@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging;
 namespace AgentAtrium.Supervisor;
 
 /// <summary>
-/// Reclaims expired task leases for the supervised project. It is the supervisor's only caller of
+/// Reclaims expired task leases for every project. It is the supervisor's only caller of
 /// <see cref="ITaskQueue.RecoverExpiredAsync"/>: the queue owns the transaction that fails the
 /// orphan run, expires its pending approvals and requeues or blocks the task.
 /// </summary>
@@ -42,38 +42,45 @@ public sealed class SupervisorRecovery(
         // The cutoff is the tick time, not the completion time: a lease that expires while this
         // transaction runs stays for the next interval instead of being taken with a moving target.
         var now = time.GetUtcNow();
-        Guid? projectId = null;
+        IReadOnlyList<Guid> projectIds = [];
 
         state.BeginRecovery();
         events.NotifyChanged();
 
         try
         {
-            projectId = await SupervisorProjectSelector.FindProjectIdAsync(factory, cancellationToken);
+            projectIds = await SupervisorProjectSelector.FindProjectIdsAsync(factory, cancellationToken);
 
-            if (projectId is null)
+            if (projectIds.Count == 0)
             {
                 state.CompleteRecovery(now, 0);
                 logger.LogDebug("Lease recovery found no project; nothing to recover.");
                 return 0;
             }
 
-            var recovered = await queue.RecoverExpiredAsync(projectId.Value, now, cancellationToken);
+            // Recovery is per project and independent of its loop status. A stopped or paused
+            // project can still hold an expired lease from a crashed run.
+            var recovered = 0;
+            foreach (var projectId in projectIds)
+            {
+                recovered += await queue.RecoverExpiredAsync(projectId, now, cancellationToken);
+            }
+
             state.CompleteRecovery(now, recovered);
 
             if (recovered > 0)
             {
                 logger.LogInformation(
-                    "Lease recovery reclaimed {RecoveredCount} expired task lease(s) for project {ProjectId} at {Now}.",
+                    "Lease recovery reclaimed {RecoveredCount} expired task lease(s) across {ProjectCount} project(s) at {Now}.",
                     recovered,
-                    projectId,
+                    projectIds.Count,
                     now);
             }
             else
             {
                 logger.LogDebug(
-                    "Lease recovery found no expired lease for project {ProjectId} at {Now}.",
-                    projectId,
+                    "Lease recovery found no expired lease across {ProjectCount} project(s) at {Now}.",
+                    projectIds.Count,
                     now);
             }
 
@@ -93,8 +100,8 @@ public sealed class SupervisorRecovery(
             state.FailRecovery(now, ex.Message);
             logger.LogError(
                 ex,
-                "Lease recovery for project {ProjectId} failed at {Now}; the supervisor stays alive and retries on the next recovery interval.",
-                projectId,
+                "Lease recovery for {ProjectCount} project(s) failed at {Now}; the supervisor stays alive and retries on the next recovery interval.",
+                projectIds.Count,
                 now);
             throw;
         }

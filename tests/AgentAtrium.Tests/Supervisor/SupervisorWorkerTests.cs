@@ -46,6 +46,42 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task TickAsync_SchedulesEveryRunningProjectAndSkipsStoppedOnes()
+    {
+        var first = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var stopped = await SeedProjectWithLoopAsync(LoopStatus.Stopped);
+        var second = await SeedProjectWithLoopAsync(LoopStatus.Running);
+        var firstWork = ClaimedWork(first);
+        var secondWork = ClaimedWork(second);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            (await db.Projects.SingleAsync(project => project.Id == first.Project.Id)).CreatedAt =
+                Now.AddMinutes(-2);
+            (await db.Projects.SingleAsync(project => project.Id == second.Project.Id)).CreatedAt =
+                Now.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var source = new ProjectWorkSource(
+            (first.Project.Id, firstWork),
+            (second.Project.Id, secondWork));
+        var executor = new RecordingRunExecutor();
+        var worker = CreateWorker(state, time, source, executor: executor);
+
+        var outcome = await worker.TickAsync();
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Equal([first.Project.Id, second.Project.Id], source.Calls.ToArray());
+        Assert.Equal(
+            [first.Task.Id, second.Task.Id],
+            executor.Claims.Select(claim => claim.Task.Id).ToArray());
+        Assert.DoesNotContain(executor.Claims, claim => claim.Task.Id == stopped.Task.Id);
+    }
+
+    [Fact]
     public async Task TickAsync_WhenTheLoopIsIdle_ClearsTheActiveTask()
     {
         await SeedProjectWithLoopAsync(LoopStatus.Stopped);
@@ -409,6 +445,7 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             state,
             supervisorSignal,
             supervisorEvents,
+            factory,
             supervisorOptions,
             time,
             NullLogger<SupervisorWorker>.Instance);
@@ -416,6 +453,22 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
 
     private static WorkItem ClaimedWork(TaskGraph graph) =>
         new(graph.Task.Id, graph.Project.Id, graph.Task.Title, TestClaim.For(graph.Task));
+
+    /// <summary>Returns one claim per project, so a multi-project tick is deterministic.</summary>
+    private sealed class ProjectWorkSource(params (Guid ProjectId, WorkItem Work)[] items) : IWorkSource
+    {
+        public List<Guid> Calls { get; } = [];
+
+        public Task<WorkItem?> TryGetNextAsync(
+            Guid projectId,
+            string workerId,
+            CancellationToken cancellationToken = default)
+        {
+            Calls.Add(projectId);
+            var match = items.FirstOrDefault(item => item.ProjectId == projectId);
+            return Task.FromResult<WorkItem?>(match.Work);
+        }
+    }
 
     private async Task<TaskGraph> SeedProjectWithLoopAsync(
         LoopStatus status,
