@@ -13,11 +13,18 @@ only one office implementation.
 - `Components/Office/PixelOfficeView.razor` — canvas host, lifecycle bridge, bottom toolbar and
   the office sidebar. Parameters: `Snapshot`, `SnapshotAt`, `LiveState`, `ProjectId`,
   `SelectedAgentId`, `OnSelectAgent`, `OnBackToBoard`.
-- `Components/Office/OfficeSidebar.razor` — dark floor sidebar with the read-state badge, counts,
-  agents, project, latest tasks with persisted run evidence, system cards and `LoopPanel`.
-- `Components/Office/OfficeDisplay.cs` — labels and Tailwind tones shared by the sidebar.
+- `Components/Office/OfficeSidebar.razor` — rounded-2xl operations panel with the read-state
+  badge, counts, agents, project, the real latest-task/run activity, system cards and `LoopPanel`.
+  It uses the same card language and type scale as the board detail sidebar (`docs/UI_POLISH.md`).
+- `Components/Office/OfficeDisplay.cs` — labels and Tailwind tones shared by the sidebar. Cyan is
+  the brand/selection accent, lime is working/healthy, pink is review/thinking, amber needs a
+  human, emerald is done and red is a failure.
 - `Components/Pages/OfficePreview.razor` — `/office-preview`, the same `PixelOfficeView` and the
   same read contract: first-failure screen, empty database screen, paused last-good snapshot.
+- `Components/Pages/OfficePage.razor` — `/office`, the shared navigation entry point. It renders
+  `Home` with `InitialView="office"`; there is still one board/office implementation.
+- `Components/Layout/AppNavigation.razor` — Board / Office / Runs on every page. On Home the first
+  two switch in place; on the runs pages they link to `/` and `/office`.
 - `web/src/office-pixel.ts` — the procedural scene, sprites, camera, input and JS payload.
   Bundled by `npm run build:js` to `wwwroot/js/office-pixel.js`.
 
@@ -43,19 +50,21 @@ evidence separately from `TaskCard.LatestRun`.
 
 ## Scene and behaviour
 
-- Bright 16:9 floor on a 4 px grid with `antialias: false`.
-- Tiled floor, light wall with blue windows, wall clock and project sign. The sign also shows the
-  real read state (`LIVE`, `PAUSED`, `NO READ`) and snapshot time.
-- Lounge with bookshelf, sofa, coffee table, rug and plants.
-- Kitchen with counter, sink, coffee machine, fridge, vending machine and mugs.
-- Meeting room with whiteboard, table, chairs and plant. It is decoration; no invented meeting is
+- **1600x900** design surface on a 4 px grid with `antialias: false` and a fitted camera. The
+  larger design keeps plaques and bubbles readable when the canvas is scaled down. Full rules are
+  in `docs/UI_POLISH.md`.
+- Light gray tiled floor (`#d9dde3` / `#cfd4dc`), dark slate wall (`#334155` / `#1e293b`), cyan
+  windows, wall clock and project sign. The sign also shows the real read state (`LIVE`, `PAUSED`,
+  `NO READ`) and snapshot time.
+- Three shallow, clearly labelled rooms: **LOUNGE**, **KITCHEN**, **MEETING**. They contain a sofa,
+  counter/fridge, meeting table and whiteboard. They are decoration; no invented meeting is
   reported.
-- Two desk pods with eight indexed desks and a decorative empty desk row. Agents are placed by
-  `AgentCard.DeskIndex`.
-- State poses: Working types with animated hands, Thinking floats dots, WaitingForApproval and
-  Error raise a hand, Done gets a green check, Idle has coffee steam. Name plaques and state chips
-  sit on the desk apron so both pod rows stay readable.
-- Selected agents get a pulsing lime ring, a marker and a larger bubble with the persisted task
+- Two desk pods with eight indexed desks. Agents are placed by `AgentCard.DeskIndex`. There is no
+  decorative empty-desk row and no vending machine, bookshelf or prop clutter.
+- State poses: Working types with animated hands, Thinking floats pink dots, WaitingForApproval and
+  Error raise a hand, Done gets a green check, Idle has coffee steam. Large cream name plaques and
+  state chips sit on the desk apron so both pod rows stay readable.
+- Selected agents get a pulsing cyan ring, a marker and a larger bubble with the persisted task
   title. Clicking the canvas or the sidebar selects the same shared agent.
 - Wheel zoom, drag pan, Fit, +/− and resize are handled by the module. The canvas starts fitted.
 
@@ -71,6 +80,10 @@ The office reads the same `DashboardSnapshot` as the board and shows:
 - OpenCode health, message and active session count;
 - supervisor in-memory status, last tick and active task;
 - the real `LoopPanel` Start/Pause/Resume/Stop, queue depth and persisted loop state.
+
+The sidebar's **Activity** section is the latest persisted task/run evidence, not a generated event
+feed. It shows the newest four tasks and their `TaskCard.LatestRun` rows (verify state, attempt,
+status, branch, commit, review/decision and failure reason).
 
 There is no demo fallback. `IDashboardService` returns `null` for an empty database, throws for a
 failed read, and never substitutes rows. A task without a run says `No run yet`. Empty agents,
@@ -105,9 +118,14 @@ and no Tailwind-style rounded card UI is drawn inside the canvas.
 - `PixelOfficeViewRenderingTests` — one init with the payload/live state, update on snapshot or
   live-state changes, `setSelection`, JSInvokable click, zoom/Fit/back callback, destroy on dispose.
 - `OfficeSidebarRenderingTests` — real counts, agents, project, latest run evidence and links,
-  verify/failure states, selected highlight and callback, paused/empty states, no invented sections.
+  verify/failure states, selected highlight and callback, the shared card/type language, paused and
+  empty states, no invented sections.
 - `OfficePreviewPageTests` — the preview route, real persisted snapshot and run evidence, empty
   database, first read failure and paused last-good update.
+- `PixelOfficeViewRenderingTests` — the stacked layout below `lg`, the 360/400 px sidebar panel and
+  the unchanged JS lifecycle.
+- `UiPolishContractTests` — the palette/typography doc, generated CSS tokens, canvas dimensions and
+  the `/office` route.
 
 The JS bundle is built by esbuild; the repository has no separate TypeScript type-check
 dependency. CI verifies `wwwroot/app.css` and `wwwroot/js/office-pixel.js` exist after the build.
@@ -116,8 +134,10 @@ dependency. CI verifies `wwwroot/app.css` and `wwwroot/js/office-pixel.js` exist
 
 - Eight interactive desk positions. Agents with higher `DeskIndex` values remain in the sidebar but
   are not drawn on the floor.
-- The sidebar is hidden below the `lg` breakpoint; the canvas and toolbar remain.
+- Below `lg` the sidebar stacks under the canvas at 48 vh instead of disappearing; the canvas keeps
+  a 52 vh minimum. There is no separate mobile drawer yet.
 - The 16:9 scene is pillarboxed on wider viewports (height-constrained with side margins); taller/narrower viewports letterbox it vertically.
 - Run evidence in the sidebar is a compact projection; the full timeline remains at `/runs/{id}`.
-- Later follow-up: a mobile sidebar drawer, overflow-desk representation, and visual regression
-  coverage for the canvas. The board and office already share one selection and one read policy.
+- Later follow-up: a collapsible mobile sidebar, overflow-desk representation, and visual
+  regression coverage for the canvas. The board and office already share one selection and one
+  read policy.

@@ -128,9 +128,9 @@ public static class ReviewDisplay
 
     public static string VerdictTone(ReviewVerdict verdict) => verdict switch
     {
-        ReviewVerdict.Approve => "border-emerald-300/30 bg-emerald-300/10 text-emerald-200",
-        ReviewVerdict.Reject => "border-red-300/30 bg-red-300/10 text-red-200",
-        _ => "border-amber-300/30 bg-amber-300/10 text-amber-200"
+        ReviewVerdict.Approve => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]",
+        ReviewVerdict.Reject => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+        _ => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]"
     };
 
     public static string DecisionLabel(ReviewDecisionKind decision) => decision switch
@@ -141,8 +141,8 @@ public static class ReviewDisplay
 
     public static string DecisionTone(ReviewDecisionKind decision) => decision switch
     {
-        ReviewDecisionKind.Approve => "border-emerald-300/30 bg-emerald-300/10 text-emerald-200",
-        _ => "border-red-300/30 bg-red-300/10 text-red-200"
+        ReviewDecisionKind.Approve => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]",
+        _ => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]"
     };
 
     public static string SeverityLabel(ReviewFindingSeverity severity) => severity switch
@@ -155,9 +155,9 @@ public static class ReviewDisplay
 
     public static string SeverityTone(ReviewFindingSeverity severity) => severity switch
     {
-        ReviewFindingSeverity.Blocker => "border-red-300/40 bg-red-300/10 text-red-200",
-        ReviewFindingSeverity.Major => "border-orange-300/40 bg-orange-300/10 text-orange-200",
-        ReviewFindingSeverity.Minor => "border-amber-300/30 bg-amber-300/10 text-amber-200",
+        ReviewFindingSeverity.Blocker => "border-[#f87171]/40 bg-[#f87171]/10 text-[#fecaca]",
+        ReviewFindingSeverity.Major => "border-[#fb923c]/40 bg-[#fb923c]/10 text-[#fed7aa]",
+        ReviewFindingSeverity.Minor => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
         _ => "border-white/10 bg-white/5 text-slate-400"
     };
 

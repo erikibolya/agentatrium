@@ -2,69 +2,76 @@
 @using AgentAtrium.Web.Models
 @inject IJSRuntime JS
 
-<div class="flex h-full min-h-0 w-full bg-[#0a1220]" data-testid="pixel-office">
-    <div class="relative flex min-w-0 flex-1 flex-col">
+<div class="flex h-full min-h-0 w-full flex-col overflow-y-auto bg-[#0b1120] lg:flex-row lg:overflow-hidden"
+     data-testid="pixel-office"
+     data-layout="canvas-sidebar">
+    <div class="relative flex h-[52vh] min-h-[360px] min-w-0 flex-1 flex-col lg:h-full lg:min-h-0" data-testid="office-canvas-panel">
         <div class="relative min-h-0 flex-1 overflow-hidden">
             <div id="pixel-office-canvas"
                  data-testid="pixel-office-canvas"
                  class="absolute inset-0 touch-none select-none"></div>
 
-            <div class="pointer-events-none absolute left-4 top-4 flex flex-col items-start gap-1.5">
-                <span class="border border-white/15 bg-[#0a1220]/85 px-2 py-1 font-mono text-[8px] font-semibold uppercase tracking-[0.18em] text-slate-300">
+            <div class="pointer-events-none absolute left-5 top-5 flex flex-col items-start gap-2">
+                <span data-testid="office-floor-label"
+                      class="rounded-xl border border-[#334155] bg-[#111827]/92 px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-[#e2e8f0] shadow-lg">
                     Floor 01 · Operations
+                </span>
+                <span class="rounded-lg border border-[#334155]/80 bg-[#111827]/80 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]">
+                    @Snapshot.ProjectName
                 </span>
             </div>
         </div>
 
-        <div class="flex h-14 shrink-0 items-center gap-1.5 overflow-x-auto border-t border-white/10 bg-[#0a1220] px-3">
+        <div class="flex min-h-[58px] shrink-0 items-center gap-2 overflow-x-auto border-t border-[#334155] bg-[#111827] px-4 py-2">
             @if (OnBackToBoard.HasDelegate)
             {
                 <button type="button"
-                        class="shrink-0 border border-white/10 bg-white/[0.03] px-3 py-2 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-300 transition hover:border-white/25 hover:text-white"
+                        class="atrium-button shrink-0"
                         data-office-action="back-to-board"
                         @onclick="BackToBoardAsync">Back to board</button>
             }
             else
             {
                 <a href="/"
-                   class="shrink-0 border border-white/10 bg-white/[0.03] px-3 py-2 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-300 transition hover:border-white/25 hover:text-white"
+                   class="atrium-button shrink-0"
                    data-office-action="back-to-board">Back to board</a>
             }
             <a href="/runs"
-               class="shrink-0 border border-white/10 bg-white/[0.03] px-3 py-2 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-300 transition hover:border-white/25 hover:text-white"
+               class="atrium-button shrink-0"
                data-office-action="runs">Runs</a>
 
-            <span class="mx-1 h-5 w-px shrink-0 bg-white/10"></span>
+            <span class="mx-1 h-6 w-px shrink-0 bg-[#334155]"></span>
 
             <button type="button"
                     data-office-action="fit"
-                    class="shrink-0 border border-white/10 bg-white/[0.03] px-3 py-2 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-300 transition hover:border-white/25 hover:text-white"
+                    class="atrium-button shrink-0"
                     @onclick="FitAsync">Fit</button>
             <button type="button"
                     data-office-action="zoom-out"
                     aria-label="Zoom out"
-                    class="grid h-8 w-8 shrink-0 place-items-center border border-white/10 bg-white/[0.03] font-mono text-sm text-slate-300 transition hover:border-white/25 hover:text-white"
+                    class="atrium-button grid h-9 w-9 shrink-0 place-items-center !p-0 font-mono text-base"
                     @onclick="ZoomOutAsync">−</button>
             <button type="button"
                     data-office-action="zoom-in"
                     aria-label="Zoom in"
-                    class="grid h-8 w-8 shrink-0 place-items-center border border-white/10 bg-white/[0.03] font-mono text-sm text-slate-300 transition hover:border-white/25 hover:text-white"
+                    class="atrium-button grid h-9 w-9 shrink-0 place-items-center !p-0 font-mono text-base"
                     @onclick="ZoomInAsync">+</button>
 
-            <span class="ml-auto hidden font-mono text-[8px] uppercase tracking-[0.08em] text-slate-600 sm:block">Wheel zoom · drag to pan</span>
+            <span class="ml-auto hidden font-mono text-[10px] uppercase tracking-[0.08em] text-[#64748b] sm:block">Wheel zoom · drag to pan</span>
 
             <span data-testid="office-live"
                   data-live="@EffectiveLiveState"
                   title="@LiveTitle"
-                  class="ml-2 inline-flex shrink-0 items-center gap-1.5 border px-2 py-1.5 font-mono text-[8px] font-semibold uppercase tracking-[0.1em] @OfficeDisplay.LiveChip(EffectiveLiveState)">
+                  class="ml-2 inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] @OfficeDisplay.LiveChip(EffectiveLiveState)">
                 <span class="h-1.5 w-1.5 rounded-full @OfficeDisplay.LiveDot(EffectiveLiveState)"></span>
                 @OfficeDisplay.LiveLabel(EffectiveLiveState)
-                <span class="text-slate-500">@LiveTime</span>
+                <span class="text-[#64748b]">@LiveTime</span>
             </span>
         </div>
     </div>
 
-    <div class="hidden w-[320px] shrink-0 lg:block xl:w-[344px]">
+    <div data-testid="office-sidebar-panel"
+         class="h-[48vh] min-h-[320px] w-full shrink-0 bg-[#0b1120] p-2 lg:h-full lg:min-h-0 lg:w-[360px] lg:p-3 xl:w-[400px]">
         <OfficeSidebar Snapshot="Snapshot"
                        ProjectId="ProjectId"
                        SelectedAgentId="SelectedAgentId"

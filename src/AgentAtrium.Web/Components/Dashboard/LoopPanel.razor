@@ -4,10 +4,10 @@
 @inject ILogger<LoopPanel> Logger
 @implements IDisposable
 
-<div class="mt-3 rounded-2xl border border-white/10 bg-white/[0.02] p-4" data-testid="loop-panel">
+<div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4" data-testid="loop-panel">
     @if (ProjectId is null)
     {
-        <p class="text-[11px] leading-5 text-slate-500">
+        <p class="text-[12px] leading-5 text-[#94a3b8]">
             Loop controls need a persisted project. No project is selected.
         </p>
     }
@@ -15,11 +15,11 @@
     {
         @if (string.IsNullOrWhiteSpace(_loadError))
         {
-            <p class="text-[11px] leading-5 text-slate-500">Reading the supervisor loop…</p>
+            <p class="text-[12px] leading-5 text-[#94a3b8]">Reading the supervisor loop…</p>
         }
         else
         {
-            <p role="alert" class="text-[10px] leading-4 text-amber-200">@_loadError</p>
+            <p role="alert" class="text-[11px] leading-4 text-amber-200">@_loadError</p>
         }
     }
     else
@@ -27,26 +27,26 @@
         <div class="flex items-center justify-between gap-2">
             <span class="inline-flex items-center gap-2">
                 <span class="h-1.5 w-1.5 rounded-full @WorkerDot" title="@WorkerTitle"></span>
-                <span class="rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.12em] @StatusPillClass">@_status.Status</span>
+                <span class="rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.12em] @StatusPillClass">@_status.Status</span>
             </span>
-            <span class="font-mono text-[10px] text-slate-500" title="Last supervisor tick">tick @(LastTick)</span>
+            <span class="font-mono text-[11px] text-[#94a3b8]" title="Last supervisor tick">tick @(LastTick)</span>
         </div>
 
-        <dl class="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] leading-5">
+        <dl class="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-[12px] leading-5">
             <div>
-                <dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Queue</dt>
-                <dd class="text-slate-200">@_status.ReadyCount ready</dd>
+                <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Queue</dt>
+                <dd class="text-[#e2e8f0]">@_status.ReadyCount ready</dd>
             </div>
             <div>
-                <dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Active task</dt>
-                <dd class="truncate text-slate-200" title="@ActiveTaskLabel">@ActiveTaskLabel</dd>
+                <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Active task</dt>
+                <dd class="truncate text-[#e2e8f0]" title="@ActiveTaskLabel">@ActiveTaskLabel</dd>
             </div>
             <div class="col-span-2">
-                <dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Lease recovery</dt>
-                <dd class="text-slate-200" data-testid="loop-recovery">@RecoveryLabel</dd>
+                <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Lease recovery</dt>
+                <dd class="text-[#e2e8f0]" data-testid="loop-recovery">@RecoveryLabel</dd>
                 @if (_status.Worker.LastRecoveryError is { } recoveryError)
                 {
-                    <p title="@recoveryError" class="mt-0.5 truncate text-[10px] leading-4 text-amber-200">
+                    <p title="@recoveryError" class="mt-0.5 truncate text-[11px] leading-4 text-amber-200">
                         Last attempt failed: @recoveryError
                     </p>
                 }
@@ -55,17 +55,17 @@
 
         @if (_status.StopReason is { } stopReason)
         {
-            <div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
-                <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Stop reason</p>
-                <p class="mt-0.5 text-[11px] font-medium text-slate-200">@ReasonLabel(stopReason)</p>
+            <div class="mt-3 rounded-xl border border-[#334155] bg-[#1e293b] px-3 py-2">
+                <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Stop reason</p>
+                <p class="mt-0.5 text-[12px] font-medium text-[#e2e8f0]">@ReasonLabel(stopReason)</p>
                 @if (!string.IsNullOrWhiteSpace(_status.StopDetail))
                 {
-                    <p class="mt-1 text-[10px] leading-4 text-slate-500">@_status.StopDetail</p>
+                    <p class="mt-1 text-[11px] leading-4 text-[#94a3b8]">@_status.StopDetail</p>
                 }
             </div>
         }
 
-        <p class="mt-3 font-mono text-[9px] leading-4 text-slate-600">
+        <p class="mt-3 font-mono text-[10px] leading-4 text-[#64748b]">
             updated @UpdatedAt by @_status.UpdatedBy@DeadlineLine
         </p>
 
@@ -74,7 +74,7 @@
             {
                 <button type="button"
                         data-loop-action="start"
-                        class="w-full rounded-xl border border-lime-300/30 bg-lime-300/10 px-3 py-2 text-[11px] font-semibold text-lime-200 transition hover:bg-lime-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+                        class="w-full rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:bg-[#38bdf8]/20 disabled:cursor-not-allowed disabled:opacity-50"
                         disabled="@_busy"
                         @onclick="StartLoopAsync">Start loop</button>
             }
@@ -82,12 +82,12 @@
             {
                 <button type="button"
                         data-loop-action="pause"
-                        class="flex-1 rounded-xl border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-[11px] font-semibold text-amber-100 transition hover:bg-amber-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+                        class="flex-1 rounded-xl border border-[#fbbf24]/35 bg-[#fbbf24]/10 px-3 py-2 text-[12px] font-semibold text-[#fde68a] transition hover:bg-[#fbbf24]/20 disabled:cursor-not-allowed disabled:opacity-50"
                         disabled="@_busy"
                         @onclick="PauseLoopAsync">Pause</button>
                 <button type="button"
                         data-loop-action="stop"
-                        class="flex-1 rounded-xl border border-red-300/30 bg-red-300/10 px-3 py-2 text-[11px] font-semibold text-red-100 transition hover:bg-red-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+                        class="flex-1 rounded-xl border border-[#f87171]/35 bg-[#f87171]/10 px-3 py-2 text-[12px] font-semibold text-[#fecaca] transition hover:bg-[#f87171]/20 disabled:cursor-not-allowed disabled:opacity-50"
                         disabled="@_busy"
                         @onclick="StopLoopAsync">Stop</button>
             }
@@ -95,12 +95,12 @@
             {
                 <button type="button"
                         data-loop-action="resume"
-                        class="flex-1 rounded-xl border border-lime-300/30 bg-lime-300/10 px-3 py-2 text-[11px] font-semibold text-lime-200 transition hover:bg-lime-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+                        class="flex-1 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:bg-[#38bdf8]/20 disabled:cursor-not-allowed disabled:opacity-50"
                         disabled="@_busy"
                         @onclick="ResumeLoopAsync">Resume</button>
                 <button type="button"
                         data-loop-action="stop"
-                        class="flex-1 rounded-xl border border-red-300/30 bg-red-300/10 px-3 py-2 text-[11px] font-semibold text-red-100 transition hover:bg-red-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+                        class="flex-1 rounded-xl border border-[#f87171]/35 bg-[#f87171]/10 px-3 py-2 text-[12px] font-semibold text-[#fecaca] transition hover:bg-[#f87171]/20 disabled:cursor-not-allowed disabled:opacity-50"
                         disabled="@_busy"
                         @onclick="StopLoopAsync">Stop</button>
             }
@@ -108,11 +108,11 @@
 
         @if (!string.IsNullOrWhiteSpace(_message))
         {
-            <p role="alert" class="mt-2 text-[10px] leading-4 text-amber-200">@_message</p>
+            <p role="alert" class="mt-2 text-[11px] leading-4 text-amber-200">@_message</p>
         }
         else if (!string.IsNullOrWhiteSpace(_loadError))
         {
-            <p role="alert" class="mt-2 text-[10px] leading-4 text-amber-200">@_loadError</p>
+            <p role="alert" class="mt-2 text-[11px] leading-4 text-amber-200">@_loadError</p>
         }
     }
 </div>
@@ -128,7 +128,7 @@
     private Guid? _loadedProjectId;
     private CancellationTokenSource? _pollCts;
 
-    private string WorkerDot => _status?.Worker.IsAlive == true ? "bg-lime-300" : "bg-slate-500";
+    private string WorkerDot => _status?.Worker.IsAlive == true ? "bg-lime-300" : "bg-[#64748b]";
 
     private string WorkerTitle => _status?.Worker.IsAlive == true
         ? $"Supervisor {_status.Worker.WorkerId} is alive"
@@ -174,9 +174,9 @@
 
     private string StatusPillClass => _status?.Status switch
     {
-        LoopStatus.Running => "border-lime-300/30 bg-lime-300/10 text-lime-200",
-        LoopStatus.Paused => "border-amber-300/30 bg-amber-300/10 text-amber-200",
-        _ => "border-white/10 bg-white/[0.04] text-slate-300"
+        LoopStatus.Running => "border-[#a3e635]/30 bg-[#a3e635]/10 text-[#d9f99d]",
+        LoopStatus.Paused => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
+        _ => "border-[#334155] bg-[#1e293b] text-[#e2e8f0]"
     };
 
     protected override Task OnInitializedAsync()

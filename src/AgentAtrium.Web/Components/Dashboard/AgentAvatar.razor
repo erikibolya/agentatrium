@@ -1,13 +1,13 @@
-<div class="flex shrink-0 items-center justify-center rounded-xl font-mono font-black tracking-tight text-[#080b11] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.18)]"
+<div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]"
      style="@Style">
     @Initials
 </div>
 
 @code {
     [Parameter, EditorRequired] public string Initials { get; set; } = string.Empty;
-    [Parameter, EditorRequired] public string Color { get; set; } = "#b8f36b";
+    [Parameter, EditorRequired] public string Color { get; set; } = "#38bdf8";
     [Parameter] public int Size { get; set; } = 32;
 
     private string Style =>
-        $"background-color:{Color};width:{Size}px;height:{Size}px;font-size:{Math.Max(9, Size / 3)}px;";
+        $"background-color:{Color};width:{Size}px;height:{Size}px;font-size:{Math.Max(10, Size / 3)}px;";
 }

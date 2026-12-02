@@ -1,0 +1,112 @@
+# UI polish — operations floor
+
+Status: applied to the board, the office, the run pages and the shared navigation. This document
+is the design contract for later work; the palette, card language and office canvas notes below
+are tested by `UiPolishContractTests` and by the rendered-class tests.
+
+The visual direction is inspired by the right-hand panel and the floor composition of the
+"My Virtual Office" reference screenshot. All code and pixel art are **ORIGINAL** to
+AgentAtrium; no AGPL assets, sprites, fonts or code were copied. See `docs/OFFICE.md` for the
+licence note.
+
+## Palette
+
+Deep navy chrome, light floor, high-contrast accents. Tailwind 4 tokens live in
+`web/src/app.css` (`@theme`) and are mirrored in the office canvas palette.
+
+| Role | Token | Hex |
+| --- | --- | --- |
+| App background | `--color-atrium-bg` | `#0b1120` |
+| Header / sidebar / panel | `--color-atrium-panel` | `#111827` |
+| Panel deep | reference `#0f172a` | `#0f172a` |
+| Card | `--color-atrium-card` | `#172033` |
+| Raised card | `--color-atrium-raised` | `#1e293b` |
+| Border | `--color-atrium-line` | `#334155` |
+| Soft border | `--color-atrium-line-soft` | `#243044` |
+| Primary text | `--color-atrium-text` | `#e2e8f0` |
+| Muted text | `--color-atrium-muted` | `#94a3b8` |
+| Faint text | `--color-atrium-faint` | `#64748b` |
+| Brand / selection | `--color-atrium-cyan` | `#38bdf8` |
+| Review / thinking | `--color-atrium-pink` | `#f472b6` |
+| Human attention / paused | `--color-atrium-amber` | `#fbbf24` |
+| Working / healthy | `--color-atrium-lime` | `#a3e635` |
+| Danger | `--color-atrium-danger` | `#f87171` |
+| Success / done | `--color-atrium-success` | `#34d399` |
+
+Semantic mapping:
+
+- **Cyan** is the brand, links, active navigation and selected agent/task.
+- **Lime** means working or a healthy live connection.
+- **Pink** means review or thinking; it is the old violet slot.
+- **Amber** means a human is needed, a paused read or a warning.
+- **Emerald** means done, verified or approved.
+- **Red** means failed, rejected or blocked.
+
+Do not reintroduce lime as the general brand colour; it is reserved for working/healthy state.
+
+## Typography
+
+Everything is one step larger than the pre-polish UI. Sizes are effective CSS pixels.
+
+| Role | Size | Notes |
+| --- | --- | --- |
+| Section labels | 10–11 px | uppercase, mono, tracking `0.16–0.18em`, muted |
+| Body / meta | 12–13 px | `#cbd5e1` or `#94a3b8` |
+| Card title / agent name | 15–16 px | semibold, white |
+| Stat values | 22–26 px | semibold, white or accent |
+| Buttons | 12 px | `atrium-button`, rounded-xl |
+| Office canvas plaques | 12-14 px effective | 20 px at the 1600×900 design scale |
+| Office canvas task bubbles | 13-14 px effective | 18–20 px at design scale |
+
+Keep at least 12 px for any text a human must read in the sidebar, cards and run pages. Monospace
+is used for identifiers, timestamps, badges and labels; sans is used for prose and titles.
+
+## Spacing and cards
+
+- Cards use `rounded-2xl` (16 px radius) with a 1 px `#334155` border and `#172033` or `#111827`
+  fill. Inset panels use the same language as the board detail sidebar.
+- Standard card padding is 16–20 px (`p-4` / `p-5`). Section gaps are 12–20 px.
+- The shared utilities `.atrium-panel`, `.atrium-card`, `.atrium-label` and `.atrium-button` live in
+  `web/src/app.css`; prefer them for new chrome. The board and office both use the same radius,
+  border and text tokens.
+- Board sidebars are 320 px (project) and 400 px (detail) at their breakpoints. The office sidebar
+  is 360 px at `lg` and 400 px at `xl`, so it never reads as a smaller panel than the board's.
+- The office stacks the sidebar under the canvas below `lg` (48 vh) instead of hiding it.
+
+## Navigation
+
+`Components/Layout/AppNavigation.razor` renders **Board / Office / Runs** on every page:
+
+- Board → `/`
+- Office → `/office` (renders `Home` with `InitialView="office"`)
+- Runs → `/runs`
+
+The active item uses a cyan tint and `aria-current="page"`. On the Home page, Board and Office are
+buttons that switch in place; on the runs pages they are links, so Office stays available from
+`/runs` and `/runs/{id}`. The run header keeps its read-only / review-gate badge.
+
+## Office canvas
+
+Design surface: **1600x900**, 4 px grid, crisp `antialias: false`, camera fitted with a small
+padding. The canvas is intentionally lower density than the first version.
+
+- Light gray floor (`#d9dde3` / `#cfd4dc`) against a dark slate wall (`#334155` / `#1e293b`).
+- Three shallow room bands on the wall: **LOUNGE**, **KITCHEN**, **MEETING**. Large room labels
+  (28 px at design scale) sit on cream plates with a cyan accent.
+- Two desk pods of four desks (2 × 2). Desks are 268 × 112 with a 32 px row gap and a wide central
+  aisle. Agents are placed by `DeskIndex`; there is no decorative empty-desk row.
+- One blue rug under the left pod and one orange rug under the right pod. No bookshelf, vending
+  machine, loose mugs or other prop clutter; three plants maximum.
+- Characters are dark-outlined, brighter-shirted figures with a 24 × 32-like silhouette at normal
+  zoom. Name plaques are cream/white with dark outlines and state chips; selected plaques use cyan.
+- Task bubbles are white with a dark 4 px outline and shadow; selected bubbles are larger and wrap
+  the real persisted task title. Waiting/error/done states get an accent stripe and icon.
+- The wall sign keeps the real project name, live/paused/offline read state and snapshot time; the
+  clock hands use the real snapshot time. No invented activity enters the canvas.
+- State accents: working lime, thinking pink, waiting amber, error red, done emerald, idle slate.
+
+## Original art
+
+Every shape is drawn procedurally with PixiJS `Graphics` in `web/src/office-pixel.ts`. The
+reference is used only for composition and palette inspiration. Do not add ripped sprite sheets,
+screenshots, fonts or AGPL code from the reference project.

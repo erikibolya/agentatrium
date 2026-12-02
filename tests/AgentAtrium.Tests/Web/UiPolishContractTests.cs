@@ -1,0 +1,123 @@
+using System.Reflection;
+using Microsoft.AspNetCore.Components;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// The UI polish pass is a design contract as well as code. These tests keep the documented
+/// palette, the shared card language and the office canvas dimensions from drifting silently.
+/// </summary>
+public sealed class UiPolishContractTests
+{
+    [Fact]
+    public void UiPolishDoc_RecordsThePaletteTypographyAndOfficeLayout()
+    {
+        var doc = ReadRepoFile("docs/UI_POLISH.md");
+
+        foreach (var token in new[]
+                 {
+                     "#0f172a", "#111827", "#1e293b", "#172033", "#334155",
+                     "#e2e8f0", "#94a3b8", "#38bdf8", "#f472b6", "#fbbf24",
+                     "#a3e635", "#f87171", "#34d399"
+                 })
+        {
+            Assert.Contains(token, doc, StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Contains("rounded-2xl", doc);
+        Assert.Contains("1600x900", doc);
+        Assert.Contains("12-14", doc);
+        Assert.Contains("ORIGINAL", doc, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void GeneratedCss_ContainsTheSharedPaletteAndCardUtilities()
+    {
+        var css = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
+
+        foreach (var token in new[]
+                 {
+                     "#0f172a", "#111827", "#1e293b", "#334155",
+                     "#e2e8f0", "#94a3b8", "#38bdf8", "#f472b6",
+                     "#fbbf24", "#a3e635", "#f87171", "#34d399"
+                 })
+        {
+            Assert.Contains(token, css, StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Contains(".atrium-panel", css);
+        Assert.Contains(".atrium-card", css);
+        Assert.Contains(".atrium-label", css);
+    }
+
+    [Fact]
+    public void OfficeSidebar_UsesTheSharedCardLanguageAndReadableType()
+    {
+        var razor = ReadRepoFile("src/AgentAtrium.Web/Components/Office/OfficeSidebar.razor");
+
+        Assert.Contains("rounded-2xl", razor);
+        Assert.Contains("border-[#334155]", razor);
+        Assert.Contains("bg-[#111827]", razor);
+        Assert.Contains("bg-[#172033]", razor);
+        Assert.Contains("text-[13px]", razor);
+        Assert.Contains(">Activity<", razor);
+        Assert.Contains("LoopPanel", razor);
+    }
+
+    [Fact]
+    public void PixelOfficeView_ShowsTheWidePanelAtLgAndStacksBelowIt()
+    {
+        var razor = ReadRepoFile("src/AgentAtrium.Web/Components/Office/PixelOfficeView.razor");
+
+        Assert.Contains("lg:flex-row", razor);
+        Assert.Contains("lg:w-[360px]", razor);
+        Assert.Contains("xl:w-[400px]", razor);
+        Assert.Contains("h-[48vh]", razor);
+        Assert.DoesNotContain("hidden w-[320px]", razor);
+        Assert.Contains("data-testid=\"office-sidebar-panel\"", razor);
+    }
+
+    [Fact]
+    public void PixelCanvas_KeepsThe1600x900GridAndDropsTheDecorativeClutter()
+    {
+        var canvas = ReadRepoFile("web/src/office-pixel.ts");
+
+        Assert.Contains("const DESIGN_WIDTH = 1600;", canvas);
+        Assert.Contains("const DESIGN_HEIGHT = 900;", canvas);
+        Assert.Contains("const PIXEL = 4;", canvas);
+        Assert.Contains("const DESK_WIDTH = 268;", canvas);
+        Assert.Contains("const DESK_HEIGHT = 112;", canvas);
+        Assert.Contains("drawRoomRugs", canvas);
+        Assert.Contains("LOUNGE", canvas);
+        Assert.Contains("KITCHEN", canvas);
+        Assert.Contains("MEETING", canvas);
+        Assert.DoesNotContain("drawVending", canvas, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("drawBookshelf", canvas, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("drawEmptyRow", canvas);
+    }
+
+    [Fact]
+    public void OfficeRoute_ExistsForTheSharedNavigation()
+    {
+        var route = typeof(AgentAtrium.Web.Components.Pages.OfficePage)
+            .GetCustomAttributes<RouteAttribute>()
+            .Single();
+
+        Assert.Equal("/office", route.Template);
+    }
+
+    private static string ReadRepoFile(string relativePath)
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null &&
+               !File.Exists(Path.Combine(directory.FullName, "AgentAtrium.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        Assert.NotNull(directory);
+        var path = Path.Combine(directory!.FullName, relativePath.Replace('/', Path.DirectorySeparatorChar));
+        Assert.True(File.Exists(path), $"Expected repository file {relativePath} at {path}.");
+        return File.ReadAllText(path);
+    }
+}

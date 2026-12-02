@@ -57,7 +57,10 @@ public sealed class PixelOfficeViewRenderingTests
 
         var html = host.Html;
         Assert.Contains("data-testid=\"pixel-office\"", html);
+        Assert.Contains("data-layout=\"canvas-sidebar\"", html);
         Assert.Contains("id=\"pixel-office-canvas\"", html);
+        Assert.Contains("data-testid=\"office-canvas-panel\"", html);
+        Assert.Contains("data-testid=\"office-floor-label\"", html);
         Assert.Contains("data-office-action=\"back-to-board\"", html);
         Assert.Contains("href=\"/\"", html);
         Assert.Contains("href=\"/runs\"", html);
@@ -70,6 +73,47 @@ public sealed class PixelOfficeViewRenderingTests
         Assert.DoesNotContain("Demo", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Chat", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Leaderboard", html, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task OfficeChrome_StacksBelowLgAndUsesTheWideRoundedSidebarPanel()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+        var services = new ServiceCollection();
+        OfficeTestSupport.AddLoopServices(services);
+        services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
+
+        var html = await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = await renderer.RenderComponentAsync<PixelOfficeView>(
+                ParameterView.FromDictionary(new Dictionary<string, object?>
+                {
+                    ["Snapshot"] = snapshot,
+                    ["SnapshotAt"] = OfficeTestSupport.Now,
+                    ["LiveState"] = "live",
+                    ["ProjectId"] = snapshot.ProjectId,
+                    ["SelectedAgentId"] = snapshot.Agents[0].Id
+                }));
+            return output.ToHtmlString();
+        });
+
+        Assert.Contains("data-layout=\"canvas-sidebar\"", html);
+        Assert.Contains("h-[52vh]", html);
+        Assert.Contains("lg:h-full", html);
+        Assert.Contains("lg:flex-row", html);
+        Assert.Contains("data-testid=\"office-sidebar-panel\"", html);
+        Assert.Contains("lg:w-[360px]", html);
+        Assert.Contains("xl:w-[400px]", html);
+        Assert.Contains("h-[48vh]", html);
+
+        var panelStart = html.IndexOf("data-testid=\"office-sidebar-panel\"", StringComparison.Ordinal);
+        Assert.True(panelStart >= 0);
+        var panelTag = html[panelStart..html.IndexOf('>', panelStart)];
+        Assert.DoesNotContain("hidden", panelTag);
+        Assert.Contains("data-testid=\"office-sidebar\"", html);
     }
 
     [Theory]

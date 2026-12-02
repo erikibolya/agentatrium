@@ -62,6 +62,7 @@ public sealed class OfficeSidebarRenderingTests
         Assert.Contains("data-project-task-count=\"done\">2</p>", html);
 
         Assert.Contains("Latest tasks", html);
+        Assert.Contains(">Activity<", html);
         Assert.Contains("Wire the OpenCode event stream", html);
         Assert.Contains("Review the database schema", html);
         Assert.Contains("Draw the pixel office", html);
@@ -172,6 +173,29 @@ public sealed class OfficeSidebarRenderingTests
     }
 
     [Fact]
+    public async Task Sidebar_UsesTheSharedCardLanguageAndLargerReadableType()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+        await using var host = await OfficeSidebarHost.StartAsync(
+            snapshot,
+            snapshot.Agents[0].Id,
+            liveState: "live",
+            snapshotAt: OfficeTestSupport.Now);
+        var html = host.Html;
+
+        Assert.Contains("data-panel=\"office\"", html);
+        Assert.Contains("rounded-2xl border border-[#334155] bg-[#111827]", html);
+        Assert.Contains("bg-[#172033]", html);
+        Assert.Contains("text-base font-bold uppercase", html);
+        Assert.Contains("text-[13px] font-semibold text-white", html);
+        Assert.Contains("text-[11px] font-semibold uppercase tracking-[0.18em] text-[#94a3b8]", html);
+        Assert.Contains(">Activity<", html);
+        Assert.Contains("Latest tasks", html);
+        Assert.Contains("data-testid=\"office-loop-panel\"", html);
+        Assert.DoesNotContain("w-[320px]", html);
+    }
+
+    [Fact]
     public async Task SelectedAgent_RendersTheHighlightOnItsRowAndTheCallbackFires()
     {
         var snapshot = OfficeTestSupport.CreateSnapshot();
@@ -187,7 +211,7 @@ public sealed class OfficeSidebarRenderingTests
         var html = host.Html;
 
         Assert.Contains($"data-agent-id=\"{selected.Id}\" data-selected=\"true\"", html);
-        Assert.Contains("border border-lime-300/40 bg-lime-300/[0.08]", html);
+        Assert.Contains("rounded-xl border border-[#38bdf8]/50 bg-[#38bdf8]/10", html);
 
         foreach (var other in snapshot.Agents.Where(agent => agent.Id != selected.Id))
         {

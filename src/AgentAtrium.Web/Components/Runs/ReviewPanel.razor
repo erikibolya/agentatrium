@@ -4,28 +4,28 @@
 
 <section data-testid="review-panel"
          data-can-decide="@(Detail.CanDecide ? "true" : "false")"
-         class="mt-4 rounded-2xl border border-violet-300/20 bg-violet-300/[0.04] p-4">
+         class="mt-4 rounded-2xl border border-[#f472b6]/25 bg-[#f472b6]/[0.06] p-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
-        <h3 class="font-mono text-[9px] uppercase tracking-[0.18em] text-violet-200/80">Review</h3>
+        <h3 class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#fbcfe8]">Review</h3>
         @if (Detail.Review is { } reviewer)
         {
             <span data-testid="review-verdict"
                   data-verdict="@reviewer.Verdict"
-                  class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] @reviewer.VerdictTone">@reviewer.VerdictLabel</span>
+                  class="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] @reviewer.VerdictTone">@reviewer.VerdictLabel</span>
         }
         else if (IsReviewPending)
         {
-            <span data-testid="review-pending" class="rounded-full border border-amber-300/30 bg-amber-300/10 px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-amber-200">review pending</span>
+            <span data-testid="review-pending" class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-[#fde68a]">review pending</span>
         }
         else
         {
-            <span data-testid="review-verdict-missing" class="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-slate-400">No verdict</span>
+            <span data-testid="review-verdict-missing" class="rounded-full border border-[#334155] bg-[#1e293b] px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] text-[#94a3b8]">No verdict</span>
         }
     </div>
 
     @if (Detail.TaskStatus is { } taskStatus)
     {
-        <p class="mt-2 font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">
+        <p class="mt-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">
             Task @taskStatus · Run @Detail.Status
             @if (!string.IsNullOrWhiteSpace(Detail.ProjectDefaultBranch))
             {
@@ -36,35 +36,35 @@
 
     @if (Detail.Review is { } review)
     {
-        <p class="mt-2 whitespace-pre-wrap break-words text-[11px] leading-5 text-slate-300">@review.Summary</p>
+        <p class="mt-2 whitespace-pre-wrap break-words text-[12px] leading-5 text-[#cbd5e1]">@review.Summary</p>
 
         @if (review.IsError)
         {
-            <p data-testid="review-error" role="alert" class="mt-2 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-2 text-[10px] leading-4 text-amber-100">
+            <p data-testid="review-error" role="alert" class="mt-2 rounded-xl border border-[#fbbf24]/25 bg-[#fbbf24]/[0.08] px-2.5 py-2 text-[11px] leading-4 text-[#fde68a]">
                 <span class="font-mono font-semibold uppercase tracking-[0.1em]">@review.ErrorCode</span>
                 @if (!string.IsNullOrWhiteSpace(review.Error))
                 {
                     <span> — @review.Error</span>
                 }
-                <span class="mt-1 block text-amber-100/70">No approval was recorded. A human can still decide, but the reviewer evidence is missing.</span>
+                <span class="mt-1 block text-[#fde68a]/70">No approval was recorded. A human can still decide, but the reviewer evidence is missing.</span>
             </p>
         }
 
         @if (review.Findings.Count > 0)
         {
             <div class="mt-3">
-                <p class="font-mono text-[8px] uppercase tracking-[0.14em] text-slate-500">Findings</p>
+                <p class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Findings</p>
                 <ul class="mt-1.5 space-y-1.5">
                     @foreach (var finding in review.Findings)
                     {
                         <li data-testid="review-finding"
                             data-severity="@finding.Severity"
-                            class="rounded-xl border border-white/10 bg-black/20 px-2.5 py-2">
+                            class="rounded-xl border border-[#334155] bg-black/20 px-2.5 py-2">
                             <div class="flex flex-wrap items-center gap-2">
-                                <span class="rounded-full border px-1.5 py-0.5 font-mono text-[8px] font-semibold uppercase tracking-[0.08em] @ReviewDisplay.SeverityTone(finding.Severity)">@ReviewDisplay.SeverityLabel(finding.Severity)</span>
-                                <span class="break-all font-mono text-[9px] text-slate-300">@finding.Location</span>
+                                <span class="rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] @ReviewDisplay.SeverityTone(finding.Severity)">@ReviewDisplay.SeverityLabel(finding.Severity)</span>
+                                <span class="break-all font-mono text-[10px] text-[#cbd5e1]">@finding.Location</span>
                             </div>
-                            <p class="mt-1 whitespace-pre-wrap break-words text-[10px] leading-4 text-slate-300">@finding.Message</p>
+                            <p class="mt-1 whitespace-pre-wrap break-words text-[11px] leading-4 text-[#cbd5e1]">@finding.Message</p>
                         </li>
                     }
                 </ul>
@@ -73,42 +73,42 @@
 
         @if (!string.IsNullOrWhiteSpace(review.Feedback) && !string.Equals(review.Feedback, review.Summary, StringComparison.Ordinal))
         {
-            <p class="mt-3 font-mono text-[8px] uppercase tracking-[0.14em] text-slate-500">Reviewer feedback</p>
-            <p class="mt-1 whitespace-pre-wrap break-words text-[10px] leading-4 text-slate-400">@review.Feedback</p>
+            <p class="mt-3 font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Reviewer feedback</p>
+            <p class="mt-1 whitespace-pre-wrap break-words text-[11px] leading-4 text-[#94a3b8]">@review.Feedback</p>
         }
 
         @if (review.Verify is { } verify)
         {
-            <div data-testid="review-verify" class="mt-3 rounded-xl border border-white/10 bg-black/20 px-2.5 py-2">
+            <div data-testid="review-verify" class="mt-3 rounded-xl border border-[#334155] bg-black/20 px-2.5 py-2">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="font-mono text-[8px] uppercase tracking-[0.14em] text-slate-500">Reviewer verify evidence</span>
+                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Reviewer verify evidence</span>
                     <span data-testid="review-verify-exit"
-                          class="rounded-full border px-1.5 py-0.5 font-mono text-[8px] font-semibold uppercase tracking-[0.08em] @ExitTone(verify.ExitCode)">Exit @(verify.ExitCode?.ToString() ?? RunDisplay.Missing)</span>
+                          class="rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] @ExitTone(verify.ExitCode)">Exit @(verify.ExitCode?.ToString() ?? RunDisplay.Missing)</span>
                 </div>
-                <p class="mt-1 break-all font-mono text-[9px] text-slate-300">@RunDisplay.Text(verify.Command)</p>
-                <p class="mt-0.5 font-mono text-[8px] text-slate-600">@RunDisplay.Milliseconds(verify.DurationMs)</p>
+                <p class="mt-1 break-all font-mono text-[10px] text-[#cbd5e1]">@RunDisplay.Text(verify.Command)</p>
+                <p class="mt-0.5 font-mono text-[10px] text-[#64748b]">@RunDisplay.Milliseconds(verify.DurationMs)</p>
                 @if (!string.IsNullOrWhiteSpace(verify.StdoutExcerpt))
                 {
-                    <p class="mt-1 font-mono text-[8px] uppercase tracking-[0.1em] text-slate-600">stdout</p>
-                    <pre class="mt-0.5 max-h-24 overflow-auto whitespace-pre-wrap font-mono text-[9px] leading-4 text-slate-400">@verify.StdoutExcerpt</pre>
+                    <p class="mt-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]">stdout</p>
+                    <pre class="mt-0.5 max-h-24 overflow-auto whitespace-pre-wrap font-mono text-[10px] leading-4 text-[#94a3b8]">@verify.StdoutExcerpt</pre>
                 }
                 @if (!string.IsNullOrWhiteSpace(verify.StderrExcerpt))
                 {
-                    <p class="mt-1 font-mono text-[8px] uppercase tracking-[0.1em] text-slate-600">stderr</p>
-                    <pre class="mt-0.5 max-h-24 overflow-auto whitespace-pre-wrap font-mono text-[9px] leading-4 text-amber-200/80">@verify.StderrExcerpt</pre>
+                    <p class="mt-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]">stderr</p>
+                    <pre class="mt-0.5 max-h-24 overflow-auto whitespace-pre-wrap font-mono text-[10px] leading-4 text-[#fde68a]/80">@verify.StderrExcerpt</pre>
                 }
             </div>
         }
 
         @if (!string.IsNullOrWhiteSpace(review.DiffStat))
         {
-            <details data-testid="review-diff" class="mt-2 rounded-xl border border-white/10 bg-black/20 px-2.5 py-2">
-                <summary class="cursor-pointer font-mono text-[8px] uppercase tracking-[0.14em] text-slate-500 transition hover:text-slate-300">Reviewer diff stat</summary>
-                <pre class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap font-mono text-[9px] leading-4 text-slate-400">@review.DiffStat</pre>
+            <details data-testid="review-diff" class="mt-2 rounded-xl border border-[#334155] bg-black/20 px-2.5 py-2">
+                <summary class="cursor-pointer font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8] transition hover:text-[#cbd5e1]">Reviewer diff stat</summary>
+                <pre class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap font-mono text-[10px] leading-4 text-[#94a3b8]">@review.DiffStat</pre>
             </details>
         }
 
-        <p class="mt-3 font-mono text-[8px] uppercase tracking-[0.12em] text-slate-600">
+        <p class="mt-3 font-mono text-[10px] uppercase tracking-[0.12em] text-[#64748b]">
             @review.ReviewerAgent
             @if (!string.IsNullOrWhiteSpace(review.SessionId))
             {
@@ -126,18 +126,18 @@
     {
         <div data-testid="review-decision"
              data-decision="@decision.Decision"
-             class="mt-3 rounded-xl border border-white/10 bg-black/20 px-2.5 py-2">
+             class="mt-3 rounded-xl border border-[#334155] bg-black/20 px-2.5 py-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] @decision.DecisionTone">@decision.DecisionLabel</span>
-                <span class="font-mono text-[9px] text-slate-500">@decision.Actor · @RunDisplay.Timestamp(decision.DecidedAt)</span>
+                <span class="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] @decision.DecisionTone">@decision.DecisionLabel</span>
+                <span class="font-mono text-[10px] text-[#94a3b8]">@decision.Actor · @RunDisplay.Timestamp(decision.DecidedAt)</span>
             </div>
             @if (!string.IsNullOrWhiteSpace(decision.Feedback))
             {
-                <p class="mt-1.5 whitespace-pre-wrap break-words text-[10px] leading-4 text-slate-300">@decision.Feedback</p>
+                <p class="mt-1.5 whitespace-pre-wrap break-words text-[11px] leading-4 text-[#cbd5e1]">@decision.Feedback</p>
             }
             @if (decision.Decision == ReviewDecisionKind.Approve)
             {
-                <p data-testid="review-merge" class="mt-1.5 font-mono text-[9px] leading-4 text-slate-400">
+                <p data-testid="review-merge" class="mt-1.5 font-mono text-[10px] leading-4 text-[#94a3b8]">
                     merged @(string.IsNullOrWhiteSpace(decision.DefaultBranch) ? "—" : decision.DefaultBranch)
                     @if (ReviewDisplay.ShortCommit(decision.MergeCommitSha) is { } mergeCommit)
                     {
@@ -148,7 +148,7 @@
                 </p>
                 @if (!string.IsNullOrWhiteSpace(decision.PruneError))
                 {
-                    <p data-testid="review-prune-error" class="mt-1 break-words text-[10px] leading-4 text-amber-200">Prune failed: @decision.PruneError</p>
+                    <p data-testid="review-prune-error" class="mt-1 break-words text-[11px] leading-4 text-[#fde68a]">Prune failed: @decision.PruneError</p>
                 }
                 @if (!decision.WorktreePruned || !decision.BranchDeleted)
                 {
@@ -156,12 +156,12 @@
                             data-testid="review-retry-prune"
                             disabled="@_busy"
                             @onclick="RetryPruneAsync"
-                            class="mt-2 rounded-xl border border-amber-300/30 bg-amber-300/10 px-2.5 py-1.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-amber-100 transition hover:border-amber-300/50 disabled:cursor-not-allowed disabled:opacity-40">Retry prune</button>
+                            class="mt-2 rounded-xl border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-2.5 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-[#fde68a] transition hover:border-[#fbbf24]/60 disabled:cursor-not-allowed disabled:opacity-40">Retry prune</button>
                 }
             }
             else
             {
-                <p class="mt-1.5 font-mono text-[9px] leading-4 text-slate-500">The worktree and branch were kept for the next attempt.</p>
+                <p class="mt-1.5 font-mono text-[10px] leading-4 text-[#94a3b8]">The worktree and branch were kept for the next attempt.</p>
             }
         </div>
     }
@@ -169,15 +169,15 @@
     @if (Detail.CanDecide)
     {
         <div class="mt-3">
-            <label class="font-mono text-[8px] uppercase tracking-[0.14em] text-slate-500" for="review-feedback">Feedback for the next attempt (required to reject unless the reviewer already rejected with feedback)</label>
+            <label class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]" for="review-feedback">Feedback for the next attempt (required to reject unless the reviewer already rejected with feedback)</label>
             <textarea id="review-feedback"
                       data-testid="review-feedback"
                       @bind="_feedback"
                       rows="3"
                       disabled="@_busy"
-                      class="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-2.5 py-2 font-mono text-[10px] leading-4 text-slate-200 outline-none transition focus:border-lime-300/40"></textarea>
-            <p class="mt-1 text-[9px] leading-4 text-slate-600">
-                Approve merges the run branch into <span class="font-mono text-slate-400">@(string.IsNullOrWhiteSpace(Detail.ProjectDefaultBranch) ? "the project default branch" : Detail.ProjectDefaultBranch)</span> and prunes the worktree after a successful merge. AgentAtrium never auto-merges main or master. A reject keeps the worktree and returns the task to the queue with this feedback.
+                      class="mt-1 w-full rounded-xl border border-[#334155] bg-black/30 px-2.5 py-2 font-mono text-[11px] leading-4 text-[#e2e8f0] outline-none transition focus:border-[#38bdf8]/60"></textarea>
+            <p class="mt-1 text-[10px] leading-4 text-[#64748b]">
+                Approve merges the run branch into <span class="font-mono text-[#94a3b8]">@(string.IsNullOrWhiteSpace(Detail.ProjectDefaultBranch) ? "the project default branch" : Detail.ProjectDefaultBranch)</span> and prunes the worktree after a successful merge. AgentAtrium never auto-merges main or master. A reject keeps the worktree and returns the task to the queue with this feedback.
             </p>
 
             <div class="mt-2 flex flex-wrap gap-2">
@@ -185,34 +185,34 @@
                         data-testid="review-approve"
                         disabled="@_busy"
                         @onclick="ApproveAsync"
-                        class="rounded-xl border border-emerald-300/30 bg-emerald-300/10 px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-emerald-100 transition hover:border-emerald-300/50 disabled:cursor-not-allowed disabled:opacity-40">Approve and merge</button>
+                        class="rounded-xl border border-[#34d399]/30 bg-[#34d399]/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#a7f3d0] transition hover:border-[#34d399]/60 disabled:cursor-not-allowed disabled:opacity-40">Approve and merge</button>
                 <button type="button"
                         data-testid="review-reject"
                         disabled="@_busy"
                         @onclick="RejectAsync"
-                        class="rounded-xl border border-red-300/30 bg-red-300/10 px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-red-100 transition hover:border-red-300/50 disabled:cursor-not-allowed disabled:opacity-40">Reject</button>
+                        class="rounded-xl border border-[#f87171]/30 bg-[#f87171]/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#fecaca] transition hover:border-[#f87171]/60 disabled:cursor-not-allowed disabled:opacity-40">Reject</button>
             </div>
         </div>
     }
     else if (IsReviewPending)
     {
-        <p data-testid="review-pending-message" class="mt-2 text-[10px] leading-4 text-amber-200/80">
+        <p data-testid="review-pending-message" class="mt-2 text-[11px] leading-4 text-[#fde68a]/80">
             The reviewer verdict is not recorded yet. The approve/reject controls unlock when the review gate writes its durable verdict (including a typed reviewer error).
         </p>
     }
     else if (Detail.Decision is null)
     {
-        <p data-testid="review-not-decidable" class="mt-2 text-[10px] leading-4 text-slate-600">A human decision is not available for this run. Only a latest Succeeded run whose task is still in Review can be approved or rejected.</p>
+        <p data-testid="review-not-decidable" class="mt-2 text-[11px] leading-4 text-[#64748b]">A human decision is not available for this run. Only a latest Succeeded run whose task is still in Review can be approved or rejected.</p>
     }
 
     @if (_message is not null)
     {
-        <p data-testid="review-message" role="status" class="mt-2 rounded-xl border border-lime-300/20 bg-lime-300/[0.06] px-2.5 py-2 text-[10px] leading-4 text-lime-100">@_message</p>
+        <p data-testid="review-message" role="status" class="mt-2 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-2.5 py-2 text-[11px] leading-4 text-[#a7f3d0]">@_message</p>
     }
 
     @if (_error is not null)
     {
-        <p data-testid="review-action-error" role="alert" class="mt-2 rounded-xl border border-red-300/20 bg-red-300/[0.06] px-2.5 py-2 text-[10px] leading-4 text-red-100">@_error</p>
+        <p data-testid="review-action-error" role="alert" class="mt-2 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-2.5 py-2 text-[11px] leading-4 text-[#fecaca]">@_error</p>
     }
 </section>
 
@@ -299,8 +299,8 @@
 
     private static string ExitTone(int? exitCode) => exitCode switch
     {
-        null => "border-white/10 bg-white/5 text-slate-300",
-        0 => "border-emerald-300/30 bg-emerald-300/10 text-emerald-200",
-        _ => "border-red-300/30 bg-red-300/10 text-red-200"
+        null => "border-[#334155] bg-[#1e293b] text-[#cbd5e1]",
+        0 => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]",
+        _ => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]"
     };
 }

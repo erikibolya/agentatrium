@@ -193,6 +193,27 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_OfficeInitialView_RendersTheOfficeForTheSharedOfficeRoute()
+    {
+        var snapshot = BuildSnapshot(
+            "Office route project",
+            "Office route task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Plan the office route")],
+            latestRun: null);
+
+        var html = await RenderHtmlAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            initialView: "office");
+
+        Assert.Contains("data-testid=\"office\"", html);
+        Assert.Contains("data-testid=\"pixel-office\"", html);
+        Assert.DoesNotContain("data-testid=\"board\"", html);
+        Assert.Contains("data-testid=\"nav-office\"", html);
+        Assert.Contains("data-testid=\"nav-runs\"", html);
+    }
+
+    [Fact]
     public async Task Home_EmptyDatabase_ShowsTheEmptyStateInsteadOfADemoBoard()
     {
         var html = await RenderHtmlAsync(new NullDashboardService(), new FakeRunQueryService());
@@ -507,7 +528,10 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("Project B", host.Html);
     }
 
-    private static async Task<string> RenderHtmlAsync(IDashboardService dashboard, IRunQueryService runQuery)
+    private static async Task<string> RenderHtmlAsync(
+        IDashboardService dashboard,
+        IRunQueryService runQuery,
+        string? initialView = null)
     {
         var js = new FakeJSRuntime();
         var services = new ServiceCollection();
@@ -525,7 +549,13 @@ public sealed class HomeLiveRenderingTests
 
         return await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            var output = await renderer.RenderComponentAsync<Home>(ParameterView.Empty);
+            var parameters = initialView is null
+                ? ParameterView.Empty
+                : ParameterView.FromDictionary(new Dictionary<string, object?>
+                {
+                    ["InitialView"] = initialView
+                });
+            var output = await renderer.RenderComponentAsync<Home>(parameters);
             return output.ToHtmlString();
         });
     }
