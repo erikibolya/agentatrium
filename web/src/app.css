@@ -276,3 +276,14 @@ html.light .hover\:text-white:hover,
 html.light .hover\:text-\[\#e2e8f0\]:hover {
   color: #0f172a !important;
 }
+
+html.light .text-\[\#d9f99d\] {
+  color: #4d7c0f !important;
+}
+
+html.light .text-\[\#bae6fd\],
+html.light .text-\[\#fbcfe8\],
+html.light .text-\[\#fed7aa\],
+html.light .text-\[\#fca5a5\] {
+  color: #0f172a !important;
+}
