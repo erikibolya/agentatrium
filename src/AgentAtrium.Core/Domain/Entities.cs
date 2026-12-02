@@ -174,6 +174,26 @@ public sealed class RunEvent
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
+/// <summary>
+/// One machine that can execute project work. The token is shown once at creation and stored only
+/// as a hash; the worker reports its repositories on every heartbeat. Execution claims are added
+/// in the next worker-fabric slice.
+/// </summary>
+public sealed class WorkerNode
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Name { get; set; } = string.Empty;
+    public string TokenHash { get; set; } = string.Empty;
+    public string? MachineName { get; set; }
+    public string? OperatingSystem { get; set; }
+    public string? AppVersion { get; set; }
+    public string RepositoriesJson { get; set; } = "[]";
+    public string CapabilitiesJson { get; set; } = "[]";
+    public DateTimeOffset? LastSeenAt { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? RevokedAt { get; set; }
+}
+
 public sealed class Approval
 {
     public Guid Id { get; set; } = Guid.NewGuid();

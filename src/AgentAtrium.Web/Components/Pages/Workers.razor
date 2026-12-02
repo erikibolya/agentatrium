@@ -1,0 +1,220 @@
+@page "/workers"
+@using AgentAtrium.Core.Workers
+@inject WorkerRegistryService Registry
+
+<PageTitle>AgentAtrium — Workers</PageTitle>
+
+<div class="min-h-screen bg-[#080b11] text-slate-100 antialiased">
+    <header class="flex h-16 items-center justify-between border-b border-white/10 bg-[#0b0f17]/90 px-4 backdrop-blur lg:px-6">
+        <div class="flex items-center gap-4">
+            <a href="/" class="flex items-center gap-3">
+                <div class="grid h-9 w-9 place-items-center rounded-xl bg-lime-300 text-[11px] font-black text-[#080b11]">AA</div>
+                <div>
+                    <p class="font-mono text-xs font-bold uppercase tracking-[0.26em] text-white">AgentAtrium</p>
+                    <p class="text-[10px] uppercase tracking-[0.18em] text-slate-500">Worker registry</p>
+                </div>
+            </a>
+            <nav class="flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.02] p-1">
+                <a class="rounded-lg px-3 py-1.5 text-[11px] font-medium text-slate-500 transition hover:text-slate-200" href="/">Board</a>
+                <a class="rounded-lg px-3 py-1.5 text-[11px] font-medium text-slate-500 transition hover:text-slate-200" href="/office">Office</a>
+                <a class="rounded-lg px-3 py-1.5 text-[11px] font-medium text-slate-500 transition hover:text-slate-200" href="/runs">Runs</a>
+                <a class="rounded-lg px-3 py-1.5 text-[11px] font-medium text-slate-500 transition hover:text-slate-200" href="/settings">Settings</a>
+                <a class="rounded-lg bg-white/[0.08] px-3 py-1.5 text-[11px] font-medium text-white" href="/workers" aria-current="page">Workers</a>
+            </nav>
+        </div>
+        <a href="/settings" class="rounded-xl border border-white/10 px-3 py-2 text-[11px] text-slate-400 transition hover:border-white/20 hover:text-white">Project settings</a>
+    </header>
+
+    <main class="mx-auto max-w-6xl p-4 lg:p-6">
+        @if (_message is not null)
+        {
+            <p data-testid="workers-message" role="status" class="mb-4 rounded-xl border border-lime-300/20 bg-lime-300/[0.06] px-3 py-2 text-[11px] text-lime-100">@_message</p>
+        }
+        @if (_error is not null)
+        {
+            <p data-testid="workers-error" role="alert" class="mb-4 rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_error</p>
+        }
+
+        <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+            <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300/80">Cluster</p>
+            <h1 class="mt-2 text-2xl font-semibold text-white">Workers</h1>
+            <p class="mt-2 max-w-3xl text-sm leading-6 text-slate-400">
+                A worker is a computer that can run project tasks with its own local repository and OpenCode.
+                This slice registers workers, heartbeats and repository visibility. Task claims and remote runs follow next.
+            </p>
+
+            <form class="mt-5 flex flex-wrap items-end gap-2" @onsubmit="CreateAsync" @onsubmit:preventDefault>
+                <label class="min-w-64 flex-1">
+                    <span class="@LabelClass">New worker name</span>
+                    <input data-testid="worker-new-name" class="@InputClass" placeholder="erik-pc" @bind="_newName" />
+                </label>
+                <button type="submit" data-testid="worker-create" class="@ButtonClass">Create token</button>
+            </form>
+
+            @if (_issuedToken is not null)
+            {
+                <div data-testid="worker-token" class="mt-4 rounded-2xl border border-amber-300/30 bg-amber-300/[0.06] p-4">
+                    <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-amber-200">Token shown once</p>
+                    <p class="mt-1 text-[11px] leading-5 text-amber-100/80">Paste this into the AgentAtrium Worker tray app on that computer. It is not stored in plain text.</p>
+                    <code class="mt-2 block break-all rounded-xl border border-amber-300/20 bg-black/30 px-3 py-2 font-mono text-[11px] text-amber-100">@_issuedToken</code>
+                    <button type="button" class="mt-2 @SmallButtonClass" @onclick="ClearToken">Hide token</button>
+                </div>
+            }
+        </section>
+
+        <section class="mt-4 space-y-3">
+            @if (_workers.Count == 0)
+            {
+                <p data-testid="workers-empty" class="rounded-2xl border border-white/10 bg-[#0b0f17]/60 p-4 text-sm text-slate-400">
+                    No worker is registered yet. Create a token, then connect the tray app on your PC.
+                </p>
+            }
+            else
+            {
+                @foreach (var worker in _workers)
+                {
+                    <article data-testid="worker-card"
+                             data-worker-id="@worker.Id"
+                             data-online="@worker.Online.ToString().ToLowerInvariant()"
+                             class="rounded-2xl border border-white/10 bg-[#0b0f17]/70 p-4">
+                        <div class="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                                <div class="flex items-center gap-2">
+                                    <span class="h-2 w-2 rounded-full @(worker.Online ? "bg-lime-300" : "bg-slate-500")"></span>
+                                    <h2 class="text-base font-semibold text-white">@worker.Name</h2>
+                                    <span class="rounded-full border px-2 py-0.5 font-mono text-[8px] uppercase tracking-[0.12em] @(worker.Online ? "border-lime-300/30 bg-lime-300/10 text-lime-200" : "border-white/10 bg-white/[0.04] text-slate-400")">@worker.Status</span>
+                                </div>
+                                <p class="mt-1 font-mono text-[10px] text-slate-500">
+                                    @(worker.MachineName ?? "unknown machine") · @(worker.OperatingSystem ?? "unknown OS")
+                                    @if (!string.IsNullOrWhiteSpace(worker.AppVersion))
+                                    {
+                                        <span> · v@worker.AppVersion</span>
+                                    }
+                                </p>
+                            </div>
+                            <div class="text-right">
+                                <p class="font-mono text-[9px] uppercase tracking-[0.12em] text-slate-500">Last seen</p>
+                                <p class="font-mono text-[10px] text-slate-300">@(worker.LastSeenAt is { } seen ? seen.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : "never")</p>
+                            </div>
+                        </div>
+
+                        <div class="mt-3 flex flex-wrap items-center gap-2">
+                            <span class="font-mono text-[9px] uppercase tracking-[0.12em] text-slate-500">Repositories</span>
+                            @if (worker.Repositories.Count == 0)
+                            {
+                                <span class="text-[10px] text-slate-500">none reported</span>
+                            }
+                            else
+                            {
+                                @foreach (var repository in worker.Repositories)
+                                {
+                                    <span class="rounded-full border border-white/10 bg-white/[0.03] px-2 py-0.5 font-mono text-[9px] text-slate-300" title="@repository.Path">@repository.Name</span>
+                                }
+                            }
+                        </div>
+
+                        @if (worker.RevokedAt is null)
+                        {
+                            <button type="button" data-testid="worker-revoke" class="mt-3 @DangerButtonClass" @onclick="() => RevokeAsync(worker.Id)">Revoke token</button>
+                        }
+                    </article>
+                }
+            }
+        </section>
+    </main>
+</div>
+
+@code {
+    private const string LabelClass = "mb-1 block font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500";
+    private const string InputClass = "w-full rounded-xl border border-white/10 bg-black/30 px-2.5 py-2 text-[11px] text-slate-100 outline-none transition focus:border-lime-300/40";
+    private const string ButtonClass = "rounded-xl border border-lime-300/30 bg-lime-300/10 px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-lime-100 transition hover:border-lime-300/50";
+    private const string SmallButtonClass = "rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-300 transition hover:border-white/20";
+    private const string DangerButtonClass = "rounded-xl border border-red-300/30 bg-red-300/10 px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-red-100 transition hover:border-red-300/50";
+
+    /// <summary>Test/automation seam for the create form; the page binds the same field.</summary>
+    public string NewWorkerName
+    {
+        get => _newName;
+        set => _newName = value;
+    }
+
+    private IReadOnlyList<WorkerView> _workers = [];
+    private string _newName = string.Empty;
+    private string? _issuedToken;
+    private string? _message;
+    private string? _error;
+    private bool _busy;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    public async Task CreateAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var result = await Registry.CreateAsync(_newName);
+            if (!result.Succeeded)
+            {
+                _error = result.Error;
+                return;
+            }
+
+            _issuedToken = result.Token;
+            _newName = string.Empty;
+            _message = $"Worker '{result.Worker!.Name}' created. Copy the token now.";
+            _error = null;
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public async Task RevokeAsync(Guid workerId)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var result = await Registry.RevokeAsync(workerId);
+            if (!result.Succeeded)
+            {
+                _error = result.Error;
+                return;
+            }
+
+            _message = $"Worker '{result.Worker!.Name}' revoked.";
+            _error = null;
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void ClearToken() => _issuedToken = null;
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _workers = await Registry.GetAllAsync();
+        }
+        catch (Exception)
+        {
+            _workers = [];
+            _error = "The worker registry could not be read.";
+        }
+    }
+}

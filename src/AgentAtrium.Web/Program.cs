@@ -21,6 +21,7 @@ builder.Services.AddScoped<LoopControlService>();
 builder.Services.AddScoped<ReviewService>();
 builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
+builder.Services.AddScoped<WorkerRegistryService>();
 
 var app = builder.Build();
 
@@ -57,6 +58,10 @@ app.MapReviewApi();
 
 // Screenshot evidence is read-only and follows the same local/LAN boundary.
 app.MapReviewEvidenceApi();
+
+// Worker registration and heartbeat. Tokens are per worker; the registry UI is local/LAN only
+// until the M5 auth boundary.
+app.MapWorkerApi();
 
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();

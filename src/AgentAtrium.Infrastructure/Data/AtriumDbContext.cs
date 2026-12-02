@@ -13,6 +13,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<Run> Runs => Set<Run>();
     public DbSet<RunEvent> RunEvents => Set<RunEvent>();
     public DbSet<Approval> Approvals => Set<Approval>();
+    public DbSet<WorkerNode> Workers => Set<WorkerNode>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -89,6 +90,20 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany()
                 .HasForeignKey(x => x.RoleId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<WorkerNode>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.TokenHash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.MachineName).HasMaxLength(200);
+            entity.Property(x => x.OperatingSystem).HasMaxLength(100);
+            entity.Property(x => x.AppVersion).HasMaxLength(40);
+            entity.Property(x => x.RepositoriesJson).HasColumnType("jsonb").IsRequired();
+            entity.Property(x => x.CapabilitiesJson).HasColumnType("jsonb").IsRequired();
+            entity.HasIndex(x => x.Name).IsUnique();
+            entity.HasIndex(x => x.TokenHash).IsUnique();
         });
 
         modelBuilder.Entity<ProjectLoop>(entity =>

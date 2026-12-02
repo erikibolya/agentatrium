@@ -191,6 +191,12 @@ The supervisor then runs one reviewer pass in the run's retained worktree:
 
 Residual M3 risks: the merge is a local git merge in the project's main checkout, not a PR/CI gate; there is no force push and no merge to `main`/`master`; a merge that commits before its decision row is written can leave merged code with the task still in `Review` (a retry re-checks `AlreadyMerged` and completes the decision), and a crash after the merge and task transition but before the prune leaves the worktree for the retried approve/Retry prune. Reviewer session cost is recorded in the approval payload but is not added to a run or to the project budget (the budget gate sums terminal runs only). Reviewer permissions depend on the OpenCode role configuration; the worktree check is the fallback, not an OS sandbox. The supervisor recovery runs the reviewer again after a crash; if the reviewer repeatedly fails before writing a durable approval, the loop keeps retrying and the task stays in `Review`.
 
+### Workers (M4.0 registry slice)
+
+- `/workers` creates a worker token (shown once, stored as SHA-256) and lists every worker with online/offline state, machine/OS/version, last heartbeat and reported repositories.
+- `AgentAtrium.Worker` is a Windows tray app: it stores the server URL, token, repository root and heartbeat interval, scans direct child git repositories and sends `POST /api/worker/heartbeat` with a bearer token every 30 seconds. The tray shows Online/Error, last heartbeat, repositories, **Send heartbeat now**, **Settings…**, **Open Atrium** and **Exit**.
+- The registry API is a local/LAN control surface until M5; the worker token only authorizes that worker's own heartbeat/read. Revocation takes effect on the next call. This slice does not claim tasks or run OpenCode; those are the next worker-fabric slices in `docs/WORKERS.md`.
+
 ### Project settings
 
 `/settings` (and `/settings/{projectId}`) is the in-app control surface for everything that must not be hardcoded:
@@ -271,6 +277,7 @@ Core tables:
 | `RunEvents` | `Id` (UUIDv7), `RunId`, `Type`, `PayloadJson`, `CreatedAt` |
 | `ProjectLoops` | `Id`, `ProjectId` (unique), `Status`, `StopReason`, `StopDetail`, `StartedAt`, `DeadlineAt`, `UpdatedAt`, `UpdatedBy`, `LastHeartbeatAt` |
 | `Approvals` | `Id`, `RunId`, `Kind`, `PayloadJson`, `Status`, `CreatedAt`, `DecidedAt` — stores the reviewer verdict (`Kind="review"`) and the human or supervisor decision (`Kind="review.decision"`) without a schema change |
+| `Workers` | `Id`, `Name` (unique), `TokenHash` (unique, SHA-256), `MachineName`, `OperatingSystem`, `AppVersion`, `RepositoriesJson`, `CapabilitiesJson`, `LastSeenAt`, `CreatedAt`, `RevokedAt` — worker registry; online for 180 s after the last heartbeat |
 
 Queue claim (Postgres):
 

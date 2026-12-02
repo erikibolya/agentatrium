@@ -27,6 +27,9 @@ yarn-error.log*
 .env.local
 appsettings.Local.json
 
+# Local worker publishes
+artifacts/
+
 # AgentAtrium worktrees
 .atrium/
 

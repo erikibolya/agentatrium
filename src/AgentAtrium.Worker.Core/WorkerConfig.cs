@@ -1,0 +1,91 @@
+using System.Text.Json;
+
+namespace AgentAtrium.Worker.Core;
+
+/// <summary>Local settings for one worker machine. The token is a secret; it is never logged.</summary>
+public sealed class WorkerConfig
+{
+    public string ServerUrl { get; set; } = "https://agent-atrium.ibolya.cz";
+    public string Token { get; set; } = string.Empty;
+    public string RepoRoot { get; set; } = string.Empty;
+    public string OpenCodeUrl { get; set; } = "http://127.0.0.1:4096";
+    public int HeartbeatSeconds { get; set; } = 30;
+
+    public bool IsConfigured =>
+        Uri.TryCreate(ServerUrl, UriKind.Absolute, out _) &&
+        !string.IsNullOrWhiteSpace(Token) &&
+        !string.IsNullOrWhiteSpace(RepoRoot);
+
+    public WorkerConfig Clone() => new()
+    {
+        ServerUrl = ServerUrl,
+        Token = Token,
+        RepoRoot = RepoRoot,
+        OpenCodeUrl = OpenCodeUrl,
+        HeartbeatSeconds = HeartbeatSeconds
+    };
+}
+
+/// <summary>JSON persistence for <see cref="WorkerConfig"/> in the current user's profile.</summary>
+public sealed class WorkerConfigStore
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true
+    };
+
+    public WorkerConfigStore(string? path = null)
+    {
+        Path = path ?? System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "AgentAtrium",
+            "worker.json");
+    }
+
+    public string Path { get; }
+
+    public WorkerConfig Load()
+    {
+        if (!File.Exists(Path))
+        {
+            return new WorkerConfig();
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<WorkerConfig>(File.ReadAllText(Path), JsonOptions)
+                ?? new WorkerConfig();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return new WorkerConfig();
+        }
+    }
+
+    public void Save(WorkerConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        var directory = System.IO.Path.GetDirectoryName(Path);
+        if (!string.IsNullOrWhiteSpace(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        File.WriteAllText(Path, JsonSerializer.Serialize(config, JsonOptions));
+    }
+
+    public async Task SaveAsync(WorkerConfig config, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        var directory = System.IO.Path.GetDirectoryName(Path);
+        if (!string.IsNullOrWhiteSpace(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        await File.WriteAllTextAsync(
+            Path,
+            JsonSerializer.Serialize(config, JsonOptions),
+            cancellationToken);
+    }
+}

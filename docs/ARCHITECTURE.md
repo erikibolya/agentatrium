@@ -213,6 +213,10 @@ Known M2.10 limitations: `Role.Model` and `Role.AgentName` are validated before 
 
 `ProjectSettingsService` (Web) is the read/write boundary for project configuration. It stores project name, repository, default branch, commands, budgets, `ReviewMode`, `ReviewerRoleName` and the agent roster in PostgreSQL. `AgentInstance.Model` is an optional per-project override; `RunExecutor` uses `agent.Model ?? role.Model`, so a project can point one agent at a different provider/model without changing the shared role. The same service adds, edits and removes agents (desk uniqueness, role existence, valid model references, no deletion of an agent with run history) and edits the global role library (agent name, fallback model, prompt, permissions JSON). The review gate resolves the project's reviewer role first, then falls back to `Supervisor:ReviewerRoleName`. The Blazor page `/settings` binds these forms directly; the service re-reads every write and never returns an optimistic value. `Settings` links are present in the board, runs, office and settings headers.
 
+### 3.13 Worker registry (M4.0)
+
+`WorkerRegistryService` (Web) and `WorkerNode` (PostgreSQL) add the control-plane half of the cluster fabric. A worker is a machine, not a human: it has a unique name, an optional machine/OS/version, a SHA-256 token hash, a JSON list of visible repositories and `LastSeenAt`. The raw token is returned once by `POST /api/workers`; all worker-facing calls use `Authorization: Bearer`. A worker is online for 180 seconds after its last heartbeat. Revocation sets `RevokedAt` and the next heartbeat is 401. The `/workers` page creates/revokes tokens and shows the reported repositories; `AgentAtrium.Worker` is the Windows tray client. This slice deliberately stops at registration and presence: claims, remote runs, review/merge, assignment and live activity are the following slices documented in `docs/WORKERS.md`.
+
 ## 4. Key decisions
 
 ### ADR-001: Blazor Server, not Blazor WASM
