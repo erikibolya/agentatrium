@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using AgentAtrium.Core.Workers;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Worker.Core;
 
 namespace AgentAtrium.Tests.Worker;
@@ -137,6 +138,23 @@ public sealed class WorkerCoreTests
         var after = Assert.Single(server.Sessions);
         Assert.Equal("build", after.Agent);
         Assert.Equal("Do the task", after.Prompt);
+    }
+
+    [Fact]
+    public void WorkerCommandErrors_PreserveTheTypedWorktreeReason()
+    {
+        var original = new WorktreeException(
+            WorktreeFailureReason.NothingToCommit,
+            "Worktree has no changes to commit.");
+
+        var decoded = WorkerCommandErrors.ToWorktreeException(WorkerCommandErrors.Encode(original));
+
+        Assert.Equal(WorktreeFailureReason.NothingToCommit, decoded.Reason);
+        Assert.Equal(original.Message, decoded.Message);
+
+        var plain = WorkerCommandErrors.ToWorktreeException("a plain failure");
+        Assert.Equal(WorktreeFailureReason.CommandFailed, plain.Reason);
+        Assert.Equal("a plain failure", plain.Message);
     }
 
     [Fact]

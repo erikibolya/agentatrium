@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Worktrees;
 
@@ -67,4 +68,56 @@ public sealed record WorkerProcessResult(
 {
     public CommandResult ToCommandResult() =>
         new(ExitCode, Stdout, Stderr, Duration, TimedOut, Truncated);
+}
+
+/// <summary>
+/// Structured error carried in the command result's text field. A typed worktree failure must stay
+/// typed across the worker boundary, otherwise the supervisor cannot distinguish "nothing to
+/// commit" from a real git failure or a merge conflict.
+/// </summary>
+public sealed record WorkerCommandError(string Message, string? WorktreeFailureReason = null);
+
+/// <summary>Encodes and decodes <see cref="WorkerCommandError"/> without changing the API shape.</summary>
+public static class WorkerCommandErrors
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    public static string Encode(Exception exception) =>
+        exception is WorktreeException worktree
+            ? JsonSerializer.Serialize(
+                new WorkerCommandError(worktree.Message, worktree.Reason.ToString()),
+                JsonOptions)
+            : exception.Message;
+
+    public static bool TryDecode(string? error, out WorkerCommandError decoded)
+    {
+        decoded = null!;
+        if (string.IsNullOrWhiteSpace(error) || !error.StartsWith('{'))
+        {
+            return false;
+        }
+
+        try
+        {
+            var value = JsonSerializer.Deserialize<WorkerCommandError>(error, JsonOptions);
+            if (value is null || string.IsNullOrWhiteSpace(value.Message))
+            {
+                return false;
+            }
+
+            decoded = value;
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Rebuilds the typed exception on the server side, or falls back to a plain failure.</summary>
+    public static WorktreeException ToWorktreeException(string error) =>
+        TryDecode(error, out var decoded) &&
+        Enum.TryParse<WorktreeFailureReason>(decoded.WorktreeFailureReason, ignoreCase: false, out var reason)
+            ? new WorktreeException(reason, decoded.Message)
+            : new WorktreeException(WorktreeFailureReason.CommandFailed, error);
 }

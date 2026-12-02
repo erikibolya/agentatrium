@@ -72,6 +72,12 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
             Assert.False(string.IsNullOrWhiteSpace(sha));
             Assert.Contains("worker-owned.txt", await remote.DiffStatAgainstBaseAsync(ensured.Handle));
 
+            // A typed worker failure must stay typed on the server. The supervisor uses
+            // NothingToCommit to adopt a commit the agent made itself.
+            var nothing = await Assert.ThrowsAsync<WorktreeException>(
+                () => remote.CommitAllAsync(ensured.Handle, "chore: nothing changed"));
+            Assert.Equal(WorktreeFailureReason.NothingToCommit, nothing.Reason);
+
             var merge = await remote.MergeIntoDefaultBranchAsync(
                 project,
                 ensured.Handle.Branch,
@@ -134,7 +140,7 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
                     await commands.CompleteAsync(
                         workerId,
                         command.Id,
-                        new WorkerCommandResultRequest(false, null, ex.Message),
+                        new WorkerCommandResultRequest(false, null, WorkerCommandErrors.Encode(ex)),
                         CancellationToken.None);
                 }
             }

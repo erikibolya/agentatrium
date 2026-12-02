@@ -243,7 +243,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
                     {
                         await client.CompleteCommandAsync(
                             command.Id,
-                            new WorkerCommandResultRequest(false, null, ex.Message),
+                            new WorkerCommandResultRequest(false, null, WorkerCommandErrors.Encode(ex)),
                             CancellationToken.None);
                     }
                     catch (Exception)

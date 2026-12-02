@@ -45,6 +45,7 @@ The worker-owned slice adds:
 - `WorkerGitWorktreeService` implements `IWorktreeService` on the server. Every worktree call for a project with `DefaultWorkerId` (or a passed `Run.WorkerId`) is a typed command to that worker; projects without a worker keep the local service.
 - `WorktreeHandle.WorkerId` records which machine owns the checkout. All later calls (`IsDirty`, commit, diff, head, remove, merge, branch delete) route by that id, so a run stays on the machine that created it even if the project assignment changes.
 - `WorkerCommandRunner` runs the verify/setup command on the worker that owns the run worktree.
+- Typed git failures cross the worker boundary as a structured `WorkerCommandError`; the server rebuilds the `WorktreeException`, so `NothingToCommit` adoption, merge conflicts and stale/dirty-checkout safety keep their typed meaning instead of collapsing into `CommandFailed`.
 - The worker executes `git.*` and `command.run` in `WorkerGitExecutor` using the same `GitWorktreeService` and `ProcessCommandRunner` as the server, after mapping the project paths.
 - `Run.WorktreePath` stores the worker-local path. The server never opens it as a filesystem path; prompts are rendered with that path, and the worker maps it (or uses it as-is when there is no mapping).
 - The project switcher on `/` reads `?project=<id>` and lists every persisted project, so a second project (for example `D:\dev\AgentAtrium`) can be selected without editing the database.

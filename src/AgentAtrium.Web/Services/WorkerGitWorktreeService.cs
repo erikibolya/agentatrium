@@ -244,7 +244,7 @@ public sealed class WorkerGitWorktreeService(
         }
         catch (WorkerCommandFailedException ex)
         {
-            throw new WorktreeException(WorktreeFailureReason.CommandFailed, ex.Message);
+            throw WorkerCommandErrors.ToWorktreeException(ex.Message);
         }
         catch (WorkerCommandTimeoutException ex)
         {
@@ -276,7 +276,7 @@ public sealed class WorkerGitWorktreeService(
         }
         catch (WorkerCommandFailedException ex)
         {
-            throw new WorktreeException(WorktreeFailureReason.CommandFailed, ex.Message);
+            throw WorkerCommandErrors.ToWorktreeException(ex.Message);
         }
         catch (WorkerCommandTimeoutException ex)
         {
