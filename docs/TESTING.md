@@ -166,6 +166,8 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | A worker tick records worker id, tick time and status, and clears the active task after the pipeline | `SupervisorWorkerTests.TickAsync_RunsThePipelineAndClearsTheActiveTaskAfterwards` | ✅ |
 | An idle worker tick clears the active task | `SupervisorWorkerTests.TickAsync_WhenTheLoopIsIdle_ClearsTheActiveTask` | ✅ |
 | The worker ticks on the poll interval and marks itself stopped on cancellation | `SupervisorWorkerTests.ExecuteAsync_TicksOnThePollIntervalAndMarksStoppedOnCancellation` | ✅ |
+| The supervisor schedules every Running project and skips a stopped one | `SupervisorWorkerTests.TickAsync_SchedulesEveryRunningProjectAndSkipsStoppedOnes` | ✅ |
+| Recovery reclaims an expired lease in a stopped project too | `SupervisorRecoveryTests.RecoverAsync_RecoversAnExpiredLeaseInAStoppedProject` | ✅ |
 | After a `RanTask` tick the worker ticks again immediately until the queue is empty, without a clock advance | `SupervisorWorkerTests.ExecuteAsync_AfterARanTask_TicksAgainImmediatelyUntilTheQueueIsEmpty` | ✅ |
 | NoWork waits for the next poll instead of spinning | `SupervisorWorkerTests.ExecuteAsync_WhenNoWorkAndAnActiveRunRemains_DoesNotSpin` | ✅ |
 | A backoff NoWork tick keeps the loop Running and the poll timer and control signal still wake the worker | `SupervisorWorkerTests.ExecuteAsync_WhenATaskWaitsForRetryBackoff_KeepsRunningAndStillWakesOnPollAndSignal` | ✅ |
@@ -462,6 +464,8 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | OpenCode calls route to the assigned worker and local fallback remains available | `WorkerOpenCodeRouterTests.CreateSessionAndSetAgent_RouteThroughTheWorkerCommandQueue` / `WorkerCoreTests.WorkerOpenCodeExecutor_MapsTheSharedDirectoryAndRunsASession` | ✅ |
 | Worker path mappings use the longest prefix for prompts and session directories | `WorkerCoreTests.WorkerPathMapper_UsesTheLongestPrefixAndLeavesUnmappedPathsAlone` / `RunExecutorTests.Execute_WithAnAssignedWorker_StoresTheWorkerAndRendersTheMappedPromptPaths` | ✅ |
 | Project and agent worker assignments persist in settings | `ProjectSettingsServiceTests.WorkerAssignments_PersistOnTheProjectAndAgent` | ✅ |
+| Worker-owned git creates, commits, merges and deletes on the worker | `WorkerGitWorktreeServiceTests.EnsureCommitMergeAndDelete_RunOnTheWorker` | ✅ |
+| Board project switcher loads a persisted project and lists every project | `DashboardProjectSelectionTests.GetSnapshot_WithAProjectId_ReadsThatProjectAndListsAllProjects` / `GetSnapshot_WithAnUnknownProjectId_ReturnsNull` / `HomeLiveRenderingTests.Home_ProjectSwitcher_ListsEveryProjectAndLoadsTheSelectedBoard` | ✅ |
 | Worker HTTP surface creates, heartbeats, lists and revokes | `WorkerApiTests.CreateHeartbeatListAndRevoke_RoundTripThroughTheApi` / `HeartbeatWithoutAValidToken_IsUnauthorized` | ✅ |
 | Tray core scans repos, persists config, authenticates and heartbeats | `WorkerCoreTests.RepoScanner_ReportsTheRootAndDirectChildRepositories` / `WorkerConfigStore_RoundTripsTheConfigAndFallsBackOnMalformedJson` / `WorkerApiClient_SendsTheBearerTokenAndParsesTheHeartbeat` / `WorkerApiClient_ThrowsATypedErrorForUnauthorized` / `WorkerRuntime_BeatsImmediatelyAndReportsOnline` / `WorkerRuntime_RejectsIncompleteConfigWithoutStarting` | ✅ |
 | `/workers` page renders the registry and creates/revokes a worker | `WorkersPageRenderingTests.Page_RendersRegisteredWorkersAndCreatesAndRevokesAWorker` | ✅ |

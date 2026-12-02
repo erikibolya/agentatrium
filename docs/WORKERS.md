@@ -40,7 +40,18 @@ The execution slice adds:
 - Path mappings (`server prefix -> local prefix`) are reported by the worker. The server renders the builder and reviewer prompts with the worker-local worktree/repository/evidence paths; the worker maps the session directory before calling its OpenCode.
 - The worker runs a command loop alongside the heartbeat. The server extends command leases from the periodic heartbeat, so a long `wait` stays alive; a dead worker's lease expires and the server request fails.
 
-The server still owns git: it creates the worktree, runs verify, commits, checks the reviewer's read-only state, merges and prunes. A worker must see the worktree through a shared mount (for example `/mnt/user/Development` mapped to `Z:\`); the tray settings have one server/local prefix pair. A worker-owned local checkout and worker-side git/merge are the next slice.
+The worker-owned slice adds:
+
+- `WorkerGitWorktreeService` implements `IWorktreeService` on the server. Every worktree call for a project with `DefaultWorkerId` (or a passed `Run.WorkerId`) is a typed command to that worker; projects without a worker keep the local service.
+- `WorktreeHandle.WorkerId` records which machine owns the checkout. All later calls (`IsDirty`, commit, diff, head, remove, merge, branch delete) route by that id, so a run stays on the machine that created it even if the project assignment changes.
+- `WorkerCommandRunner` runs the verify/setup command on the worker that owns the run worktree.
+- The worker executes `git.*` and `command.run` in `WorkerGitExecutor` using the same `GitWorktreeService` and `ProcessCommandRunner` as the server, after mapping the project paths.
+- `Run.WorktreePath` stores the worker-local path. The server never opens it as a filesystem path; prompts are rendered with that path, and the worker maps it (or uses it as-is when there is no mapping).
+- The project switcher on `/` reads `?project=<id>` and lists every persisted project, so a second project (for example `D:\dev\AgentAtrium`) can be selected without editing the database.
+
+A project whose `RepoPath` is a worker-local checkout does not need a shared mount and should have no server-prefix mapping. A worker that shares a Holly mount (the earlier preview setup) can keep the `/workspace` mapping for prompts; the worktree path the server stores is already worker-local.
+
+Evidence capture is still server-side: a worker-owned worktree's `.agentatrium/evidence` files are not visible to the server, so the gallery needs a worker evidence command in the next slice.
 
 ## Tray app
 
@@ -67,7 +78,7 @@ For a worker that runs on the same host as the server, leave the path mappings e
 
 ## Next slices
 
-1. **Worker-owned worktree.** Move worktree creation, commit, verify, merge and prune to the worker so it can use a local checkout that is not mounted on the server. The server keeps the queue/run/review authority and exchanges typed commands; the worker reports commit/diff/verify evidence. This removes the shared-filesystem requirement.
+1. **Evidence and visual review on worker-owned checkouts.** Add a worker command that captures the prepared screenshots and manifest (and serves the bytes), so the review gallery works when the repository is not mounted on the server.
 2. **Claims and leases.** Let a worker claim task work directly (`next`/heartbeat/release) instead of only receiving OpenCode commands; the server caps concurrency and keeps one branch owner.
 3. **Live activity.** Add a worker activity endpoint with the last step/log lines and a live session transcript in the run page.
 4. **Assignment UI.** The current `/settings` selects one worker for a project and an optional override per agent. Add online/repo matching and fallback when the assigned worker is offline.

@@ -13,7 +13,11 @@ public sealed record DashboardSnapshot(
     IReadOnlyList<TaskCard> Tasks,
     OpenCodeHealth OpenCode,
     int SessionCount,
-    SupervisorSnapshot Supervisor);
+    SupervisorSnapshot Supervisor,
+    IReadOnlyList<ProjectSummary>? Projects = null);
+
+/// <summary>One project option in the board switcher.</summary>
+public sealed record ProjectSummary(Guid Id, string Name);
 
 public sealed record AgentCard(
     Guid Id,

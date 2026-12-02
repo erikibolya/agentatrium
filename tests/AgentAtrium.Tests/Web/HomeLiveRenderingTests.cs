@@ -94,6 +94,52 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_ProjectSwitcher_ListsEveryProjectAndLoadsTheSelectedBoard()
+    {
+        var projectA = Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        var projectB = Guid.Parse("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+        ProjectSummary[] projects =
+        [
+            new(projectA, "Project A"),
+            new(projectB, "Project B")
+        ];
+        var first = BuildSnapshot(
+            "Project A",
+            "Board task A",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectA,
+            projects);
+        var second = BuildSnapshot(
+            "Project B",
+            "Board task B",
+            [Agent(NovaId, "Nova", AgentState.Working, "Task B")],
+            latestRun: null,
+            projectB,
+            projects);
+        var dashboard = new SelectingDashboardService(first, second);
+
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        Assert.Contains("data-testid=\"project-switcher\"", host.Html);
+        Assert.Contains(">Project A</option>", host.Html);
+        Assert.Contains(">Project B</option>", host.Html);
+        Assert.Contains("Aria", host.Html);
+
+        await host.InvokeAsync(() => host.Page.SelectProjectAsync(
+            new ChangeEventArgs { Value = projectB.ToString() }));
+
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("Nova"),
+            "the selected project's team");
+        Assert.Equal(projectB, dashboard.LastProjectId);
+        Assert.DoesNotContain("Aria", host.Html);
+    }
+
+    [Fact]
     public async Task Home_SelectedTask_RendersThePersistedRunDetailAndEventTimeline()
     {
         var run = new TaskRunEvidence(RunIdA, RunStatus.Failed, 2, "VerifyFailed", 1, null, "atrium/live-board", 0.84m, Now.AddMinutes(-10), Now.AddMinutes(-2));
@@ -515,6 +561,7 @@ public sealed class HomeLiveRenderingTests
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
         services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
         services.AddSingleton<IJSRuntime>(js);
+        services.AddSingleton<NavigationManager>(new TestNavigationManager());
         services.AddSingleton(dashboard);
         services.AddSingleton(runQuery);
         AddBoardServices(services);
@@ -555,8 +602,10 @@ public sealed class HomeLiveRenderingTests
         string projectName,
         string taskTitle,
         IReadOnlyList<AgentCard> agents,
-        TaskRunEvidence? latestRun) => new(
-        null,
+        TaskRunEvidence? latestRun,
+        Guid? projectId = null,
+        IReadOnlyList<ProjectSummary>? projects = null) => new(
+        projectId,
         projectName,
         "/tmp/agentatrium",
         "dev",
@@ -579,7 +628,8 @@ public sealed class HomeLiveRenderingTests
         ]),
         new OpenCodeHealth(false, null, "offline"),
         0,
-        new SupervisorSnapshot(false, string.Empty, "idle", null, null));
+        new SupervisorSnapshot(false, string.Empty, "idle", null, null),
+        projects);
 
     private static AgentCard Agent(Guid id, string name, AgentState state, string? currentTask) => new(
         id,
@@ -679,6 +729,23 @@ public sealed class HomeLiveRenderingTests
                 _calls++;
                 return Task.FromResult<DashboardSnapshot?>(snapshots[index]);
             }
+        }
+    }
+
+    private sealed class SelectingDashboardService(DashboardSnapshot first, DashboardSnapshot second) : IDashboardService
+    {
+        public Guid? LastProjectId { get; private set; }
+
+        public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
+            GetSnapshotAsync(null, cancellationToken);
+
+        public Task<DashboardSnapshot?> GetSnapshotAsync(
+            Guid? projectId,
+            CancellationToken cancellationToken = default)
+        {
+            LastProjectId = projectId;
+            return Task.FromResult<DashboardSnapshot?>(
+                projectId == second.ProjectId ? second : first);
         }
     }
 
@@ -812,6 +879,7 @@ public sealed class HomeLiveRenderingTests
             services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
             var js = new FakeJSRuntime();
             services.AddSingleton<IJSRuntime>(js);
+            services.AddSingleton<NavigationManager>(new TestNavigationManager());
             services.AddSingleton(dashboard);
             services.AddSingleton(runQuery);
             AddBoardServices(services);
@@ -858,6 +926,15 @@ public sealed class HomeLiveRenderingTests
         {
             await _renderer.DisposeAsync();
             await _provider.DisposeAsync();
+        }
+    }
+
+    private sealed class TestNavigationManager : NavigationManager
+    {
+        public TestNavigationManager() => Initialize("http://localhost/", "http://localhost/");
+
+        protected override void NavigateToCore(string uri, bool forceLoad)
+        {
         }
     }
 

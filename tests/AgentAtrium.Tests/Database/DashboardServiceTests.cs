@@ -246,9 +246,9 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Matches(new Regex("WHERE [a-z0-9]+\\.row <= 1"), runCommand);
         Assert.Contains("\"ProjectId\" = @project_Id", runCommand);
 
-        // Three reads per refresh: the project, its agents and its tasks with the newest run.
-        // No command returns more than one run row per task.
-        Assert.Equal(3, interceptor.Commands.Count);
+        // Four reads per refresh: the project list, the selected project, its agents and its tasks
+        // with the newest run. No command returns more than one run row per task.
+        Assert.Equal(4, interceptor.Commands.Count);
         Assert.DoesNotContain("SELECT r.*", runCommand, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("SELECT r.*", runCommand, StringComparison.OrdinalIgnoreCase);
     }

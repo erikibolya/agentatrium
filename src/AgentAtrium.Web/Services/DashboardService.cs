@@ -18,7 +18,12 @@ public sealed class DashboardService(
     IOpenCodeClient openCode,
     SupervisorState supervisor) : IDashboardService
 {
-    public async Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default)
+    public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
+        GetSnapshotAsync(null, cancellationToken);
+
+    public async Task<DashboardSnapshot?> GetSnapshotAsync(
+        Guid? projectId,
+        CancellationToken cancellationToken = default)
     {
         var health = await openCode.GetHealthAsync(cancellationToken);
         var sessions = health.IsOnline
@@ -27,7 +32,7 @@ public sealed class DashboardService(
 
         // No catch here on purpose. A failing or cancelled read is a failed read; the page owns
         // the last-good-snapshot policy and the honest paused indicator.
-        var snapshot = await LoadFromDatabaseAsync(cancellationToken);
+        var snapshot = await LoadFromDatabaseAsync(projectId, cancellationToken);
 
         return snapshot is null
             ? null
@@ -39,20 +44,33 @@ public sealed class DashboardService(
             };
     }
 
-    private async Task<DashboardSnapshot?> LoadFromDatabaseAsync(CancellationToken cancellationToken)
+    private async Task<DashboardSnapshot?> LoadFromDatabaseAsync(
+        Guid? projectId,
+        CancellationToken cancellationToken)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
-        var project = await db.Projects
-            .AsNoTracking()
-            .OrderBy(p => p.CreatedAt)
-            .ThenBy(p => p.Id)
-            .FirstOrDefaultAsync(cancellationToken);
+        var project = projectId is { } selectedProjectId
+            ? await db.Projects.AsNoTracking().SingleOrDefaultAsync(
+                p => p.Id == selectedProjectId,
+                cancellationToken)
+            : await db.Projects
+                .AsNoTracking()
+                .OrderBy(p => p.CreatedAt)
+                .ThenBy(p => p.Id)
+                .FirstOrDefaultAsync(cancellationToken);
 
         if (project is null)
         {
             return null;
         }
+
+        var projects = await db.Projects
+            .AsNoTracking()
+            .OrderBy(p => p.CreatedAt)
+            .ThenBy(p => p.Id)
+            .Select(p => new ProjectSummary(p.Id, p.Name))
+            .ToListAsync(cancellationToken);
 
         var agents = await db.Agents
             .AsNoTracking()
@@ -173,7 +191,8 @@ public sealed class DashboardService(
             taskCards,
             new OpenCodeHealth(false, null, "OpenCode has not been queried yet."),
             0,
-            supervisor.Snapshot());
+            supervisor.Snapshot(),
+            projects);
     }
 
     /// <summary>
