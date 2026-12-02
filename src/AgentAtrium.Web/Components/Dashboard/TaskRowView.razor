@@ -17,7 +17,7 @@
                     Goal @Task.ChildTasksDone/@Task.ChildTaskCount
                 </span>
             }
-            @if (Task.ParentTaskId is not null)
+            @if (ShowParentBadge && Task.ParentTaskId is not null)
             {
                 <span data-testid="row-parent-badge" title="Part of goal: @Task.ParentTitle" class="inline-flex max-w-[240px] shrink-0 items-center truncate rounded-full border border-[#f472b6]/30 bg-[#f472b6]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#fbcfe8]">
                     From goal · @(Task.ParentTitle ?? "delegated")
@@ -58,6 +58,7 @@
         }
     </span>
     <span data-task-status="@Task.Status"
+          data-display-status="@DisplayStatus"
           class="shrink-0 rounded-full border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] @StatusTone">@StatusLabel</span>
     <span class="hidden shrink-0 font-mono text-[10px] text-[#94a3b8] sm:block">@Elapsed(Task.StartedAt)</span>
 </button>
@@ -67,42 +68,56 @@
     [Parameter] public bool Selected { get; set; }
     [Parameter] public EventCallback<TaskCard> OnSelect { get; set; }
 
+    /// <summary>Nested step rows already sit under their goal; hide the redundant From goal pill.</summary>
+    [Parameter] public bool ShowParentBadge { get; set; } = true;
+
     private string CardClass => Selected
         ? "border-[#38bdf8]/55 bg-[#38bdf8]/[0.08] shadow-[0_0_0_1px_rgba(56,189,248,0.16)]"
         : "border-[#334155] bg-[#172033] hover:border-[#475569] hover:bg-[#1e293b]";
 
-    private string StatusLabel => Task.Status switch
-    {
-        WorkItemStatus.Ready => "Ready",
-        WorkItemStatus.Running => "Working",
-        WorkItemStatus.Review => "Review",
-        WorkItemStatus.Blocked => "Blocked",
-        WorkItemStatus.Done => "Done",
-        WorkItemStatus.Cancelled => "Cancelled",
-        _ => "Backlog"
-    };
+    private bool IsIncompleteGoal =>
+        Task.ChildTaskCount > 0 && Task.ChildTasksDone < Task.ChildTaskCount;
 
-    private string StatusDot => Task.Status switch
-    {
-        WorkItemStatus.Ready => "bg-sky-400",
-        WorkItemStatus.Running => "bg-[#a3e635]",
-        WorkItemStatus.Review => "bg-[#f472b6]",
-        WorkItemStatus.Blocked => "bg-[#f87171]",
-        WorkItemStatus.Done => "bg-emerald-400",
-        WorkItemStatus.Cancelled => "bg-[#64748b]",
-        _ => "bg-[#64748b]"
-    };
+    private string DisplayStatus => IsIncompleteGoal ? "Delegated" : Task.Status.ToString();
 
-    private string StatusTone => Task.Status switch
-    {
-        WorkItemStatus.Ready => "border-sky-400/30 bg-sky-400/10 text-[#bae6fd]",
-        WorkItemStatus.Running => "border-[#a3e635]/30 bg-[#a3e635]/10 text-[#d9f99d]",
-        WorkItemStatus.Review => "border-[#f472b6]/30 bg-[#f472b6]/10 text-[#fbcfe8]",
-        WorkItemStatus.Blocked => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
-        WorkItemStatus.Done => "border-emerald-400/30 bg-emerald-400/10 text-[#a7f3d0]",
-        WorkItemStatus.Cancelled => "border-[#334155] bg-[#1e293b] text-[#94a3b8]",
-        _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
-    };
+    private string StatusLabel => IsIncompleteGoal
+        ? "Delegated"
+        : Task.Status switch
+        {
+            WorkItemStatus.Ready => "Ready",
+            WorkItemStatus.Running => "Working",
+            WorkItemStatus.Review => "Review",
+            WorkItemStatus.Blocked => "Blocked",
+            WorkItemStatus.Done => "Done",
+            WorkItemStatus.Cancelled => "Cancelled",
+            _ => "Backlog"
+        };
+
+    private string StatusDot => IsIncompleteGoal
+        ? "bg-[#38bdf8]"
+        : Task.Status switch
+        {
+            WorkItemStatus.Ready => "bg-sky-400",
+            WorkItemStatus.Running => "bg-[#a3e635]",
+            WorkItemStatus.Review => "bg-[#f472b6]",
+            WorkItemStatus.Blocked => "bg-[#f87171]",
+            WorkItemStatus.Done => "bg-emerald-400",
+            WorkItemStatus.Cancelled => "bg-[#64748b]",
+            _ => "bg-[#64748b]"
+        };
+
+    private string StatusTone => IsIncompleteGoal
+        ? "border-[#38bdf8]/30 bg-[#38bdf8]/10 text-[#7dd3fc]"
+        : Task.Status switch
+        {
+            WorkItemStatus.Ready => "border-sky-400/30 bg-sky-400/10 text-[#bae6fd]",
+            WorkItemStatus.Running => "border-[#a3e635]/30 bg-[#a3e635]/10 text-[#d9f99d]",
+            WorkItemStatus.Review => "border-[#f472b6]/30 bg-[#f472b6]/10 text-[#fbcfe8]",
+            WorkItemStatus.Blocked => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+            WorkItemStatus.Done => "border-emerald-400/30 bg-emerald-400/10 text-[#a7f3d0]",
+            WorkItemStatus.Cancelled => "border-[#334155] bg-[#1e293b] text-[#94a3b8]",
+            _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
+        };
 
     private string VerifyState => Task.LatestRun?.VerifyExitCode switch
     {

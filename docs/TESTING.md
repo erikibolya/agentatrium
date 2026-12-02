@@ -219,6 +219,8 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | The new-task panel explains that an Orchestrator delegates to specialist agents | `HomeLiveRenderingTests.Home_NewTask_WithOrchestrator_ExplainsTheDelegation` | ✅ |
 | The board maps a goal's child count and a child's parent title from persisted rows | `DashboardServiceTests.GetSnapshot_MapsTheGoalChildCountAndTheParentTitle` | ✅ |
 | The board card shows the Goal and From goal badges | `TaskCardViewRenderingTests.GoalAndChildCards_RenderTheFeatureLink` | ✅ |
+| An incomplete goal stays Active as Delegated until its children finish | `TaskCardViewRenderingTests.RowView_ShowsTheStatusAndTheFeatureLink` | ✅ |
+| A goal row hides its steps until expanded and shows Delegated until they finish | `GoalRowViewRenderingTests.CollapsedGoal_HidesTheStepsAndShowsDelegatedProgress` / `ExpandedGoal_ShowsEveryStepWithItsOwnStatus` | ✅ |
 | The board is a compact Active list with a collapsed Done section and status pills | `HomeLiveRenderingTests.Home_RendersThePersistedRunEvidenceAndNotTheRemovedFakeScript` / `TaskCardViewRenderingTests.RowView_ShowsTheStatusAndTheFeatureLink` | ✅ |
 | Selecting a goal lists its feature children and a child links back to the goal | `HomeLiveRenderingTests.Home_SelectedGoal_ListsItsFeatureChildrenAndTheChildLinksBack` | ✅ |
 | The projects page creates a project, its default roster and opens its board | `ProjectServiceTests.CreateAsync_PersistsTheProjectAndTheMappedRoster` / `ProjectsPageTests.ProjectsPage_CreatesAProjectAndOpensItsBoard` | ✅ |

@@ -261,7 +261,21 @@ else
                         {
                             @foreach (var task in ActiveTasks)
                             {
-                                <TaskRowView Task="task" Selected="IsTaskSelected(task)" OnSelect="SelectTaskAsync" />
+                                @if (task.ChildTaskCount > 0)
+                                {
+                                    <GoalRowView Goal="task"
+                                                 Children="ChildTasksOf(task)"
+                                                 Expanded="@_expandedGoalIds.Contains(task.Id)"
+                                                 Selected="IsTaskSelected(task)"
+                                                 SelectedTaskId="_selectedTaskId"
+                                                 OnToggle="ToggleGoal"
+                                                 OnSelect="SelectTaskAsync"
+                                                 OnSelectChild="SelectTaskAsync" />
+                                }
+                                else
+                                {
+                                    <TaskRowView Task="task" Selected="IsTaskSelected(task)" OnSelect="SelectTaskAsync" />
+                                }
                             }
                         }
 
@@ -283,7 +297,21 @@ else
                                 {
                                     @foreach (var task in DoneTasks)
                                     {
-                                        <TaskRowView Task="task" Selected="IsTaskSelected(task)" OnSelect="SelectTaskAsync" />
+                                        @if (task.ChildTaskCount > 0)
+                                        {
+                                            <GoalRowView Goal="task"
+                                                         Children="ChildTasksOf(task)"
+                                                         Expanded="@_expandedGoalIds.Contains(task.Id)"
+                                                         Selected="IsTaskSelected(task)"
+                                                         SelectedTaskId="_selectedTaskId"
+                                                         OnToggle="ToggleGoal"
+                                                         OnSelect="SelectTaskAsync"
+                                                         OnSelectChild="SelectTaskAsync" />
+                                        }
+                                        else
+                                        {
+                                            <TaskRowView Task="task" Selected="IsTaskSelected(task)" OnSelect="SelectTaskAsync" />
+                                        }
                                     }
                                 }
                             </div>
@@ -315,7 +343,7 @@ else
                             <div class="min-w-0">
                                 <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Selected task</p>
                                 <h2 class="mt-1.5 truncate text-[15px] font-semibold text-white" title="@selectedTask.Title">@selectedTask.Title</h2>
-                                <p class="mt-1 truncate text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@selectedTask.Role · P@(selectedTask.Priority) · @selectedTask.Status</p>
+                                <p class="mt-1 truncate text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@selectedTask.Role · P@(selectedTask.Priority) · @DisplayStatus(selectedTask)</p>
                             </div>
                             @if (selectedTask.AgentInitials is not null)
                             {
@@ -524,6 +552,7 @@ else
     private string? _taskMessage;
     private TaskCreateInput _newTask = new();
     private IReadOnlyList<TaskRoleOption> _taskRoles = [];
+    private readonly HashSet<Guid> _expandedGoalIds = [];
 
     private bool IsOrchestratorSelected =>
         _taskRoles.FirstOrDefault(role => role.RoleId == _newTask.RoleId) is { } role &&
@@ -895,8 +924,10 @@ else
         _snapshot is null
             ? []
             : _snapshot.Tasks
-                .Where(task => task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled)
-                .OrderBy(task => StatusRank(task.Status))
+                .Where(task => task.ParentTaskId is null)
+                .Where(task => task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled
+                    || IsIncompleteGoal(task))
+                .OrderBy(task => IsIncompleteGoal(task) ? 0 : StatusRank(task.Status))
                 .ThenBy(task => task.Priority)
                 .ThenBy(task => task.CreatedAt)
                 .ToArray();
@@ -906,10 +937,19 @@ else
         _snapshot is null
             ? []
             : _snapshot.Tasks
-                .Where(task => task.Status is WorkItemStatus.Done or WorkItemStatus.Cancelled)
+                .Where(task => task.ParentTaskId is null)
+                .Where(task => (task.Status is WorkItemStatus.Done or WorkItemStatus.Cancelled)
+                    && !IsIncompleteGoal(task))
                 .OrderByDescending(task => task.LatestRun?.EndedAt ?? task.CreatedAt)
                 .ThenBy(task => task.Priority)
                 .ToArray();
+
+    /// <summary>A goal remains a feature in progress until every child is finished.</summary>
+    private static bool IsIncompleteGoal(TaskCard task) =>
+        task.ChildTaskCount > 0 && task.ChildTasksDone < task.ChildTaskCount;
+
+    private static string DisplayStatus(TaskCard task) =>
+        IsIncompleteGoal(task) ? "Delegated" : task.Status.ToString();
 
     private static int StatusRank(WorkItemStatus status) => status switch
     {
@@ -921,6 +961,15 @@ else
     };
 
     private bool IsTaskSelected(TaskCard task) => _selectedTaskId == task.Id;
+
+    /// <summary>Expands or collapses the steps of one goal without selecting it.</summary>
+    public void ToggleGoal(TaskCard goal)
+    {
+        if (!_expandedGoalIds.Add(goal.Id))
+        {
+            _expandedGoalIds.Remove(goal.Id);
+        }
+    }
 
     private IReadOnlyList<TaskCard> ChildTasksOf(TaskCard task) =>
         _snapshot is null
