@@ -28,6 +28,15 @@ public sealed class WorkerOpenCodeExecutor : IDisposable
             BaseAddress = baseUri,
             Timeout = Timeout.InfiniteTimeSpan
         };
+        if (!string.IsNullOrWhiteSpace(config.OpenCodePassword))
+        {
+            var credentials = Convert.ToBase64String(
+                System.Text.Encoding.UTF8.GetBytes(
+                    $"{config.OpenCodeUsername}:{config.OpenCodePassword}"));
+            _http.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", credentials);
+        }
+
         _api = new OpenCodeRunApi(_http, NullLogger<OpenCodeRunApi>.Instance);
         _paths = new WorkerPathMapper(config.PathMappings);
     }

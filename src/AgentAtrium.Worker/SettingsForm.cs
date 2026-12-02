@@ -11,6 +11,8 @@ public sealed class SettingsForm : Form
     private readonly TextBox _token;
     private readonly TextBox _repoRoot;
     private readonly TextBox _openCodeUrl;
+    private readonly TextBox _openCodeUsername;
+    private readonly TextBox _openCodePassword;
     private readonly TextBox _serverPathPrefix;
     private readonly TextBox _localPathPrefix;
     private readonly NumericUpDown _heartbeatSeconds;
@@ -35,6 +37,9 @@ public sealed class SettingsForm : Form
         _token.UseSystemPasswordChar = true;
         _repoRoot = Input(config.RepoRoot);
         _openCodeUrl = Input(config.OpenCodeUrl);
+        _openCodeUsername = Input(config.OpenCodeUsername);
+        _openCodePassword = Input(config.OpenCodePassword);
+        _openCodePassword.UseSystemPasswordChar = true;
         var mapping = config.PathMappings.FirstOrDefault();
         _serverPathPrefix = Input(mapping?.ServerPrefix ?? string.Empty);
         _localPathPrefix = Input(mapping?.LocalPrefix ?? string.Empty);
@@ -65,6 +70,8 @@ public sealed class SettingsForm : Form
         var repoRow = AddRow(layout, "Repository root", _repoRoot);
         layout.Controls.Add(browse, 2, repoRow);
         AddRow(layout, "OpenCode URL", _openCodeUrl);
+        AddRow(layout, "OpenCode user", _openCodeUsername);
+        AddRow(layout, "OpenCode password", _openCodePassword);
         AddRow(layout, "Server path prefix", _serverPathPrefix);
         AddRow(layout, "Local path prefix", _localPathPrefix);
         AddRow(layout, "Heartbeat (s)", _heartbeatSeconds);
@@ -162,6 +169,8 @@ public sealed class SettingsForm : Form
             Token = _token.Text.Trim(),
             RepoRoot = _repoRoot.Text.Trim(),
             OpenCodeUrl = _openCodeUrl.Text.Trim(),
+            OpenCodeUsername = _openCodeUsername.Text.Trim(),
+            OpenCodePassword = _openCodePassword.Text,
             HeartbeatSeconds = (int)_heartbeatSeconds.Value,
             PathMappings =
                 !string.IsNullOrWhiteSpace(_serverPathPrefix.Text) &&

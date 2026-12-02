@@ -10,6 +10,8 @@ public sealed class WorkerConfig
     public string Token { get; set; } = string.Empty;
     public string RepoRoot { get; set; } = string.Empty;
     public string OpenCodeUrl { get; set; } = "http://127.0.0.1:4096";
+    public string OpenCodeUsername { get; set; } = "opencode";
+    public string OpenCodePassword { get; set; } = string.Empty;
     public int HeartbeatSeconds { get; set; } = 30;
 
     /// <summary>Server-to-worker path mappings for shared worktrees (e.g. /mnt/user -> Z:\).</summary>
@@ -27,6 +29,8 @@ public sealed class WorkerConfig
         Token = Token,
         RepoRoot = RepoRoot,
         OpenCodeUrl = OpenCodeUrl,
+        OpenCodeUsername = OpenCodeUsername,
+        OpenCodePassword = OpenCodePassword,
         HeartbeatSeconds = HeartbeatSeconds,
         PathMappings = PathMappings.Select(mapping => new WorkerPathMapping(
             mapping.ServerPrefix,
