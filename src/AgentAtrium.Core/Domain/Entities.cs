@@ -136,6 +136,11 @@ public sealed class TaskItem
     public DateTimeOffset? LeaseUntil { get; set; }
     public TaskStopReason? StopReason { get; set; }
     public string? StopDetail { get; set; }
+
+    /// <summary>The goal task that delegated this task, when it came from an orchestrator plan.</summary>
+    public Guid? ParentTaskId { get; set; }
+    public TaskItem? ParentTask { get; set; }
+
     public List<Run> Runs { get; set; } = [];
 }
 

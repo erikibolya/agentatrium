@@ -230,6 +230,12 @@ else
                                         <input data-testid="new-task-attempts" type="number" min="1" max="10" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" @bind="_newTask.MaxAttempts" />
                                     </label>
                                 </div>
+                                @if (IsOrchestratorSelected)
+                                {
+                                    <p data-testid="new-task-orchestrator-hint" class="rounded-xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] px-3 py-2 text-[12px] leading-5 text-[#bae6fd] lg:col-span-2">
+                                        Aria will read this goal in a planning worktree and create child tasks for the specialist agents. The goal itself does not need a code change, verify command or review; each child task gets its own worktree, run and reviewer.
+                                    </p>
+                                }
                                 <div class="flex items-center justify-end gap-2 lg:col-span-2">
                                     <button type="button" class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTask">Cancel</button>
                                     <button type="submit" data-testid="new-task-submit" disabled="@_taskBusy" class="rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/70 disabled:opacity-40">Add task</button>
@@ -469,6 +475,10 @@ else
     private string? _taskMessage;
     private TaskCreateInput _newTask = new();
     private IReadOnlyList<TaskRoleOption> _taskRoles = [];
+
+    private bool IsOrchestratorSelected =>
+        _taskRoles.FirstOrDefault(role => role.RoleId == _newTask.RoleId) is { } role &&
+        string.Equals(role.RoleName, "Orchestrator", StringComparison.OrdinalIgnoreCase);
 
     private DashboardSnapshot Snapshot => _snapshot!;
 

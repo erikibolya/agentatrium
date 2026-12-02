@@ -23,6 +23,9 @@ public enum RunLifecycleAction
     /// </summary>
     ReviewPending,
 
+    /// <summary>An orchestrator run completed the goal and inserted its child tasks.</summary>
+    Delegated,
+
     /// <summary>A failed attempt returned the task to the queue as <see cref="WorkItemStatus.Ready"/> with a backoff.</summary>
     Retried,
 

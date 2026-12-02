@@ -89,6 +89,24 @@ Rules:
 - Every transition is persisted with a timestamp and an actor (supervisor, human, runner). The task row has no actor column; the durable `Approval` payload and the `task.transitioned` event carry the actor.
 - A task in `Review` is not an empty queue. The supervisor keeps the loop `Running` while any task waits for review, so a rejection can wake the retry instead of leaving the project stopped.
 
+### Orchestration and delegation
+
+A task assigned to the project's **Orchestrator** role is a goal, not a code change. The supervisor
+runs the orchestrator in a read-only planning worktree with a dedicated prompt; the agent reads the
+goal and returns one fenced JSON plan:
+
+```json
+{"summary":"...","tasks":[{"role":"Programmer","title":"...","description":"...","acceptanceCriteria":"...","priority":2,"maxAttempts":3}]}
+```
+
+The plan is validated (1-8 tasks, a role with an agent in the project, required fields, priority
+1-5, max attempts 1-10, no duplicate titles). The lifecycle then completes the goal
+`Running -> Done`, inserts the child tasks as `Ready` with `ParentTaskId = goal`, adds the
+orchestrator run cost once, and emits `task.delegated`. Each child is a normal task: its own
+worktree, run, reviewer verdict, human/autonomous decision and merge. An invalid plan fails the
+orchestrator run with a typed error and never creates a task. The orchestrator cannot create a task
+for itself; the goal's planning worktree is retained for inspection and is not merged.
+
 ## 7. Run lifecycle
 
 ```
@@ -346,7 +364,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - Columns: Ready, Working, Review, Done.
 - Order: ascending priority (1 is highest), then `CreatedAt`; `StartedAt` does not affect the order, so a released or recovered task returns to its queue position.
 - Card: title, role, priority, agent avatar, elapsed time, and the newest persisted run of that task: run id, status, attempt, verify result (`verified`, `verify failed`, `no verify`), exit code, commit (short), branch, cost, ended time and the failure reason. A task without a run says `No run yet`; the card never invents evidence.
-- **New task** opens a panel with title, description, acceptance criteria, role, priority and max attempts. The task is validated, persisted as `Ready` at `AvailableAt = now` and appears in the Ready column; the chosen role must have an agent in the project.
+- **New task** opens a panel with title, description, acceptance criteria, role, priority and max attempts. The task is validated, persisted as `Ready` at `AvailableAt = now` and appears in the Ready column; the chosen role must have an agent in the project. Choosing the **Orchestrator** role shows a hint that the goal will be decomposed into child tasks.
 - Click a card: select the task (and its agent when one is persisted) in the detail panel.
 - Detail panel: for a selected task, the latest persisted run from `RunQueryService.GetAsync(runId)` — summary, diff stat, commit/branch/worktree, verify command/exit/stdout/stderr excerpt, failure and feedback, and the real `RunEvents` timeline (type + time, or `No run events recorded.`). For an agent selection it shows the persisted state, current task and cost with `No run selected.`. The panel is read-only and has no role scripts, tool-call list or disabled controls.
 - Supervisor card: loop state pill, stop reason/detail, claimable queue depth, active task, last supervisor tick, last lease recovery count/time or its error, and worker-alive dot. Start is offered only while Stopped, Pause/Stop while Running, and Resume/Stop while Paused. An action re-reads the durable row; an invalid or lost race shows a message and the real state instead of an optimistic change.

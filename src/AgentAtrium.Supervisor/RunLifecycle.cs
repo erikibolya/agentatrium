@@ -78,7 +78,9 @@ public sealed class RunLifecycle(
 
         if (outcome.Succeeded)
         {
-            return await ApplySuccessAsync(outcome, claim, cancellationToken);
+            return outcome.CompletesTask
+                ? await CompleteDelegationAsync(outcome, claim, cancellationToken)
+                : await ApplySuccessAsync(outcome, claim, cancellationToken);
         }
 
         if (outcome.Status is RunStatus.Failed or RunStatus.TimedOut or RunStatus.Cancelled)
@@ -275,6 +277,182 @@ public sealed class RunLifecycle(
             CostAddedUsd = costAdded
         };
     }
+
+    /// <summary>
+    /// Completes an orchestrator goal: the goal moves Running -> Done, the validated child tasks
+    /// are inserted as Ready, and the orchestrator's run cost is added to its agent. All three
+    /// writes commit in one lease-guarded transaction, so a stale claim cannot create children.
+    /// </summary>
+    private async Task<RunLifecycleResult> CompleteDelegationAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var from = WorkItemStatus.Running;
+        var to = WorkItemStatus.Done;
+        var fromName = from.ToString();
+        var toName = to.ToString();
+        var specs = outcome.DelegatedTasks ?? [];
+        var detail = $"Orchestrator run {outcome.RunId} delegated {specs.Count} task(s); the goal moved {fromName} -> {toName}.";
+
+        var completion = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {toName},
+                        "CompletedAt" = {now},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL
+                    WHERE "Id" = {claim.TaskId}
+                      AND "Status" = {fromName}
+                      AND "LeaseOwner" = {claim.LeaseOwner}
+                      AND "Attempts" = {claim.Attempt}
+                      AND "LeaseUntil" > {now}
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<DelegationCompletion>(
+                        false,
+                        new DelegationCompletion(false, null, [], 0));
+                }
+
+                var children = specs
+                    .Select(spec => new TaskItem
+                    {
+                        ProjectId = claim.ProjectId,
+                        ParentTaskId = claim.TaskId,
+                        RoleId = spec.RoleId,
+                        Title = spec.Title,
+                        Description = spec.Description,
+                        AcceptanceCriteria = spec.AcceptanceCriteria,
+                        Status = WorkItemStatus.Ready,
+                        Priority = spec.Priority,
+                        Attempts = 0,
+                        MaxAttempts = spec.MaxAttempts,
+                        CreatedAt = now,
+                        AvailableAt = now
+                    })
+                    .ToArray();
+
+                db.TaskItems.AddRange(children);
+                await db.SaveChangesAsync(ct);
+
+                var run = outcome.RunId is { } completedRunId
+                    ? await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == completedRunId, ct)
+                    : null;
+
+                var agentRows = 0;
+                if (run is not null)
+                {
+                    agentRows = await UpdateAgentAsync(
+                        db,
+                        run.Id,
+                        run.AgentInstanceId,
+                        AgentState.Idle,
+                        run.CostUsd,
+                        now,
+                        ct);
+                }
+
+                return new TransactionStep<DelegationCompletion>(
+                    true,
+                    new DelegationCompletion(
+                        true,
+                        run,
+                        children.Select(child => child.Id).ToArray(),
+                        agentRows));
+            },
+            cancellationToken);
+
+        if (!completion.Applied)
+        {
+            var current = await ReadTaskStatusAsync(claim.TaskId, CancellationToken.None);
+            logger.LogInformation(
+                "Task {TaskId} was {Status} instead of Running when orchestrator run {RunId} delegated; no child task was created.",
+                claim.TaskId,
+                current?.ToString() ?? "missing",
+                outcome.RunId);
+
+            return NoOp(
+                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"}, not Running; the delegation was already applied or the claim was lost.",
+                outcome.RunId);
+        }
+
+        var run = completion.Run;
+        var costAdded = run is not null && completion.AgentRows == 1 ? run.CostUsd : 0m;
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            "task.delegated",
+            new
+            {
+                taskId = claim.TaskId,
+                from = fromName,
+                to = toName,
+                actor = SupervisorActor,
+                reason = "Delegated",
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded,
+                summary = outcome.Summary,
+                delegatedTaskIds = completion.ChildTaskIds,
+                delegatedCount = completion.ChildTaskIds.Length
+            },
+            CancellationToken.None);
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            TransitionedEventType,
+            new
+            {
+                taskId = claim.TaskId,
+                from = fromName,
+                to = toName,
+                actor = SupervisorActor,
+                reason = "Delegated",
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                completedAt = now,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded,
+                delegatedTaskIds = completion.ChildTaskIds
+            },
+            CancellationToken.None);
+
+        logger.LogInformation(
+            "Orchestrator run {RunId} for goal {TaskId} completed with {Count} delegated task(s); agent cost added: {CostUsd}.",
+            outcome.RunId,
+            claim.TaskId,
+            completion.ChildTaskIds.Length,
+            costAdded);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.Delegated,
+            FromStatus = from,
+            ToStatus = to,
+            Detail = detail,
+            RunId = outcome.RunId,
+            AgentUpdated = completion.AgentRows == 1,
+            CostAddedUsd = costAdded
+        };
+    }
+
+    private sealed record DelegationCompletion(
+        bool Applied,
+        Run? Run,
+        Guid[] ChildTaskIds,
+        int AgentRows);
 
     /// <summary>
     /// Leaves a successful task in Review for the M3 reviewer gate. The durable marker is the

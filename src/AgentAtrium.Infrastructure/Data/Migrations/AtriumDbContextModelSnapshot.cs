@@ -442,6 +442,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<int>("MaxAttempts")
                         .HasColumnType("integer");
 
+                    b.Property<Guid?>("ParentTaskId")
+                        .HasColumnType("uuid");
+
                     b.Property<int>("Priority")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
@@ -474,6 +477,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasColumnType("character varying(300)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ParentTaskId");
 
                     b.HasIndex("RoleId");
 
@@ -688,6 +693,11 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.TaskItem", b =>
                 {
+                    b.HasOne("AgentAtrium.Core.Domain.TaskItem", "ParentTask")
+                        .WithMany()
+                        .HasForeignKey("ParentTaskId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
                         .WithMany("Tasks")
                         .HasForeignKey("ProjectId")
@@ -698,6 +708,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .WithMany()
                         .HasForeignKey("RoleId")
                         .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("ParentTask");
 
                     b.Navigation("Project");
 

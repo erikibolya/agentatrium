@@ -177,6 +177,29 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_NewTask_WithOrchestrator_ExplainsTheDelegation()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var dashboard = new SequenceDashboardService(snapshot);
+        var tasks = new RecordingTaskService(orchestratorFirst: true);
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            tasks);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+
+        Assert.Contains("data-testid=\"new-task-orchestrator-hint\"", host.Html);
+        Assert.Contains("create child tasks", host.Html);
+    }
+
+    [Fact]
     public async Task Home_SelectedTask_RendersThePersistedRunDetailAndEventTimeline()
     {
         var run = new TaskRunEvidence(RunIdA, RunStatus.Failed, 2, "VerifyFailed", 1, null, "atrium/live-board", 0.84m, Now.AddMinutes(-10), Now.AddMinutes(-2));
@@ -828,7 +851,7 @@ public sealed class HomeLiveRenderingTests
         }
     }
 
-    private sealed class RecordingTaskService : ITaskService
+    private sealed class RecordingTaskService(bool orchestratorFirst = false) : ITaskService
     {
         public Guid? LastProjectId { get; private set; }
         public TaskCreateInput? LastInput { get; private set; }
@@ -838,6 +861,10 @@ public sealed class HomeLiveRenderingTests
             CancellationToken cancellationToken = default) =>
             Task.FromResult(new TaskFormOptions(
             [
+                new TaskRoleOption(
+                    Guid.Parse("88888888-8888-4888-8888-888888888888"),
+                    orchestratorFirst ? "Orchestrator" : "Programmer",
+                    orchestratorFirst ? "Aria" : "Milo"),
                 new TaskRoleOption(Guid.Parse("99999999-9999-4999-8999-999999999999"), "Programmer", "Milo")
             ]));
 

@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Text.Json;
+using AgentAtrium.Core.Delegation;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
@@ -65,6 +66,70 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal("Succeeded", payload.RootElement.GetProperty("reason").GetString());
         Assert.Equal(claim.Attempt, payload.RootElement.GetProperty("attempt").GetInt32());
         Assert.Equal(run.Id, payload.RootElement.GetProperty("runId").GetGuid());
+    }
+
+    [Fact]
+    public async Task Apply_Delegation_CompletesTheGoalInsertsChildrenAndAddsCostOnce()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistDelegatedRunAsync(graph, claim, cost: 0.25m);
+        var spec = new DelegatedTaskSpec(
+            graph.Role.Id,
+            graph.Role.Name,
+            "Delegated child",
+            "Implement the child work.",
+            "The child is Ready with the parent link.",
+            2,
+            4);
+        var outcome = new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = "Split into one child.",
+            CompletesTask = true,
+            DelegatedTasks = [spec]
+        };
+
+        var lifecycle = CreateLifecycle();
+        var result = await lifecycle.ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Delegated, result.Action);
+        Assert.Equal(WorkItemStatus.Running, result.FromStatus);
+        Assert.Equal(WorkItemStatus.Done, result.ToStatus);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.25m, result.CostAddedUsd);
+
+        var goal = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, goal.Status);
+        Assert.Equal(Clock, goal.CompletedAt);
+        Assert.Null(goal.LeaseOwner);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var child = await db.TaskItems.AsNoTracking().SingleAsync(task => task.ParentTaskId == goal.Id);
+            Assert.Equal(WorkItemStatus.Ready, child.Status);
+            Assert.Equal(graph.Role.Id, child.RoleId);
+            Assert.Equal("Delegated child", child.Title);
+            Assert.Equal(2, child.Priority);
+            Assert.Equal(4, child.MaxAttempts);
+            Assert.Equal(0, child.Attempts);
+        }
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(SeedCost + 0.25m, agent.CostToday);
+
+        var events = await ReadEventsAsync(run.Id);
+        var delegated = Assert.Single(events, row => row.Type == "task.delegated");
+        using var payload = JsonDocument.Parse(delegated.PayloadJson);
+        Assert.Equal(1, payload.RootElement.GetProperty("delegatedCount").GetInt32());
+
+        // A second application cannot duplicate the children or the cost.
+        var second = await lifecycle.ApplyAsync(outcome, claim);
+        Assert.Equal(RunLifecycleAction.NoOp, second.Action);
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(1, await verify.TaskItems.CountAsync(task => task.ParentTaskId == goal.Id));
+        Assert.Equal(SeedCost + 0.25m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
     }
 
     [Fact]
@@ -733,6 +798,30 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
             """);
 
         Assert.Equal(1, rows);
+        return run;
+    }
+
+    /// <summary>Reproduces the orchestrator success state: run Succeeded, goal still Running and leased.</summary>
+    private async Task<Run> PersistDelegatedRunAsync(TaskGraph graph, TaskClaim claim, decimal cost)
+    {
+        await using var db = Database.CreateDbContext();
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            OpenCodeSessionId = $"ses_{Guid.NewGuid():N}",
+            Status = RunStatus.Succeeded,
+            Attempt = claim.Attempt,
+            WorktreePath = graph.Project.RepoPath,
+            BranchName = graph.Project.DefaultBranch,
+            Summary = "Orchestrator plan",
+            StartedAt = Clock,
+            EndedAt = Clock.AddMinutes(2),
+            CostUsd = cost
+        };
+
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
         return run;
     }
 

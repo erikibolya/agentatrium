@@ -34,6 +34,88 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(20);
 
     [Fact]
+    public async Task Execute_Orchestrator_ReturnsADelegationPlanWithoutAWorktreeOrVerify()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.AssistantReply = """
+            {"summary":"Split into implementation and QA.","tasks":[
+              {"role":"Programmer","title":"Implement the marker","description":"Write verified.marker.","acceptanceCriteria":"The verify command passes.","priority":1,"maxAttempts":3}
+            ]}
+            """;
+        var seeded = await SeedAsync(
+            repo,
+            claimed: false,
+            configureProject: project => project.VerifyCommand = null,
+            configureRole: role => role.Name = "Orchestrator");
+
+        // The orchestrator can only delegate to roles that have an agent in this project.
+        await using (var db = Database.CreateDbContext())
+        {
+            var programmer = new Role
+            {
+                Name = "Programmer",
+                AgentName = "build",
+                Model = "fake/fake-model",
+                SystemPrompt = "Implement one task.",
+                PermissionsJson = "{}"
+            };
+            db.Roles.Add(programmer);
+            db.Agents.Add(new AgentInstance
+            {
+                ProjectId = seeded.Project.Id,
+                Role = programmer,
+                DisplayName = "Milo",
+                Initials = "MI",
+                Color = "#a3e635",
+                DeskIndex = 1
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var claim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(claim);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim!, timeout.Token);
+
+        Assert.True(outcome.Succeeded, outcome.Feedback);
+        Assert.True(outcome.CompletesTask);
+        Assert.NotNull(outcome.DelegatedTasks);
+        var child = Assert.Single(outcome.DelegatedTasks!);
+        Assert.Equal("Programmer", child.RoleName);
+        Assert.Equal("Implement the marker", child.Title);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(RunStatus.Succeeded, stored.Run.Status);
+        Assert.Null(stored.Run.CommitSha);
+        Assert.Null(stored.Run.VerifyExitCode);
+        Assert.NotEqual(repo.Path, stored.Run.WorktreePath);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.Contains("run.succeeded", stored.Events);
+        Assert.Contains("worktree.created", stored.Events);
+        Assert.DoesNotContain("verify.completed", stored.Events);
+        Assert.DoesNotContain("worktree.retained", stored.Events);
+
+        // The goal stays Running until the lifecycle applies the delegation.
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+            Assert.Equal(WorkItemStatus.Running, task.Status);
+        }
+    }
+
+    [Fact]
     public async Task Execute_HappyPath_PersistsEveryCheckpointAndRetainsTheWorktree()
     {
         using var repo = new ToyRepoFixture();

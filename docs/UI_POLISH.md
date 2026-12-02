@@ -132,7 +132,9 @@ The operations floor is editable from the app, not only from SQL:
 - **New task** on the board opens a panel with title, description, acceptance criteria, role,
   priority and max attempts. `TaskService` validates the fields, requires an agent for the chosen
   role in that project, and persists a `Ready` task at `AvailableAt = now`. The panel reloads the
-  board and reports the new task in the Ready column.
+  board and reports the new task in the Ready column. Selecting **Orchestrator** shows the
+  delegation hint: Aria plans in a read-only worktree and creates child tasks; the goal itself has
+  no diff, verify or review.
 - **Projects** (`/projects`) lists every persisted project and opens its board, office, runs or
   settings. The **New project** form persists the repository, branch, worker, verify command,
   review mode and budget, and creates the default roster from the global role library: Aria

@@ -99,6 +99,12 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .HasForeignKey(x => x.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
 
+            entity.HasOne(x => x.ParentTask)
+                .WithMany()
+                .HasForeignKey(x => x.ParentTaskId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(x => x.ParentTaskId);
+
             entity.HasOne(x => x.Role)
                 .WithMany()
                 .HasForeignKey(x => x.RoleId)

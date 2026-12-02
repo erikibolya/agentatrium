@@ -161,6 +161,18 @@ The HTTP surface mirrors the service: `GET /api/loop/{projectId}` and `POST /api
 
 Known M2.10 limitations: `Role.Model` and `Role.AgentName` are validated before the run and cannot be changed mid-run; the executor does not run `SetupCommand`; OpenCode or worktree collection failures are retried only by the next task attempt, not inside the executor; and `RunEvents` is best effort rather than an outbox.
 
+### 3.7a Orchestrator delegation
+
+A task whose role is `Orchestrator` takes a separate executor branch. It still creates a
+lease-guarded run and a planning worktree, but it renders `OrchestratorPromptRenderer` (no verify,
+no evidence, no commit) and asks OpenCode for one fenced JSON plan. `TaskDelegationParser`
+validates the plan against the project's assignable roles and task limits. The run is marked
+Succeeded without a task transition; `RunLifecycle.CompleteDelegationAsync` moves the goal
+`Running -> Done`, inserts the child tasks as `Ready` with `ParentTaskId`, adds the run cost once
+and emits `task.delegated`. Each child uses the normal builder/reviewer pipeline. The planning
+worktree is retained but never merged. A malformed plan is a `PromptFailed` run and creates no
+task.
+
 ### 3.8 Run lifecycle (M2.11)
 
 `RunLifecycle.ApplyAsync(RunOutcome, TaskClaim)` consumes the executor's value and owns every later task and agent decision. It is registered transient, uses `IDbContextFactory` and keeps no mutable state, and it never writes the run row or changes the queue schema. `AddAtriumSupervisor` registers it next to `RunExecutor`; the loop runs the pair in order for each claim.
