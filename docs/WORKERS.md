@@ -54,6 +54,8 @@ A project whose `RepoPath` is a worker-local checkout does not need a shared mou
 
 Evidence capture is still server-side: a worker-owned worktree's `.agentatrium/evidence` files are not visible to the server, so the gallery needs a worker evidence command in the next slice.
 
+On Windows, a merge can succeed while prune fails with `Permission denied` because the local OpenCode server still holds the worktree directory for the builder or reviewer session. The decision records `merged=true` with `pruneError`; do not redo the merge. Close the session (or restart the local OpenCode server), then retry prune. A second retry after the first `git worktree remove` partially succeeded can report "is not a working tree" because git removed the registration before failing on the files; the folder can then be deleted manually. Closing the session before prune is the next fix.
+
 ## Tray app
 
 Build and run:
