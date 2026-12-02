@@ -4,6 +4,7 @@
 @inject IDashboardService Dashboard
 @inject IRunQueryService RunQuery
 @inject ITaskService Tasks
+@inject NavigationManager Navigation
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
@@ -556,7 +557,7 @@ else
     public string? InitialView { get; set; }
 
     /// <summary>The project selected by the URL (<c>?project=</c>) or the default oldest project.</summary>
-    [SupplyParameterFromQuery(Name = "project")]
+    [Parameter]
     public Guid? ProjectId { get; set; }
 
     /// <summary>Test seam for the new-task form; the panel binds the same object.</summary>
@@ -564,6 +565,11 @@ else
 
     protected override async Task OnInitializedAsync()
     {
+        if (ProjectId is null)
+        {
+            ProjectId = ReadProjectFromUri();
+        }
+
         if (string.Equals(InitialView, "office", StringComparison.OrdinalIgnoreCase))
         {
             _view = "office";
@@ -839,6 +845,34 @@ else
             : BoardOrdering.Sort(_snapshot.Tasks.Where(t => t.Status == status));
 
     private bool IsTaskSelected(TaskCard task) => _selectedTaskId == task.Id;
+
+    /// <summary>Reads <c>?project=</c> from the current URL for both the board and the office route.</summary>
+    private Guid? ReadProjectFromUri()
+    {
+        var query = Navigation.ToAbsoluteUri(Navigation.Uri).Query;
+        if (query.Length == 0)
+        {
+            return null;
+        }
+
+        foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var separator = pair.IndexOf('=');
+            if (separator <= 0 ||
+                !string.Equals(pair[..separator], "project", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var value = Uri.UnescapeDataString(pair[(separator + 1)..]);
+            if (Guid.TryParse(value, out var projectId))
+            {
+                return projectId;
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>Switches the board to another persisted project and reloads it.</summary>
     public async Task SelectProjectAsync(ChangeEventArgs args)
