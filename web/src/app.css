@@ -238,3 +238,41 @@ html.light [class^="bg-[#0b0f17]"],
 html.light [class*=" bg-[#0b0f17]"] {
   background-color: #f4f7fb !important;
 }
+
+/* Accent text needs a darker tone on the light chrome; the accent fills stay unchanged. */
+html.light [class^="text-[#a3e635]"],
+html.light [class*=" text-[#a3e635]"],
+html.light [class^="text-lime-300"],
+html.light [class*=" text-lime-300"] {
+  color: #4d7c0f !important;
+}
+
+html.light [class^="text-[#38bdf8]"],
+html.light [class*=" text-[#38bdf8]"] {
+  color: #0369a1 !important;
+}
+
+html.light [class^="text-[#34d399]"],
+html.light [class*=" text-[#34d399]"] {
+  color: #047857 !important;
+}
+
+html.light [class^="text-[#f472b6]"],
+html.light [class*=" text-[#f472b6]"] {
+  color: #9d174d !important;
+}
+
+html.light [class^="text-[#fbbf24]"],
+html.light [class*=" text-[#fbbf24]"] {
+  color: #92400e !important;
+}
+
+html.light .hover\:bg-\[\#1e293b\]:hover,
+html.light .hover\:bg-\[\#172033\]:hover {
+  background-color: #e2e8f0 !important;
+}
+
+html.light .hover\:text-white:hover,
+html.light .hover\:text-\[\#e2e8f0\]:hover {
+  color: #0f172a !important;
+}
