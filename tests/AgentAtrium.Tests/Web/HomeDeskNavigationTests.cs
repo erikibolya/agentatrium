@@ -56,7 +56,9 @@ public sealed class HomeDeskNavigationTests
         Assert.Equal(AriaId, transcriptService.LastAgentId);
         Assert.True(transcriptService.Calls >= 1);
 
-        await host.InvokeAsync(host.Page.ShowOffice);
+        // Click the desk's own back action, not a shortcut on the page.
+        var desk = Assert.Single(host.FindComponents<DeskView>());
+        await host.InvokeAsync(desk.BackAsync);
 
         var officeHtml = host.Html;
         Assert.Contains("data-testid=\"office\"", officeHtml);
@@ -215,6 +217,10 @@ public sealed class HomeDeskNavigationTests
         public FakeJSRuntime Js => _js;
 
         public string Html => _renderer.GetHtml(_home.ComponentId);
+
+        public IReadOnlyList<T> FindComponents<T>()
+            where T : IComponent =>
+            _renderer.FindComponents<T>(_home.ComponentId);
 
         public static async Task<HomeHost> StartAsync(
             DashboardSnapshot snapshot,

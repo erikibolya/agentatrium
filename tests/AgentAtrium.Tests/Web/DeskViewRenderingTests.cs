@@ -62,6 +62,8 @@ public sealed class DeskViewRenderingTests
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("data-testid=\"desk-view\"", html);
+        Assert.Contains("data-desk-action=\"back-to-office\"", html);
+        Assert.Contains("Back to office", rendered);
         Assert.Contains("data-testid=\"desk-monitor\"", html);
         Assert.Contains("data-testid=\"desk-transcript\"", html);
         Assert.Contains("data-testid=\"desk-live\"", html);

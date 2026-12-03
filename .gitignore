@@ -29,6 +29,7 @@ appsettings.Local.json
 
 # AgentAtrium worktrees
 .atrium/
+.agentatrium/
 
 # OS
 .DS_Store
