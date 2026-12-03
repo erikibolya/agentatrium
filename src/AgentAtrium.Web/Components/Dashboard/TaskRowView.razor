@@ -1,76 +1,89 @@
 @using System.Globalization
 @using AgentAtrium.Web.Models
 
-@* A compact board row. The status stays visible on the right; the goal link keeps a feature's
-   child tasks connected without spending a whole Kanban column on each state. *@
-<button type="button"
-        @onclick="() => OnSelect.InvokeAsync(Task)"
-        data-task-id="@Task.Id"
-        class="group flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition @CardClass">
-    <span class="h-2.5 w-2.5 shrink-0 rounded-full @StatusDot"></span>
-    <span class="min-w-0 flex-1">
-        <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span class="min-w-0 truncate text-[13px] font-semibold text-white">@Task.Title</span>
-            @if (Task.ChildTaskCount > 0)
-            {
-                <span data-testid="row-goal-badge" class="inline-flex shrink-0 items-center rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#7dd3fc]">
-                    Goal @Task.ChildTasksDone/@Task.ChildTaskCount
-                </span>
-            }
-            @if (Task.ChildTaskCount > 0 && Task.ChildTasksRunning > 0)
-            {
-                <span data-testid="row-goal-active-badge"
-                      title="@ActiveStepsTitle"
-                      class="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#a3e635]/30 bg-[#a3e635]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#d9f99d]">
-                    <span class="h-1 w-1 shrink-0 animate-pulse rounded-full bg-[#a3e635]"></span>
-                    @ActiveStepsLabel
-                </span>
-            }
-            @if (ShowParentBadge && Task.ParentTaskId is not null)
-            {
-                <span data-testid="row-parent-badge" title="Part of goal: @Task.ParentTitle" class="inline-flex max-w-[240px] shrink-0 items-center truncate rounded-full border border-[#f472b6]/30 bg-[#f472b6]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#fbcfe8]">
-                    From goal · @(Task.ParentTitle ?? "delegated")
-                </span>
-            }
-        </span>
-        <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#94a3b8]">
-            <span>@Task.Role</span>
-            <span>P@(Task.Priority)</span>
-            <span>@(Task.AgentName ?? "Unassigned")</span>
-            @if (Task.LatestRun is { } run)
-            {
-                <span data-testid="task-run-evidence" data-run-id="@run.Id" data-verify="@VerifyState">#@run.Attempt · @run.Status · exit @(run.VerifyExitCode?.ToString(CultureInfo.InvariantCulture) ?? "—") · @RunDisplay.Cost(run.CostUsd)</span>
-                @if (run.Decision is { } decision)
+@* A compact board row. The row is a container so the selection button and the priority control are
+   siblings; a button inside a button would be invalid and would make the picker select the task.
+   The status stays visible on the right; the goal link keeps a feature's child tasks connected
+   without spending a whole Kanban column on each state. *@
+<div data-testid="task-row"
+     data-task-id="@Task.Id"
+     data-status="@Task.Status"
+     data-priority="@Task.Priority"
+     class="group flex w-full items-center gap-2 rounded-xl border px-3 py-2.5 transition @CardClass">
+    <button type="button"
+            data-testid="task-row-select"
+            aria-pressed="@(Selected ? "true" : "false")"
+            class="flex min-w-0 flex-1 items-center gap-3 text-left"
+            @onclick="() => OnSelect.InvokeAsync(Task)">
+        <span class="h-2.5 w-2.5 shrink-0 rounded-full @StatusDot"></span>
+        <span class="min-w-0 flex-1">
+            <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span class="min-w-0 truncate text-[13px] font-semibold text-white">@Task.Title</span>
+                @if (Task.ChildTaskCount > 0)
                 {
-                    <span>@decision.DecisionLabel</span>
+                    <span data-testid="row-goal-badge" class="inline-flex shrink-0 items-center rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#7dd3fc]">
+                        Goal @Task.ChildTasksDone/@Task.ChildTaskCount
+                    </span>
                 }
-                else if (run.Review is { } review)
+                @if (Task.ChildTaskCount > 0 && Task.ChildTasksRunning > 0)
                 {
-                    <span>@review.VerdictLabel · @review.Findings.Count finding@(review.Findings.Count == 1 ? "" : "s")</span>
+                    <span data-testid="row-goal-active-badge"
+                          title="@ActiveStepsTitle"
+                          class="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#a3e635]/30 bg-[#a3e635]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#d9f99d]">
+                        <span class="h-1 w-1 shrink-0 animate-pulse rounded-full bg-[#a3e635]"></span>
+                        @ActiveStepsLabel
+                    </span>
                 }
-                @if (!string.IsNullOrWhiteSpace(run.FailureReason))
+                @if (ShowParentBadge && Task.ParentTaskId is not null)
                 {
-                    <span class="text-[#fca5a5]">@run.FailureReason</span>
+                    <span data-testid="row-parent-badge" title="Part of goal: @Task.ParentTitle" class="inline-flex max-w-[240px] shrink-0 items-center truncate rounded-full border border-[#f472b6]/30 bg-[#f472b6]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#fbcfe8]">
+                        From goal · @(Task.ParentTitle ?? "delegated")
+                    </span>
                 }
-            }
-            else
-            {
-                <span>No run yet</span>
-            }
-        </span>
-        @if (Task.LatestRun is { } evidenceRun)
-        {
-            <span class="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[9px] text-[#64748b]">
-                <span>@VerifyLabel</span>
-                <span class="truncate">@RunDisplay.Text(evidenceRun.BranchName) · @CommitShort(evidenceRun)</span>
             </span>
-        }
-    </span>
-    <span data-task-status="@Task.Status"
-          data-display-status="@DisplayStatus"
-          class="shrink-0 rounded-full border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] @StatusTone">@StatusLabel</span>
-    <span class="hidden shrink-0 font-mono text-[10px] text-[#94a3b8] sm:block">@Elapsed(Task.StartedAt)</span>
-</button>
+            <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#94a3b8]">
+                <span>@Task.Role</span>
+                <span>@(Task.AgentName ?? "Unassigned")</span>
+                @if (Task.LatestRun is { } run)
+                {
+                    <span data-testid="task-run-evidence" data-run-id="@run.Id" data-verify="@VerifyState">#@run.Attempt · @run.Status · exit @(run.VerifyExitCode?.ToString(CultureInfo.InvariantCulture) ?? "—") · @RunDisplay.Cost(run.CostUsd)</span>
+                    @if (run.Decision is { } decision)
+                    {
+                        <span>@decision.DecisionLabel</span>
+                    }
+                    else if (run.Review is { } review)
+                    {
+                        <span>@review.VerdictLabel · @review.Findings.Count finding@(review.Findings.Count == 1 ? "" : "s")</span>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(run.FailureReason))
+                    {
+                        <span class="text-[#fca5a5]">@run.FailureReason</span>
+                    }
+                }
+                else
+                {
+                    <span>No run yet</span>
+                }
+            </span>
+            @if (Task.LatestRun is { } evidenceRun)
+            {
+                <span class="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[9px] text-[#64748b]">
+                    <span>@VerifyLabel</span>
+                    <span class="truncate">@RunDisplay.Text(evidenceRun.BranchName) · @CommitShort(evidenceRun)</span>
+                </span>
+            }
+        </span>
+        <span data-task-status="@Task.Status"
+              data-display-status="@DisplayStatus"
+              class="shrink-0 rounded-full border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] @StatusTone">@StatusLabel</span>
+        <span class="hidden shrink-0 font-mono text-[10px] text-[#94a3b8] sm:block">@Elapsed(Task.StartedAt)</span>
+    </button>
+
+    <TaskPriorityControl Task="Task"
+                         Editable="PriorityEditable"
+                         Busy="PriorityBusy"
+                         OnRequested="OnPriorityRequested" />
+</div>
 
 @code {
     [Parameter, EditorRequired] public TaskCard Task { get; set; } = null!;
@@ -79,6 +92,14 @@
 
     /// <summary>Nested step rows already sit under their goal; hide the redundant From goal pill.</summary>
     [Parameter] public bool ShowParentBadge { get; set; } = true;
+
+    /// <summary>False on the Done tab and for terminal steps; the control then renders a plain P#.</summary>
+    [Parameter] public bool PriorityEditable { get; set; } = true;
+
+    /// <summary>True while the page is persisting a priority change for this task.</summary>
+    [Parameter] public bool PriorityBusy { get; set; }
+
+    [Parameter] public EventCallback<TaskPriorityRequest> OnPriorityRequested { get; set; }
 
     private string CardClass => Selected
         ? "border-[#38bdf8]/55 bg-[#38bdf8]/[0.08] shadow-[0_0_0_1px_rgba(56,189,248,0.16)]"

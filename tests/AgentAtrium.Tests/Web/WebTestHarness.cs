@@ -206,6 +206,16 @@ internal sealed class StubTaskService : AgentAtrium.Web.Services.ITaskService
         CancellationToken cancellationToken = default) =>
         Task.FromResult(AgentAtrium.Web.Services.TaskCreateResult.Failed(
             "The task service is not exercised by this rendering test."));
+
+    public Task<AgentAtrium.Web.Services.TaskPriorityResult> UpdatePriorityAsync(
+        Guid projectId,
+        Guid taskId,
+        int priority,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AgentAtrium.Web.Services.TaskPriorityResult(
+            AgentAtrium.Web.Services.TaskPriorityOutcome.NotFound,
+            null,
+            "The task service is not exercised by this rendering test."));
 }
 
 /// <summary>A navigation manager that satisfies the project switcher without a browser.</summary>

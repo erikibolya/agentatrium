@@ -28,7 +28,51 @@ public sealed record TaskCreateResult(bool Succeeded, Guid? TaskId, string? Erro
     public static TaskCreateResult Failed(string error) => new(false, null, error);
 }
 
-/// <summary>Creates Ready tasks for the board from the UI, with the same validation the queue needs.</summary>
+/// <summary>Why a board priority change did or did not persist.</summary>
+public enum TaskPriorityOutcome
+{
+    /// <summary>The new priority was written.</summary>
+    Updated,
+
+    /// <summary>The requested priority is outside the 1–5 scale.</summary>
+    Invalid,
+
+    /// <summary>No task with that id exists in the project.</summary>
+    NotFound,
+
+    /// <summary>The task is Done or Cancelled, so it is no longer editable from the board.</summary>
+    Terminal
+}
+
+/// <summary>
+/// One priority update. <see cref="CurrentPriority"/> is the value still persisted when the change
+/// was rejected, so the board can put the row back without a second read.
+/// </summary>
+public sealed record TaskPriorityResult(
+    TaskPriorityOutcome Outcome,
+    int? CurrentPriority,
+    string? Error)
+{
+    public bool Succeeded => Outcome == TaskPriorityOutcome.Updated;
+
+    public static TaskPriorityResult Updated(int priority) =>
+        new(TaskPriorityOutcome.Updated, priority, null);
+
+    public static TaskPriorityResult Invalid() =>
+        new(TaskPriorityOutcome.Invalid, null, "Priority must be between 1 (highest) and 5.");
+
+    public static TaskPriorityResult NotFound() =>
+        new(TaskPriorityOutcome.NotFound, null, "This task no longer exists in the project.");
+
+    public static TaskPriorityResult Terminal(int currentPriority) =>
+        new(TaskPriorityOutcome.Terminal, currentPriority,
+            "Done and cancelled tasks cannot be reprioritised.");
+}
+
+/// <summary>
+/// Creates and edits tasks for the board. Priority edits keep the queue's 1–5 scale and never
+/// touch a terminal task, because the queue and the board both show the persisted value.
+/// </summary>
 public interface ITaskService
 {
     Task<TaskFormOptions> GetFormAsync(Guid projectId, CancellationToken cancellationToken = default);
@@ -36,6 +80,12 @@ public interface ITaskService
     Task<TaskCreateResult> CreateAsync(
         Guid projectId,
         TaskCreateInput input,
+        CancellationToken cancellationToken = default);
+
+    Task<TaskPriorityResult> UpdatePriorityAsync(
+        Guid projectId,
+        Guid taskId,
+        int priority,
         CancellationToken cancellationToken = default);
 }
 
@@ -153,5 +203,42 @@ public sealed class TaskService(
         await db.SaveChangesAsync(cancellationToken);
 
         return TaskCreateResult.Created(task.Id);
+    }
+
+    public async Task<TaskPriorityResult> UpdatePriorityAsync(
+        Guid projectId,
+        Guid taskId,
+        int priority,
+        CancellationToken cancellationToken = default)
+    {
+        if (priority is < 1 or > 5)
+        {
+            return TaskPriorityResult.Invalid();
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        // The project id is part of the lookup: a board row can only change its own project's task.
+        var task = await db.TaskItems.SingleOrDefaultAsync(
+            candidate => candidate.Id == taskId && candidate.ProjectId == projectId,
+            cancellationToken);
+
+        if (task is null)
+        {
+            return TaskPriorityResult.NotFound();
+        }
+
+        if (task.Status is WorkItemStatus.Done or WorkItemStatus.Cancelled)
+        {
+            return TaskPriorityResult.Terminal(task.Priority);
+        }
+
+        if (task.Priority != priority)
+        {
+            task.Priority = priority;
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        return TaskPriorityResult.Updated(task.Priority);
     }
 }

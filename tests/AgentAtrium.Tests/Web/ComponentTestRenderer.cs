@@ -2,6 +2,7 @@
 using System.Text;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.RenderTree;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -15,6 +16,7 @@ namespace AgentAtrium.Tests.Web;
 internal sealed class ComponentTestRenderer : Renderer, IAsyncDisposable
 {
     private readonly object _gate = new();
+    private readonly Dictionary<int, ParameterView> _rootParameters = [];
     private TaskCompletionSource _nextRender = NewRenderSignal();
 
     public ComponentTestRenderer(IServiceProvider services)
@@ -44,6 +46,7 @@ internal sealed class ComponentTestRenderer : Renderer, IAsyncDisposable
             component = (T)InstantiateComponent(typeof(T));
             componentId = AssignRootComponentId(component);
             await RenderRootComponentAsync(componentId, parameters);
+            _rootParameters[componentId] = parameters;
         });
 
         return new RenderedComponent<T>(component, componentId);
@@ -55,6 +58,54 @@ internal sealed class ComponentTestRenderer : Renderer, IAsyncDisposable
         var html = new StringBuilder();
         RenderFrames(html, frames.Array, 0, frames.Count);
         return html.ToString();
+    }
+
+    /// <summary>
+    /// Clicks the element carrying <c>data-testid</c> by invoking its real <c>onclick</c>
+    /// callback. Call inside <see cref="Dispatcher"/> so the component can render in response.
+    /// </summary>
+    public async Task ClickAsync(int componentId, string testId, MouseEventArgs? args = null)
+    {
+        var callback = FindEventHandler(
+            GetCurrentRenderTreeFrames(componentId).Array,
+            0,
+            GetCurrentRenderTreeFrames(componentId).Count,
+            testId,
+            "onclick");
+
+        if (callback is null)
+        {
+            throw new InvalidOperationException(
+                $"No clickable element with data-testid=\"{testId}\" was rendered.");
+        }
+
+        switch (callback)
+        {
+            case EventCallback eventCallback:
+                await eventCallback.InvokeAsync(args ?? new MouseEventArgs());
+                break;
+            case MulticastDelegate handler:
+                var handlerParameters = handler.Method.GetParameters();
+                var result = handlerParameters.Length == 0
+                    ? handler.DynamicInvoke()
+                    : handler.DynamicInvoke(args ?? new MouseEventArgs());
+                if (result is Task task)
+                {
+                    await task;
+                }
+
+                break;
+            default:
+                throw new InvalidOperationException(
+                    $"The onclick handler on data-testid=\"{testId}\" is not callable.");
+        }
+
+        // A raw delegate handler (a void method group) does not go through ComponentBase's
+        // event pipeline, so re-apply the root parameters to render the state it changed.
+        if (_rootParameters.TryGetValue(componentId, out var parameters))
+        {
+            await RenderRootComponentAsync(componentId, parameters);
+        }
     }
 
     protected override void HandleException(Exception exception) => throw exception;
@@ -71,13 +122,115 @@ internal sealed class ComponentTestRenderer : Renderer, IAsyncDisposable
         return Task.CompletedTask;
     }
 
+    private object? FindEventHandler(
+        RenderTreeFrame[] frames,
+        int start,
+        int end,
+        string testId,
+        string attributeName)
+    {
+        var index = start;
+        while (index < end)
+        {
+            ref readonly var frame = ref frames[index];
+            switch (frame.FrameType)
+            {
+                case RenderTreeFrameType.Element:
+                {
+                    var attributesEnd = index + 1;
+                    var matched = false;
+                    object? handler = null;
+                    while (attributesEnd < end
+                        && frames[attributesEnd].FrameType == RenderTreeFrameType.Attribute)
+                    {
+                        ref readonly var attribute = ref frames[attributesEnd];
+                        if (attribute.AttributeName == "data-testid"
+                            && string.Equals(
+                                attribute.AttributeValue?.ToString(),
+                                testId,
+                                StringComparison.Ordinal))
+                        {
+                            matched = true;
+                        }
+
+                        if (attribute.AttributeName == attributeName)
+                        {
+                            handler = attribute.AttributeValue;
+                        }
+
+                        attributesEnd++;
+                    }
+
+                    if (matched && handler is not null)
+                    {
+                        return handler;
+                    }
+
+                    var nested = FindEventHandler(
+                        frames,
+                        attributesEnd,
+                        index + frame.ElementSubtreeLength,
+                        testId,
+                        attributeName);
+                    if (nested is not null)
+                    {
+                        return nested;
+                    }
+
+                    index += frame.ElementSubtreeLength;
+                    break;
+                }
+
+                case RenderTreeFrameType.Component:
+                {
+                    var childFrames = GetCurrentRenderTreeFrames(frame.ComponentId);
+                    var nested = FindEventHandler(
+                        childFrames.Array,
+                        0,
+                        childFrames.Count,
+                        testId,
+                        attributeName);
+                    if (nested is not null)
+                    {
+                        return nested;
+                    }
+
+                    index += frame.ComponentSubtreeLength;
+                    break;
+                }
+
+                case RenderTreeFrameType.Region:
+                {
+                    var nested = FindEventHandler(
+                        frames,
+                        index + 1,
+                        index + frame.RegionSubtreeLength,
+                        testId,
+                        attributeName);
+                    if (nested is not null)
+                    {
+                        return nested;
+                    }
+
+                    index += frame.RegionSubtreeLength;
+                    break;
+                }
+
+                default:
+                    index++;
+                    break;
+            }
+        }
+
+        return null;
+    }
+
     private void RenderFrames(
         StringBuilder html,
         RenderTreeFrame[] frames,
         int start,
         int end)
-    {
-        var index = start;
+    {        var index = start;
         while (index < end)
         {
             ref readonly var frame = ref frames[index];

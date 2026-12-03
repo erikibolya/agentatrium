@@ -1563,7 +1563,7 @@ public sealed class HomeLiveRenderingTests
     /// The fake board has no project id, so the loop panel never reads Postgres. The dependencies
     /// still have to resolve because the panel is rendered next to the board.
     /// </summary>
-    private static void AddBoardServices(IServiceCollection services)
+    internal static void AddBoardServices(IServiceCollection services)
     {
         var factory = new UnusedDbContextFactory();
         services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
@@ -1576,6 +1576,7 @@ public sealed class HomeLiveRenderingTests
         services.AddSingleton<LoopControlService>();
         services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
         services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
+        services.AddSingleton<AgentAtrium.Web.Services.ITaskService>(new StubTaskService());
     }
 
     private sealed class UnusedDbContextFactory : IDbContextFactory<AtriumDbContext>
