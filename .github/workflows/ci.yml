@@ -3,6 +3,7 @@ name: ci
 on:
   push:
     branches: [dev, main]
+    tags: ['v*']
   pull_request:
     branches: [dev, main]
 
@@ -60,3 +61,53 @@ jobs:
         run: |
           test -s src/AgentAtrium.Web/wwwroot/app.css
           test -s src/AgentAtrium.Web/wwwroot/js/office-pixel.js
+
+  # Publish only after the build-test job is green. A merge to dev publishes the dev image;
+  # a release tag publishes the version image and refreshes stable. The Komodo stack watches
+  # the dev tag, so it redeploys without a manual rebuild on Holly.
+  publish-image:
+    needs: build-test
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/dev' ||
+       github.ref == 'refs/heads/main' ||
+       startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=sha,prefix=sha-
+            type=raw,value=stable,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
