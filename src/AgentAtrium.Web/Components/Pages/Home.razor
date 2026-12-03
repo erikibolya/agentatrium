@@ -8,7 +8,7 @@
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
-<PageTitle>AgentAtrium — @(_view == "office" ? "Office" : "Board")</PageTitle>
+<PageTitle>AgentAtrium — @(_view switch { "office" => "Office", "desk" => "Desk", _ => "Board" })</PageTitle>
 
 @if (_loading)
 {
@@ -50,7 +50,7 @@ else
             </div>
 
             <div class="order-3 w-full md:order-none md:w-auto">
-                <AppNavigation Current="@_view" OnBoard="ShowBoardAsync" OnOffice="ShowOfficeAsync" />
+                <AppNavigation Current="@(_view == "desk" ? "office" : _view)" OnBoard="ShowBoardAsync" OnOffice="ShowOfficeAsync" />
             </div>
 
             <div class="flex items-center gap-2 sm:gap-3">
@@ -248,6 +248,18 @@ else
                 </div>
             </main>
             }
+            else if (_view == "desk" && DeskAgent is { } deskAgent)
+            {
+                <main data-testid="desk"
+                      data-agent-id="@deskAgent.Id"
+                      class="flex min-w-0 flex-1 overflow-hidden">
+                    <DeskView Agent="deskAgent"
+                              Snapshot="Snapshot"
+                              SnapshotAt="_lastGoodAt"
+                              LiveState="@LiveState"
+                              OnBack="ShowOfficeAsync" />
+                </main>
+            }
             else
             {
                 <main class="flex min-w-0 flex-1 overflow-hidden" data-testid="office">
@@ -256,7 +268,7 @@ else
                                      LiveState="@LiveState"
                                      ProjectId="@Snapshot.ProjectId"
                                      SelectedAgentId="_selectedAgentId"
-                                     OnSelectAgent="SelectAgent"
+                                     OnSelectAgent="SelectAgentFromOffice"
                                      OnBackToBoard="ShowBoardAsync" />
                 </main>
             }
@@ -547,6 +559,7 @@ else
     private string _view = "board";
     private string _boardTab = "active";
     private Guid? _selectedAgentId;
+    private Guid? _deskAgentId;
     private Guid? _selectedTaskId;
     private RunDetail? _runDetail;
     private Guid? _loadedRunId;
@@ -575,6 +588,9 @@ else
 
     private AgentCard? SelectedAgent =>
         _snapshot?.Agents.FirstOrDefault(a => a.Id == _selectedAgentId);
+
+    private AgentCard? DeskAgent =>
+        _snapshot?.Agents.FirstOrDefault(a => a.Id == _deskAgentId);
 
     private TaskCard? SelectedTask =>
         _snapshot?.Tasks.FirstOrDefault(t => t.Id == _selectedTaskId);
@@ -791,6 +807,17 @@ else
             _selectedAgentId = DefaultAgentId(snapshot);
         }
 
+        // The close-up is tied to one persisted agent. If that agent disappears, return to the
+        // office instead of keeping a desk for a row the snapshot no longer has.
+        if (_deskAgentId is { } deskAgentId && snapshot.Agents.All(agent => agent.Id != deskAgentId))
+        {
+            _deskAgentId = null;
+            if (_view == "desk")
+            {
+                _view = "office";
+            }
+        }
+
         if (_selectedTaskId is { } taskId && snapshot.Tasks.All(task => task.Id != taskId))
         {
             _selectedTaskId = null;
@@ -881,6 +908,23 @@ else
     }
 
     /// <summary>
+    /// Selects an agent from the office. A click on a working agent opens the close-up desk for
+    /// that same persisted agent; an idle (or any non-working) agent only changes the shared
+    /// selection, so the floor stays in view.
+    /// </summary>
+    public void SelectAgentFromOffice(Guid id)
+    {
+        var agent = _snapshot?.Agents.FirstOrDefault(candidate => candidate.Id == id);
+        SelectAgent(id);
+
+        if (agent is { State: AgentState.Working })
+        {
+            _deskAgentId = id;
+            _view = "desk";
+        }
+    }
+
+    /// <summary>
     /// Selects a task from a card and loads its newest persisted run. This is the same entry point
     /// the card's click uses, so a test can drive the user-visible path without a browser.
     /// </summary>
@@ -931,6 +975,7 @@ else
     {
         _snapshot = null;
         _selectedAgentId = null;
+        _deskAgentId = null;
         _selectedTaskId = null;
         _boardTab = "active";
         ClearRunDetail();
@@ -1052,6 +1097,7 @@ else
     {
         ProjectId = projectId;
         _selectedAgentId = null;
+        _deskAgentId = null;
         _selectedTaskId = null;
         _boardTab = "active";
         ClearRunDetail();
@@ -1372,6 +1418,7 @@ else
     private async Task SetViewAsync(string view)
     {
         _view = view;
+        _deskAgentId = null;
 
         // The same Home component serves both routes. Replace the history entry instead of
         // navigating so the live circuit, selection and last-good snapshot survive the switch.
@@ -1380,7 +1427,7 @@ else
 
     private async Task ReplaceUrlAsync(Guid? projectId)
     {
-        var path = (_view == "office" ? "/office" : "/") +
+        var path = (_view is "office" or "desk" ? "/office" : "/") +
             (projectId is { } id ? $"?project={id}" : string.Empty);
 
         try

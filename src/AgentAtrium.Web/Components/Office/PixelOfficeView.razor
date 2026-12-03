@@ -1,3 +1,4 @@
+@using AgentAtrium.Core.Domain
 @using AgentAtrium.Web.Components.Office
 @using AgentAtrium.Web.Models
 @inject IJSRuntime JS
@@ -19,7 +20,62 @@
                 <span class="rounded-lg border border-[#334155]/80 bg-[#111827]/80 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]">
                     @Snapshot.ProjectName
                 </span>
+                <span data-testid="office-room-legend"
+                      data-decoration="true"
+                      class="rounded-lg border border-[#334155]/80 bg-[#111827]/80 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]">
+                    Meeting room · decoration
+                </span>
             </div>
+
+            @* The canvas is visual only. This roster carries the same one-desk-per-agent floor
+               as accessible text, including the full name and role that the canvas may truncate. *@
+            <ul data-testid="office-floor-roster"
+                class="sr-only"
+                aria-label="Office desk roster">
+                @foreach (var desk in FloorDesks)
+                {
+                    <li data-testid="office-desk"
+                        data-desk-index="@desk.DeskIndex"
+                        data-seat="@desk.Seat"
+                        data-row="@desk.Row"
+                        data-column="@desk.Column"
+                        data-agent-id="@desk.AgentId"
+                        data-state="@desk.State"
+                        data-at-desk="@(desk.AtDesk ? "true" : "false")"
+                        data-pose="@desk.Pose"
+                        data-idle-actions="@IdleActions(desk)">
+                        <span data-desk-name>@desk.Name</span>
+                        <span data-desk-role>@desk.Role</span>
+                        <span data-desk-state>@OfficeDisplay.StateLabel(desk.State)</span>
+                        @if (desk.Idle is { } idle)
+                        {
+                            <span data-desk-idle>@string.Join(", ", idle.Slots.Select(slot => slot.Label))</span>
+                        }
+                    </li>
+                }
+            </ul>
+            <p data-testid="office-meeting-decoration"
+               data-decoration="true"
+               class="sr-only">
+                @OfficeFloor.MeetingRoom.Label room: @OfficeFloor.MeetingRoom.Note
+            </p>
+
+            @if (SelectedAgent is { } selectedAgent)
+            {
+                <div data-testid="office-selection"
+                     data-agent-id="@selectedAgent.Id"
+                     data-state="@selectedAgent.State"
+                     class="pointer-events-none absolute bottom-4 left-4 max-w-[min(520px,72%)] rounded-lg border border-lime-300/40 bg-[#111827]/92 px-3 py-2">
+                    <p class="flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-lime-200">
+                        <span class="h-1.5 w-1.5 rounded-full @OfficeDisplay.StateDot(selectedAgent.State)"></span>
+                        @selectedAgent.Name
+                        <span class="text-[#64748b]">· @OfficeDisplay.StateLabel(selectedAgent.State)</span>
+                    </p>
+                    <p class="mt-1 truncate text-[11px] text-[#cbd5e1]" title="@(selectedAgent.CurrentTask ?? "No current task")">
+                        @(selectedAgent.CurrentTask ?? "No current task")
+                    </p>
+                </div>
+            }
         </div>
 
         <div class="flex min-h-[58px] shrink-0 items-center gap-2 overflow-x-auto border-t border-[#334155] bg-[#111827] px-4 py-2">
@@ -135,6 +191,21 @@
         "live" => "The board re-reads the dashboard on its refresh interval.",
         _ => "The board has no successful snapshot yet."
     };
+
+    /// <summary>
+    /// Exactly one desk per persisted agent, ordered by <see cref="AgentCard.DeskIndex"/> and
+    /// wrapping into more rows. The canvas and the accessible roster both use this list.
+    /// </summary>
+    private IReadOnlyList<OfficeDesk> FloorDesks => OfficeFloor.BuildDesks(Snapshot.Agents);
+
+    private AgentCard? SelectedAgent => SelectedAgentId is { } id
+        ? Snapshot.Agents.FirstOrDefault(agent => agent.Id == id)
+        : null;
+
+    private static string IdleActions(OfficeDesk desk) =>
+        desk.Idle is null
+            ? string.Empty
+            : string.Join(",", desk.Idle.Slots.Select(slot => slot.Id));
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -280,10 +351,48 @@
             task = agent.CurrentTask,
             deskIndex = agent.DeskIndex,
             color = agent.Color,
-            initials = agent.Initials
+            initials = agent.Initials,
+            stateChangedAt = agent.StateChangedAt?.ToUniversalTime().ToString("O")
         }).ToArray(),
+        desks = OfficeFloor.BuildDesks(snapshot.Agents).Select(desk => new
+        {
+            seat = desk.Seat,
+            row = desk.Row,
+            column = desk.Column,
+            deskIndex = desk.DeskIndex,
+            agentId = desk.AgentId.ToString(),
+            name = desk.Name,
+            role = desk.Role,
+            state = desk.State.ToString(),
+            atDesk = desk.AtDesk,
+            pose = desk.Pose,
+            task = desk.Task,
+            idle = BuildIdle(desk.Idle)
+        }).ToArray(),
+        meeting = new
+        {
+            id = OfficeFloor.MeetingRoom.Id,
+            label = OfficeFloor.MeetingRoom.Label,
+            decoration = OfficeFloor.MeetingRoom.Decoration,
+            note = OfficeFloor.MeetingRoom.Note
+        },
         snapshotAt = snapshotAt?.ToUniversalTime().ToString("O")
     };
+
+    private static object? BuildIdle(OfficeIdlePlan? plan) => plan is null
+        ? null
+        : new
+        {
+            seed = plan.Seed,
+            epochMilliseconds = plan.EpochMilliseconds,
+            slotSeconds = plan.SlotSeconds,
+            partnerAgentId = plan.PartnerAgentId?.ToString(),
+            slots = plan.Slots.Select(slot => new
+            {
+                id = slot.Id,
+                label = slot.Label
+            }).ToArray()
+        };
 
     private async Task InvokeModuleAsync(string method)
     {

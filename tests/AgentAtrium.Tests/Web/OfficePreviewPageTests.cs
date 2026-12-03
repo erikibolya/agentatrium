@@ -313,6 +313,12 @@ public sealed class OfficePreviewPageTests(PostgresFixture fixture) : DatabaseTe
                 new("ses_one", "one", "/srv/dev/agentatrium", "running"),
                 new("ses_two", "two", "/srv/dev/agentatrium", "running")
             ]);
+
+        public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
+            string sessionId,
+            int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
+            CancellationToken cancellationToken = default) =>
+            Task.FromException<OpenCodeSessionTranscript>(new OpenCodeSessionNotFoundException(sessionId));
     }
 
     private sealed class NullDashboardService : IDashboardService
