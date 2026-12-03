@@ -65,6 +65,22 @@ table; the sidebar still reports all three as `Idle`.
 | `office-working-desk-1440.png` | The live desk opened by a Working-agent click, with the agent header, project context, monitor and the honest offline transcript state. |
 | `office-meeting-label-1440.png` | The MEETING room and the `MEETING ROOM · DECORATION` legend, cropped from the same 1440 px viewport. |
 
+## Verification run
+
+The images above were captured from the same tree, and the acceptance suite was re-run
+independently on 2026-12-03:
+
+| Command | Result |
+|---|---|
+| `npm ci --prefix web && npm run build --prefix web` | 0 vulnerabilities; `build:css` and `build:js` completed (`office-pixel.js`, 617.4 kb) |
+| `dotnet build AgentAtrium.slnx` | 0 warnings, 0 errors |
+| `dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~OfficeV2"` | 22 passed, 0 failed |
+| `dotnet test AgentAtrium.slnx --no-build` | 837 passed, 0 failed, 0 skipped |
+
+`npm run build` regenerates the tracked Tailwind bundle
+`src/AgentAtrium.Web/wwwroot/app.css`; the committed bundle is that build output, not a
+hand edit.
+
 ## Known limitation of this capture
 
 The development database on this machine did not have a live OpenCode server, so the working
