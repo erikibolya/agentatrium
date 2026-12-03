@@ -1320,6 +1320,64 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("Project B", host.Html);
     }
 
+    [Fact]
+    public async Task Home_TwoSameRoleActiveRuns_RenderBothTasksWithTheirAgents()
+    {
+        var milo = Agent(Guid.NewGuid(), "Milo", AgentState.Working, "Build the first marker");
+        var sol = Agent(Guid.NewGuid(), "Sol", AgentState.Working, "Build the second marker");
+        var first = new TaskCard(
+            Guid.NewGuid(),
+            "Build the first marker",
+            "Programmer",
+            WorkItemStatus.Running,
+            1,
+            "Milo",
+            "MI",
+            "#a3e635",
+            Now.AddMinutes(-2),
+            "The first active run.",
+            Now.AddMinutes(-20),
+            new TaskRunEvidence(
+                Guid.NewGuid(), RunStatus.Running, 1, null, null, null, null, 0m,
+                Now.AddMinutes(-2), null));
+        var second = new TaskCard(
+            Guid.NewGuid(),
+            "Build the second marker",
+            "Programmer",
+            WorkItemStatus.Running,
+            1,
+            "Sol",
+            "SO",
+            "#f472b6",
+            Now.AddMinutes(-1),
+            "The second active run.",
+            Now.AddMinutes(-19),
+            new TaskRunEvidence(
+                Guid.NewGuid(), RunStatus.Running, 1, null, null, null, null, 0m,
+                Now.AddMinutes(-1), null));
+
+        var snapshot = new DashboardSnapshot(
+            null,
+            "AgentAtrium",
+            "/tmp/agentatrium",
+            "dev",
+            [milo, sol],
+            BoardOrdering.Sort([first, second]),
+            new OpenCodeHealth(false, null, "offline"),
+            0,
+            new SupervisorSnapshot(false, string.Empty, "running", Now, first.Id));
+
+        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains($"data-task-id=\"{first.Id}\"", html);
+        Assert.Contains($"data-task-id=\"{second.Id}\"", html);
+        Assert.Contains("Build the first marker", rendered);
+        Assert.Contains("Build the second marker", rendered);
+        Assert.Contains("Milo", rendered);
+        Assert.Contains("Sol", rendered);
+    }
+
     private static async Task<string> RenderHtmlAsync(
         IDashboardService dashboard,
         IRunQueryService runQuery,

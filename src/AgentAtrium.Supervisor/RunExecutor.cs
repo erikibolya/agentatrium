@@ -43,9 +43,11 @@ namespace AgentAtrium.Supervisor;
 /// removed here: it is retained as the review artifact until M3 prunes it after review/merge.
 /// </para>
 /// <para>
-/// Agent selection is deliberately simple in M2.10: the first <see cref="AgentInstance"/> of the
-/// task's project and role ordered by <see cref="AgentInstance.DeskIndex"/> (then id). Explicit
-/// task-to-agent assignment is a follow-up.
+/// Agent selection prefers an agent of the task's project and role that has no active run, ordered
+/// by <see cref="AgentInstance.DeskIndex"/> (then id); a busy agent is reused only when every
+/// eligible agent is busy. The choice and the run insert share one transaction guarded by a
+/// project/role advisory lock, so two claims that start together cannot both pick the same idle
+/// agent. Explicit task-to-agent assignment is a follow-up.
 /// </para>
 /// <para>
 /// All database access uses <see cref="IDbContextFactory{TContext}"/> and short-lived contexts.
@@ -95,77 +97,7 @@ public sealed class RunExecutor(
         var role = resolution.Role!;
         var model = resolution.Model;
         var workerId = resolution.WorkerId;
-
-        Run? run;
-        try
-        {
-            run = await InsertRunAsync(claim, agent, workerId, cancellationToken);
-        }
-        catch (Exception ex) when (IsConstraintViolation(ex, "ux_runs_active_task"))
-        {
-            logger.LogWarning(
-                "Task {TaskId} already has an active run; attempt {Attempt} was not started.",
-                claim.TaskId,
-                claim.Attempt);
-
-            return RunOutcome.NotStarted(
-                RunFailureReason.ActiveRunExists,
-                "Another run is already active for this task.");
-        }
-        catch (Exception ex) when (IsConstraintViolation(ex, "ux_runs_task_attempt"))
-        {
-            // The queue gives a new attempt number, so a collision means the durable state is
-            // inconsistent (for example a hand-written claim). Starting would corrupt evidence.
-            logger.LogWarning(
-                ex,
-                "Task {TaskId} already has a run with attempt {Attempt}; the attempt was not started.",
-                claim.TaskId,
-                claim.Attempt);
-
-            return RunOutcome.NotStarted(
-                RunFailureReason.Unexpected,
-                $"Attempt {claim.Attempt} already has a run for this task.");
-        }
-        catch (PostgresException ex)
-        {
-            // A PostgreSQL data error is not an outage. Return a typed outcome rather than
-            // throwing through the supervisor loop.
-            logger.LogWarning(
-                ex,
-                "Run row for task {TaskId} attempt {Attempt} could not be inserted: {Message}",
-                claim.TaskId,
-                claim.Attempt,
-                ex.MessageText);
-
-            return RunOutcome.NotStarted(
-                RunFailureReason.Unexpected,
-                $"The run row could not be inserted: {ex.MessageText}");
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException postgres)
-        {
-            logger.LogWarning(
-                ex,
-                "Run row for task {TaskId} attempt {Attempt} could not be inserted: {Message}",
-                claim.TaskId,
-                claim.Attempt,
-                postgres.MessageText);
-
-            return RunOutcome.NotStarted(
-                RunFailureReason.Unexpected,
-                $"The run row could not be inserted: {postgres.MessageText}");
-        }
-
-        if (run is null)
-        {
-            logger.LogWarning(
-                "Task {TaskId} attempt {Attempt} no longer matches its live claim; the run was not inserted.",
-                claim.TaskId,
-                claim.Attempt);
-
-            return RunOutcome.NotStarted(
-                RunFailureReason.LeaseLost,
-                "The task claim is no longer current; the task is not Running under this owner/attempt with a live lease.");
-        }
+        var run = resolution.Run!;
 
         await EmitSafeAsync(
             run.Id,
@@ -1085,43 +1017,237 @@ public sealed class RunExecutor(
                     "Project.VerifyCommand is not configured; execution requires a verify command before a run can start."));
         }
 
-        var configuredModel = string.IsNullOrWhiteSpace(agent.Model) ? role.Model : agent.Model;
-        if (!OpenCodeModelRefParser.TryParse(configuredModel, out var model, out var modelError))
-        {
-            return Resolution.Failed(
-                RunOutcome.NotStarted(
-                    RunFailureReason.PromptFailed,
-                    $"Agent.Model/Role.Model is not a valid model reference: {modelError}"));
-        }
+        return await AssignRunAsync(claim, project, role, cancellationToken);
+    }
 
-        var workerId = agent.WorkerId ?? project.DefaultWorkerId;
-        if (workerId is { } assignedWorkerId)
-        {
-            var worker = await db.Workers
-                .AsNoTracking()
-                .SingleOrDefaultAsync(row => row.Id == assignedWorkerId, cancellationToken);
-            if (worker is null || worker.RevokedAt is not null)
+    /// <summary>
+    /// Chooses an agent for the claimed task and inserts the run row in a single transaction.
+    /// </summary>
+    /// <remarks>
+    /// The choice prefers an eligible agent with no active run, ordered by desk index, and reuses a
+    /// busy agent only when every eligible agent is busy (least busy first). A transaction-scoped
+    /// advisory lock on the project/role pair serialises the choice: two claims that start at the
+    /// same moment cannot both observe the same idle agent before either run is inserted. The run
+    /// insert keeps the existing claim guard (Running, owner, attempt, live lease) and the
+    /// one-active-run-per-task index untouched.
+    /// </remarks>
+    private async Task<Resolution> AssignRunAsync(
+        TaskClaim claim,
+        Project project,
+        Role role,
+        CancellationToken cancellationToken)
+    {
+        // Production enables NpgsqlRetryingExecutionStrategy, so the user-initiated transaction
+        // runs through the context's execution strategy like every other executor transaction.
+        await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
+
+        return await strategy.ExecuteAsync(
+            async token =>
             {
-                return Resolution.Failed(
-                    RunOutcome.NotStarted(
-                        RunFailureReason.OpenCodeFailed,
-                        "The assigned worker does not exist or is revoked."));
-            }
+                await using var db = await factory.CreateDbContextAsync(token);
+                await using var transaction = await db.Database.BeginTransactionAsync(token);
 
-            if (worker.LastSeenAt is not { } seen ||
-                time.GetUtcNow() - seen > TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))
-            {
-                return Resolution.Failed(
-                    RunOutcome.NotStarted(
-                        RunFailureReason.OpenCodeFailed,
-                        $"The assigned worker '{worker.Name}' is offline."));
-            }
-        }
+                // The lock is held until commit/rollback. It covers the whole choose-and-insert
+                // window, so the next claim for this role sees the run inserted here as active.
+                var roleLock = $"run-agent:{claim.ProjectId:N}:{role.Id:N}";
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({roleLock}, 0))",
+                    token);
 
-        return new Resolution(project, role, agent, model, null, workerId);
+                var candidates = await db.Agents
+                    .AsNoTracking()
+                    .Where(row => row.ProjectId == claim.ProjectId && row.RoleId == role.Id)
+                    .Select(row => new AgentCandidate(
+                        row,
+                        db.Runs.Count(run =>
+                            run.AgentInstanceId == row.Id &&
+                            (run.Status == RunStatus.Starting ||
+                             run.Status == RunStatus.Running ||
+                             run.Status == RunStatus.WaitingForApproval))))
+                    .ToListAsync(token);
+
+                if (candidates.Count == 0)
+                {
+                    return Resolution.Failed(
+                        RunOutcome.NotStarted(
+                            RunFailureReason.AgentMissing,
+                            $"No agent instance exists for project '{claim.ProjectId}' and role '{role.Id}'."));
+                }
+
+                var workerIds = candidates
+                    .Select(candidate => candidate.Agent.WorkerId ?? project.DefaultWorkerId)
+                    .Where(id => id is not null)
+                    .Select(id => id!.Value)
+                    .Distinct()
+                    .ToList();
+
+                var workers = await db.Workers
+                    .AsNoTracking()
+                    .Where(worker => workerIds.Contains(worker.Id))
+                    .ToDictionaryAsync(worker => worker.Id, token);
+
+                var now = time.GetUtcNow();
+                var eligible = new List<EligibleAgent>(candidates.Count);
+                RunOutcome? firstFailure = null;
+
+                foreach (var candidate in candidates
+                             .OrderBy(row => row.Agent.DeskIndex)
+                             .ThenBy(row => row.Agent.Id))
+                {
+                    var configuredModel = string.IsNullOrWhiteSpace(candidate.Agent.Model)
+                        ? role.Model
+                        : candidate.Agent.Model;
+                    if (!OpenCodeModelRefParser.TryParse(
+                            configuredModel,
+                            out var candidateModel,
+                            out var modelError))
+                    {
+                        firstFailure ??= RunOutcome.NotStarted(
+                            RunFailureReason.PromptFailed,
+                            $"Agent.Model/Role.Model is not a valid model reference: {modelError}");
+                        continue;
+                    }
+
+                    var candidateWorkerId = candidate.Agent.WorkerId ?? project.DefaultWorkerId;
+                    if (candidateWorkerId is { } assignedWorkerId)
+                    {
+                        if (!workers.TryGetValue(assignedWorkerId, out var worker) ||
+                            worker.RevokedAt is not null)
+                        {
+                            firstFailure ??= RunOutcome.NotStarted(
+                                RunFailureReason.OpenCodeFailed,
+                                "The assigned worker does not exist or is revoked.");
+                            continue;
+                        }
+
+                        if (worker.LastSeenAt is not { } seen ||
+                            now - seen > TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))
+                        {
+                            firstFailure ??= RunOutcome.NotStarted(
+                                RunFailureReason.OpenCodeFailed,
+                                $"The assigned worker '{worker.Name}' is offline.");
+                            continue;
+                        }
+                    }
+
+                    eligible.Add(new EligibleAgent(
+                        candidate.Agent,
+                        candidate.ActiveRuns,
+                        candidateModel,
+                        candidateWorkerId));
+                }
+
+                if (eligible.Count == 0)
+                {
+                    return Resolution.Failed(
+                        firstFailure ?? RunOutcome.NotStarted(
+                            RunFailureReason.AgentMissing,
+                            $"No agent instance can execute project '{claim.ProjectId}' role '{role.Id}'."));
+                }
+
+                // An idle agent always wins. Only when every eligible agent is busy is one
+                // reused, and then the least busy (then lowest desk) agent is chosen.
+                var selected = eligible
+                    .OrderBy(candidate => candidate.ActiveRuns)
+                    .ThenBy(candidate => candidate.Agent.DeskIndex)
+                    .ThenBy(candidate => candidate.Agent.Id)
+                    .First();
+
+                Run? run;
+                try
+                {
+                    run = await InsertRunAsync(db, claim, selected.Agent, selected.WorkerId, token);
+                }
+                catch (Exception ex) when (IsConstraintViolation(ex, "ux_runs_active_task"))
+                {
+                    logger.LogWarning(
+                        "Task {TaskId} already has an active run; attempt {Attempt} was not started.",
+                        claim.TaskId,
+                        claim.Attempt);
+
+                    return Resolution.Failed(
+                        RunOutcome.NotStarted(
+                            RunFailureReason.ActiveRunExists,
+                            "Another run is already active for this task."));
+                }
+                catch (Exception ex) when (IsConstraintViolation(ex, "ux_runs_task_attempt"))
+                {
+                    // The queue gives a new attempt number, so a collision means the durable state
+                    // is inconsistent (for example a hand-written claim). Starting would corrupt
+                    // evidence.
+                    logger.LogWarning(
+                        ex,
+                        "Task {TaskId} already has a run with attempt {Attempt}; the attempt was not started.",
+                        claim.TaskId,
+                        claim.Attempt);
+
+                    return Resolution.Failed(
+                        RunOutcome.NotStarted(
+                            RunFailureReason.Unexpected,
+                            $"Attempt {claim.Attempt} already has a run for this task."));
+                }
+                catch (PostgresException ex)
+                {
+                    // A PostgreSQL data error is not an outage. Return a typed outcome rather than
+                    // throwing through the supervisor loop.
+                    logger.LogWarning(
+                        ex,
+                        "Run row for task {TaskId} attempt {Attempt} could not be inserted: {Message}",
+                        claim.TaskId,
+                        claim.Attempt,
+                        ex.MessageText);
+
+                    return Resolution.Failed(
+                        RunOutcome.NotStarted(
+                            RunFailureReason.Unexpected,
+                            $"The run row could not be inserted: {ex.MessageText}"));
+                }
+                catch (DbUpdateException ex) when (ex.InnerException is PostgresException postgres)
+                {
+                    logger.LogWarning(
+                        ex,
+                        "Run row for task {TaskId} attempt {Attempt} could not be inserted: {Message}",
+                        claim.TaskId,
+                        claim.Attempt,
+                        postgres.MessageText);
+
+                    return Resolution.Failed(
+                        RunOutcome.NotStarted(
+                            RunFailureReason.Unexpected,
+                            $"The run row could not be inserted: {postgres.MessageText}"));
+                }
+
+                if (run is null)
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    logger.LogWarning(
+                        "Task {TaskId} attempt {Attempt} no longer matches its live claim; the run was not inserted.",
+                        claim.TaskId,
+                        claim.Attempt);
+
+                    return Resolution.Failed(
+                        RunOutcome.NotStarted(
+                            RunFailureReason.LeaseLost,
+                            "The task claim is no longer current; the task is not Running under this owner/attempt with a live lease."));
+                }
+
+                await transaction.CommitAsync(CancellationToken.None);
+
+                return new Resolution(
+                    project,
+                    role,
+                    selected.Agent,
+                    selected.Model,
+                    null,
+                    selected.WorkerId,
+                    run);
+            },
+            cancellationToken);
     }
 
     private async Task<Run?> InsertRunAsync(
+        AtriumDbContext db,
         TaskClaim claim,
         AgentInstance agent,
         Guid? workerId,
@@ -1131,8 +1257,6 @@ public sealed class RunExecutor(
         var startedAt = time.GetUtcNow();
         var starting = RunStatus.Starting.ToString();
         var running = WorkItemStatus.Running.ToString();
-
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         // A claim is a snapshot. Insert only while the task is still Running at the exact
         // attempt/owner and with a live lease; a stale claim after Review/Ready must not create a
@@ -2359,11 +2483,20 @@ public sealed class RunExecutor(
         AgentInstance? Agent,
         OpenCodeModelRef? Model,
         RunOutcome? Failure,
-        Guid? WorkerId = null)
+        Guid? WorkerId = null,
+        Run? Run = null)
     {
         public static Resolution Failed(RunOutcome failure) =>
             new(null, null, null, null, failure);
     }
+
+    private sealed record AgentCandidate(AgentInstance Agent, int ActiveRuns);
+
+    private sealed record EligibleAgent(
+        AgentInstance Agent,
+        int ActiveRuns,
+        OpenCodeModelRef? Model,
+        Guid? WorkerId);
 
     private sealed record WorktreeResult(WorktreeHandle? Handle, RunOutcome? Outcome);
 

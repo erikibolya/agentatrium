@@ -1534,6 +1534,396 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Equal(RunStatus.Succeeded, stored.Run.Status);
     }
 
+    [Fact]
+    public async Task Execute_TwoSameRoleTasks_StartOnTwoIdleAgents()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+
+        var graph = await SeedTwoTaskGraphAsync(repo, agentCount: 2);
+
+        using var client = CreateClient(server);
+        var inner = new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance);
+        var firstGate = new GatedWaitRunApi(inner);
+        var secondGate = new GatedWaitRunApi(inner);
+        var worktrees = new SerializedWorktreeCreation(
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance));
+
+        var firstExecutor = CreateExecutor(firstGate, worktrees: worktrees);
+        var secondExecutor = CreateExecutor(secondGate, worktrees: worktrees);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var firstRun = firstExecutor.ExecuteAsync(graph.FirstClaim, timeout.Token);
+        var secondRun = secondExecutor.ExecuteAsync(graph.SecondClaim, timeout.Token);
+
+        // Both claims start at the same moment. Each must reach Running on its own idle agent:
+        // the second must not be assigned to the agent the first one just took.
+        await Task.WhenAll(firstGate.WaitStarted.Task, secondGate.WaitStarted.Task)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        Guid firstAgentId;
+        Guid secondAgentId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var runs = await db.Runs
+                .AsNoTracking()
+                .Where(row => row.TaskId == graph.FirstTask.Id || row.TaskId == graph.SecondTask.Id)
+                .ToListAsync();
+
+            Assert.Equal(2, runs.Count);
+            Assert.All(runs, run => Assert.Equal(RunStatus.Running, run.Status));
+
+            var first = Assert.Single(runs, run => run.TaskId == graph.FirstTask.Id);
+            var second = Assert.Single(runs, run => run.TaskId == graph.SecondTask.Id);
+            firstAgentId = first.AgentInstanceId;
+            secondAgentId = second.AgentInstanceId;
+            Assert.NotEqual(firstAgentId, secondAgentId);
+
+            var agents = await db.Agents
+                .AsNoTracking()
+                .Where(row => row.ProjectId == graph.Project.Id)
+                .ToListAsync();
+
+            Assert.Equal(2, agents.Count);
+            Assert.All(agents, agent => Assert.Equal(AgentState.Working, agent.State));
+
+            // Each agent shows the task of the run it owns, never the other run's title.
+            Assert.Equal(
+                graph.FirstTask.Title,
+                agents.Single(agent => agent.Id == firstAgentId).CurrentTask);
+            Assert.Equal(
+                graph.SecondTask.Title,
+                agents.Single(agent => agent.Id == secondAgentId).CurrentTask);
+        }
+
+        // The board and the office read this one snapshot: both active runs are visible with
+        // their own task and their own agent.
+        var dashboard = new DashboardService(
+            Database.CreateFactory(),
+            new OfflineOpenCodeClient(),
+            new SupervisorState(TimeProvider.System));
+        var snapshot = await dashboard.GetSnapshotAsync(timeout.Token);
+        Assert.NotNull(snapshot);
+
+        var firstAgentCard = Assert.Single(snapshot!.Agents, card => card.Id == firstAgentId);
+        var secondAgentCard = Assert.Single(snapshot.Agents, card => card.Id == secondAgentId);
+        Assert.Equal(AgentState.Working, firstAgentCard.State);
+        Assert.Equal(AgentState.Working, secondAgentCard.State);
+        Assert.Equal(graph.FirstTask.Title, firstAgentCard.CurrentTask);
+        Assert.Equal(graph.SecondTask.Title, secondAgentCard.CurrentTask);
+
+        var firstTaskCard = Assert.Single(snapshot.Tasks, card => card.Id == graph.FirstTask.Id);
+        var secondTaskCard = Assert.Single(snapshot.Tasks, card => card.Id == graph.SecondTask.Id);
+        Assert.Equal(WorkItemStatus.Running, firstTaskCard.Status);
+        Assert.Equal(WorkItemStatus.Running, secondTaskCard.Status);
+        Assert.Equal(RunStatus.Running, firstTaskCard.LatestRun?.Status);
+        Assert.Equal(RunStatus.Running, secondTaskCard.LatestRun?.Status);
+        Assert.Equal(firstAgentCard.Name, firstTaskCard.AgentName);
+        Assert.Equal(secondAgentCard.Name, secondTaskCard.AgentName);
+        Assert.NotEqual(firstTaskCard.AgentName, secondTaskCard.AgentName);
+
+        firstGate.Release();
+        var firstOutcome = await firstRun.WaitAsync(TimeSpan.FromSeconds(60));
+        secondGate.Release();
+        var secondOutcome = await secondRun.WaitAsync(TimeSpan.FromSeconds(60));
+
+        Assert.True(
+            firstOutcome.Succeeded,
+            $"The first run failed: {firstOutcome.Status} {firstOutcome.FailureReason} {firstOutcome.Feedback}");
+        Assert.True(
+            secondOutcome.Succeeded,
+            $"The second run failed: {secondOutcome.Status} {secondOutcome.FailureReason} {secondOutcome.Feedback}");
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var tasks = await db.TaskItems
+                .AsNoTracking()
+                .Where(row => row.Id == graph.FirstTask.Id || row.Id == graph.SecondTask.Id)
+                .ToListAsync();
+
+            Assert.All(tasks, task => Assert.Equal(WorkItemStatus.Review, task.Status));
+        }
+    }
+
+    [Fact]
+    public async Task Execute_WhenOneAgentIsBusyTheIdleAgentTakesTheRun()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+
+        var graph = await SeedTwoTaskGraphAsync(repo, agentCount: 2);
+        AgentInstance busyAgent;
+        AgentInstance idleAgent;
+        await using (var db = Database.CreateDbContext())
+        {
+            var agents = await db.Agents
+                .AsNoTracking()
+                .Where(row => row.ProjectId == graph.Project.Id)
+                .OrderBy(row => row.DeskIndex)
+                .ToListAsync();
+            busyAgent = agents[0];
+
+            // Milo already owns an unrelated active run, so a new task must not reuse him while
+            // Sol is idle.
+            var now = DateTimeOffset.UtcNow;
+            var busyTask = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = "An unrelated active task",
+                Description = "Already running.",
+                AcceptanceCriteria = "Already running.",
+                Status = WorkItemStatus.Running,
+                Priority = 1,
+                Attempts = 1,
+                MaxAttempts = 3,
+                CreatedAt = now.AddMinutes(-10),
+                AvailableAt = now.AddMinutes(-10),
+                StartedAt = now,
+                LeaseOwner = "other-worker",
+                LeaseUntil = now.AddMinutes(10)
+            };
+            db.Add(busyTask);
+            db.Add(new Run
+            {
+                TaskId = busyTask.Id,
+                AgentInstanceId = busyAgent.Id,
+                Status = RunStatus.Running,
+                Attempt = 1,
+                StartedAt = now
+            });
+            await db.SaveChangesAsync();
+            idleAgent = agents[1];
+        }
+
+        using var client = CreateClient(server);
+        var gated = new GatedWaitRunApi(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+        var executor = CreateExecutor(gated);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var runTask = executor.ExecuteAsync(graph.FirstClaim, timeout.Token);
+        await gated.WaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = await db.Runs.AsNoTracking().SingleAsync(
+                row => row.TaskId == graph.FirstTask.Id);
+            Assert.Equal(idleAgent.Id, run.AgentInstanceId);
+            Assert.NotEqual(busyAgent.Id, run.AgentInstanceId);
+        }
+
+        gated.Release();
+        var outcome = await runTask.WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.True(
+            outcome.Succeeded,
+            $"The run failed: {outcome.Status} {outcome.FailureReason} {outcome.Feedback}");
+    }
+
+    [Fact]
+    public async Task Execute_SingleAgentRole_ReusesTheOnlyAgentSafely()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+
+        var graph = await SeedTwoTaskGraphAsync(repo, agentCount: 1);
+
+        using var client = CreateClient(server);
+        var inner = new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance);
+        var firstGate = new GatedWaitRunApi(inner);
+        var secondGate = new GatedWaitRunApi(inner);
+        var worktrees = new SerializedWorktreeCreation(
+            new GitWorktreeService(NullLogger<GitWorktreeService>.Instance));
+
+        var firstExecutor = CreateExecutor(firstGate, worktrees: worktrees);
+        var secondExecutor = CreateExecutor(secondGate, worktrees: worktrees);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var firstRun = firstExecutor.ExecuteAsync(graph.FirstClaim, timeout.Token);
+        var secondRun = secondExecutor.ExecuteAsync(graph.SecondClaim, timeout.Token);
+
+        await Task.WhenAll(firstGate.WaitStarted.Task, secondGate.WaitStarted.Task)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var runs = await db.Runs
+                .AsNoTracking()
+                .Where(row => row.TaskId == graph.FirstTask.Id || row.TaskId == graph.SecondTask.Id)
+                .ToListAsync();
+
+            // With one agent the role cannot spread the work, so the second claim reuses it.
+            // Both runs stay independent rows for their own task.
+            Assert.Equal(2, runs.Count);
+            var agentId = Assert.Single(runs.Select(run => run.AgentInstanceId).Distinct());
+            Assert.Equal(graph.Agent!.Id, agentId);
+            Assert.Equal(2, runs.Select(run => run.TaskId).Distinct().Count());
+            Assert.All(runs, run => Assert.Equal(RunStatus.Running, run.Status));
+
+            var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == agentId);
+            Assert.Equal(AgentState.Working, agent.State);
+            Assert.NotNull(agent.CurrentTask);
+            Assert.Contains(
+                agent.CurrentTask,
+                new[] { graph.FirstTask.Title, graph.SecondTask.Title });
+        }
+
+        var lifecycle = CreateLifecycle();
+
+        firstGate.Release();
+        var firstOutcome = await firstRun.WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.True(
+            firstOutcome.Succeeded,
+            $"The first run failed: {firstOutcome.Status} {firstOutcome.FailureReason} {firstOutcome.Feedback}");
+
+        var firstApplied = await lifecycle.ApplyAsync(firstOutcome, graph.FirstClaim, timeout.Token);
+        Assert.Equal(RunLifecycleAction.ReviewPending, firstApplied.Action);
+        Assert.True(firstApplied.AgentUpdated);
+
+        // Finishing one run must not clear the other active run's Working state.
+        await using (var db = Database.CreateDbContext())
+        {
+            var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == graph.Agent!.Id);
+            Assert.Equal(AgentState.Working, agent.State);
+            Assert.NotNull(agent.CurrentTask);
+        }
+
+        secondGate.Release();
+        var secondOutcome = await secondRun.WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.True(
+            secondOutcome.Succeeded,
+            $"The second run failed: {secondOutcome.Status} {secondOutcome.FailureReason} {secondOutcome.Feedback}");
+
+        var secondApplied = await lifecycle.ApplyAsync(secondOutcome, graph.SecondClaim, timeout.Token);
+        Assert.Equal(RunLifecycleAction.ReviewPending, secondApplied.Action);
+        Assert.True(secondApplied.AgentUpdated);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == graph.Agent!.Id);
+            Assert.Equal(AgentState.Idle, agent.State);
+            Assert.Null(agent.CurrentTask);
+
+            var tasks = await db.TaskItems
+                .AsNoTracking()
+                .Where(row => row.Id == graph.FirstTask.Id || row.Id == graph.SecondTask.Id)
+                .ToListAsync();
+            Assert.All(tasks, task => Assert.Equal(WorkItemStatus.Review, task.Status));
+
+            var runs = await db.Runs
+                .AsNoTracking()
+                .Where(row => row.TaskId == graph.FirstTask.Id || row.TaskId == graph.SecondTask.Id)
+                .ToListAsync();
+            Assert.All(runs, run => Assert.Equal(RunStatus.Succeeded, run.Status));
+        }
+    }
+
+    private async Task<TwoTaskGraph> SeedTwoTaskGraphAsync(
+        ToyRepoFixture repo,
+        int agentCount,
+        CancellationToken cancellationToken = default)
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var project = new Project
+        {
+            Name = "assignment-project-" + suffix,
+            RepoPath = repo.Path,
+            DefaultBranch = ToyRepoFixture.BaseBranch,
+            VerifyCommand = repo.WorktreeVerifyCommandLine,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+
+        var role = new Role
+        {
+            Name = "programmer-" + suffix,
+            AgentName = "build",
+            Model = "fake/fake-model",
+            SystemPrompt = "test",
+            PermissionsJson = "{}"
+        };
+
+        var agents = Enumerable.Range(0, agentCount)
+            .Select(index => new AgentInstance
+            {
+                Project = project,
+                Role = role,
+                DisplayName = index == 0 ? "Milo" : "Sol",
+                Initials = index == 0 ? "MI" : "SO",
+                Color = index == 0 ? "#a3e635" : "#f472b6",
+                DeskIndex = index
+            })
+            .ToList();
+
+        var now = DateTimeOffset.UtcNow;
+        var firstTask = new TaskItem
+        {
+            Project = project,
+            Role = role,
+            Title = "Build the first marker",
+            Description = "Write verified.marker for the first task.",
+            AcceptanceCriteria = "The verify command exits zero.",
+            Status = WorkItemStatus.Ready,
+            Priority = 1,
+            Attempts = 0,
+            MaxAttempts = 3,
+            CreatedAt = now.AddMinutes(-2),
+            AvailableAt = now.AddMinutes(-2)
+        };
+
+        var secondTask = new TaskItem
+        {
+            Project = project,
+            Role = role,
+            Title = "Build the second marker",
+            Description = "Write verified.marker for the second task.",
+            AcceptanceCriteria = "The verify command exits zero.",
+            Status = WorkItemStatus.Ready,
+            Priority = 1,
+            Attempts = 0,
+            MaxAttempts = 3,
+            CreatedAt = now.AddMinutes(-1),
+            AvailableAt = now.AddMinutes(-1)
+        };
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Add(project);
+            db.Add(role);
+            db.AddRange(agents);
+            db.AddRange(firstTask, secondTask);
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var firstClaim = await queue.TryClaimAsync(
+            project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(10),
+            cancellationToken);
+        var secondClaim = await queue.TryClaimAsync(
+            project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(10),
+            cancellationToken);
+
+        Assert.NotNull(firstClaim);
+        Assert.NotNull(secondClaim);
+        Assert.Equal(firstTask.Id, firstClaim!.TaskId);
+        Assert.Equal(secondTask.Id, secondClaim!.TaskId);
+
+        return new TwoTaskGraph(
+            project,
+            role,
+            agents.FirstOrDefault(),
+            firstTask,
+            secondTask,
+            firstClaim,
+            secondClaim);
+    }
+
     private async Task<SeededRun> SeedAsync(
         ToyRepoFixture repo,
         int attempt = 1,
@@ -1754,6 +2144,15 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         TaskItem Task,
         TaskClaim Claim);
 
+    private sealed record TwoTaskGraph(
+        Project Project,
+        Role Role,
+        AgentInstance? Agent,
+        TaskItem FirstTask,
+        TaskItem SecondTask,
+        TaskClaim FirstClaim,
+        TaskClaim SecondClaim);
+
     private sealed record StoredRun(
         Run Run,
         IReadOnlyList<string> Events,
@@ -1839,6 +2238,51 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             CancellationToken cancellationToken = default,
             Guid? workerId = null) =>
             Inner.DeleteBranchAsync(project, branch, force, cancellationToken, workerId);
+    }
+
+    /// <summary>
+    /// Serialises the worktree lookup/creation of concurrent runs against one repository. Two runs
+    /// may start at the same moment; `git worktree add` racing itself is a git-index artifact, not
+    /// a product behaviour under test, so only the setup calls are serialised here.
+    /// </summary>
+    private sealed class SerializedWorktreeCreation(IWorktreeService inner)
+        : WorktreeDecorator(inner)
+    {
+        private readonly SemaphoreSlim _gate = new(1, 1);
+
+        public override async Task<WorktreeHandle> ResolveHandleAsync(
+            Project project,
+            TaskItem task,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null)
+        {
+            await _gate.WaitAsync(cancellationToken);
+            try
+            {
+                return await Inner.ResolveHandleAsync(project, task, cancellationToken, workerId);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+
+        public override async Task<WorktreeEnsureResult> EnsureWithResultAsync(
+            Project project,
+            TaskItem task,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null)
+        {
+            await _gate.WaitAsync(cancellationToken);
+            try
+            {
+                return await Inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
     }
 
     private sealed class BlockingCommitWorktreeService(IWorktreeService inner)
