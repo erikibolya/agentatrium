@@ -662,6 +662,30 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task Home_BoardAndOffice_ExposeTheNarrowLoopDrawerAndKeepTheDesktopPanel()
+    {
+        await SeedGraphAsync();
+
+        var board = await RenderAsync<Home>(new RecordingNavigationManager());
+
+        Assert.Contains("data-testid=\"loop-drawer\"", board);
+        Assert.Contains("data-responsive=\"narrow\"", board);
+        Assert.Contains("lg:hidden", board);
+        Assert.Contains("data-testid=\"loop-drawer-toggle\"", board);
+        Assert.Contains("hidden w-[320px] shrink-0 flex-col border-r border-[#334155] bg-[#0f172a]/70 lg:flex", board);
+        Assert.Contains("data-testid=\"loop-panel\"", board);
+
+        var office = await RenderAsync<Home>(
+            new RecordingNavigationManager(),
+            new Dictionary<string, object?> { ["InitialView"] = "office" });
+
+        Assert.Contains("data-testid=\"office\"", office);
+        Assert.Contains("data-testid=\"loop-drawer\"", office);
+        Assert.Contains("data-testid=\"loop-drawer-toggle\"", office);
+        Assert.Contains("data-testid=\"office-loop-panel\"", office);
+    }
+
+    [Fact]
     public async Task Home_WithoutAProject_ShowsAnEmptyBoardAndNoDemoData()
     {
         var navigation = new RecordingNavigationManager();

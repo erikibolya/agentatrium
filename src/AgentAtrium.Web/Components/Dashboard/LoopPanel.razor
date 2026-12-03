@@ -4,7 +4,7 @@
 @inject ILogger<LoopPanel> Logger
 @implements IDisposable
 
-<div class="mt-3 rounded-2xl border border-white/10 bg-white/[0.02] p-4" data-testid="loop-panel">
+<div class="mt-3 rounded-2xl border border-white/10 bg-white/[0.02] p-4" data-testid="@TestId">
     @if (ProjectId is null)
     {
         <p class="text-[11px] leading-5 text-slate-500">
@@ -60,13 +60,13 @@
                     @ConcurrencyLabel
                 </p>
                 <div class="flex items-center gap-1.5">
-                    <input id="loop-limit-input"
+                    <input id="@InputId"
                            type="number"
                            min="@SupervisorConcurrencyLimits.Min"
                            max="@SupervisorConcurrencyLimits.Max"
                            value="@_limitInput"
                            aria-label="Max concurrent runs"
-                           data-testid="loop-limit-input"
+                           data-testid="@InputId"
                            class="w-14 rounded-lg border border-white/10 bg-black/20 px-1.5 py-1 text-center font-mono text-[11px] text-slate-200 focus:border-lime-300/40 focus:outline-none disabled:opacity-50"
                            disabled="@_limitBusy"
                            @onchange="OnLimitChanged" />
@@ -170,6 +170,18 @@
 
 @code {
     [Parameter] public Guid? ProjectId { get; set; }
+
+    /// <summary>
+    /// The stable root test id. The narrow drawer uses a distinct id so a browser at a width
+    /// where both surfaces are in the DOM can still address each one unambiguously.
+    /// </summary>
+    [Parameter] public string TestId { get; set; } = "loop-panel";
+
+    /// <summary>
+    /// DOM id for the concurrency input. A page can render the desktop panel and the narrow
+    /// drawer at the same time (CSS hides one), so the ids must stay unique.
+    /// </summary>
+    [Parameter] public string InputId { get; set; } = "loop-limit-input";
 
     private LoopStatusView? _status;
     private string? _message;

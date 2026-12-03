@@ -51,6 +51,26 @@ public sealed class UiPolishContractTests
     }
 
     [Fact]
+    public void NarrowScreens_ExposeTheLoopDrawerWithoutChangingTheDesktopSidebar()
+    {
+        var home = ReadRepoFile("src/AgentAtrium.Web/Components/Pages/Home.razor");
+        var drawer = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/LoopPanelDrawer.razor");
+        var panel = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/LoopPanel.razor");
+
+        Assert.Contains("hidden w-[320px] shrink-0 flex-col border-r border-[#334155] bg-[#0f172a]/70 lg:flex", home);
+        Assert.Contains("<LoopPanelDrawer ProjectId=\"Snapshot.ProjectId\" />", home);
+
+        Assert.Contains("lg:hidden", drawer);
+        Assert.Contains("data-testid=\"loop-drawer-toggle\"", drawer);
+        Assert.Contains("<LoopPanel @ref=\"_panel\"", drawer);
+        Assert.Contains("TestId=\"loop-panel-narrow\"", drawer);
+        Assert.Contains("InputId=\"loop-limit-input-narrow\"", drawer);
+
+        Assert.Contains("data-testid=\"@TestId\"", panel);
+        Assert.Contains("id=\"@InputId\"", panel);
+    }
+
+    [Fact]
     public void OfficeSidebar_UsesTheSharedCardLanguageAndReadableType()
     {
         var razor = ReadRepoFile("src/AgentAtrium.Web/Components/Office/OfficeSidebar.razor");
