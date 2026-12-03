@@ -18,6 +18,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<Approval> Approvals => Set<Approval>();
     public DbSet<WorkerNode> Workers => Set<WorkerNode>();
     public DbSet<WorkerCommand> WorkerCommands => Set<WorkerCommand>();
+    public DbSet<SupervisorSettings> SupervisorSettings => Set<SupervisorSettings>();
 
     private static readonly JsonSerializerOptions DependsOnJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -241,6 +242,18 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Approvals)
                 .HasForeignKey(x => x.RunId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SupervisorSettings>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            // The row is a singleton keyed by SupervisorConcurrencyLimits.SingletonId. The
+            // concurrency limit is validated before it is written; the table itself only enforces
+            // the column types so a future settings key can be added without a schema rewrite.
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.MaxConcurrentRuns).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+            entity.Property(x => x.UpdatedBy).HasMaxLength(32).IsRequired();
         });
     }
 }

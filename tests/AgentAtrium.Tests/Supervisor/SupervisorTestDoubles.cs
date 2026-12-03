@@ -435,6 +435,223 @@ internal static class TestClaim
 }
 
 /// <summary>
+/// Executor double that keeps each call in flight until the test releases it. It records the
+/// maximum number of concurrent executions and every claim, which lets a pool test prove the
+/// concurrency limit and that both ready tasks are inside the pipeline before either returns.
+/// </summary>
+internal sealed class GatedRunExecutor : IRunExecutor
+{
+    private readonly object _gate = new();
+    private readonly List<TaskClaim> _claims = [];
+    private readonly Queue<TaskCompletionSource> _waiters = new();
+    private readonly List<(int Count, TaskCompletionSource Completion)> _startWaiters = [];
+    private bool _autoRelease;
+    private int _active;
+    private int _maxActive;
+    private int _started;
+
+    public Func<TaskClaim, RunOutcome>? OutcomeFactory { get; set; }
+
+    public IReadOnlyList<TaskClaim> Claims
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _claims.ToArray();
+            }
+        }
+    }
+
+    public int StartedCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _started;
+            }
+        }
+    }
+
+    public int MaxConcurrent
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _maxActive;
+            }
+        }
+    }
+
+    public Task WaitForStartedAsync(int count)
+    {
+        lock (_gate)
+        {
+            if (_started >= count)
+            {
+                return Task.CompletedTask;
+            }
+
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _startWaiters.Add((count, completion));
+            return completion.Task;
+        }
+    }
+
+    /// <summary>Releases the oldest blocked call, or arms the next call to complete immediately.</summary>
+    public void ReleaseNext()
+    {
+        lock (_gate)
+        {
+            if (_waiters.TryDequeue(out var waiter))
+            {
+                waiter.TrySetResult();
+            }
+            else
+            {
+                _autoRelease = true;
+            }
+        }
+    }
+
+    /// <summary>Releases every blocked call and lets later calls complete immediately.</summary>
+    public void ReleaseAll()
+    {
+        lock (_gate)
+        {
+            _autoRelease = true;
+            while (_waiters.TryDequeue(out var waiter))
+            {
+                waiter.TrySetResult();
+            }
+        }
+    }
+
+    /// <summary>Makes later calls block again; used when a test observes a second pool pass.</summary>
+    public void Hold()
+    {
+        lock (_gate)
+        {
+            _autoRelease = false;
+        }
+    }
+
+    /// <summary>Resets the observed maximum to the current active count.</summary>
+    public void ResetConcurrencyObservation()
+    {
+        lock (_gate)
+        {
+            _maxActive = _active;
+        }
+    }
+
+    public async Task<RunOutcome> ExecuteAsync(
+        TaskClaim claim,
+        CancellationToken cancellationToken = default)
+    {
+        TaskCompletionSource? waiter = null;
+
+        lock (_gate)
+        {
+            _claims.Add(claim);
+            _started++;
+            _active++;
+            _maxActive = Math.Max(_maxActive, _active);
+
+            for (var index = _startWaiters.Count - 1; index >= 0; index--)
+            {
+                if (_startWaiters[index].Count <= _started)
+                {
+                    _startWaiters[index].Completion.TrySetResult();
+                    _startWaiters.RemoveAt(index);
+                }
+            }
+
+            if (!_autoRelease)
+            {
+                waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiters.Enqueue(waiter);
+            }
+        }
+
+        if (waiter is not null)
+        {
+            await waiter.Task.WaitAsync(cancellationToken);
+        }
+        else
+        {
+            await Task.Yield();
+        }
+
+        lock (_gate)
+        {
+            _active--;
+        }
+
+        var outcome = OutcomeFactory?.Invoke(claim) ?? new RunOutcome
+        {
+            RunId = Guid.NewGuid(),
+            Status = RunStatus.Succeeded,
+            WorktreePath = $"/worktrees/{claim.TaskId:N}",
+            BranchName = $"atrium/{claim.TaskId:N}"
+        };
+        return outcome;
+    }
+}
+
+/// <summary>
+/// Reviewer double for concurrency tests. Every call is recorded with the exact outcome and
+/// claim, and the returned approval id is derived from the run id so two concurrent reviews can
+/// be proven independent instead of sharing one fabricated result.
+/// </summary>
+internal sealed class RecordingReviewGate : IReviewGate
+{
+    private readonly object _gate = new();
+    private readonly List<(RunOutcome Outcome, Guid TaskId, Guid? RunId)> _calls = [];
+
+    public IReadOnlyList<(RunOutcome Outcome, Guid TaskId, Guid? RunId)> Calls
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _calls.ToArray();
+            }
+        }
+    }
+
+    public Task<ReviewGateResult> ReviewAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken = default) =>
+        RecordAsync(outcome, claim.TaskId);
+
+    public Task<ReviewGateResult> ReviewAsync(
+        RunOutcome outcome,
+        Guid taskId,
+        CancellationToken cancellationToken = default) =>
+        RecordAsync(outcome, taskId);
+
+    private Task<ReviewGateResult> RecordAsync(RunOutcome outcome, Guid taskId)
+    {
+        lock (_gate)
+        {
+            _calls.Add((outcome, taskId, outcome.RunId));
+        }
+
+        return Task.FromResult(new ReviewGateResult(
+            ReviewGateOutcome.Approved,
+            outcome.RunId,
+            null,
+            null,
+            null,
+            $"reviewed {taskId:N}"));
+    }
+}
+
+/// <summary>
 /// Queue decorator that counts recovery attempts and can fail a scripted number of them before
 /// delegating. Every other operation goes straight to the real queue, so a worker test keeps the
 /// real PostgreSQL claim and recovery transactions.
