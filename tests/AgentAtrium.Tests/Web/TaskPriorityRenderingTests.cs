@@ -260,10 +260,12 @@ public sealed class TaskPriorityRenderingTests
         Assert.Contains("Selected task", WebUtility.HtmlDecode(host.Html));
     }
 
-    [Fact]
-    public async Task Home_IncompleteGoalWithATerminalStatusStaysReadOnly()
+    [Theory]
+    [InlineData(WorkItemStatus.Done)]
+    [InlineData(WorkItemStatus.Cancelled)]
+    public async Task Home_IncompleteGoalWithATerminalStatusStaysReadOnly(WorkItemStatus status)
     {
-        var delegated = Card(AlphaId, "Delegated goal", priority: 2, WorkItemStatus.Done, Now.AddHours(-2))
+        var delegated = Card(AlphaId, "Delegated goal", priority: 2, status, Now.AddHours(-2))
             with
             {
                 ChildTaskCount = 2,
@@ -273,7 +275,7 @@ public sealed class TaskPriorityRenderingTests
         var dashboard = new MutableDashboardService(Snapshot(delegated));
         await using var host = await HomeHost.StartAsync(dashboard, new RecordingTaskService(dashboard));
 
-        // The goal is still on the Active tab as Delegated, but its own status is Done and
+        // The goal is still on the Active tab as Delegated, but its own status is terminal and
         // UpdatePriorityAsync rejects that status, so the row must render a plain badge.
         Assert.Contains("data-testid=\"board-tab-active\"", host.Html);
         Assert.Contains("Delegated", host.Html);
