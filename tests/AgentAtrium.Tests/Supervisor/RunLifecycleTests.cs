@@ -602,6 +602,29 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
+    public async Task Apply_InvalidDelegationPlan_RetriesInsteadOfBlocking()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistFailedRunAsync(
+            graph,
+            claim,
+            RunStatus.Failed,
+            RunFailureReason.DelegationPlanInvalid,
+            cost: 0.05m,
+            feedback: "The orchestrator plan was not accepted: acceptance criteria were too long.");
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.Retried, result.Action);
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(Clock.AddSeconds(BackoffSeconds), task.AvailableAt);
+        Assert.Null(task.LeaseOwner);
+    }
+
+    [Fact]
     public async Task Apply_LeaseLostWhileTheClaimStillOwnsTheTask_RetriesNormally()
     {
         var graph = await SeedGraphAsync();

@@ -36,7 +36,7 @@ public static class TaskDelegationParser
     public const int MaxSummaryLength = 4000;
     public const int MaxTitleLength = 300;
     public const int MaxDescriptionLength = 4000;
-    public const int MaxAcceptanceLength = 2000;
+    public const int MaxAcceptanceLength = 4000;
 
     /// <summary>
     /// Parses a plan from either a bare JSON object or the last fenced <c>json</c> block in the
@@ -121,11 +121,13 @@ public static class TaskDelegationParser
                         $"The delegated role '{roleName}' is not available in this project. Available roles: {available}.");
                 }
 
-                if (title.Length is 0 or > MaxTitleLength)
+                if (title.Length == 0)
                 {
                     return DelegationParseResult.Failed(
-                        $"A delegated task title must be between 1 and {MaxTitleLength} characters.");
+                        "A delegated task title is required.");
                 }
+
+                title = Truncate(title, MaxTitleLength);
 
                 if (!titles.Add(title))
                 {
@@ -133,17 +135,20 @@ public static class TaskDelegationParser
                         $"The delegation plan contains the title '{title}' more than once.");
                 }
 
-                if (description.Length is 0 or > MaxDescriptionLength)
+                if (description.Length == 0)
                 {
                     return DelegationParseResult.Failed(
-                        $"A delegated task description must be between 1 and {MaxDescriptionLength} characters.");
+                        "A delegated task description is required.");
                 }
 
-                if (acceptance.Length is 0 or > MaxAcceptanceLength)
+                if (acceptance.Length == 0)
                 {
                     return DelegationParseResult.Failed(
-                        $"A delegated task's acceptance criteria must be between 1 and {MaxAcceptanceLength} characters.");
+                        "A delegated task's acceptance criteria are required.");
                 }
+
+                description = Truncate(description, MaxDescriptionLength);
+                acceptance = Truncate(acceptance, MaxAcceptanceLength);
 
                 if (priority is < 1 or > 5)
                 {
@@ -199,6 +204,9 @@ public static class TaskDelegationParser
         var last = text.LastIndexOf('}');
         return first >= 0 && last > first ? text[first..(last + 1)] : null;
     }
+
+    private static string Truncate(string value, int maxLength) =>
+        value.Length <= maxLength ? value : value[..maxLength];
 
     private static string ReadString(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String

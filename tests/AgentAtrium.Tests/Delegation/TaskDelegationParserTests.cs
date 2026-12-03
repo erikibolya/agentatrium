@@ -66,6 +66,21 @@ public sealed class TaskDelegationParserTests
     }
 
     [Fact]
+    public void Parse_TruncatesOverlongAcceptanceInsteadOfBlockingThePlan()
+    {
+        var longAcceptance = new string('a', 5000);
+        var output = """
+            {"tasks":[{"role":"Programmer","title":"Work","description":"Do it.","acceptanceCriteria":"__ACCEPTANCE__"}]}
+            """.Replace("__ACCEPTANCE__", longAcceptance);
+
+        var result = TaskDelegationParser.Parse(output, Roles);
+
+        Assert.True(result.Succeeded, result.Error);
+        var task = Assert.Single(result.Plan!.Tasks);
+        Assert.Equal(TaskDelegationParser.MaxAcceptanceLength, task.AcceptanceCriteria.Length);
+    }
+
+    [Fact]
     public void Parse_RejectsDuplicateTitles()
     {
         const string output = """

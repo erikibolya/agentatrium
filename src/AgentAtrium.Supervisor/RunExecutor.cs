@@ -843,7 +843,7 @@ public sealed class RunExecutor(
         {
             return await FailAsync(
                 execution,
-                RunFailureReason.PromptFailed,
+                RunFailureReason.DelegationPlanInvalid,
                 "The orchestrator plan was not accepted: " + parsed.Error);
         }
 
