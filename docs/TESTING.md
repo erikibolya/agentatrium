@@ -218,12 +218,13 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Delegation completes the goal, inserts Ready children and adds the run cost once | `RunLifecycleTests.Apply_Delegation_CompletesTheGoalInsertsChildrenAndAddsCostOnce` | ✅ |
 | A one-task plan reassigns the goal to the specialist without a child task | `RunLifecycleTests.Apply_OneTaskPlan_ReassignsTheGoalInsteadOfCreatingAChild` | ✅ |
 | The chat intake modal explains that Aria owns the request | `HomeLiveRenderingTests.Home_NewTask_ModalExplainsThatAriaOwnsTheIntake` | ✅ |
-| The intake composer shows the Ctrl+V hint, keeps the textarea binding and registers the paste bridge | `HomeLiveRenderingTests.Home_NewTask_ModalShowsThePasteHintAndKeepsTheTextBinding` | ✅ |
-| A pasted image renders the existing preview and a pasted file renders the FILE chip with its name | `HomeLiveRenderingTests.Home_NewTask_PasteAddsAnImagePreviewAndAFileChip` | ✅ |
+| The intake composer shows the Ctrl+V hint, the 0/5 · max 10 MB counter, keeps the textarea binding and registers the paste bridge | `HomeLiveRenderingTests.Home_NewTask_ModalShowsThePasteHintAndTheAttachmentCounter` | ✅ |
+| A pasted image counts toward the 2/5 counter and renders the existing preview; a pasted file renders the FILE chip with its name | `HomeLiveRenderingTests.Home_NewTask_PasteAddsAnImagePreviewAndAFileChip` | ✅ |
+| Removing one attachment drops only that chip, falls back to 1/5, then 0/5 and clears the preview | `HomeLiveRenderingTests.Home_NewTask_RemoveAttachmentDropsItAndUpdatesTheCounter` | ✅ |
 | The paste path rejects a sixth attachment with the five-attachment error | `HomeLiveRenderingTests.Home_NewTask_PasteRejectsTheSixthAttachmentWithTheFiveAttachmentError` | ✅ |
 | The paste path rejects a file over 5 MB and a total over 10 MB | `HomeLiveRenderingTests.Home_NewTask_PasteRejectsAFileOverFiveMegabytes` / `Home_NewTask_PasteRejectsATotalOverTenMegabytes` | ✅ |
-| An empty or text-only paste adds no attachments | `HomeLiveRenderingTests.Home_NewTask_EmptyOrTextOnlyPasteAddsNoAttachments` | ✅ |
-| Send forwards pasted attachments to the intake service | `HomeLiveRenderingTests.Home_NewTask_SendForwardsPastedAttachments` | ✅ |
+| An empty or text-only paste adds no attachments and leaves the typed message untouched | `HomeLiveRenderingTests.Home_NewTask_EmptyOrTextOnlyPasteAddsNoAttachments` | ✅ |
+| Send forwards pasted attachments to `ITaskIntakeService` with their names, content types and bytes | `HomeLiveRenderingTests.Home_NewTask_SendForwardsPastedAttachments` / `TaskIntakeServiceTests.CreateAsync_PersistsAnOrchestratorGoalAndStoresTheAttachment` | ✅ |
 | Closing the intake modal destroys the paste bridge and releases its reference | `HomeLiveRenderingTests.Home_NewTask_ClosingTheModalDestroysThePasteBridge` | ✅ |
 | The board maps a goal's child count and a child's parent title from persisted rows | `DashboardServiceTests.GetSnapshot_MapsTheGoalChildCountAndTheParentTitle` | ✅ |
 | The board card shows the Goal and From goal badges | `TaskCardViewRenderingTests.GoalAndChildCards_RenderTheFeatureLink` | ✅ |
@@ -541,6 +542,24 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 4. Edit a role's fallback model; an agent without an override must show the new effective model.
 5. Run a task through `/settings`-configured agents and confirm the run detail shows the selected
    model and the project reviewer role produced the verdict.
+
+### Clipboard paste manual path (browser-only)
+
+The paste handler itself (`wwwroot/js/intake-paste.js`) and the native clipboard event are not
+reachable from the renderer tests. They call the public `OnPasteAttachmentsAsync` entry point with
+base64 payloads, which is what the script sends, and assert the rendered attachments, limits and
+the recorder passed to `ITaskIntakeService`. Use this path for the browser half:
+
+1. `dotnet run --project src/AgentAtrium.Web`, open the board and click **New request**.
+2. Screenshot a window, focus the composer textarea and press Ctrl+V. An image preview chip and
+   the `1/5 · max 10 MB` counter appear; the pasted bytes never touch the textarea.
+3. Copy a file in Explorer, paste it into the composer. A `FILE` chip with the file name appears.
+4. Type a sentence, copy plain text from another app and press Ctrl+V. The text lands at the caret
+   in the textarea, the message is otherwise unchanged, no attachment appears and the counter stays
+   unchanged. This is the JS text-paste fallthrough that no renderer test can exercise.
+5. Paste five files, then a sixth. The sixth is refused with `At most 5 attachments are allowed.`;
+   paste a file over 5 MB and a total over 10 MB and check the matching error text. Remove a chip
+   with × and watch the counter fall back.
 
 ### Runs view manual path (M2.15)
 

@@ -268,7 +268,7 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
-    public async Task Home_NewTask_ModalShowsThePasteHintAndKeepsTheTextBinding()
+    public async Task Home_NewTask_ModalShowsThePasteHintAndTheAttachmentCounter()
     {
         var snapshot = BuildSnapshot(
             "Live project",
@@ -290,6 +290,9 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("id=\"intake-composer\"", host.Html);
         Assert.Contains("data-testid=\"intake-paste-hint\"", host.Html);
         Assert.Contains("Paste images or files with Ctrl+V", host.Html);
+
+        // The counter is part of the opened modal, before anything is attached.
+        Assert.Contains("0/5 · max 10 MB", host.Html);
 
         var init = Assert.Single(host.Js.Module.CallsFor("init"));
         Assert.Equal("intake-composer", init.Args?[0] as string);
@@ -326,11 +329,59 @@ public sealed class HomeLiveRenderingTests
         Assert.Equal("pasted-shot.png", host.Page.IntakeAttachments[0].FileName);
         Assert.Equal("notes.txt", host.Page.IntakeAttachments[1].FileName);
 
-        Assert.Contains("data:image/png;base64,", host.Html);
-        Assert.Contains("pasted-shot.png", host.Html);
-        Assert.Contains(">FILE</span>", host.Html);
+        var html = host.Html;
+        Assert.Equal(2, CountOccurrences(html, "data-testid=\"intake-attachment\""));
+        Assert.Contains("data:image/png;base64,", html);
+        Assert.Contains("<img", html);
+        Assert.Contains("alt=\"pasted-shot.png\"", html);
+        Assert.Contains(">FILE</span>", html);
+        Assert.Contains("pasted-shot.png", html);
+        Assert.Contains("notes.txt", html);
+        Assert.Contains("2/5 · max 10 MB", html);
+        Assert.DoesNotContain("data-testid=\"new-task-error\"", html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_RemoveAttachmentDropsItAndUpdatesTheCounter()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+        [
+            Pasted("pasted-shot.png", "image/png", [0x89, 0x50, 0x4E, 0x47]),
+            Pasted("notes.txt", "text/plain", "hello"u8.ToArray())
+        ]));
+
+        Assert.Equal(2, host.Page.IntakeAttachments.Count);
+        Assert.Equal(2, CountOccurrences(host.Html, "data-testid=\"intake-attachment\""));
+        Assert.Contains("aria-label=\"Remove pasted-shot.png\"", host.Html);
+        Assert.Contains("aria-label=\"Remove notes.txt\"", host.Html);
+
+        await host.InvokeAsync(() => host.Page.RemoveIntakeAttachment(host.Page.IntakeAttachments[0]));
+
+        Assert.Single(host.Page.IntakeAttachments);
+        Assert.Equal("notes.txt", host.Page.IntakeAttachments[0].FileName);
+        Assert.Equal(1, CountOccurrences(host.Html, "data-testid=\"intake-attachment\""));
+        Assert.DoesNotContain("pasted-shot.png", host.Html);
+        Assert.DoesNotContain("data:image/png;base64,", host.Html);
         Assert.Contains("notes.txt", host.Html);
-        Assert.DoesNotContain("data-testid=\"new-task-error\"", host.Html);
+        Assert.Contains("1/5 · max 10 MB", host.Html);
+
+        await host.InvokeAsync(() => host.Page.RemoveIntakeAttachment(host.Page.IntakeAttachments[0]));
+
+        Assert.Empty(host.Page.IntakeAttachments);
+        Assert.DoesNotContain("data-testid=\"intake-attachment\"", host.Html);
+        Assert.Contains("0/5 · max 10 MB", host.Html);
     }
 
     [Fact]
@@ -435,6 +486,11 @@ public sealed class HomeLiveRenderingTests
             TimeSpan.Zero);
 
         await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        const string typed = "A message typed before a text-only clipboard paste.";
+        await host.InvokeAsync(() => host.Page.IntakeText = typed);
+
+        // The script never calls .NET for a text-only paste; the entry point still has to be
+        // idempotent when it is invoked with no files, and the typed message must survive.
         await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync([]));
         await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
         [
@@ -443,6 +499,10 @@ public sealed class HomeLiveRenderingTests
         ]));
 
         Assert.Empty(host.Page.IntakeAttachments);
+        Assert.Equal(typed, host.Page.IntakeText);
+        Assert.Contains(typed, host.Html);
+        Assert.Contains("0/5 · max 10 MB", host.Html);
+        Assert.DoesNotContain("data-testid=\"intake-attachment\"", host.Html);
         Assert.DoesNotContain("data-testid=\"new-task-error\"", host.Html);
     }
 
