@@ -1,3 +1,4 @@
+using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Models;
 
 namespace AgentAtrium.Web.Api;
@@ -18,6 +19,7 @@ public sealed record LoopStatusResponse(
     int ReadyCount,
     int ActiveRunCount,
     LoopActiveTaskResponse? ActiveTask,
+    int MaxConcurrentRuns,
     LoopWorkerResponse Worker)
 {
     public static LoopStatusResponse From(LoopStatusView status) => new(
@@ -37,12 +39,16 @@ public sealed record LoopStatusResponse(
         status.ActiveTask is { } task
             ? new LoopActiveTaskResponse(task.TaskId, task.Title, task.RunStatus.ToString(), task.StartedAt)
             : null,
+        status.MaxConcurrentRuns,
         new LoopWorkerResponse(
             status.Worker.IsAlive,
             status.Worker.WorkerId,
             status.Worker.Status,
             status.Worker.LastTick,
-            status.Worker.ActiveTaskId));
+            status.Worker.ActiveTaskId,
+            status.Worker.ActiveTasks,
+            status.Worker.ActiveCount,
+            status.Worker.MaxConcurrentRuns));
 }
 
 public sealed record LoopActiveTaskResponse(
@@ -56,7 +62,28 @@ public sealed record LoopWorkerResponse(
     string WorkerId,
     string Status,
     DateTimeOffset? LastTick,
-    Guid? ActiveTaskId);
+    Guid? ActiveTaskId,
+    IReadOnlyList<Guid> ActiveTaskIds,
+    int ActiveCount,
+    int MaxConcurrentRuns);
+
+/// <summary>Global supervisor settings exposed by the loop API.</summary>
+public sealed record SupervisorSettingsResponse(
+    int MaxConcurrentRuns,
+    DateTimeOffset? UpdatedAt,
+    string? UpdatedBy)
+{
+    public static SupervisorSettingsResponse From(SupervisorSettingsView settings) => new(
+        settings.MaxConcurrentRuns,
+        settings.UpdatedAt,
+        settings.UpdatedBy);
+
+    public static SupervisorSettingsResponse From(SupervisorSettingsResult result) =>
+        From(result.Settings!);
+}
+
+/// <summary>Request body for <c>PUT /api/loop/settings</c>.</summary>
+public sealed record SupervisorSettingsRequest(int MaxConcurrentRuns);
 
 public sealed record LoopErrorResponse(string Error, string? Message);
 

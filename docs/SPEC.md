@@ -134,6 +134,8 @@ A run is terminal when it is `Succeeded` or `Cancelled`. `Failed` and `TimedOut`
 
 The supervisor is a deterministic `BackgroundService`. It does not ask a model to keep going.
 
+`SupervisorWorker` runs a bounded pool of pipelines. Each wake reads the durable `Supervisor:MaxConcurrentRuns` setting (default 2, valid 1..32), starts up to that many `SupervisorLoop.ExecuteOnceAsync` calls and refills a freed slot after a pipeline that ran a task. Each `ExecuteOnceAsync` is still the single-claim unit: one claim through `IWorkSource`/`ITaskQueue` and one executor → lifecycle → reviewer pipeline. `SupervisorRunCoordinator` serialises only the claim decision, registers the claimed task in flight before releasing the gate, and lets all pipelines execute concurrently. That is what makes a QueueEmpty stop safe: it is never written while one of the worker's pipelines is in flight, and a Pause/Stop lets the in-flight runs finish instead of cancelling them. The claim itself still guarantees one active run per task, a distinct worktree per task and the normal lease heartbeat.
+
 ```
 on startup: recover_expired_leases()          # before the first claim
 every RecoveryIntervalSeconds: recover_expired_leases()  # even while Paused/Stopped
@@ -170,14 +172,18 @@ while not stopped:
 
 ### Stop conditions
 
-- The project has no claimable Ready task at all, no run is active and no task is waiting in `Review`.
+- The project has no claimable Ready task at all, no run is active, and none of the worker's own pipelines is in flight.
 - The project budget or the optional daily budget is exhausted.
 - The loop deadline is reached.
 - The last `MaxConsecutiveFailures` terminal runs that started since the current Start are all failures.
 - A human presses Pause or Stop.
 - A required approval is rejected.
 
-A ready task held back by a retry backoff is **not** an empty queue. The loop asks the queue for the earliest `AvailableAt` across claimable Ready rows (status Ready and `Attempts < MaxAttempts`, the same predicate as the claim), returns `NoWork` while it is in the future and keeps polling; the next claim after the backoff runs the retry instead of stopping the project. A Ready row that is already due but was not claimed (another worker or a race) is also a wait, not a stop. A Ready row at or above its attempt limit is unclaimable and is ignored, so legacy or hand-repaired data cannot hold the loop in a backoff wait forever.
+A human Pause/Stop is not a cancellation of the bounded pool: the worker stops starting new pipelines, and every pipeline already in flight finishes its claim, executor, lifecycle and reviewer before the loop row is observed again. This avoids dropping a lease or duplicating a claim.
+
+The limit is a durable setting, not a process-lifetime option. `SupervisorSettings` has one global row (`MaxConcurrentRuns`, `UpdatedAt`, `UpdatedBy`), validated 1..32 and also guarded by a PostgreSQL check constraint. A missing row falls back to `Supervisor:MaxConcurrentRuns`. The worker re-reads the row on every pool pass, so a value saved on the board or through `PUT /api/loop/settings` applies on the next wake without a restart; the UI shows the live `active / limit` count.
+
+A ready task held back by a retry backoff is **not** an empty queue. The loop asks the queue for the earliest `AvailableAt` across claimable Ready rows (status Ready and `Attempts < MaxAttempts`, with finished dependencies and no earlier same-scope task in `Ready`/`Running`/`Review` — the same predicate as the claim), returns `NoWork` while it is in the future and keeps polling; the next claim after the backoff runs the retry instead of stopping the project. A Ready row that is already due but was not claimed (another worker or a race) is also a wait, not a stop. A Ready row at or above its attempt limit is unclaimable and is ignored, so legacy or hand-repaired data cannot hold the loop in a backoff wait forever. A Ready row that is waiting on an unfinished dependency or on an earlier task in its work scope is likewise not claimable and is not counted as queued work: it cannot make the loop spin, and when no other task is claimable the normal `QueueEmpty` stop applies.
 
 A system **QueueEmpty** stop is not permanent. On every tick the supervisor checks for a stopped loop with no human stop and at least one claimable Ready task or a Review task; it restarts that loop as `Running` with the supervisor actor. A human Stop, a budget stop, a deadline stop and a repeated-failure stop are never overridden. This is what makes a project loop effectively continuous: a new task, a retry that becomes due, or a review that needs the gate starts the loop without a human pressing Start. The board keeps the Start button for a loop a human stopped deliberately.
 
@@ -306,10 +312,11 @@ Core tables:
 | `Projects` | `Id`, `Name`, `RepoPath`, `DefaultBranch`, `SetupCommand`, `VerifyCommand`, `WorktreeRoot`, `DefaultWorkerId`, `BudgetUsd`, `DailyBudgetUsd`, `ReviewMode`, `ReviewerRoleName` |
 | `Roles` | `Id`, `Name`, `AgentName`, `Model`, `SystemPrompt`, `PermissionsJson` |
 | `Agents` | `Id`, `ProjectId`, `RoleId`, `WorkerId`, `Model` (optional override), `DisplayName`, `Initials`, `Color`, `DeskIndex`, `State`, `CurrentTask`, `CostToday` |
-| `TaskItems` | `Id`, `ProjectId`, `RoleId`, `Title`, `Description`, `AcceptanceCriteria`, `Status`, `Priority`, `Attempts`, `MaxAttempts`, `AvailableAt`, `LeaseOwner`, `LeaseUntil`, `StopReason`, `StopDetail` |
+| `TaskItems` | `Id`, `ProjectId`, `RoleId`, `Title`, `Description`, `AcceptanceCriteria`, `Status`, `Priority`, `Attempts`, `MaxAttempts`, `AvailableAt`, `LeaseOwner`, `LeaseUntil`, `StopReason`, `StopDetail`, `DependsOnTaskIds` (jsonb), `WorkScope` |
 | `Runs` | `Id`, `TaskId`, `AgentInstanceId`, `WorkerId`, `OpenCodeSessionId`, `Status`, `Attempt`, `WorktreePath`, `BranchName`, `CommitSha`, `PromptText`, `UsageJson`, `DiffStat`, `VerifyCommand`, `VerifyExitCode`, `VerifyStdout`, `VerifyStderr`, `VerifyDurationMs`, `FailureReason`, `Feedback`, `StartedAt`, `EndedAt`, `CostUsd`, `Tokens`, `Summary` |
 | `RunEvents` | `Id` (UUIDv7), `RunId`, `Type`, `PayloadJson`, `CreatedAt` |
 | `ProjectLoops` | `Id`, `ProjectId` (unique), `Status`, `StopReason`, `StopDetail`, `StartedAt`, `DeadlineAt`, `UpdatedAt`, `UpdatedBy`, `LastHeartbeatAt` |
+| `SupervisorSettings` | Singleton `Id`, `MaxConcurrentRuns` (validated 1..32, check constraint), `UpdatedAt`, `UpdatedBy` |
 | `Approvals` | `Id`, `RunId`, `Kind`, `PayloadJson`, `Status`, `CreatedAt`, `DecidedAt` — stores the reviewer verdict (`Kind="review"`) and the human or supervisor decision (`Kind="review.decision"`) without a schema change |
 | `Workers` | `Id`, `Name` (unique), `TokenHash` (unique, SHA-256), `MachineName`, `OperatingSystem`, `AppVersion`, `RepositoriesJson`, `CapabilitiesJson`, `PathMappingsJson`, `LastSeenAt`, `CreatedAt`, `RevokedAt` — worker registry; online for 180 s after the last heartbeat |
 | `WorkerCommands` | `Id`, `WorkerId`, `Kind`, `PayloadJson`, `Status`, `ResultJson`, `Error`, `CreatedAt`, `StartedAt`, `CompletedAt`, `LeaseUntil` — reverse-RPC queue for OpenCode calls |
@@ -324,19 +331,43 @@ SET "Status" = 'Running',
     "LeaseUntil" = @leaseUntil,
     "StartedAt" = @now
 WHERE "Id" = (
-  SELECT "Id" FROM "TaskItems"
-  WHERE "ProjectId" = @projectId
-    AND "Status" = 'Ready'
-    AND "AvailableAt" <= @now
-    AND "Attempts" < "MaxAttempts"
-  ORDER BY "Priority" ASC, "CreatedAt" ASC
+  SELECT t."Id" FROM "TaskItems" AS t
+  WHERE t."ProjectId" = @projectId
+    AND t."AvailableAt" <= @now
+    AND t."Status" = 'Ready'
+    AND t."Attempts" < t."MaxAttempts"
+    AND NOT EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements_text(t."DependsOnTaskIds") AS dependency(id)
+      LEFT JOIN "TaskItems" AS dependency_task ON dependency_task."Id" = dependency.id::uuid
+      WHERE dependency_task."Id" IS NULL OR dependency_task."Status" <> 'Done'
+    )
+    AND (
+      t."WorkScope" IS NULL
+      OR NOT EXISTS (
+        SELECT 1 FROM "TaskItems" AS earlier
+        WHERE earlier."ProjectId" = t."ProjectId"
+          AND earlier."WorkScope" = t."WorkScope"
+          AND earlier."Id" <> t."Id"
+          AND (earlier."CreatedAt" < t."CreatedAt"
+               OR (earlier."CreatedAt" = t."CreatedAt" AND earlier."Id" < t."Id"))
+          AND earlier."Status" IN ('Ready', 'Running', 'Review')
+      )
+    )
+  ORDER BY t."Priority" ASC, t."CreatedAt" ASC, t."Id" ASC
   FOR UPDATE SKIP LOCKED
   LIMIT 1
 )
 RETURNING *;
 ```
 
-`DapperTaskQueue.TryClaimAsync` runs that statement in a transaction and returns a `TaskClaim` with the task, its incremented attempt and the lease. Priority 1 is the highest; equal priorities go to the oldest `CreatedAt`. The project id is part of the query so the claim can use `ix_tasks_claim`, whose leading column is `ProjectId`.
+`DapperTaskQueue.TryClaimAsync` runs that statement in a transaction and returns a `TaskClaim` with the task, its incremented attempt and the lease. Priority 1 is the highest; equal priorities go to the oldest `CreatedAt`, and `Id` is the final deterministic tie-break. The project id is part of the query so the claim can use `ix_tasks_claim`, whose leading column is `ProjectId`.
+
+Dependencies and work scope are part of the claim predicate, not a post-claim filter:
+
+- **Dependencies.** `TaskItems.DependsOnTaskIds` is a jsonb array of task ids. A Ready task is claimable only when every referenced task has status `Done`. `Ready`, `Running`, `Review`, `Blocked`, `Cancelled`, `Backlog` and a missing row all fail the predicate, so a dangling id can only hold work back, never release it. The array is empty (not null) for every task without dependencies.
+- **Work scope.** `TaskItems.WorkScope` is an optional key. Tasks that share a non-null scope are strictly serialized in the project: a task is not claimable while any earlier same-scope task (`CreatedAt`, then `Id`) is `Ready`, `Running` or `Review`. `Done`, `Blocked` and `Cancelled` release the next same-scope task, and other non-queue states do not hold it. A null scope is independent of every other task, so unscoped work and different scopes can be claimed concurrently.
+- **Same predicate everywhere.** `CountReadyAsync` and `GetNextReadyAtAsync` embed the same fragment as the claim: Ready, due, attempts left, dependencies `Done` and no earlier same-scope task in `Ready`/`Running`/`Review`. The supervisor therefore counts and waits on exactly the work the claimant could take; a scope-blocked or dependency-blocked task is not queued work and cannot make the loop spin or wait for a backoff that will never arrive. If every remaining task is blocked by a dependency or a scope, the project has no claimable work and the loop's normal `QueueEmpty` decision applies.
 
 After the claim every mutation is guarded by `"LeaseOwner" = @owner AND "Attempts" = @attempt`:
 
@@ -356,6 +387,8 @@ The M2 schema adds the lease columns and the queue indexes:
 - `ux_runs_active_task` allows at most one `Starting`, `Running` or `WaitingForApproval` run per task.
 - `ux_runs_task_attempt` makes `("TaskId", "Attempt")` unique, so a retry always gets a new attempt number.
 - `ix_runs_active` serves the active-run lookup.
+
+The `AddTaskDependenciesAndWorkScope` migration adds the two queue-ordering columns: `TaskItems.DependsOnTaskIds` (`jsonb`, not null, default `'[]'::jsonb`) and `TaskItems.WorkScope` (`character varying(120)`, nullable). Existing rows are backfilled by the column definition: dependencies become an empty array and the scope stays `NULL`, which is an independent task. The migration only adds and drops those columns; it does not rewrite task, run or approval data.
 
 `AvailableAt` defaults to `now()` and `Runs.Attempt` defaults to `1`; existing rows are backfilled by the migration. Enums are stored as their names. `ProjectLoops` has exactly one row per project: the migration inserts a `Stopped` row for every existing project, the demo seed creates it for a fresh database, and `ProjectLoopStore.GetOrCreateAsync` creates it for projects added later.
 
@@ -380,7 +413,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - **New request** opens a chat-style modal with one message composer and up to five image/file attachments (5 MB each, 10 MB total). Images and files can be attached with the picker or pasted into the composer with `Ctrl+V`; a text-only paste stays ordinary text. The message is stored as an `Orchestrator` goal and Aria receives it directly; no role, priority or acceptance fields are required. Attachments are written under `<repo>/.atrium/intake/<goalId>` (on the project worker when one is assigned) and listed as relative paths in the goal description. Aria decides how to split the request into one or more child tasks.
 - Click a card: select the task (and its agent when one is persisted) in the detail panel.
 - Detail panel: for a selected task, the latest persisted run from `RunQueryService.GetAsync(runId)` — summary, diff stat, commit/branch/worktree, verify command/exit/stdout/stderr excerpt, failure and feedback, and the real `RunEvents` timeline (type + time, or `No run events recorded.`). For an agent selection it shows the persisted state, current task and cost with `No run selected.`. The panel is read-only and has no role scripts, tool-call list or disabled controls.
-- Supervisor card: loop state pill, stop reason/detail, claimable queue depth, active task, last supervisor tick, last lease recovery count/time or its error, and worker-alive dot. Start is offered only while Stopped, Pause/Stop while Running, and Resume/Stop while Paused. An action re-reads the durable row; an invalid or lost race shows a message and the real state instead of an optimistic change.
+- Supervisor card: loop state pill, stop reason/detail, claimable queue depth, active task, last supervisor tick, last lease recovery count/time or its error, worker-alive dot and the live `active / limit` concurrency count with a validated number input (1..32) and Save. Start is offered only while Stopped, Pause/Stop while Running, and Resume/Stop while Paused. An action re-reads the durable row; an invalid or lost race shows a message and the real state instead of an optimistic change.
 - Live refresh: the page re-reads the snapshot every 3 seconds (`RefreshInterval` on `Home` via `PeriodicTimer`; zero or negative disables polling). The selected agent, selected task and board/office view survive a refresh; a selection is pruned only when its id disappears. Loads never overlap. The header shows `Live · updated HH:mm:ss` after a successful read. A failed read keeps the last good snapshot, shows `Paused · last update HH:mm:ss` and the error banner, and is never reported as live.
 - Read failures and empty data: the read path never falls back to demo data. A database failure (including a cancelled read) propagates; the first failed read shows a read-failed screen with the error and the paused indicator. A reachable database without a project shows the empty-atrium screen. The live indicator is visible at every viewport width.
 

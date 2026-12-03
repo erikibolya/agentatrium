@@ -46,6 +46,13 @@ public sealed class SupervisorOptions
     /// <summary>Consecutive failures before the loop stops. Default 3.</summary>
     public int MaxConsecutiveFailures { get; set; } = 3;
 
+    /// <summary>
+    /// Maximum number of supervisor pipelines that may run at the same time. Default 2, validated
+    /// 1..32. The durable settings row overrides this value on the next worker wake; this option
+    /// is the fallback when no row exists yet.
+    /// </summary>
+    public int MaxConcurrentRuns { get; set; } = AgentAtrium.Core.Domain.SupervisorConcurrencyLimits.Default;
+
     /// <summary>Whether a task that produces an empty diff counts as a failure. Default true.</summary>
     public bool RequireNonEmptyDiff { get; set; } = true;
 
