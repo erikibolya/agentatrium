@@ -1,14 +1,1 @@
-{
-  "items": [
-    {
-      "file": "talk-to-aria-paste-hint-1920.png",
-      "title": "Talk to Aria composer with the Ctrl+V hint",
-      "caption": "The New request modal now shows 'Paste images or files with Ctrl+V' next to the attach button, using the existing 5-attachment / 10 MB footer limits."
-    },
-    {
-      "file": "talk-to-aria-pasted-attachments-1920.png",
-      "title": "Pasted image preview and FILE chip",
-      "caption": "A simulated Ctrl+V paste of a PNG and a text file: the image uses the existing preview and the text file shows the FILE chip with its filename, and the counter moved to 2/5."
-    }
-  ]
-}
+{"items":[{"file":"board-active-tab-1440.png","title":"Board Active tab at 1440 px","caption":"The old Active heading and stacked list are replaced by two counted tabs; Active is selected by default and the panel shows only active tasks."},{"file":"board-done-tab-1440.png","title":"Board Done tab at 1440 px","caption":"Selecting Done swaps the panel to shipped tasks while both tab counts and the New task button stay in place."}]}
