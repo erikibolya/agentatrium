@@ -50,7 +50,7 @@ public sealed class WorkerCommandRunner(
                 id,
                 WorkerCommandKinds.CommandRun,
                 new WorkerProcessRequest(commandLine, workingDirectory, timeoutMs, environment),
-                timeout == Timeout.InfiniteTimeSpan ? TimeSpan.FromHours(6) : timeout + TimeSpan.FromMinutes(5),
+                WorkerCommandTimeouts.CommandRun(timeoutMs),
                 cancellationToken);
             var process = System.Text.Json.JsonSerializer.Deserialize<WorkerProcessResult>(
                 result,

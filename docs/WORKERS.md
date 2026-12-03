@@ -50,6 +50,42 @@ The worker-owned slice adds:
 - `Run.WorktreePath` stores the worker-local path. The server never opens it as a filesystem path; prompts are rendered with that path, and the worker maps it (or uses it as-is when there is no mapping).
 - The project switcher on `/` reads `?project=<id>` and lists every persisted project, so a second project (for example `D:\dev\AgentAtrium`) can be selected without editing the database.
 
+### Command lanes, deadlines and liveness
+
+The worker never waits for a command to finish inside the poll loop. The loop claims the next
+command as soon as the previous claim is handed to a lane, and each kind family executes on its own
+bounded lane:
+
+- `opencode.*` — one serial slot, so session calls keep their order.
+- `git.*` — one serial slot; a hung git operation cannot hold the OpenCode or verify lane.
+- `command.run` — one slot for verify/setup; a long build only occupies this lane.
+- `files.write` — one slot for intake attachments.
+
+Each lane has its own bounded queue (16 commands by default) and its own consumer tasks. The
+heartbeat and the server's command-lease extension run independently of every lane, so a hung
+command cannot stop presence or lease renewal.
+
+Every command also has an explicit deadline. `WorkerCommandTimeouts` in `AgentAtrium.Core` is the
+single source of truth used by both the server waiters and the worker:
+
+| Command | Deadline |
+| --- | --- |
+| `git.*` | 5 minutes (300 s) |
+| `opencode.createSession`, `setAgent`, `messages`, `stats`, `diff`, `interrupt` | 2 minutes |
+| `opencode.prompt` | 5 minutes |
+| `opencode.wait` | payload deadline + 6 minutes, with a 1-minute floor |
+| `command.run` | payload timeout + 5 minutes, or 6 hours when the payload timeout is infinite |
+| `files.write` | 2 minutes |
+
+When a deadline expires the worker cancels the executor's linked token, waits a short grace period
+(5 seconds by default) and abandons an executor that ignores cancellation. It then posts
+`CompleteCommandAsync` with `WorkerCommandResultRequest(false, null, "…timed out…")` using
+`CancellationToken.None`, so the server records a failed command instead of timing out its own
+waiter. A failed result post is swallowed into the tray status; the runtime stays `Online`, the
+heartbeat continues and the next command is still claimed. `StopAsync` cancels every lane and
+bounds the wait for a wedged executor (30 seconds), then disposes the client and executor when the
+abandoned work actually ends.
+
 A project whose `RepoPath` is a worker-local checkout does not need a shared mount and should have no server-prefix mapping. A worker that shares a Holly mount (the earlier preview setup) can keep the `/workspace` mapping for prompts; the worktree path the server stores is already worker-local.
 
 Evidence capture is still server-side: a worker-owned worktree's `.agentatrium/evidence` files are not visible to the server, so the gallery needs a worker evidence command in the next slice.

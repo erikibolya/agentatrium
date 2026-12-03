@@ -13,7 +13,7 @@ public sealed class WorkerGitWorktreeService(
     GitWorktreeService local,
     WorkerCommandService commands) : IWorktreeService
 {
-    private static readonly TimeSpan GitTimeout = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan GitTimeout = WorkerCommandTimeouts.Git;
 
     public Task<WorktreeHandle> ResolveHandleAsync(
         Project project,

@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace AgentAtrium.Worker.Core;
 
 /// <summary>Executes git/worktree and verify commands against the worker's local repository.</summary>
-public sealed class WorkerGitExecutor
+public sealed class WorkerGitExecutor : IWorkerCommandExecutor
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly GitWorktreeService _worktrees;

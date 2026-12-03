@@ -113,7 +113,7 @@ public sealed class TaskIntakeService(
                             serverPath,
                             Convert.ToBase64String(attachment.Bytes),
                             Overwrite: true),
-                        TimeSpan.FromMinutes(2),
+                        WorkerCommandTimeouts.FileWrite,
                         cancellationToken);
                 }
                 else

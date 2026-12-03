@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace AgentAtrium.Worker.Core;
 
 /// <summary>Executes OpenCode commands from the server against this machine's OpenCode server.</summary>
-public sealed class WorkerOpenCodeExecutor : IDisposable
+public sealed class WorkerOpenCodeExecutor : IWorkerCommandExecutor, IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly HttpClient _http;
