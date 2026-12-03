@@ -35,6 +35,20 @@ public sealed class TaskPromptRendererTests
             - [ ] The output is stable for identical input.
             - [ ] Attempts after the first include the previous feedback.
 
+            ## Review evidence (visible UI changes)
+
+            If this task changes something a person can see, capture at least one screenshot per changed view at a representative viewport and save it under:
+
+            D:/dev/AgentAtrium-worktrees/m2-prompt-renderer/.agentatrium/evidence
+
+            Write a `manifest.json` next to the images:
+
+            ```json
+            {"items":[{"file":"office-1440.png","title":"Office at 1440 px","caption":"What changed and why."}]}
+            ```
+
+            Use PNG, JPEG or WebP, at most 20 images and 5 MB per image. The folder is ignored by git; do not commit it. The reviewer and the human see the images with these captions. If the task has no visible change, skip this section.
+
             ## Verify command
 
             Run this command in the worktree before you report done:
@@ -96,6 +110,20 @@ public sealed class TaskPromptRendererTests
             error CS0103: The name 'foo' does not exist in the current context
             Build FAILED.
             ```
+
+            ## Review evidence (visible UI changes)
+
+            If this task changes something a person can see, capture at least one screenshot per changed view at a representative viewport and save it under:
+
+            D:/dev/AgentAtrium-worktrees/m2-prompt-renderer/.agentatrium/evidence
+
+            Write a `manifest.json` next to the images:
+
+            ```json
+            {"items":[{"file":"office-1440.png","title":"Office at 1440 px","caption":"What changed and why."}]}
+            ```
+
+            Use PNG, JPEG or WebP, at most 20 images and 5 MB per image. The folder is ignored by git; do not commit it. The reviewer and the human see the images with these captions. If the task has no visible change, skip this section.
 
             ## Verify command
 
@@ -389,6 +417,7 @@ public sealed class TaskPromptRendererTests
             RepositoryPath = "D:/dev/AgentAtrium",
             BaseBranch = "dev",
             WorktreePath = WorktreePath,
+            EvidencePath = WorktreePath + "/.agentatrium/evidence",
             TaskTitle = "M2.9 - task prompt renderer",
             TaskDescription = "Render a deterministic prompt for one supervisor task run.",
             AcceptanceCriteria =

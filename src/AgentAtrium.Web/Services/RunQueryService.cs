@@ -10,7 +10,9 @@ namespace AgentAtrium.Web.Services;
 /// no-tracking context and never writes. Missing task or agent rows render as
 /// <see cref="RunDisplay.Missing"/> instead of inventing data.
 /// </summary>
-public sealed class RunQueryService(IDbContextFactory<AtriumDbContext> factory) : IRunQueryService
+public sealed class RunQueryService(
+    IDbContextFactory<AtriumDbContext> factory,
+    IReviewEvidenceStore? evidence = null) : IRunQueryService
 {
     public async Task<IReadOnlyList<RunListItem>> ListAsync(
         Guid? projectId,
@@ -145,21 +147,16 @@ public sealed class RunQueryService(IDbContextFactory<AtriumDbContext> factory) 
             .AsNoTracking()
             .FirstOrDefaultAsync(candidate => candidate.Id == run.TaskId, cancellationToken);
 
-        var projectName = task is null
+        var project = task is null
             ? null
             : await db.Projects
                 .AsNoTracking()
-                .Where(project => project.Id == task.ProjectId)
-                .Select(project => project.Name)
+                .Where(candidate => candidate.Id == task.ProjectId)
+                .Select(candidate => new { candidate.Name, candidate.DefaultBranch, candidate.RepoPath })
                 .FirstOrDefaultAsync(cancellationToken);
 
-        var projectDefaultBranch = task is null
-            ? null
-            : await db.Projects
-                .AsNoTracking()
-                .Where(project => project.Id == task.ProjectId)
-                .Select(project => project.DefaultBranch)
-                .FirstOrDefaultAsync(cancellationToken);
+        var projectName = project?.Name;
+        var projectDefaultBranch = project?.DefaultBranch;
 
         var latestRunId = await db.Runs
             .AsNoTracking()
@@ -173,6 +170,14 @@ public sealed class RunQueryService(IDbContextFactory<AtriumDbContext> factory) 
         var agent = await db.Agents
             .AsNoTracking()
             .FirstOrDefaultAsync(candidate => candidate.Id == run.AgentInstanceId, cancellationToken);
+
+        var workerName = run.WorkerId is { } workerId
+            ? await db.Workers
+                .AsNoTracking()
+                .Where(worker => worker.Id == workerId)
+                .Select(worker => worker.Name)
+                .FirstOrDefaultAsync(cancellationToken)
+            : null;
 
         var events = await db.RunEvents
             .AsNoTracking()
@@ -204,6 +209,20 @@ public sealed class RunQueryService(IDbContextFactory<AtriumDbContext> factory) 
             .Where(approval => approval.Kind == ReviewSchema.DecisionKind)
             .Select(ReviewDecisionEvidence.FromApproval)
             .LastOrDefault(evidence => evidence is not null);
+
+        IReadOnlyList<ReviewScreenshot> screenshots = [];
+        if (evidence is not null && project is not null)
+        {
+            try
+            {
+                screenshots = await evidence.ListAsync(project.RepoPath, runId, cancellationToken);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A broken evidence folder must not hide the run. The gallery is optional.
+                screenshots = [];
+            }
+        }
 
         return new RunDetail(
             run.Id,
@@ -240,6 +259,8 @@ public sealed class RunQueryService(IDbContextFactory<AtriumDbContext> factory) 
             projectDefaultBranch,
             review,
             decision,
-            latestRunId == run.Id);
+            latestRunId == run.Id,
+            screenshots,
+            workerName);
     }
 }

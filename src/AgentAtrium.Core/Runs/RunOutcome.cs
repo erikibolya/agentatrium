@@ -1,3 +1,4 @@
+using AgentAtrium.Core.Delegation;
 using AgentAtrium.Core.Domain;
 
 namespace AgentAtrium.Core.Runs;
@@ -33,6 +34,16 @@ public sealed record RunOutcome
 
     /// <summary>The branch the run used; cleanup keeps it for review and retry.</summary>
     public string? BranchName { get; init; }
+
+    /// <summary>
+    /// True when a successful run already defines the task's terminal outcome instead of leaving
+    /// it in Review. The orchestrator delegation path uses this to move the goal Running -> Done
+    /// and insert its child tasks in the lifecycle transaction.
+    /// </summary>
+    public bool CompletesTask { get; init; }
+
+    /// <summary>The validated child tasks a successful orchestrator run delegates.</summary>
+    public IReadOnlyList<DelegatedTaskSpec>? DelegatedTasks { get; init; }
 
     public bool Succeeded => Status == RunStatus.Succeeded;
 

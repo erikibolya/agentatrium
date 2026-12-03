@@ -1,0 +1,121 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Web.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace AgentAtrium.Tests.Database;
+
+/// <summary>A new project is persisted with its repository and a runnable default roster.</summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class ProjectServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    [Fact]
+    public async Task CreateAsync_PersistsTheProjectAndTheMappedRoster()
+    {
+        await Database.SeedAsync();
+        var service = new ProjectService(Database.CreateFactory(), TimeProvider.System);
+
+        var result = await service.CreateAsync(new ProjectCreateInput
+        {
+            Name = "Second floor",
+            RepoPath = @"D:\dev\SecondFloor",
+            DefaultBranch = "dev",
+            VerifyCommand = "dotnet build SecondFloor.slnx",
+            ReviewMode = ReviewMode.Human,
+            BudgetUsd = 40m
+        });
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.NotNull(result.ProjectId);
+
+        await using var db = Database.CreateDbContext();
+        var project = await db.Projects
+            .Include(row => row.Agents)
+            .ThenInclude(agent => agent.Role)
+            .SingleAsync(row => row.Id == result.ProjectId);
+
+        Assert.Equal("Second floor", project.Name);
+        Assert.Equal(@"D:\dev\SecondFloor", project.RepoPath);
+        Assert.Equal("dev", project.DefaultBranch);
+        Assert.Equal("dotnet build SecondFloor.slnx", project.VerifyCommand);
+        Assert.Equal(40m, project.BudgetUsd);
+        Assert.Equal("Reviewer", project.ReviewerRoleName);
+
+        var roster = project.Agents.OrderBy(agent => agent.DeskIndex).ToArray();
+        Assert.Equal(
+            ["Aria", "Milo", "Nova", "Iris", "Lina"],
+            roster.Select(agent => agent.DisplayName).ToArray());
+        Assert.All(roster, agent => Assert.Equal(AgentState.Idle, agent.State));
+        Assert.All(roster, agent => Assert.Equal(project.Id, agent.ProjectId));
+        Assert.Contains(roster, agent => agent.Role.Name == "Reviewer" && agent.DisplayName == "Iris");
+    }
+
+    [Fact]
+    public async Task CreateAsync_RejectsADuplicateNameAndABlankRepository()
+    {
+        await Database.SeedAsync();
+        var service = new ProjectService(Database.CreateFactory(), TimeProvider.System);
+
+        var duplicate = await service.CreateAsync(new ProjectCreateInput
+        {
+            Name = "agentatrium",
+            RepoPath = @"D:\dev\duplicate"
+        });
+        Assert.False(duplicate.Succeeded);
+        Assert.Contains("already exists", duplicate.Error, StringComparison.OrdinalIgnoreCase);
+
+        var blank = await service.CreateAsync(new ProjectCreateInput
+        {
+            Name = "No repository",
+            RepoPath = " "
+        });
+        Assert.False(blank.Succeeded);
+        Assert.Contains("Repository path", blank.Error, StringComparison.OrdinalIgnoreCase);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(1, await db.Projects.CountAsync());
+    }
+}
+
+/// <summary>The projects page is the in-app path for creating and opening a project.</summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class ProjectsPageTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    [Fact]
+    public async Task ProjectsPage_CreatesAProjectAndOpensItsBoard()
+    {
+        await Database.SeedAsync();
+        var factory = Database.CreateFactory();
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<Microsoft.EntityFrameworkCore.IDbContextFactory<AgentAtrium.Infrastructure.Data.AtriumDbContext>>(factory);
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory, AgentAtrium.Web.Services.ProjectDirectory>();
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectService, AgentAtrium.Web.Services.ProjectService>();
+        services.AddSingleton<AgentAtrium.Web.Services.WorkerRegistryService>();
+        var navigation = new AgentAtrium.Tests.Web.StubNavigationManager();
+        services.AddSingleton<Microsoft.AspNetCore.Components.NavigationManager>(navigation);
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new AgentAtrium.Tests.Web.ComponentTestRenderer(provider);
+        var page = await renderer.RenderAsync<AgentAtrium.Web.Components.Pages.Projects>(
+            Microsoft.AspNetCore.Components.ParameterView.Empty);
+
+        var html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-testid=\"new-project-name\"", html);
+        Assert.Contains("AgentAtrium", html);
+
+        page.Component.Input.Name = "Created in the UI";
+        page.Component.Input.RepoPath = @"D:\dev\CreatedInUi";
+        page.Component.Input.DefaultBranch = "dev";
+        page.Component.Input.VerifyCommand = "dotnet build CreatedInUi.slnx";
+
+        await renderer.Dispatcher.InvokeAsync(() => page.Component.CreateAsync());
+
+        await using var db = Database.CreateDbContext();
+        var project = await db.Projects.AsNoTracking().SingleAsync(row => row.Name == "Created in the UI");
+        Assert.Equal(@"D:\dev\CreatedInUi", project.RepoPath);
+        Assert.Equal(5, await db.Agents.CountAsync(agent => agent.ProjectId == project.Id));
+        Assert.Contains(navigation.Navigations, target => target.Contains($"?project={project.Id}"));
+    }
+}

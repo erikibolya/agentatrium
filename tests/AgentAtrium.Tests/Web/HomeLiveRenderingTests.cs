@@ -35,6 +35,16 @@ public sealed class HomeLiveRenderingTests
     private static readonly Guid TaskId = Guid.Parse("33333333-3333-4333-8333-333333333333");
     private static readonly Guid RunIdA = Guid.Parse("44444444-4444-4444-8444-444444444444");
     private static readonly Guid RunIdB = Guid.Parse("55555555-5555-4555-8555-555555555555");
+    private static readonly Guid ActiveTaskId = Guid.Parse("a1111111-1111-4111-8111-111111111111");
+    private static readonly Guid ReviewTaskId = Guid.Parse("a2222222-2222-4222-8222-222222222222");
+    private static readonly Guid ActiveGoalId = Guid.Parse("a3333333-3333-4333-8333-333333333333");
+    private static readonly Guid ActiveStepId = Guid.Parse("a4444444-4444-4444-8444-444444444444");
+    private static readonly Guid ActiveStepDoneId = Guid.Parse("a5555555-5555-4555-8555-555555555555");
+    private static readonly Guid DoneTaskId = Guid.Parse("d1111111-1111-4111-8111-111111111111");
+    private static readonly Guid DoneGoalId = Guid.Parse("d2222222-2222-4222-8222-222222222222");
+    private static readonly Guid DoneStepOneId = Guid.Parse("d3333333-3333-4333-8333-333333333333");
+    private static readonly Guid DoneStepTwoId = Guid.Parse("d4444444-4444-4444-8444-444444444444");
+    private static readonly Guid TabRunId = Guid.Parse("e1111111-1111-4111-8111-111111111111");
 
     [Fact]
     public async Task Home_RendersThePersistedRunEvidenceAndNotTheRemovedFakeScript()
@@ -91,6 +101,760 @@ public sealed class HomeLiveRenderingTests
         Assert.DoesNotContain(">Pause<", rendered);
         Assert.DoesNotContain(">Stop<", rendered);
         Assert.DoesNotContain("Review request", rendered);
+    }
+
+    [Fact]
+    public async Task Home_ProjectSwitcher_ListsEveryProjectAndLoadsTheSelectedBoard()
+    {
+        var projectA = Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+        var projectB = Guid.Parse("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+        ProjectSummary[] projects =
+        [
+            new(projectA, "Project A"),
+            new(projectB, "Project B")
+        ];
+        var first = BuildSnapshot(
+            "Project A",
+            "Board task A",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectA,
+            projects);
+        var second = BuildSnapshot(
+            "Project B",
+            "Board task B",
+            [Agent(NovaId, "Nova", AgentState.Working, "Task B")],
+            latestRun: null,
+            projectB,
+            projects);
+        var dashboard = new SelectingDashboardService(first, second);
+
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        Assert.Contains("Aria", host.Html);
+
+        await host.InvokeAsync(() => host.Page.SelectProjectAsync(
+            new ChangeEventArgs { Value = projectB.ToString() }));
+
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("Nova"),
+            "the selected project's team");
+        Assert.Equal(projectB, dashboard.LastProjectId);
+        Assert.DoesNotContain("Aria", host.Html);
+        Assert.Contains(
+            host.Js.RuntimeCalls,
+            call => call.Identifier == "history.replaceState" &&
+                call.Args is { Length: >= 3 } &&
+                call.Args[2]?.ToString() == $"/?project={projectB}");
+    }
+
+    [Fact]
+    public async Task Home_SelectedGoal_ListsItsFeatureChildrenAndTheChildLinksBack()
+    {
+        var parent = new TaskCard(
+            TaskId,
+            "Vrchní menu",
+            "Orchestrator",
+            WorkItemStatus.Done,
+            2,
+            null,
+            null,
+            null,
+            Now.AddMinutes(-5),
+            "Make the menu stable.",
+            Now.AddHours(-1),
+            LatestRun: null,
+            ChildTaskCount: 2,
+            ChildTasksDone: 1);
+        var child = new TaskCard(
+            Guid.Parse("66666666-6666-4666-8666-666666666666"),
+            "Unify the top menu",
+            "Programmer",
+            WorkItemStatus.Ready,
+            2,
+            null,
+            null,
+            null,
+            null,
+            "Implement the shared header.",
+            Now.AddMinutes(-2),
+            LatestRun: null,
+            ParentTaskId: TaskId,
+            ParentTitle: "Vrchní menu");
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")) with
+        {
+            Tasks = BoardOrdering.Sort([parent, child])
+        };
+        var dashboard = new SequenceDashboardService(snapshot);
+
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(parent));
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"goal-children\""),
+            "the goal's feature children");
+        Assert.Contains("Unify the top menu", host.Html);
+        Assert.Contains("Feature tasks", host.Html);
+
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(child));
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"task-parent-link\""),
+            "the child's parent link");
+        Assert.Contains("Part of goal", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_ModalSendsTheMessageToAriaAndReloadsTheBoard()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var dashboard = new SequenceDashboardService(snapshot, snapshot);
+        var intake = new RecordingIntakeService();
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            intake);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        Assert.Contains("data-testid=\"new-task-modal\"", host.Html);
+        Assert.Contains("Talk to Aria", host.Html);
+        Assert.Contains("data-testid=\"new-task-message\"", host.Html);
+
+        host.Page.IntakeText = "Make the top menu stable and keep the steps under one feature.";
+
+        await host.InvokeAsync(() => host.Page.SendIntakeAsync());
+
+        Assert.NotNull(intake.LastProjectId);
+        Assert.Equal("Make the top menu stable and keep the steps under one feature.", intake.LastMessage);
+        Assert.Contains("Sent to Aria", host.Html);
+        Assert.Equal(2, dashboard.Calls);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_ModalExplainsThatAriaOwnsTheIntake()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var dashboard = new SequenceDashboardService(snapshot);
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+
+        Assert.Contains("split it into tasks", host.Html);
+        Assert.Contains("data-testid=\"new-task-send\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_ModalShowsThePasteHintAndTheAttachmentCounter()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+
+        await BoundedWait.UntilAsync(
+            () => host.Js.Module.CallsFor("init").Any(call => (call.Args?[0] as string) == "intake-composer"),
+            "the composer paste bridge");
+
+        Assert.Contains("id=\"intake-composer\"", host.Html);
+        Assert.Contains("data-testid=\"intake-paste-hint\"", host.Html);
+        Assert.Contains("Paste images or files with Ctrl+V", host.Html);
+
+        // The counter is part of the opened modal, before anything is attached.
+        Assert.Contains("0/5 · max 10 MB", host.Html);
+
+        var init = Assert.Single(host.Js.Module.CallsFor("init"));
+        Assert.Equal("intake-composer", init.Args?[0] as string);
+        Assert.IsType<DotNetObjectReference<Home>>(init.Args?[1]);
+
+        await host.InvokeAsync(() => host.Page.IntakeText = "Keep this message in the textarea");
+
+        Assert.Contains("data-testid=\"new-task-message\"", host.Html);
+        Assert.Contains("Keep this message in the textarea", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_PasteAddsAnImagePreviewAndAFileChip()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+        [
+            Pasted("pasted-shot.png", "image/png", [0x89, 0x50, 0x4E, 0x47]),
+            Pasted("notes.txt", "text/plain", "hello"u8.ToArray())
+        ]));
+
+        Assert.Equal(2, host.Page.IntakeAttachments.Count);
+        Assert.Equal("pasted-shot.png", host.Page.IntakeAttachments[0].FileName);
+        Assert.Equal("notes.txt", host.Page.IntakeAttachments[1].FileName);
+
+        var html = host.Html;
+        Assert.Equal(2, CountOccurrences(html, "data-testid=\"intake-attachment\""));
+        Assert.Contains("data:image/png;base64,", html);
+        Assert.Contains("<img", html);
+        Assert.Contains("alt=\"pasted-shot.png\"", html);
+        Assert.Contains(">FILE</span>", html);
+        Assert.Contains("pasted-shot.png", html);
+        Assert.Contains("notes.txt", html);
+        Assert.Contains("2/5 · max 10 MB", html);
+        Assert.DoesNotContain("data-testid=\"new-task-error\"", html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_RemoveAttachmentDropsItAndUpdatesTheCounter()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+        [
+            Pasted("pasted-shot.png", "image/png", [0x89, 0x50, 0x4E, 0x47]),
+            Pasted("notes.txt", "text/plain", "hello"u8.ToArray())
+        ]));
+
+        Assert.Equal(2, host.Page.IntakeAttachments.Count);
+        Assert.Equal(2, CountOccurrences(host.Html, "data-testid=\"intake-attachment\""));
+        Assert.Contains("aria-label=\"Remove pasted-shot.png\"", host.Html);
+        Assert.Contains("aria-label=\"Remove notes.txt\"", host.Html);
+
+        await host.InvokeAsync(() => host.Page.RemoveIntakeAttachment(host.Page.IntakeAttachments[0]));
+
+        Assert.Single(host.Page.IntakeAttachments);
+        Assert.Equal("notes.txt", host.Page.IntakeAttachments[0].FileName);
+        Assert.Equal(1, CountOccurrences(host.Html, "data-testid=\"intake-attachment\""));
+        Assert.DoesNotContain("pasted-shot.png", host.Html);
+        Assert.DoesNotContain("data:image/png;base64,", host.Html);
+        Assert.Contains("notes.txt", host.Html);
+        Assert.Contains("1/5 · max 10 MB", host.Html);
+
+        await host.InvokeAsync(() => host.Page.RemoveIntakeAttachment(host.Page.IntakeAttachments[0]));
+
+        Assert.Empty(host.Page.IntakeAttachments);
+        Assert.DoesNotContain("data-testid=\"intake-attachment\"", host.Html);
+        Assert.Contains("0/5 · max 10 MB", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_PasteRejectsTheSixthAttachmentWithTheFiveAttachmentError()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+        [
+            Pasted("one.txt", "text/plain", [1]),
+            Pasted("two.txt", "text/plain", [2]),
+            Pasted("three.txt", "text/plain", [3]),
+            Pasted("four.txt", "text/plain", [4]),
+            Pasted("five.txt", "text/plain", [5])
+        ]));
+        Assert.Equal(5, host.Page.IntakeAttachments.Count);
+
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+            [Pasted("six.txt", "text/plain", [6])]));
+
+        Assert.Equal(5, host.Page.IntakeAttachments.Count);
+        Assert.DoesNotContain("six.txt", host.Page.IntakeAttachments.Select(a => a.FileName));
+        Assert.Contains("At most 5 attachments are allowed.", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_PasteRejectsAFileOverFiveMegabytes()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+        [
+            Pasted("too-big.bin", "application/octet-stream",
+                new byte[TaskIntakeService.MaxAttachmentBytes + 1])
+        ]));
+
+        Assert.Empty(host.Page.IntakeAttachments);
+        Assert.Contains("too-big.bin is larger than the 5 MB limit.", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_PasteRejectsATotalOverTenMegabytes()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+        [
+            Pasted("first.bin", "application/octet-stream", new byte[TaskIntakeService.MaxAttachmentBytes]),
+            Pasted("second.bin", "application/octet-stream", new byte[TaskIntakeService.MaxAttachmentBytes])
+        ]));
+        Assert.Equal(2, host.Page.IntakeAttachments.Count);
+
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+            [Pasted("overflow.bin", "application/octet-stream", [1])]));
+
+        Assert.Equal(2, host.Page.IntakeAttachments.Count);
+        Assert.Contains("Attachments exceed the 10 MB total limit.", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_EmptyOrTextOnlyPasteAddsNoAttachments()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        const string typed = "A message typed before a text-only clipboard paste.";
+        await host.InvokeAsync(() => host.Page.IntakeText = typed);
+
+        // The script never calls .NET for a text-only paste; the entry point still has to be
+        // idempotent when it is invoked with no files, and the typed message must survive.
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync([]));
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+        [
+            new Home.PastedAttachment(null, null, null),
+            new Home.PastedAttachment("", "", "")
+        ]));
+
+        Assert.Empty(host.Page.IntakeAttachments);
+        Assert.Equal(typed, host.Page.IntakeText);
+        Assert.Contains(typed, host.Html);
+        Assert.Contains("0/5 · max 10 MB", host.Html);
+        Assert.DoesNotContain("data-testid=\"intake-attachment\"", host.Html);
+        Assert.DoesNotContain("data-testid=\"new-task-error\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_SendForwardsPastedAttachments()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var intake = new RecordingIntakeService();
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot, snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            intake);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+        [
+            Pasted("pasted-shot.png", "image/png", [0x89, 0x50, 0x4E, 0x47]),
+            Pasted("notes.txt", "text/plain", "keep me"u8.ToArray())
+        ]));
+        host.Page.IntakeText = "Use the pasted screenshot and notes.";
+
+        await host.InvokeAsync(() => host.Page.SendIntakeAsync());
+
+        Assert.Equal("Use the pasted screenshot and notes.", intake.LastMessage);
+        Assert.Equal(2, intake.LastAttachments.Count);
+        Assert.Equal("pasted-shot.png", intake.LastAttachments[0].FileName);
+        Assert.Equal("image/png", intake.LastAttachments[0].ContentType);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, intake.LastAttachments[0].Bytes);
+        Assert.Equal("notes.txt", intake.LastAttachments[1].FileName);
+        Assert.Equal("keep me"u8.ToArray(), intake.LastAttachments[1].Bytes);
+        Assert.Contains("Sent to Aria", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_ClosingTheModalDestroysThePasteBridge()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await BoundedWait.UntilAsync(
+            () => host.Js.Module.CallsFor("init").Any(call => (call.Args?[0] as string) == "intake-composer"),
+            "the composer paste bridge");
+
+        await host.InvokeAsync(() => host.Page.CloseNewTaskAsync());
+
+        Assert.DoesNotContain("data-testid=\"new-task-modal\"", host.Html);
+        Assert.Single(host.Js.Module.CallsFor("destroy"));
+        Assert.True(host.Js.Module.Disposed, "Closing the modal must dispose the paste module.");
+    }
+
+    [Fact]
+    public async Task Home_DetailSidebar_IsTheSingleScrollContainerForLongTaskText()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "A task with a lot of detail",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null);
+        var task = snapshot.Tasks.Single();
+        snapshot = snapshot with
+        {
+            Tasks = [task with { Description = string.Join(" ", Enumerable.Repeat("Long detail", 120)) }]
+        };
+
+        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var sidebar = ExtractTag(html, "data-testid=\"board-detail-sidebar\"");
+        Assert.Contains("overflow-y-auto", sidebar);
+        Assert.Contains("min-h-0", sidebar);
+
+        var agentPanel = ExtractTag(html, "data-testid=\"agent-run-panel\"");
+        Assert.DoesNotContain("overflow-y-auto", agentPanel);
+    }
+
+    private static string ExtractTag(string html, string marker)
+    {
+        var start = html.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Missing {marker}.");
+        var end = html.IndexOf('>', start);
+        Assert.True(end > start, $"The tag containing {marker} did not close.");
+        return html[start..end];
+    }
+
+    private static string ExtractBoardSection(string html)
+    {
+        var start = html.IndexOf("data-testid=\"board\"", StringComparison.Ordinal);
+        Assert.True(start >= 0, "Missing the board section.");
+        var end = html.IndexOf("</section>", start, StringComparison.Ordinal);
+        Assert.True(end > start, "The board section did not close.");
+        return html[start..end];
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_DefaultToActiveAndRenderOnlyActiveTasksWithCounts()
+    {
+        var snapshot = BuildTabSnapshot();
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService().Add(BuildRunDetail(TabRunId, "Tab run summary.")),
+            TimeSpan.Zero);
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+        var board = WebUtility.HtmlDecode(ExtractBoardSection(html));
+
+        // Exactly two tabs, Active selected, both counts in their labels.
+        Assert.Equal(2, CountOccurrences(html, "role=\"tab\""));
+        Assert.Contains("aria-selected=\"true\"", ExtractTag(html, "data-testid=\"board-tab-active\""));
+        Assert.Contains("aria-selected=\"false\"", ExtractTag(html, "data-testid=\"board-tab-done\""));
+        Assert.Equal("3", TextOf(html, "data-testid=\"board-tab-active-count\""));
+        Assert.Equal("2", TextOf(html, "data-testid=\"board-tab-done-count\""));
+        Assert.Contains("data-board-tab=\"active\"", html);
+
+        // Only the active list is in the DOM; the old stacked heading and disclosure are gone.
+        Assert.Contains("Running intake", board);
+        Assert.Contains("Review the gate", board);
+        Assert.Contains("Goal in flight", board);
+        Assert.DoesNotContain("Shipped pipeline", board);
+        Assert.DoesNotContain("Completed rollout", board);
+        Assert.DoesNotContain("data-testid=\"done-tasks\"", html);
+        Assert.DoesNotContain(">Active tasks<", rendered);
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_DoneShowsOnlyDoneTasksAndKeepsTheCounts()
+    {
+        var snapshot = BuildTabSnapshot();
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.SelectBoardTab("done"));
+
+        var html = host.Html;
+        var board = WebUtility.HtmlDecode(ExtractBoardSection(html));
+
+        Assert.Contains("data-board-tab=\"done\"", html);
+        Assert.Contains("aria-selected=\"true\"", ExtractTag(html, "data-testid=\"board-tab-done\""));
+        Assert.Contains("aria-selected=\"false\"", ExtractTag(html, "data-testid=\"board-tab-active\""));
+        Assert.Equal("3", TextOf(html, "data-testid=\"board-tab-active-count\""));
+        Assert.Equal("2", TextOf(html, "data-testid=\"board-tab-done-count\""));
+
+        Assert.Contains("Shipped pipeline", board);
+        Assert.Contains("Completed rollout", board);
+        Assert.DoesNotContain("Running intake", board);
+        Assert.DoesNotContain("Review the gate", board);
+        Assert.DoesNotContain("Goal in flight", board);
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_RenderTheEmptyStateOfTheSelectedList()
+    {
+        var doneOnly = BuildTabSnapshot(includeActive: false);
+        await using (var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(doneOnly),
+            new FakeRunQueryService(),
+            TimeSpan.Zero))
+        {
+            Assert.Contains("No active tasks.", WebUtility.HtmlDecode(host.Html));
+
+            await host.InvokeAsync(() => host.Page.SelectBoardTab("done"));
+
+            var board = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
+            Assert.Contains("Shipped pipeline", board);
+            Assert.DoesNotContain("No active tasks.", board);
+        }
+
+        var activeOnly = BuildTabSnapshot(includeDone: false);
+        await using (var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(activeOnly),
+            new FakeRunQueryService(),
+            TimeSpan.Zero))
+        {
+            Assert.Contains("Running intake", WebUtility.HtmlDecode(ExtractBoardSection(host.Html)));
+
+            await host.InvokeAsync(() => host.Page.SelectBoardTab("done"));
+
+            var board = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
+            Assert.Contains("Nothing has shipped yet.", board);
+            Assert.DoesNotContain("Running intake", board);
+        }
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_GoalRowsExpandAndCollapseInBothTabs()
+    {
+        var snapshot = BuildTabSnapshot();
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        var activeGoal = snapshot.Tasks.Single(task => task.Id == ActiveGoalId);
+
+        Assert.Contains("aria-expanded=\"false\"", ExtractGoalToggle(host.Html, ActiveGoalId));
+        await host.InvokeAsync(() => host.Page.ToggleGoal(activeGoal));
+        Assert.Contains("aria-expanded=\"true\"", ExtractGoalToggle(host.Html, ActiveGoalId));
+        Assert.Contains("Step one of the goal", WebUtility.HtmlDecode(host.Html));
+        Assert.Contains("Step two of the goal", WebUtility.HtmlDecode(host.Html));
+
+        await host.InvokeAsync(() => host.Page.SelectBoardTab("done"));
+        var doneGoal = snapshot.Tasks.Single(task => task.Id == DoneGoalId);
+
+        Assert.Contains("aria-expanded=\"false\"", ExtractGoalToggle(host.Html, DoneGoalId));
+        await host.InvokeAsync(() => host.Page.ToggleGoal(doneGoal));
+
+        var doneHtml = host.Html;
+        var rendered = WebUtility.HtmlDecode(doneHtml);
+        Assert.Contains("aria-expanded=\"true\"", ExtractGoalToggle(doneHtml, DoneGoalId));
+        Assert.Contains("Rollout north", rendered);
+        Assert.Contains("Rollout south", rendered);
+
+        await host.InvokeAsync(() => host.Page.ToggleGoal(doneGoal));
+        Assert.Contains("aria-expanded=\"false\"", ExtractGoalToggle(host.Html, DoneGoalId));
+        Assert.DoesNotContain("Rollout north", WebUtility.HtmlDecode(host.Html));
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_SwitchingKeepsTheSelectedRunEvidenceAndExpandedGoal()
+    {
+        var snapshot = BuildTabSnapshot();
+        var runQuery = new FakeRunQueryService()
+            .Add(BuildRunDetail(TabRunId, "Tab switch run summary."));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            runQuery,
+            TimeSpan.Zero);
+
+        var activeTask = snapshot.Tasks.Single(task => task.Id == ActiveTaskId);
+        var activeGoal = snapshot.Tasks.Single(task => task.Id == ActiveGoalId);
+
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(activeTask));
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("Tab switch run summary."),
+            "the selected task's run detail");
+        await host.InvokeAsync(() => host.Page.ToggleGoal(activeGoal));
+
+        Assert.Contains("data-testid=\"board-detail-sidebar\"", host.Html);
+
+        await host.InvokeAsync(() => host.Page.SelectBoardTab("done"));
+        var doneHtml = host.Html;
+        var doneRendered = WebUtility.HtmlDecode(doneHtml);
+        Assert.Contains("data-testid=\"board-detail-sidebar\"", doneHtml);
+        Assert.Contains("data-testid=\"task-run-panel\"", doneHtml);
+        Assert.Contains($"data-run-id=\"{TabRunId}\"", doneHtml);
+        Assert.Contains("Tab switch run summary.", doneRendered);
+        Assert.Contains("Shipped pipeline", WebUtility.HtmlDecode(ExtractBoardSection(doneHtml)));
+        Assert.DoesNotContain("Step one of the goal", WebUtility.HtmlDecode(ExtractBoardSection(doneHtml)));
+
+        // Round trip twice: expanded goals and the selected row are component state, not tab state.
+        await host.InvokeAsync(() => host.Page.SelectBoardTab("active"));
+        await host.InvokeAsync(() => host.Page.SelectBoardTab("done"));
+        await host.InvokeAsync(() => host.Page.SelectBoardTab("active"));
+
+        var backHtml = host.Html;
+        var backRendered = WebUtility.HtmlDecode(backHtml);
+        Assert.Contains("Tab switch run summary.", backRendered);
+        Assert.Contains("Step one of the goal", backRendered);
+        Assert.Contains("aria-expanded=\"true\"", ExtractGoalToggle(backHtml, ActiveGoalId));
+        Assert.Contains("border-[#38bdf8]/55", ExtractRowTag(backHtml, ActiveTaskId));
+        Assert.DoesNotContain("border-[#38bdf8]/55", ExtractRowTag(backHtml, ReviewTaskId));
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_KeepTheNewTaskButtonAndTheLiveRefreshAfterASwitch()
+    {
+        var first = BuildTabSnapshot();
+        var second = BuildTabSnapshot(
+            activeTaskTitle: "Running intake, refreshed",
+            doneTaskTitle: "Shipped pipeline, refreshed");
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(first, second),
+            new FakeRunQueryService(),
+            TimeSpan.FromMilliseconds(200));
+
+        Assert.Contains("data-testid=\"new-task-button\"", host.Html);
+        Assert.Contains("data-live=\"live\"", host.Html);
+
+        await host.InvokeAsync(() => host.Page.SelectBoardTab("done"));
+        Assert.Contains("data-testid=\"new-task-button\"", host.Html);
+        Assert.Contains("data-testid=\"board-tab-done\"", host.Html);
+
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("Shipped pipeline, refreshed"),
+            "the refreshed Done tab after the switch");
+
+        var html = host.Html;
+        var board = WebUtility.HtmlDecode(ExtractBoardSection(html));
+        Assert.Contains("data-board-tab=\"done\"", html);
+        Assert.Contains("data-testid=\"new-task-button\"", html);
+        Assert.Contains("data-live=\"live\"", html);
+        Assert.Contains("Shipped pipeline, refreshed", board);
+        Assert.DoesNotContain("Running intake", board);
+    }
+
+    private static string ExtractGoalToggle(string html, Guid goalId)
+    {
+        var goal = html.IndexOf($"data-goal-id=\"{goalId}\"", StringComparison.Ordinal);
+        Assert.True(goal >= 0, $"Missing the goal row {goalId}.");
+        var toggle = html.IndexOf("data-testid=\"goal-toggle\"", goal, StringComparison.Ordinal);
+        Assert.True(toggle > goal, $"The goal row {goalId} has no chevron.");
+        var tagStart = html.LastIndexOf('<', toggle);
+        var tagEnd = html.IndexOf('>', toggle);
+        return html[tagStart..(tagEnd + 1)];
+    }
+
+    private static string ExtractRowTag(string html, Guid taskId)
+    {
+        var marker = $"data-task-id=\"{taskId}\"";
+        var start = html.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Missing the task row {taskId}.");
+        var tagStart = html.LastIndexOf('<', start);
+        var tagEnd = html.IndexOf('>', start);
+        return html[tagStart..(tagEnd + 1)];
+    }
+
+    private static string TextOf(string html, string marker)
+    {
+        var start = html.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Missing {marker}.");
+        var openEnd = html.IndexOf('>', start);
+        var close = html.IndexOf('<', openEnd + 1);
+        Assert.True(openEnd > start && close > openEnd, $"The element containing {marker} has no text.");
+        return html[(openEnd + 1)..close].Trim();
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+
+        return count;
     }
 
     [Fact]
@@ -190,6 +954,54 @@ public sealed class HomeLiveRenderingTests
         Assert.DoesNotContain("Live · updated", rendered);
         Assert.DoesNotContain("Aria", rendered);
         Assert.DoesNotContain("Demo data", rendered);
+    }
+
+    [Fact]
+    public async Task Home_OfficeInitialView_RendersTheOfficeForTheSharedOfficeRoute()
+    {
+        var snapshot = BuildSnapshot(
+            "Office route project",
+            "Office route task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Plan the office route")],
+            latestRun: null);
+
+        var html = await RenderHtmlAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            initialView: "office");
+
+        Assert.Contains("data-testid=\"office\"", html);
+        Assert.Contains("data-testid=\"pixel-office\"", html);
+        Assert.DoesNotContain("data-testid=\"board\"", html);
+        Assert.Contains("data-testid=\"nav-office\" aria-current=\"page\"", html);
+        Assert.Contains("data-testid=\"nav-runs\"", html);
+    }
+
+    [Fact]
+    public async Task Home_ViewSwitch_ReplacesTheAddressableUrlWithoutANavigation()
+    {
+        var snapshot = BuildSnapshot(
+            "Addressable project",
+            "Addressable task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Plan the addressable office")],
+            latestRun: null);
+
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.FromMilliseconds(200));
+
+        await host.InvokeAsync(host.Page.ShowOfficeAsync);
+        Assert.Contains("data-testid=\"office\"", host.Html);
+        Assert.Contains(host.Js.RuntimeCalls, call =>
+            call.Identifier == "history.replaceState" &&
+            (call.Args?[2] as string) == "/office");
+
+        await host.InvokeAsync(host.Page.ShowBoardAsync);
+        Assert.Contains("data-testid=\"board\"", host.Html);
+        Assert.Contains(host.Js.RuntimeCalls, call =>
+            call.Identifier == "history.replaceState" &&
+            (call.Args?[2] as string) == "/");
     }
 
     [Fact]
@@ -297,7 +1109,7 @@ public sealed class HomeLiveRenderingTests
             () => host.ContainsAsync("First run summary."),
             "the first run detail");
 
-        await host.InvokeAsync(host.Page.ShowOffice);
+        await host.InvokeAsync(host.Page.ShowOfficeAsync);
         Assert.Contains("data-testid=\"office\"", host.Html);
         Assert.DoesNotContain("data-testid=\"board-project-sidebar\"", host.Html);
         Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", host.Html);
@@ -311,7 +1123,7 @@ public sealed class HomeLiveRenderingTests
             }),
             "the refreshed office snapshot");
 
-        await host.InvokeAsync(host.Page.ShowBoard);
+        await host.InvokeAsync(host.Page.ShowBoardAsync);
         await BoundedWait.UntilAsync(
             () => host.ContainsAsync("Second run summary."),
             "the refreshed run detail");
@@ -348,7 +1160,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("data-testid=\"board-project-sidebar\"", host.Html);
         Assert.Contains("data-testid=\"board-detail-sidebar\"", host.Html);
 
-        await host.InvokeAsync(host.Page.ShowOffice);
+        await host.InvokeAsync(host.Page.ShowOfficeAsync);
         await BoundedWait.UntilAsync(
             () => host.Js.Module.CallsFor("init").Count > 0,
             "the office canvas init");
@@ -362,7 +1174,8 @@ public sealed class HomeLiveRenderingTests
         Assert.DoesNotContain("data-testid=\"board\"", officeHtml);
         Assert.DoesNotContain("data-testid=\"board-project-sidebar\"", officeHtml);
         Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", officeHtml);
-        Assert.DoesNotContain("Office task", officeHtml);
+        Assert.DoesNotContain("data-testid=\"board-panel\"", officeHtml);
+        Assert.DoesNotContain("data-testid=\"board-tab-active\"", officeHtml);
         Assert.DoesNotContain("No run selected.", officeHtml);
 
         var init = Assert.Single(host.Js.Module.CallsFor("init"));
@@ -388,7 +1201,7 @@ public sealed class HomeLiveRenderingTests
         var dashboard = new SequenceDashboardService(snapshot);
 
         await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.Zero);
-        await host.InvokeAsync(host.Page.ShowOffice);
+        await host.InvokeAsync(host.Page.ShowOfficeAsync);
         await BoundedWait.UntilAsync(
             () => host.Js.Module.CallsFor("init").Count > 0,
             "the office canvas init");
@@ -397,7 +1210,7 @@ public sealed class HomeLiveRenderingTests
         var reference = Assert.IsType<DotNetObjectReference<PixelOfficeView>>(init.Args?[2]);
         await host.InvokeAsync(() => reference.Value.SelectAgentAsync(NovaId.ToString()));
 
-        await host.InvokeAsync(host.Page.ShowBoard);
+        await host.InvokeAsync(host.Page.ShowBoardAsync);
 
         var rendered = WebUtility.HtmlDecode(host.Html);
         Assert.Contains("data-testid=\"agent-run-panel\"", host.Html);
@@ -417,7 +1230,7 @@ public sealed class HomeLiveRenderingTests
         var dashboard = new FailingRefreshDashboardService(first);
 
         await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.FromMilliseconds(100));
-        await host.InvokeAsync(host.Page.ShowOffice);
+        await host.InvokeAsync(host.Page.ShowOfficeAsync);
         await BoundedWait.UntilAsync(
             () => host.Js.Module.CallsFor("init").Count > 0,
             "the office canvas init");
@@ -507,7 +1320,10 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("Project B", host.Html);
     }
 
-    private static async Task<string> RenderHtmlAsync(IDashboardService dashboard, IRunQueryService runQuery)
+    private static async Task<string> RenderHtmlAsync(
+        IDashboardService dashboard,
+        IRunQueryService runQuery,
+        string? initialView = null)
     {
         var js = new FakeJSRuntime();
         var services = new ServiceCollection();
@@ -515,8 +1331,10 @@ public sealed class HomeLiveRenderingTests
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
         services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
         services.AddSingleton<IJSRuntime>(js);
+        services.AddSingleton<NavigationManager>(new TestNavigationManager());
         services.AddSingleton(dashboard);
         services.AddSingleton(runQuery);
+        services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
         AddBoardServices(services);
         services.AddRazorComponents();
 
@@ -525,7 +1343,13 @@ public sealed class HomeLiveRenderingTests
 
         return await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            var output = await renderer.RenderComponentAsync<Home>(ParameterView.Empty);
+            var parameters = initialView is null
+                ? ParameterView.Empty
+                : ParameterView.FromDictionary(new Dictionary<string, object?>
+                {
+                    ["InitialView"] = initialView
+                });
+            var output = await renderer.RenderComponentAsync<Home>(parameters);
             return output.ToHtmlString();
         });
     }
@@ -551,12 +1375,17 @@ public sealed class HomeLiveRenderingTests
         return host.Html;
     }
 
+    private static Home.PastedAttachment Pasted(string fileName, string contentType, byte[] bytes) =>
+        new(fileName, contentType, Convert.ToBase64String(bytes));
+
     private static DashboardSnapshot BuildSnapshot(
         string projectName,
         string taskTitle,
         IReadOnlyList<AgentCard> agents,
-        TaskRunEvidence? latestRun) => new(
-        null,
+        TaskRunEvidence? latestRun,
+        Guid? projectId = null,
+        IReadOnlyList<ProjectSummary>? projects = null) => new(
+        projectId,
         projectName,
         "/tmp/agentatrium",
         "dev",
@@ -579,7 +1408,169 @@ public sealed class HomeLiveRenderingTests
         ]),
         new OpenCodeHealth(false, null, "offline"),
         0,
-        new SupervisorSnapshot(false, string.Empty, "idle", null, null));
+        new SupervisorSnapshot(false, string.Empty, "idle", null, null),
+        projects);
+
+    private static DashboardSnapshot BuildTabSnapshot(
+        string projectName = "Tab project",
+        string activeTaskTitle = "Running intake",
+        string doneTaskTitle = "Shipped pipeline",
+        bool includeActive = true,
+        bool includeDone = true)
+    {
+        var run = new TaskRunEvidence(
+            TabRunId,
+            RunStatus.Succeeded,
+            1,
+            null,
+            0,
+            "aaaabbbbcccc",
+            "atrium/tabs",
+            0.31m,
+            Now.AddMinutes(-12),
+            Now.AddMinutes(-8));
+        var tasks = new List<TaskCard>();
+
+        if (includeActive)
+        {
+            tasks.Add(new TaskCard(
+                ActiveTaskId,
+                activeTaskTitle,
+                "Programmer",
+                WorkItemStatus.Running,
+                1,
+                "Aria",
+                "AR",
+                "#b8f36b",
+                Now.AddMinutes(-5),
+                "Active task description",
+                Now.AddHours(-1),
+                run));
+            tasks.Add(new TaskCard(
+                ReviewTaskId,
+                "Review the gate",
+                "Reviewer",
+                WorkItemStatus.Review,
+                2,
+                "Nova",
+                "NO",
+                "#38bdf8",
+                Now.AddMinutes(-4),
+                "Review task description",
+                Now.AddHours(-2)));
+            tasks.Add(new TaskCard(
+                ActiveGoalId,
+                "Goal in flight",
+                "Orchestrator",
+                WorkItemStatus.Running,
+                1,
+                "Aria",
+                "AR",
+                "#b8f36b",
+                Now.AddMinutes(-6),
+                "Active goal description",
+                Now.AddHours(-3),
+                ChildTaskCount: 2,
+                ChildTasksDone: 1));
+            tasks.Add(new TaskCard(
+                ActiveStepId,
+                "Step one of the goal",
+                "Programmer",
+                WorkItemStatus.Ready,
+                2,
+                "Aria",
+                "AR",
+                "#b8f36b",
+                null,
+                "Active step description",
+                Now.AddHours(-2),
+                ParentTaskId: ActiveGoalId,
+                ParentTitle: "Goal in flight"));
+            tasks.Add(new TaskCard(
+                ActiveStepDoneId,
+                "Step two of the goal",
+                "Programmer",
+                WorkItemStatus.Done,
+                3,
+                "Aria",
+                "AR",
+                "#b8f36b",
+                null,
+                "Active step description",
+                Now.AddHours(-2),
+                ParentTaskId: ActiveGoalId,
+                ParentTitle: "Goal in flight"));
+        }
+
+        if (includeDone)
+        {
+            tasks.Add(new TaskCard(
+                DoneTaskId,
+                doneTaskTitle,
+                "Programmer",
+                WorkItemStatus.Done,
+                2,
+                "Nova",
+                "NO",
+                "#38bdf8",
+                Now.AddMinutes(-20),
+                "Done task description",
+                Now.AddDays(-1)));
+            tasks.Add(new TaskCard(
+                DoneGoalId,
+                "Completed rollout",
+                "Orchestrator",
+                WorkItemStatus.Done,
+                1,
+                "Aria",
+                "AR",
+                "#b8f36b",
+                Now.AddMinutes(-30),
+                "Done goal description",
+                Now.AddDays(-2),
+                ChildTaskCount: 2,
+                ChildTasksDone: 2));
+            tasks.Add(new TaskCard(
+                DoneStepOneId,
+                "Rollout north",
+                "Programmer",
+                WorkItemStatus.Done,
+                1,
+                "Aria",
+                "AR",
+                "#b8f36b",
+                null,
+                "Done step description",
+                Now.AddDays(-2),
+                ParentTaskId: DoneGoalId,
+                ParentTitle: "Completed rollout"));
+            tasks.Add(new TaskCard(
+                DoneStepTwoId,
+                "Rollout south",
+                "Programmer",
+                WorkItemStatus.Done,
+                2,
+                "Aria",
+                "AR",
+                "#b8f36b",
+                null,
+                "Done step description",
+                Now.AddDays(-2),
+                ParentTaskId: DoneGoalId,
+                ParentTitle: "Completed rollout"));
+        }
+
+        return new DashboardSnapshot(
+            Guid.Parse("cccccccc-cccc-4ccc-8ccc-cccccccccccc"),
+            projectName,
+            "/tmp/agentatrium",
+            "dev",
+            [Agent(AriaId, "Aria", AgentState.Working, activeTaskTitle), Agent(NovaId, "Nova", AgentState.Idle, null)],
+            BoardOrdering.Sort(tasks),
+            new OpenCodeHealth(false, null, "offline"),
+            0,
+            new SupervisorSnapshot(false, string.Empty, "idle", null, null));
+    }
 
     private static AgentCard Agent(Guid id, string name, AgentState state, string? currentTask) => new(
         id,
@@ -644,6 +1635,7 @@ public sealed class HomeLiveRenderingTests
         services.AddSingleton<ITaskQueue>(new DapperTaskQueue(factory));
         services.AddSingleton<LoopControlService>();
         services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
     }
 
     private sealed class UnusedDbContextFactory : IDbContextFactory<AtriumDbContext>
@@ -679,6 +1671,42 @@ public sealed class HomeLiveRenderingTests
                 _calls++;
                 return Task.FromResult<DashboardSnapshot?>(snapshots[index]);
             }
+        }
+    }
+
+    private sealed class RecordingIntakeService : ITaskIntakeService
+    {
+        public Guid? LastProjectId { get; private set; }
+        public string? LastMessage { get; private set; }
+        public IReadOnlyList<IntakeAttachment> LastAttachments { get; private set; } = [];
+
+        public Task<IntakeResult> CreateAsync(
+            Guid projectId,
+            string message,
+            IReadOnlyList<IntakeAttachment> attachments,
+            CancellationToken cancellationToken = default)
+        {
+            LastProjectId = projectId;
+            LastMessage = message;
+            LastAttachments = attachments;
+            return Task.FromResult(IntakeResult.Created(Guid.NewGuid()));
+        }
+    }
+
+    private sealed class SelectingDashboardService(DashboardSnapshot first, DashboardSnapshot second) : IDashboardService
+    {
+        public Guid? LastProjectId { get; private set; }
+
+        public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
+            GetSnapshotAsync(null, cancellationToken);
+
+        public Task<DashboardSnapshot?> GetSnapshotAsync(
+            Guid? projectId,
+            CancellationToken cancellationToken = default)
+        {
+            LastProjectId = projectId;
+            return Task.FromResult<DashboardSnapshot?>(
+                projectId == second.ProjectId ? second : first);
         }
     }
 
@@ -804,7 +1832,8 @@ public sealed class HomeLiveRenderingTests
         public static async Task<HomeHost> StartAsync(
             IDashboardService dashboard,
             IRunQueryService runQuery,
-            TimeSpan refreshInterval)
+            TimeSpan refreshInterval,
+            ITaskIntakeService? intake = null)
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -812,9 +1841,11 @@ public sealed class HomeLiveRenderingTests
             services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
             var js = new FakeJSRuntime();
             services.AddSingleton<IJSRuntime>(js);
+            services.AddSingleton<NavigationManager>(new TestNavigationManager());
             services.AddSingleton(dashboard);
             services.AddSingleton(runQuery);
             AddBoardServices(services);
+            services.AddSingleton<ITaskIntakeService>(intake ?? new StubTaskIntakeService());
             services.AddRazorComponents();
 
             var provider = services.BuildServiceProvider();
@@ -858,6 +1889,15 @@ public sealed class HomeLiveRenderingTests
         {
             await _renderer.DisposeAsync();
             await _provider.DisposeAsync();
+        }
+    }
+
+    private sealed class TestNavigationManager : NavigationManager
+    {
+        public TestNavigationManager() => Initialize("http://localhost/", "http://localhost/");
+
+        protected override void NavigateToCore(string uri, bool forceLoad)
+        {
         }
     }
 

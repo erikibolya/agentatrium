@@ -4,6 +4,8 @@
     <Project Path="src/AgentAtrium.Infrastructure/AgentAtrium.Infrastructure.csproj" />
     <Project Path="src/AgentAtrium.Supervisor/AgentAtrium.Supervisor.csproj" />
     <Project Path="src/AgentAtrium.Web/AgentAtrium.Web.csproj" />
+    <Project Path="src/AgentAtrium.Worker.Core/AgentAtrium.Worker.Core.csproj" />
+    <Project Path="src/AgentAtrium.Worker/AgentAtrium.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj" />

@@ -1,10 +1,12 @@
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Infrastructure.Processes;
@@ -51,6 +53,7 @@ public static class DependencyInjection
         services.AddSingleton<ITaskQueue, DapperTaskQueue>();
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
         services.AddSingleton<IRunEventSink, RunEventStore>();
+        services.AddSingleton<IReviewEvidenceStore, ReviewEvidenceStore>();
 
         services.Configure<OpenCodeOptions>(configuration.GetSection("OpenCode"));
         services.AddHttpClient<IOpenCodeClient, OpenCodeClient>((sp, client) =>

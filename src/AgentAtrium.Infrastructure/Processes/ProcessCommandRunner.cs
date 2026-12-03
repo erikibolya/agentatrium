@@ -236,10 +236,14 @@ public sealed class ProcessCommandRunner : ICommandRunner
         IReadOnlyDictionary<string, string>? environment)
     {
         var isWindows = OperatingSystem.IsWindows();
+        var uncWorkingDirectory = isWindows && IsUncPath(workingDirectory);
         var startInfo = new ProcessStartInfo
         {
             FileName = isWindows ? _options.WindowsShell : resolvedUnixShell ?? _options.UnixShell,
-            WorkingDirectory = workingDirectory,
+            // cmd.exe refuses a UNC current directory and silently falls back to the Windows
+            // directory. pushd maps it to a temporary drive, then the command runs in the real
+            // worktree; the process itself must start from a local directory.
+            WorkingDirectory = uncWorkingDirectory ? Path.GetTempPath() : workingDirectory,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -253,7 +257,7 @@ public sealed class ProcessCommandRunner : ICommandRunner
             // ArgumentList lets .NET requote whitespace and double a trailing backslash, which
             // corrupts a cmd.exe command line (for example "echo hello C:\"). The caller already
             // supplies a complete shell command line, so pass it verbatim after the switches.
-            startInfo.Arguments = "/d /c " + commandLine;
+            startInfo.Arguments = BuildWindowsArguments(commandLine, workingDirectory);
         }
         else
         {
@@ -280,6 +284,14 @@ public sealed class ProcessCommandRunner : ICommandRunner
         ApplyEnvironment(startInfo, environment);
         return new ShellLaunch(startInfo, usesSetSid);
     }
+
+    internal static string BuildWindowsArguments(string commandLine, string workingDirectory) =>
+        IsUncPath(workingDirectory)
+            ? "/d /c pushd \"" + workingDirectory + "\" && " + commandLine
+            : "/d /c " + commandLine;
+
+    private static bool IsUncPath(string path) =>
+        path.StartsWith(@"\\", StringComparison.Ordinal);
 
     private void ApplyEnvironment(ProcessStartInfo startInfo, IReadOnlyDictionary<string, string>? environment)
     {

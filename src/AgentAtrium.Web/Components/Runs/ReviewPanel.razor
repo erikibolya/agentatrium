@@ -46,7 +46,29 @@
                 {
                     <span> — @review.Error</span>
                 }
-                <span class="mt-1 block text-amber-100/70">No approval was recorded. A human can still decide, but the reviewer evidence is missing.</span>
+                <span class="mt-1 block text-amber-100/70">No approval was recorded. The supervisor returns this run to the queue automatically; a human decision is not needed.</span>
+            </p>
+        }
+
+        @if (review.Verdict != ReviewVerdict.Approve)
+        {
+            <p data-testid="review-auto-retry" class="mt-2 rounded-xl border border-red-300/20 bg-red-300/[0.05] px-2.5 py-2 text-[10px] leading-4 text-red-100/90">
+                @if (review.Verdict == ReviewVerdict.Reject)
+                {
+                    <span>The reviewer rejected this run; it never waits for a human approval.</span>
+                }
+                else
+                {
+                    <span>The reviewer failed on this run; it never waits for a human approval.</span>
+                }
+                @if (Detail.Decision is { IsAutomatic: true })
+                {
+                    <span> The task was returned to the queue automatically.</span>
+                }
+                else if (Detail.TaskStatus == WorkItemStatus.Review)
+                {
+                    <span> The supervisor will return it to the queue on the next tick.</span>
+                }
             </p>
         }
 
@@ -122,6 +144,36 @@
         </p>
     }
 
+    @if (Detail.Screenshots is { Count: > 0 })
+    {
+        <div data-testid="review-screenshots" class="mt-3">
+            <div class="flex items-center justify-between gap-2">
+                <p class="font-mono text-[8px] uppercase tracking-[0.14em] text-slate-500">Screenshots</p>
+                <span data-testid="review-screenshot-count" class="rounded-full border border-white/10 bg-white/5 px-1.5 py-0.5 font-mono text-[8px] text-slate-400">@Detail.Screenshots.Count</span>
+            </div>
+            <div class="mt-2 grid grid-cols-2 gap-2">
+                @foreach (var screenshot in Detail.Screenshots)
+                {
+                    var url = ScreenshotUrl(screenshot.FileName);
+                    <figure data-testid="review-screenshot"
+                            data-file="@screenshot.FileName"
+                            class="overflow-hidden rounded-xl border border-white/10 bg-black/20">
+                        <a href="@url" target="_blank" rel="noreferrer" title="Open @screenshot.Title full size">
+                            <img src="@url" alt="@screenshot.Title" loading="lazy" class="h-28 w-full object-cover" />
+                        </a>
+                        <figcaption class="px-2.5 py-2">
+                            <p class="text-[10px] font-medium leading-4 text-slate-200">@screenshot.Title</p>
+                            @if (!string.IsNullOrWhiteSpace(screenshot.Caption))
+                            {
+                                <p class="mt-0.5 text-[9px] leading-4 text-slate-400">@screenshot.Caption</p>
+                            }
+                        </figcaption>
+                    </figure>
+                }
+            </div>
+        </div>
+    }
+
     @if (Detail.Decision is { } decision)
     {
         <div data-testid="review-decision"
@@ -134,6 +186,16 @@
             @if (!string.IsNullOrWhiteSpace(decision.Feedback))
             {
                 <p class="mt-1.5 whitespace-pre-wrap break-words text-[10px] leading-4 text-slate-300">@decision.Feedback</p>
+            }
+            @if (!string.IsNullOrWhiteSpace(decision.ErrorCode) || !string.IsNullOrWhiteSpace(decision.Error))
+            {
+                <p data-testid="review-decision-error" class="mt-1.5 break-words text-[10px] leading-4 text-amber-200">
+                    <span class="font-mono text-[9px] uppercase tracking-[0.08em]">@decision.ErrorCode</span>
+                    @if (!string.IsNullOrWhiteSpace(decision.Error))
+                    {
+                        <span> — @decision.Error</span>
+                    }
+                </p>
             }
             @if (decision.Decision == ReviewDecisionKind.Approve)
             {
@@ -169,7 +231,7 @@
     @if (Detail.CanDecide)
     {
         <div class="mt-3">
-            <label class="font-mono text-[8px] uppercase tracking-[0.14em] text-slate-500" for="review-feedback">Feedback for the next attempt (required to reject unless the reviewer already rejected with feedback)</label>
+            <label class="font-mono text-[8px] uppercase tracking-[0.14em] text-slate-500" for="review-feedback">Feedback for the next attempt (required to reject)</label>
             <textarea id="review-feedback"
                       data-testid="review-feedback"
                       @bind="_feedback"
@@ -177,7 +239,7 @@
                       disabled="@_busy"
                       class="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-2.5 py-2 font-mono text-[10px] leading-4 text-slate-200 outline-none transition focus:border-lime-300/40"></textarea>
             <p class="mt-1 text-[9px] leading-4 text-slate-600">
-                Approve merges the run branch into <span class="font-mono text-slate-400">@(string.IsNullOrWhiteSpace(Detail.ProjectDefaultBranch) ? "the project default branch" : Detail.ProjectDefaultBranch)</span> and prunes the worktree after a successful merge. AgentAtrium never auto-merges main or master. A reject keeps the worktree and returns the task to the queue with this feedback.
+                Only a reviewer-approved run is offered here. Approve merges the run branch into <span class="font-mono text-slate-400">@(string.IsNullOrWhiteSpace(Detail.ProjectDefaultBranch) ? "the project default branch" : Detail.ProjectDefaultBranch)</span> and prunes the worktree after a successful merge. AgentAtrium never auto-merges main or master. A reject keeps the worktree and returns the task to the queue with this feedback.
             </p>
 
             <div class="mt-2 flex flex-wrap gap-2">
@@ -202,7 +264,7 @@
     }
     else if (Detail.Decision is null)
     {
-        <p data-testid="review-not-decidable" class="mt-2 text-[10px] leading-4 text-slate-600">A human decision is not available for this run. Only a latest Succeeded run whose task is still in Review can be approved or rejected.</p>
+        <p data-testid="review-not-decidable" class="mt-2 text-[10px] leading-4 text-slate-600">A human decision is not available for this run. Only a reviewer-approved, latest Succeeded run whose task is still in Review can be approved or rejected; rejected and failed reviews retry automatically.</p>
     }
 
     @if (_message is not null)
@@ -296,6 +358,9 @@
         // approval rows after every action, including a failure.
         await OnDecided.InvokeAsync();
     }
+
+    private string ScreenshotUrl(string fileName) =>
+        $"/api/runs/{Detail.Id}/evidence/{Uri.EscapeDataString(fileName)}";
 
     private static string ExitTone(int? exitCode) => exitCode switch
     {

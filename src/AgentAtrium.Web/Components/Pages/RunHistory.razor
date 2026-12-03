@@ -3,20 +3,20 @@
 
 <PageTitle>AgentAtrium — Run history</PageTitle>
 
-<div class="min-h-screen bg-[#080b11]">
+<div class="min-h-screen bg-[#0b1120]">
     <RunsHeader />
 
     <main class="mx-auto max-w-[1500px] px-4 py-6 lg:px-6">
-        <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+        <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5 lg:p-6">
             <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
                 <div>
-                    <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300/80">History / Runs</p>
-                    <h1 class="mt-2 text-2xl font-semibold tracking-tight text-white lg:text-3xl">Run history</h1>
-                    <p class="mt-2 max-w-2xl text-sm leading-6 text-slate-400">Every persisted attempt, newest first. This view reads the database only; the reviewer verdict and the human decision come from persisted <span class="font-mono text-slate-300">Approvals</span> rows. Replay arrives with a later milestone.</p>
+                    <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">History / Runs</p>
+                    <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">Run history</h1>
+                    <p class="mt-2 max-w-2xl text-[14px] leading-6 text-[#94a3b8]">Every persisted attempt, newest first. This view reads the database only; the reviewer verdict and the human decision come from persisted <span class="font-mono text-[#cbd5e1]">Approvals</span> rows. Replay arrives with a later milestone.</p>
                 </div>
                 @if (_runs is { } runs)
                 {
-                    <span class="shrink-0 rounded-full border border-white/10 bg-white/[0.03] px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-slate-400">
+                    <span class="shrink-0 rounded-full border border-[#38bdf8]/25 bg-[#38bdf8]/10 px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">
                         @($"{runs.Count} run{(runs.Count == 1 ? "" : "s")}")
                     </span>
                 }
@@ -25,23 +25,23 @@
 
         @if (_runs is null)
         {
-            <p class="mt-6 rounded-3xl border border-white/10 bg-[#0b0f17]/60 p-6 text-sm text-slate-500">Loading runs…</p>
+            <p class="mt-6 rounded-2xl border border-[#334155] bg-[#111827] p-6 text-[14px] text-[#94a3b8]">Loading runs…</p>
         }
         else if (_runs.Count == 0)
         {
-            <section class="mt-6 rounded-3xl border border-dashed border-white/10 bg-[#0b0f17]/40 px-6 py-16 text-center">
-                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-slate-500">No runs recorded yet</p>
-                <h2 class="mt-3 text-xl font-semibold text-white">The history is empty.</h2>
-                <p class="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-400">A run appears here after the supervisor claims a task and records its first attempt. Nothing is generated for display.</p>
-                <a href="/" class="mt-5 inline-flex rounded-xl border border-white/10 bg-white/[0.02] px-4 py-2 text-[11px] font-medium text-slate-300 transition hover:border-white/20 hover:text-white">Back to the board</a>
+            <section class="mt-6 rounded-2xl border border-dashed border-[#334155] bg-[#111827]/60 px-6 py-16 text-center">
+                <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#94a3b8]">No runs recorded yet</p>
+                <h2 class="mt-3 text-[22px] font-semibold text-white">The history is empty.</h2>
+                <p class="mx-auto mt-2 max-w-md text-[14px] leading-6 text-[#94a3b8]">A run appears here after the supervisor claims a task and records its first attempt. Nothing is generated for display.</p>
+                <a href="/" class="mt-5 inline-flex rounded-xl border border-[#334155] bg-[#172033] px-4 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">Back to the board</a>
             </section>
         }
         else
         {
-            <div class="mt-6 overflow-x-auto rounded-3xl border border-white/10 bg-[#0b0f17]/70 scrollbar-thin">
+            <div class="mt-6 overflow-x-auto rounded-2xl border border-[#334155] bg-[#111827]/70 scrollbar-thin">
                 <table class="min-w-full text-left">
                     <thead>
-                        <tr class="border-b border-white/10 text-[10px] uppercase tracking-[0.16em] text-slate-500">
+                        <tr class="border-b border-[#334155] text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">
                             <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Run</th>
                             <th scope="col" class="px-4 py-3 font-medium">Task</th>
                             <th scope="col" class="px-4 py-3 font-medium">Agent</th>
@@ -55,47 +55,47 @@
                             <th scope="col" class="px-4 py-3 font-medium">Failure</th>
                         </tr>
                     </thead>
-                    <tbody class="divide-y divide-white/5">
+                    <tbody class="divide-y divide-[#243044]">
                         @foreach (var run in _runs)
                         {
-                            <tr class="align-top transition hover:bg-white/[0.03]">
+                            <tr class="align-top transition hover:bg-[#1e293b]">
                                 <td class="whitespace-nowrap px-4 py-3">
-                                    <a href="@RunUrl(run.Id)" class="font-mono text-[11px] text-lime-200/80 transition hover:text-lime-200">@RunDisplay.ShortId(run.Id)</a>
+                                    <a href="@RunUrl(run.Id)" class="font-mono text-[12px] text-[#7dd3fc] transition hover:text-white">@RunDisplay.ShortId(run.Id)</a>
                                 </td>
                                 <td class="min-w-[220px] px-4 py-3">
-                                    <a href="@RunUrl(run.Id)" class="text-sm font-medium text-white transition hover:text-lime-200">@run.TaskTitle</a>
+                                    <a href="@RunUrl(run.Id)" class="text-[14px] font-medium text-white transition hover:text-[#7dd3fc]">@run.TaskTitle</a>
                                 </td>
                                 <td class="px-4 py-3">
                                     <div class="flex items-center gap-2">
                                         <AgentAvatar Initials="@run.AgentInitials" Color="@run.AgentColor" Size="24" />
-                                        <span class="whitespace-nowrap text-xs text-slate-300">@run.AgentName</span>
+                                        <span class="whitespace-nowrap text-[12px] text-[#cbd5e1]">@run.AgentName</span>
                                     </div>
                                 </td>
-                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-slate-400">#@run.Attempt</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-[#94a3b8]">#@run.Attempt</td>
                                 <td class="whitespace-nowrap px-4 py-3"><RunStatusPill Status="run.Status" /></td>
                                 <td class="whitespace-nowrap px-4 py-3">
                                     @if (run.Decision is { } decision)
                                     {
                                         <span data-testid="history-review-decision"
                                               data-decision="@decision.Decision"
-                                              class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.08em] @decision.DecisionTone">@decision.DecisionLabel</span>
+                                              class="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] @decision.DecisionTone">@decision.DecisionLabel</span>
                                     }
                                     else if (run.Review is { } review)
                                     {
                                         <span data-testid="history-review-verdict"
                                               data-review="@review.Verdict"
-                                              class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.08em] @review.VerdictTone">@review.VerdictLabel</span>
+                                              class="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] @review.VerdictTone">@review.VerdictLabel</span>
                                     }
                                     else
                                     {
-                                        <span class="font-mono text-[10px] text-slate-600">@RunDisplay.Missing</span>
+                                        <span class="font-mono text-[11px] text-[#64748b]">@RunDisplay.Missing</span>
                                     }
                                 </td>
-                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[10px] text-slate-400">@RunDisplay.Timestamp(run.StartedAt)</td>
-                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[10px] text-slate-400">@RunDisplay.Timestamp(run.EndedAt)</td>
-                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[10px] text-slate-400">@RunDisplay.Duration(run.Duration)</td>
-                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[10px] text-slate-300">@RunDisplay.Cost(run.CostUsd)</td>
-                                <td class="min-w-[180px] px-4 py-3 text-xs text-slate-400">@RunDisplay.Text(run.FailureReason)</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">@RunDisplay.Timestamp(run.StartedAt)</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">@RunDisplay.Timestamp(run.EndedAt)</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">@RunDisplay.Duration(run.Duration)</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#cbd5e1]">@RunDisplay.Cost(run.CostUsd)</td>
+                                <td class="min-w-[180px] px-4 py-3 text-[12px] text-[#94a3b8]">@RunDisplay.Text(run.FailureReason)</td>
                             </tr>
                         }
                     </tbody>

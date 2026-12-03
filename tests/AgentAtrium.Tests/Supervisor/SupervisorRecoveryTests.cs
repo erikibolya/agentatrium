@@ -128,6 +128,30 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task RecoverAsync_RecoversAnExpiredLeaseInAStoppedProject()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Stopped);
+        var (taskId, runId) = await AddRunningTaskAsync(
+            graph,
+            "stopped-expired",
+            leaseOwner: "dead-worker",
+            leaseUntil: Now.AddMinutes(-1),
+            withRun: true);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var recovery = CreateRecovery(time, state);
+
+        Assert.Equal(1, await recovery.RecoverAsync());
+        Assert.Equal(1, state.Snapshot().LastRecoveredCount);
+        await AssertRecoveredAsync(taskId, runId);
+
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+    }
+
+    [Fact]
     public async Task RecoverAsync_WithNoExpiredLease_IsANoOp()
     {
         var time = new ManualTimeProvider(Now);
@@ -425,9 +449,10 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         RecordingRunExecutor? executor = null)
     {
         var factory = Database.CreateFactory();
+        var loopStore = new ProjectLoopStore(factory, time);
         var loop = new SupervisorLoop(
             factory,
-            new ProjectLoopStore(factory, time),
+            loopStore,
             queue,
             source,
             executor ?? new RecordingRunExecutor(),
@@ -448,9 +473,11 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         return new SupervisorWorker(
             loop,
             recovery,
+            new SupervisorKeepAlive(factory, loopStore, time, NullLogger<SupervisorKeepAlive>.Instance),
             state,
             new SupervisorSignal(time),
             events,
+            factory,
             options,
             time,
             NullLogger<SupervisorWorker>.Instance);
@@ -468,6 +495,7 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         {
             ProjectId = graph.Project.Id,
             Status = status,
+            StopReason = status == LoopStatus.Stopped ? LoopStopReason.StoppedByHuman : null,
             StartedAt = status is LoopStatus.Running or LoopStatus.Paused ? Now.AddHours(-1) : null,
             DeadlineAt = status is LoopStatus.Running or LoopStatus.Paused ? Now.AddHours(7) : null,
             UpdatedAt = Now.AddMinutes(-1),

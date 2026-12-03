@@ -1,0 +1,6 @@
+{"items":[
+{"file":"board-active-tab-1440.png","title":"Board Active tab at 1440 px","caption":"The old Active heading and stacked list are replaced by two counted tabs; Active is selected by default and the panel shows only active tasks."},
+{"file":"board-done-tab-1440.png","title":"Board Done tab at 1440 px","caption":"Selecting Done swaps the panel to shipped tasks while both tab counts and the New task button stay in place."},
+{"file":"board-active-goal-working-1440.png","title":"Board Active tab at 1440 px — collapsed goal with a running step","caption":"The collapsed goal row 'Refresh the board chips' shows the new pulsing Working · 1 step chip right after the existing Goal 2/3 pill, so a person can see that one of its subtasks is running without expanding the steps. The goal keeps its Delegated status."},
+{"file":"board-done-goal-no-working-badge-1440.png","title":"Board Done tab at 1440 px — finished goal without the working chip","caption":"A goal whose children are all done shows only Goal 2/2; the Working chip is absent because no child is running."}
+]}

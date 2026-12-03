@@ -4,9 +4,11 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Infrastructure.Processes;
@@ -30,6 +32,88 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
 {
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(20);
+
+    [Fact]
+    public async Task Execute_Orchestrator_ReturnsADelegationPlanWithoutAWorktreeOrVerify()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.AssistantReply = """
+            {"summary":"Split into implementation and QA.","tasks":[
+              {"role":"Programmer","title":"Implement the marker","description":"Write verified.marker.","acceptanceCriteria":"The verify command passes.","priority":1,"maxAttempts":3}
+            ]}
+            """;
+        var seeded = await SeedAsync(
+            repo,
+            claimed: false,
+            configureProject: project => project.VerifyCommand = null,
+            configureRole: role => role.Name = "Orchestrator");
+
+        // The orchestrator can only delegate to roles that have an agent in this project.
+        await using (var db = Database.CreateDbContext())
+        {
+            var programmer = new Role
+            {
+                Name = "Programmer",
+                AgentName = "build",
+                Model = "fake/fake-model",
+                SystemPrompt = "Implement one task.",
+                PermissionsJson = "{}"
+            };
+            db.Roles.Add(programmer);
+            db.Agents.Add(new AgentInstance
+            {
+                ProjectId = seeded.Project.Id,
+                Role = programmer,
+                DisplayName = "Milo",
+                Initials = "MI",
+                Color = "#a3e635",
+                DeskIndex = 1
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var claim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(claim);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim!, timeout.Token);
+
+        Assert.True(outcome.Succeeded, outcome.Feedback);
+        Assert.True(outcome.CompletesTask);
+        Assert.NotNull(outcome.DelegatedTasks);
+        var child = Assert.Single(outcome.DelegatedTasks!);
+        Assert.Equal("Programmer", child.RoleName);
+        Assert.Equal("Implement the marker", child.Title);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(RunStatus.Succeeded, stored.Run.Status);
+        Assert.Null(stored.Run.CommitSha);
+        Assert.Null(stored.Run.VerifyExitCode);
+        Assert.NotEqual(repo.Path, stored.Run.WorktreePath);
+        Assert.True(Directory.Exists(stored.Run.WorktreePath));
+        Assert.Contains("run.succeeded", stored.Events);
+        Assert.Contains("worktree.created", stored.Events);
+        Assert.DoesNotContain("verify.completed", stored.Events);
+        Assert.DoesNotContain("worktree.retained", stored.Events);
+
+        // The goal stays Running until the lifecycle applies the delegation.
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+            Assert.Equal(WorkItemStatus.Running, task.Status);
+        }
+    }
 
     [Fact]
     public async Task Execute_HappyPath_PersistsEveryCheckpointAndRetainsTheWorktree()
@@ -1075,6 +1159,66 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_WithAnAssignedWorker_StoresTheWorkerAndRendersTheMappedPromptPaths()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+
+        var workerId = Guid.NewGuid();
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Workers.Add(new WorkerNode
+            {
+                Id = workerId,
+                Name = "test-pc-" + Guid.NewGuid().ToString("N"),
+                TokenHash = WorkerTokens.Hash(WorkerTokens.Create()),
+                LastSeenAt = DateTimeOffset.UtcNow,
+                PathMappingsJson = System.Text.Json.JsonSerializer.Serialize(new[]
+                {
+                    new WorkerPathMapping(repo.Path, @"Z:\mapped")
+                })
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var seeded = await SeedAsync(repo, configureAgent: agent => agent.WorkerId = workerId);
+        var executor = CreateExecutor(new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.True(outcome.Succeeded, $"{outcome.Status} {outcome.FailureReason} {outcome.Feedback}");
+        await using var verify = Database.CreateDbContext();
+        var run = await verify.Runs.AsNoTracking().SingleAsync(row => row.Id == outcome.RunId!.Value);
+        Assert.Equal(workerId, run.WorkerId);
+        Assert.Contains(@"Z:\mapped", run.PromptText);
+        Assert.DoesNotContain(repo.Path, run.PromptText);
+    }
+
+    [Fact]
+    public async Task Execute_UsesTheAgentModelOverrideForThisProject()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+
+        var seeded = await SeedAsync(repo, configureAgent: agent => agent.Model = "deepseek/deepseek-flash");
+        var executor = CreateExecutor(new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.True(outcome.Succeeded, $"{outcome.Status} {outcome.FailureReason} {outcome.Feedback}");
+        var session = Assert.Single(server.Sessions);
+        Assert.NotNull(session.Model);
+        Assert.Equal("deepseek", session.Model!.ProviderId);
+        Assert.Equal("deepseek-flash", session.Model.Id);
+    }
+
+    [Fact]
     public async Task Execute_InvalidModel_ReturnsPromptFailedWithoutARunOrSession()
     {
         using var repo = new ToyRepoFixture();
@@ -1397,7 +1541,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         bool claimed = true,
         Action<TaskItem>? task = null,
         Action<Project>? configureProject = null,
-        Action<Role>? configureRole = null)
+        Action<Role>? configureRole = null,
+        Action<AgentInstance>? configureAgent = null)
     {
         var suffix = Guid.NewGuid().ToString("N");
         var project = new Project
@@ -1431,6 +1576,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             Color = "#ffffff",
             DeskIndex = 0
         };
+
+        configureAgent?.Invoke(agent);
 
         // Most tests create their claim directly, so the row must already look like the
         // post-claim state the queue writes. The happy path asks the real queue to claim instead.
@@ -1495,6 +1642,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             openCode,
             new ProcessCommandRunner(),
             events ?? new RunEventStore(factory, time),
+            new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(factory),
             Options.Create(settings ?? Settings()),
             time,
             NullLogger<RunExecutor>.Instance);
@@ -1618,8 +1767,9 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public virtual Task<WorktreeHandle> ResolveHandleAsync(
             Project project,
             TaskItem task,
-            CancellationToken cancellationToken = default) =>
-            Inner.ResolveHandleAsync(project, task, cancellationToken);
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.ResolveHandleAsync(project, task, cancellationToken, workerId);
 
         public virtual Task<WorktreeHandle> CreateAsync(
             Project project,
@@ -1630,14 +1780,16 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public virtual Task<WorktreeHandle> EnsureAsync(
             Project project,
             TaskItem task,
-            CancellationToken cancellationToken = default) =>
-            Inner.EnsureAsync(project, task, cancellationToken);
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.EnsureAsync(project, task, cancellationToken, workerId);
 
         public virtual Task<WorktreeEnsureResult> EnsureWithResultAsync(
             Project project,
             TaskItem task,
-            CancellationToken cancellationToken = default) =>
-            Inner.EnsureWithResultAsync(project, task, cancellationToken);
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
 
         public virtual Task<bool> IsDirtyAsync(
             WorktreeHandle handle,
@@ -1676,15 +1828,17 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             string sourceBranch,
             string expectedCommitSha,
             string? message = null,
-            CancellationToken cancellationToken = default) =>
-            Inner.MergeIntoDefaultBranchAsync(project, sourceBranch, expectedCommitSha, message, cancellationToken);
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.MergeIntoDefaultBranchAsync(project, sourceBranch, expectedCommitSha, message, cancellationToken, workerId);
 
         public virtual Task<bool> DeleteBranchAsync(
             Project project,
             string branch,
             bool force = false,
-            CancellationToken cancellationToken = default) =>
-            Inner.DeleteBranchAsync(project, branch, force, cancellationToken);
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null) =>
+            Inner.DeleteBranchAsync(project, branch, force, cancellationToken, workerId);
     }
 
     private sealed class BlockingCommitWorktreeService(IWorktreeService inner)

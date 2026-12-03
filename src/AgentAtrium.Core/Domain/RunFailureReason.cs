@@ -61,6 +61,9 @@ public enum RunFailureReason
     /// <summary>The task or role prompt fields are missing, blank or invalid.</summary>
     PromptFailed,
 
+    /// <summary>The orchestrator returned a plan that could not be parsed or validated; retryable.</summary>
+    DelegationPlanInvalid,
+
     /// <summary>An unexpected error stopped the run; the worktree was kept for inspection.</summary>
     Unexpected
 }

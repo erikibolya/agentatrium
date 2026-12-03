@@ -33,6 +33,7 @@
     <!-- The board read-model tests exercise AgentAtrium.Web.Models.BoardOrdering and the
          DashboardService ordering; Web owns that read model, so the test project references it. -->
     <ProjectReference Include="..\..\src\AgentAtrium.Web\AgentAtrium.Web.csproj" />
+    <ProjectReference Include="..\..\src\AgentAtrium.Worker.Core\AgentAtrium.Worker.Core.csproj" />
   </ItemGroup>
 
 </Project>

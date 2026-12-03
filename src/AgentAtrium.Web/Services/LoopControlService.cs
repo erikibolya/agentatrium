@@ -51,6 +51,7 @@ public sealed class LoopControlService(
         return LoopControlResult.Success(new LoopStatusView(
             project.Value.Id,
             project.Value.Name,
+            project.Value.ReviewMode,
             loop.Status,
             loop.StopReason,
             loop.StopDetail,
@@ -63,6 +64,47 @@ public sealed class LoopControlService(
             activeTasks.Count,
             activeTasks.FirstOrDefault(),
             supervisor.Snapshot()));
+    }
+
+    /// <summary>
+    /// Switches the project between human approval and full autonomy. Reviewer rejects and errors
+    /// always retry; this only changes what happens to reviewer-approved work.
+    /// </summary>
+    public async Task<LoopControlResult> SetReviewModeAsync(
+        Guid projectId,
+        ReviewMode mode,
+        string actor,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+
+        await using (var db = await factory.CreateDbContextAsync(cancellationToken))
+        {
+            var project = await db.Projects.SingleOrDefaultAsync(
+                candidate => candidate.Id == projectId,
+                cancellationToken);
+            if (project is null)
+            {
+                return ProjectNotFound(projectId);
+            }
+
+            if (project.ReviewMode != mode)
+            {
+                project.ReviewMode = mode;
+                await db.SaveChangesAsync(cancellationToken);
+                logger.LogInformation(
+                    "Project {ProjectId} review mode changed to {Mode} by {Actor}.",
+                    projectId,
+                    mode,
+                    actor);
+            }
+        }
+
+        // A mode switch can make an already approved Review task actionable; wake the worker.
+        signal.Signal();
+        events.NotifyChanged();
+
+        return await GetStatusAsync(projectId, cancellationToken);
     }
 
     /// <summary>Starts a Stopped loop and re-reads the row.</summary>
@@ -166,7 +208,7 @@ public sealed class LoopControlService(
         return await GetStatusAsync(projectId, cancellationToken);
     }
 
-    private async Task<(Guid Id, string Name)?> FindProjectAsync(
+    private async Task<(Guid Id, string Name, ReviewMode ReviewMode)?> FindProjectAsync(
         Guid projectId,
         CancellationToken cancellationToken)
     {
@@ -174,10 +216,10 @@ public sealed class LoopControlService(
         var project = await db.Projects
             .AsNoTracking()
             .Where(candidate => candidate.Id == projectId)
-            .Select(candidate => new { candidate.Id, candidate.Name })
+            .Select(candidate => new { candidate.Id, candidate.Name, candidate.ReviewMode })
             .FirstOrDefaultAsync(cancellationToken);
 
-        return project is null ? null : (project.Id, project.Name);
+        return project is null ? null : (project.Id, project.Name, project.ReviewMode);
     }
 
     private async Task<IReadOnlyList<LoopActiveTask>> LoadActiveTasksAsync(

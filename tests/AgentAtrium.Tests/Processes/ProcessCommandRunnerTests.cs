@@ -16,6 +16,18 @@ public sealed class ProcessCommandRunnerTests
     private readonly ProcessCommandRunner _runner = new();
 
     [Fact]
+    public void BuildWindowsArguments_WrapsUncWorkingDirectoriesInPushd()
+    {
+        var arguments = ProcessCommandRunner.BuildWindowsArguments(
+            "dotnet build AgentAtrium.slnx",
+            @"\\HOLLY\Development\repos\AgentAtrium-preview\.atrium\worktrees\abc");
+
+        Assert.StartsWith("/d /c pushd \"", arguments);
+        Assert.Contains(@"\\HOLLY\Development\repos\AgentAtrium-preview", arguments);
+        Assert.EndsWith("dotnet build AgentAtrium.slnx", arguments);
+    }
+
+    [Fact]
     public void Options_UseContractDefaults()
     {
         var options = new CommandRunnerOptions();

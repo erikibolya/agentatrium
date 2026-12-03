@@ -18,7 +18,12 @@ public sealed class DashboardService(
     IOpenCodeClient openCode,
     SupervisorState supervisor) : IDashboardService
 {
-    public async Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default)
+    public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
+        GetSnapshotAsync(null, cancellationToken);
+
+    public async Task<DashboardSnapshot?> GetSnapshotAsync(
+        Guid? projectId,
+        CancellationToken cancellationToken = default)
     {
         var health = await openCode.GetHealthAsync(cancellationToken);
         var sessions = health.IsOnline
@@ -27,7 +32,7 @@ public sealed class DashboardService(
 
         // No catch here on purpose. A failing or cancelled read is a failed read; the page owns
         // the last-good-snapshot policy and the honest paused indicator.
-        var snapshot = await LoadFromDatabaseAsync(cancellationToken);
+        var snapshot = await LoadFromDatabaseAsync(projectId, cancellationToken);
 
         return snapshot is null
             ? null
@@ -39,20 +44,33 @@ public sealed class DashboardService(
             };
     }
 
-    private async Task<DashboardSnapshot?> LoadFromDatabaseAsync(CancellationToken cancellationToken)
+    private async Task<DashboardSnapshot?> LoadFromDatabaseAsync(
+        Guid? projectId,
+        CancellationToken cancellationToken)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
-        var project = await db.Projects
-            .AsNoTracking()
-            .OrderBy(p => p.CreatedAt)
-            .ThenBy(p => p.Id)
-            .FirstOrDefaultAsync(cancellationToken);
+        var project = projectId is { } selectedProjectId
+            ? await db.Projects.AsNoTracking().SingleOrDefaultAsync(
+                p => p.Id == selectedProjectId,
+                cancellationToken)
+            : await db.Projects
+                .AsNoTracking()
+                .OrderBy(p => p.CreatedAt)
+                .ThenBy(p => p.Id)
+                .FirstOrDefaultAsync(cancellationToken);
 
         if (project is null)
         {
             return null;
         }
+
+        var projects = await db.Projects
+            .AsNoTracking()
+            .OrderBy(p => p.CreatedAt)
+            .ThenBy(p => p.Id)
+            .Select(p => new ProjectSummary(p.Id, p.Name))
+            .ToListAsync(cancellationToken);
 
         var agents = await db.Agents
             .AsNoTracking()
@@ -77,6 +95,8 @@ public sealed class DashboardService(
                 t.StartedAt,
                 t.Description,
                 t.CreatedAt,
+                t.ParentTaskId,
+                ParentTitle = t.ParentTask != null ? t.ParentTask.Title : null,
                 LatestRun = t.Runs
                     .Where(r => r.Task.ProjectId == project.Id)
                     .OrderByDescending(r => r.StartedAt)
@@ -110,6 +130,25 @@ public sealed class DashboardService(
                     .FirstOrDefault()
             })
             .ToListAsync(cancellationToken);
+
+        // Child progress is a separate grouped read so the board card can say "2/3 done" and
+        // show that a collapsed goal has a step running, without shipping every child row or
+        // inventing a count from the visible columns. Cancelled children are not progress.
+        var childStats = await db.TaskItems
+            .AsNoTracking()
+            .Where(t => t.ProjectId == project.Id && t.ParentTaskId != null && t.Status != WorkItemStatus.Cancelled)
+            .GroupBy(t => t.ParentTaskId!.Value)
+            .Select(group => new
+            {
+                ParentId = group.Key,
+                Total = group.Count(),
+                Done = group.Count(child => child.Status == WorkItemStatus.Done),
+                Running = group.Count(child => child.Status == WorkItemStatus.Running)
+            })
+            .ToDictionaryAsync(
+                row => row.ParentId,
+                row => (row.Total, row.Done, row.Running),
+                cancellationToken);
 
         var agentCards = agents
             .Select(a => new AgentCard(
@@ -162,7 +201,12 @@ public sealed class DashboardService(
                             : ReviewDecisionEvidence.FromPayload(
                                 t.LatestRun.Decision.Id,
                                 t.LatestRun.Decision.PayloadJson,
-                                t.LatestRun.Decision.CreatedAt)))));
+                                t.LatestRun.Decision.CreatedAt)),
+                t.ParentTaskId,
+                t.ParentTitle,
+                childStats.TryGetValue(t.Id, out var child) ? child.Total : 0,
+                childStats.TryGetValue(t.Id, out var childDone) ? childDone.Done : 0,
+                childStats.TryGetValue(t.Id, out var childRunning) ? childRunning.Running : 0)));
 
         return new DashboardSnapshot(
             project.Id,
@@ -173,7 +217,8 @@ public sealed class DashboardService(
             taskCards,
             new OpenCodeHealth(false, null, "OpenCode has not been queried yet."),
             0,
-            supervisor.Snapshot());
+            supervisor.Snapshot(),
+            projects);
     }
 
     /// <summary>

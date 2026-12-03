@@ -1,0 +1,7 @@
+@page "/office"
+@using AgentAtrium.Web.Components.Pages
+
+@* The shared navigation enters the office through this route. It renders the same Home page the
+   in-place Office button switches to, so there is still only one board/office implementation.
+   Home reads ?project= itself through the query-string parameter provider. *@
+<Home InitialView="office" />

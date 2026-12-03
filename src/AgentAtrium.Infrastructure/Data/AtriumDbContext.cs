@@ -13,6 +13,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<Run> Runs => Set<Run>();
     public DbSet<RunEvent> RunEvents => Set<RunEvent>();
     public DbSet<Approval> Approvals => Set<Approval>();
+    public DbSet<WorkerNode> Workers => Set<WorkerNode>();
+    public DbSet<WorkerCommand> WorkerCommands => Set<WorkerCommand>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -27,7 +29,15 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.WorktreeRoot).HasMaxLength(1024);
             entity.Property(x => x.BudgetUsd).HasPrecision(18, 2);
             entity.Property(x => x.DailyBudgetUsd).HasPrecision(18, 2);
+            entity.Property(x => x.ReviewMode).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.ReviewerRoleName).HasMaxLength(120).IsRequired();
             entity.HasIndex(x => x.Name).IsUnique();
+            entity.HasIndex(x => x.DefaultWorkerId);
+
+            entity.HasOne(x => x.DefaultWorker)
+                .WithMany()
+                .HasForeignKey(x => x.DefaultWorkerId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<Role>(entity =>
@@ -47,11 +57,13 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.DisplayName).HasMaxLength(120).IsRequired();
             entity.Property(x => x.Initials).HasMaxLength(8).IsRequired();
             entity.Property(x => x.Color).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Model).HasMaxLength(200);
             entity.Property(x => x.State).HasConversion<string>().HasMaxLength(32);
             entity.Property(x => x.CurrentTask).HasMaxLength(500);
             entity.Property(x => x.CostToday).HasPrecision(18, 4);
             entity.HasIndex(x => new { x.ProjectId, x.DeskIndex }).IsUnique();
             entity.HasIndex(x => x.RoleId);
+            entity.HasIndex(x => x.WorkerId);
 
             entity.HasOne(x => x.Project)
                 .WithMany(x => x.Agents)
@@ -62,6 +74,11 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Agents)
                 .HasForeignKey(x => x.RoleId)
                 .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.Worker)
+                .WithMany()
+                .HasForeignKey(x => x.WorkerId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<TaskItem>(entity =>
@@ -82,10 +99,47 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .HasForeignKey(x => x.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
 
+            entity.HasOne(x => x.ParentTask)
+                .WithMany()
+                .HasForeignKey(x => x.ParentTaskId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(x => x.ParentTaskId);
+
             entity.HasOne(x => x.Role)
                 .WithMany()
                 .HasForeignKey(x => x.RoleId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<WorkerNode>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.TokenHash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.MachineName).HasMaxLength(200);
+            entity.Property(x => x.OperatingSystem).HasMaxLength(100);
+            entity.Property(x => x.AppVersion).HasMaxLength(40);
+            entity.Property(x => x.RepositoriesJson).HasColumnType("jsonb").IsRequired();
+            entity.Property(x => x.CapabilitiesJson).HasColumnType("jsonb").IsRequired();
+            entity.Property(x => x.PathMappingsJson).HasColumnType("jsonb").IsRequired();
+            entity.HasIndex(x => x.Name).IsUnique();
+            entity.HasIndex(x => x.TokenHash).IsUnique();
+        });
+
+        modelBuilder.Entity<WorkerCommand>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Kind).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.PayloadJson).HasColumnType("jsonb").IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.ResultJson).HasColumnType("jsonb");
+            entity.Property(x => x.Error).HasMaxLength(4000);
+            entity.HasIndex(x => new { x.WorkerId, x.Status, x.CreatedAt });
+
+            entity.HasOne(x => x.Worker)
+                .WithMany()
+                .HasForeignKey(x => x.WorkerId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<ProjectLoop>(entity =>
@@ -121,6 +175,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.Summary);
             entity.HasIndex(x => new { x.TaskId, x.StartedAt });
             entity.HasIndex(x => x.OpenCodeSessionId);
+            entity.HasIndex(x => x.WorkerId);
 
             entity.HasOne(x => x.Task)
                 .WithMany(x => x.Runs)
@@ -131,6 +186,11 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Runs)
                 .HasForeignKey(x => x.AgentInstanceId)
                 .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.Worker)
+                .WithMany()
+                .HasForeignKey(x => x.WorkerId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<RunEvent>(entity =>

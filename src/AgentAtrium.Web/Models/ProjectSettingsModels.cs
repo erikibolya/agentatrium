@@ -1,0 +1,97 @@
+using AgentAtrium.Core.Domain;
+
+namespace AgentAtrium.Web.Models;
+
+/// <summary>The editable project configuration and its agent roster.</summary>
+public sealed record ProjectSettingsView(
+    Guid ProjectId,
+    string Name,
+    string RepoPath,
+    string DefaultBranch,
+    string? SetupCommand,
+    string? VerifyCommand,
+    string? WorktreeRoot,
+    decimal BudgetUsd,
+    decimal? DailyBudgetUsd,
+    ReviewMode ReviewMode,
+    string ReviewerRoleName,
+    IReadOnlyList<AgentSettingsView> Agents,
+    IReadOnlyList<RoleSettingsView> Roles,
+    Guid? DefaultWorkerId = null,
+    IReadOnlyList<WorkerOption>? Workers = null);
+
+/// <summary>One agent attached to the project.</summary>
+public sealed record AgentSettingsView(
+    Guid Id,
+    string DisplayName,
+    string Initials,
+    string Color,
+    int DeskIndex,
+    Guid RoleId,
+    string RoleName,
+    string? Model,
+    string EffectiveModel,
+    int RunCount,
+    Guid? WorkerId = null,
+    string? WorkerName = null)
+{
+    public bool CanDelete => RunCount == 0;
+}
+
+/// <summary>One worker choice on the project settings page.</summary>
+public sealed record WorkerOption(Guid Id, string Name, bool Online);
+
+/// <summary>One reusable role. A role is global; the agent's Model is the per-project override.</summary>
+public sealed record RoleSettingsView(
+    Guid Id,
+    string Name,
+    string AgentName,
+    string? Model,
+    string SystemPrompt,
+    string PermissionsJson,
+    int AgentsInProject);
+
+/// <summary>Mutable form model for the project section.</summary>
+public sealed class ProjectSettingsUpdate
+{
+    public string Name { get; set; } = string.Empty;
+    public string RepoPath { get; set; } = string.Empty;
+    public string DefaultBranch { get; set; } = "main";
+    public string? SetupCommand { get; set; }
+    public string? VerifyCommand { get; set; }
+    public string? WorktreeRoot { get; set; }
+    public decimal BudgetUsd { get; set; } = 25m;
+    public decimal? DailyBudgetUsd { get; set; }
+    public ReviewMode ReviewMode { get; set; } = ReviewMode.Human;
+    public string ReviewerRoleName { get; set; } = "Reviewer";
+    public Guid? DefaultWorkerId { get; set; }
+}
+
+/// <summary>Mutable form model for adding or editing one agent.</summary>
+public sealed class AgentSettingsInput
+{
+    public Guid RoleId { get; set; }
+    public string DisplayName { get; set; } = string.Empty;
+    public string Initials { get; set; } = string.Empty;
+    public string Color { get; set; } = "#b8f36b";
+    public int DeskIndex { get; set; }
+    public string? Model { get; set; }
+    public Guid? WorkerId { get; set; }
+}
+
+/// <summary>Mutable form model for the reusable role library.</summary>
+public sealed class RoleSettingsInput
+{
+    public string AgentName { get; set; } = string.Empty;
+    public string? Model { get; set; }
+    public string SystemPrompt { get; set; } = string.Empty;
+    public string PermissionsJson { get; set; } = "{}";
+}
+
+/// <summary>Typed result of a settings write; the returned view is always re-read from the database.</summary>
+public sealed record ProjectSettingsResult(
+    ProjectSettingsView? Settings,
+    string? Error)
+{
+    public bool Succeeded => Settings is not null && string.IsNullOrWhiteSpace(Error);
+}

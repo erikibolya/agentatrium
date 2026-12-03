@@ -1,3 +1,5 @@
+using AgentAtrium.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -29,9 +31,11 @@ namespace AgentAtrium.Supervisor;
 public sealed class SupervisorWorker(
     SupervisorLoop loop,
     SupervisorRecovery recovery,
+    SupervisorKeepAlive keepAlive,
     SupervisorState state,
     SupervisorSignal signal,
     SupervisorEvents events,
+    IDbContextFactory<AtriumDbContext> factory,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<SupervisorWorker> logger) : BackgroundService
@@ -204,7 +208,33 @@ public sealed class SupervisorWorker(
         state.MarkAlive(options.Value.WorkerId);
         state.Tick();
 
-        var outcome = await loop.ExecuteOnceAsync(cancellationToken);
+        // A loop that stopped only because its queue was empty is restarted as soon as work
+        // appears. Human stops and budget/deadline/failure gates are never overridden.
+        var restarted = await keepAlive.RestartAsync(cancellationToken);
+        if (restarted > 0)
+        {
+            logger.LogInformation(
+                "Supervisor {WorkerId} restarted {Count} stopped loop(s) because work appeared.",
+                options.Value.WorkerId,
+                restarted);
+        }
+
+        // Every project whose loop is Running is scheduled, oldest project first.
+        var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
+            factory,
+            cancellationToken);
+        var outcome = LoopOutcome.Idle;
+
+        foreach (var projectId in projectIds)
+        {
+            var next = await loop.ExecuteOnceAsync(projectId, cancellationToken);
+            outcome = Prefer(outcome, next);
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+        }
 
         // The loop clears the active task when the pipeline returns. A tick that ran a task is
         // reported as running, but no task is executing between ticks.
@@ -212,6 +242,21 @@ public sealed class SupervisorWorker(
         events.NotifyChanged();
         return outcome;
     }
+
+    /// <summary>
+    /// Keeps the most informative outcome of a multi-project tick. A task that ran wins; otherwise
+    /// a project that is waiting is a better global hint than one that just stopped its empty loop.
+    /// </summary>
+    private static LoopOutcome Prefer(LoopOutcome current, LoopOutcome next) =>
+        Rank(next) > Rank(current) ? next : current;
+
+    private static int Rank(LoopOutcome outcome) => outcome.Kind switch
+    {
+        LoopOutcomeKind.RanTask => 3,
+        LoopOutcomeKind.NoWork => 2,
+        LoopOutcomeKind.Stopped => 1,
+        _ => 0
+    };
 
     private static string StatusFor(LoopOutcome outcome) => outcome.Kind switch
     {

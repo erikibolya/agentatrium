@@ -3,28 +3,31 @@
 @using AgentAtrium.Web.Models
 @inject IDashboardService Dashboard
 @inject IRunQueryService RunQuery
+@inject ITaskIntakeService Intake
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
 @implements IAsyncDisposable
 
 <PageTitle>AgentAtrium — @(_view == "office" ? "Office" : "Board")</PageTitle>
 
 @if (_loading)
 {
-    <div class="flex min-h-screen items-center justify-center bg-[#080b11]">
+    <div class="flex min-h-screen items-center justify-center bg-[#0b1120]">
         <div class="text-center">
-            <div class="mx-auto grid h-12 w-12 animate-pulse place-items-center rounded-2xl bg-lime-300 text-sm font-black text-[#080b11]">AA</div>
-            <p class="mt-4 font-mono text-[10px] uppercase tracking-[0.3em] text-slate-500">Opening the atrium</p>
+            <div class="mx-auto grid h-12 w-12 animate-pulse place-items-center rounded-2xl bg-[#38bdf8] text-[14px] font-black text-[#0b1120]">AA</div>
+            <p class="mt-4 font-mono text-[11px] uppercase tracking-[0.3em] text-[#94a3b8]">Opening the atrium</p>
         </div>
     </div>
 }
 else if (_snapshot is null)
 {
-    <div class="flex min-h-screen items-center justify-center bg-[#080b11] px-6">
-        <div class="max-w-md rounded-3xl border border-white/10 bg-[#0b0f17] p-6 text-center">
-            <p class="font-mono text-[10px] uppercase tracking-[0.24em] @(EmptyIsError ? "text-amber-300" : "text-lime-300/80")">@(EmptyIsError ? "Read failed" : "Empty atrium")</p>
-            <h1 class="mt-3 text-xl font-semibold text-white">@(EmptyIsError ? "The board could not be read." : "No project is persisted yet.")</h1>
-            <p class="mt-2 text-sm leading-6 text-slate-400">@EmptyMessage</p>
-            <p class="mt-2 text-[11px] leading-5 text-slate-500">The board is read-only and shows persisted state only. It never substitutes demo data. @RefreshHint</p>
-            <p class="mt-4 inline-flex items-center gap-2 rounded-full border px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] @LiveTone"
+    <div class="flex min-h-screen items-center justify-center bg-[#0b1120] px-6">
+        <div class="max-w-md rounded-2xl border border-[#334155] bg-[#111827] p-6 text-center">
+            <p class="font-mono text-[11px] uppercase tracking-[0.24em] @(EmptyIsError ? "text-amber-300" : "text-[#38bdf8]")">@(EmptyIsError ? "Read failed" : "Empty atrium")</p>
+            <h1 class="mt-3 text-[22px] font-semibold text-white">@(EmptyIsError ? "The board could not be read." : "No project is persisted yet.")</h1>
+            <p class="mt-2 text-[14px] leading-6 text-[#94a3b8]">@EmptyMessage</p>
+            <p class="mt-2 text-[13px] leading-5 text-[#94a3b8]">The board is read-only and shows persisted state only. It never substitutes demo data. @RefreshHint</p>
+            <p class="mt-4 inline-flex items-center gap-2 rounded-full border px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.16em] @LiveTone"
                data-testid="live-indicator"
                data-live="@LiveState"
                title="@LiveTitle">
@@ -36,37 +39,36 @@ else if (_snapshot is null)
 }
 else
 {
-    <div class="flex h-screen flex-col overflow-hidden bg-[#080b11]">
-        <header class="flex h-16 shrink-0 items-center justify-between border-b border-white/10 bg-[#0b0f17]/90 px-4 backdrop-blur lg:px-6">
-            <div class="flex min-w-0 items-center gap-4">
-                <div class="flex items-center gap-3">
-                    <div class="grid h-9 w-9 place-items-center rounded-xl bg-lime-300 text-[11px] font-black text-[#080b11] shadow-[0_0_24px_rgba(184,243,107,0.18)]">AA</div>
-                    <div class="min-w-0">
-                        <p class="truncate font-mono text-xs font-bold uppercase tracking-[0.26em] text-white">AgentAtrium</p>
-                        <p class="truncate text-[10px] uppercase tracking-[0.18em] text-slate-500">AI operations floor</p>
-                    </div>
+    <div class="flex h-screen flex-col overflow-hidden bg-[#0b1120]">
+        <header class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 backdrop-blur lg:px-6">
+            <div class="flex min-w-0 items-center gap-3">
+                <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
+                <div class="min-w-0">
+                    <p class="truncate font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
+                    <p class="truncate text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">AI operations floor</p>
                 </div>
-                <nav class="hidden items-center gap-1 rounded-xl border border-white/10 bg-white/[0.02] p-1 md:flex">
-                    <button class='@TabClass("board")' @onclick="ShowBoard">Board</button>
-                    <button class='@TabClass("office")' @onclick="ShowOffice">Office</button>
-                    <a href="/runs" class="rounded-lg px-3 py-1.5 text-[11px] font-medium text-slate-500 transition hover:text-slate-200">Runs</a>
-                </nav>
             </div>
+
+            <div class="order-3 w-full md:order-none md:w-auto">
+                <AppNavigation Current="@_view" OnBoard="ShowBoardAsync" OnOffice="ShowOfficeAsync" />
+            </div>
+
             <div class="flex items-center gap-2 sm:gap-3">
+                <ProjectSwitcher ProjectId="Snapshot.ProjectId" OnSelect="SelectProjectByIdAsync" />
                 <span data-testid="live-indicator"
                       data-live="@LiveState"
                       title="@LiveTitle"
-                      class="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-3 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] @LiveTone">
+                      class="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-3 py-1.5 text-[11px] font-medium uppercase tracking-[0.1em] @LiveTone">
                     <span class="h-1.5 w-1.5 rounded-full @LiveDot"></span>
                     @LiveText
                 </span>
-                <span class="hidden items-center gap-2 rounded-full border border-white/10 bg-white/[0.02] px-3 py-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-slate-400 sm:inline-flex">
+                <span class="hidden items-center gap-2 rounded-full border border-[#334155] bg-[#172033] px-3 py-1.5 text-[11px] font-medium uppercase tracking-[0.1em] text-[#94a3b8] sm:inline-flex">
                     <span class="h-1.5 w-1.5 rounded-full @OpenCodeDot"></span>
                     @(Snapshot.OpenCode.IsOnline ? "OpenCode live" : "OpenCode offline")
                 </span>
                 <a href="https://github.com/erikibolya/agentatrium" target="_blank" rel="noreferrer"
-                   class="hidden rounded-xl border border-white/10 px-3 py-2 text-[11px] text-slate-400 transition hover:border-white/20 hover:text-white sm:block">GitHub</a>
-                <div class="grid h-9 w-9 place-items-center rounded-xl border border-white/10 bg-white/[0.04] font-mono text-[11px] font-bold text-slate-300">EI</div>
+                   class="hidden rounded-xl border border-[#334155] px-3 py-2 text-xs text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">GitHub</a>
+                <div class="grid h-10 w-10 place-items-center rounded-xl border border-[#334155] bg-[#172033] font-mono text-xs font-bold text-[#e2e8f0]">EI</div>
             </div>
         </header>
 
@@ -74,7 +76,7 @@ else
         {
             <div role="alert"
                  data-testid="live-error"
-                 class="shrink-0 border-b border-amber-300/20 bg-amber-300/[0.06] px-4 py-2 text-[11px] leading-5 text-amber-100 lg:px-6">
+                 class="shrink-0 border-b border-amber-300/20 bg-amber-300/[0.06] px-4 py-2 text-[12px] leading-5 text-amber-100 lg:px-6">
                 Live refresh failed: @_refreshError
                 @if (_lastGoodAt is { } lastGood)
                 {
@@ -86,38 +88,38 @@ else
         <div class="flex flex-1 overflow-hidden">
             @if (_view == "board")
             {
-                <aside data-testid="board-project-sidebar" class="hidden w-72 shrink-0 flex-col border-r border-white/10 bg-[#0b0f17]/50 lg:flex">
-                <div class="border-b border-white/10 p-5">
-                    <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500">Project</p>
-                    <div class="mt-3 rounded-2xl border border-white/10 bg-white/[0.02] p-4">
+                <aside data-testid="board-project-sidebar" class="hidden w-[320px] shrink-0 flex-col border-r border-[#334155] bg-[#0f172a]/70 lg:flex">
+                <div class="border-b border-[#334155] p-5">
+                    <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Project</p>
+                    <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4">
                         <div class="flex items-start justify-between gap-2">
-                            <p class="text-sm font-semibold text-white">@Snapshot.ProjectName</p>
-                            <span class="rounded-full border border-lime-300/20 bg-lime-300/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.12em] text-lime-200">@Snapshot.Branch</span>
+                            <p class="text-[15px] font-semibold text-white">@Snapshot.ProjectName</p>
+                            <span class="rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2 py-0.5 font-mono text-[11px] uppercase tracking-[0.1em] text-[#7dd3fc]">@Snapshot.Branch</span>
                         </div>
-                        <p class="mt-1 truncate font-mono text-[10px] text-slate-500">@Snapshot.ProjectPath</p>
+                        <p class="mt-1 truncate font-mono text-[11px] text-[#94a3b8]">@Snapshot.ProjectPath</p>
                         <div class="mt-4 grid grid-cols-2 gap-3">
                             <div>
-                                <p class="text-xl font-semibold text-white">@Snapshot.Agents.Count</p>
-                                <p class="text-[9px] uppercase tracking-[0.16em] text-slate-500">Agents</p>
+                                <p class="text-[22px] font-semibold text-white">@Snapshot.Agents.Count</p>
+                                <p class="text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Agents</p>
                             </div>
                             <div>
-                                <p class="text-xl font-semibold text-white">@Snapshot.Tasks.Count</p>
-                                <p class="text-[9px] uppercase tracking-[0.16em] text-slate-500">Tasks</p>
+                                <p class="text-[22px] font-semibold text-white">@Snapshot.Tasks.Count</p>
+                                <p class="text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Tasks</p>
                             </div>
                         </div>
                     </div>
                 </div>
 
                 <div class="flex-1 overflow-y-auto p-5 scrollbar-thin">
-                    <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500">Team</p>
+                    <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Team</p>
                     <div class="mt-3 space-y-1.5">
                         @foreach (var teamAgent in Snapshot.Agents)
                         {
                             <button class="@AgentRowClass(teamAgent)" @onclick="() => SelectAgent(teamAgent.Id)">
                                 <AgentAvatar Initials="@teamAgent.Initials" Color="@teamAgent.Color" Size="30" />
                                 <span class="min-w-0 flex-1 text-left">
-                                    <span class="block truncate text-xs font-medium text-white">@teamAgent.Name</span>
-                                    <span class="block truncate text-[10px] text-slate-500">@teamAgent.Role</span>
+                                    <span class="block truncate text-[13px] font-medium text-white">@teamAgent.Name</span>
+                                    <span class="block truncate text-[11px] text-[#94a3b8]">@teamAgent.Role</span>
                                 </span>
                                 <span class="h-2 w-2 shrink-0 rounded-full @StateDot(teamAgent.State)"></span>
                             </button>
@@ -125,19 +127,19 @@ else
                     </div>
 
                     <div class="mt-7">
-                        <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500">Supervisor</p>
+                        <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Supervisor</p>
                         <LoopPanel ProjectId="Snapshot.ProjectId" />
                     </div>
 
                     <div class="mt-7">
-                        <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500">OpenCode</p>
-                        <div class="mt-3 rounded-2xl border border-white/10 bg-white/[0.02] p-4">
+                        <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">OpenCode</p>
+                        <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4">
                             <div class="flex items-center gap-2">
                                 <span class="h-2 w-2 rounded-full @OpenCodeDot"></span>
-                                <span class="text-xs font-medium text-white">@(Snapshot.OpenCode.IsOnline ? "Connected" : "Offline")</span>
+                                <span class="text-[13px] font-medium text-white">@(Snapshot.OpenCode.IsOnline ? "Connected" : "Offline")</span>
                             </div>
-                            <p class="mt-2 text-[11px] leading-5 text-slate-500">@Snapshot.OpenCode.Message</p>
-                            <p class="mt-1 text-[10px] uppercase tracking-[0.14em] text-slate-600">@Snapshot.SessionCount active session(s)</p>
+                            <p class="mt-2 text-[13px] leading-5 text-[#94a3b8]">@Snapshot.OpenCode.Message</p>
+                            <p class="mt-1 text-[11px] uppercase tracking-[0.14em] text-[#64748b]">@Snapshot.SessionCount active session(s)</p>
                         </div>
                     </div>
                 </div>
@@ -148,57 +150,101 @@ else
             {
                 <main class="flex-1 overflow-y-auto scrollbar-thin">
                 <div class="mx-auto max-w-[1700px] p-4 lg:p-6">
-                    <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                    <section class="rounded-2xl border border-[#334155] bg-[#111827]/80 p-5 lg:p-6">
                         <div class="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
                             <div>
-                                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300/80">Floor 01 / Operations</p>
-                                <h1 class="mt-2 text-2xl font-semibold tracking-tight text-white lg:text-3xl">@Snapshot.ProjectName</h1>
-                                <p class="mt-2 max-w-2xl text-sm leading-6 text-slate-400">A live operations floor for autonomous agents. Board first, office second, real OpenCode sessions underneath.</p>
+                                <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">Floor 01 / Operations</p>
+                                <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">@Snapshot.ProjectName</h1>
+                                <p class="mt-2 max-w-2xl text-[14px] leading-6 text-[#94a3b8]">A live operations floor for autonomous agents. Board first, office second, real OpenCode sessions underneath.</p>
                             </div>
-                            <div class="flex items-center gap-2">
-                                <button class='@ViewButtonClass("board")' @onclick="ShowBoard">Board</button>
-                                <button class='@ViewButtonClass("office")' @onclick="ShowOffice">Office</button>
-                            </div>
+                            <button type="button"
+                                    data-testid="new-task-button"
+                                    class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
+                                    @onclick="OpenNewTaskAsync">
+                                <span class="text-[15px] leading-none">+</span> New task
+                            </button>
                         </div>
                     </section>
 
                     <section class="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
                         @foreach (var stat in Stats)
                         {
-                            <div class="rounded-2xl border border-white/10 bg-[#0b0f17]/60 p-4">
-                                <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">@stat.Label</p>
-                                <p class="mt-2 text-2xl font-semibold tracking-tight text-white">@stat.Value</p>
-                                <p class="mt-1 text-[11px] text-slate-500">@stat.Hint</p>
+                            <div class="rounded-2xl border border-[#334155] bg-[#172033] p-4">
+                                <p class="font-mono text-[11px] uppercase tracking-[0.18em] text-[#94a3b8]">@stat.Label</p>
+                                <p class="mt-2 text-[26px] font-semibold tracking-tight text-white">@stat.Value</p>
+                                <p class="mt-1 text-[12px] text-[#94a3b8]">@stat.Hint</p>
                             </div>
                         }
                     </section>
 
-                    <div class="mt-4 flex gap-3 overflow-x-auto pb-4 scrollbar-thin" data-testid="board">
-                        @foreach (var column in Columns)
-                        {
-                            var tasks = TasksFor(column.Status);
-                            <section class="flex min-h-[460px] w-[300px] shrink-0 flex-col rounded-3xl border border-white/10 bg-[#0b0f17]/40 p-3">
-                                <div class="flex items-start justify-between gap-2 px-1 py-1">
-                                    <div class="flex items-center gap-2">
-                                        <span class="h-2 w-2 rounded-full @column.Accent"></span>
-                                        <h2 class="text-xs font-semibold uppercase tracking-[0.16em] text-slate-200">@column.Title</h2>
-                                        <span class="rounded-full border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[9px] text-slate-400">@tasks.Count</span>
-                                    </div>
-                                    <span class="max-w-[110px] text-right text-[9px] leading-4 text-slate-600">@column.Hint</span>
-                                </div>
-                                <div class="mt-2 flex flex-1 flex-col gap-2.5">
-                                    @foreach (var task in tasks)
-                                    {
-                                        <TaskCardView Task="task" Selected="IsTaskSelected(task)" OnSelect="SelectTaskAsync" />
-                                    }
-                                    @if (tasks.Count == 0)
-                                    {
-                                        <div class="flex flex-1 items-center justify-center rounded-2xl border border-dashed border-white/10 px-4 py-8 text-center text-[11px] text-slate-600">No tasks here.</div>
-                                    }
-                                </div>
-                            </section>
-                        }
-                    </div>
+                    @if (_taskMessage is not null)
+                    {
+                        <p data-testid="task-message" role="status" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_taskMessage</p>
+                    }
+
+                    <section class="mt-4 space-y-2" data-testid="board">
+                        <div class="flex flex-wrap items-end justify-between gap-3 px-1">
+                            <div role="tablist" aria-label="Board tasks" class="inline-flex items-center gap-1 rounded-xl border border-[#334155] bg-[#172033] p-1">
+                                <button type="button"
+                                        role="tab"
+                                        id="board-tab-active"
+                                        data-testid="board-tab-active"
+                                        aria-selected="@(IsBoardTab("active") ? "true" : "false")"
+                                        aria-controls="board-panel"
+                                        class="@BoardTabClass("active")"
+                                        @onclick='() => SelectBoardTab("active")'>
+                                    <span class="h-2 w-2 rounded-full bg-sky-400"></span>
+                                    <span>Active</span>
+                                    <span data-testid="board-tab-active-count"
+                                          class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("active") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@ActiveTasks.Count</span>
+                                </button>
+                                <button type="button"
+                                        role="tab"
+                                        id="board-tab-done"
+                                        data-testid="board-tab-done"
+                                        aria-selected="@(IsBoardTab("done") ? "true" : "false")"
+                                        aria-controls="board-panel"
+                                        class="@BoardTabClass("done")"
+                                        @onclick='() => SelectBoardTab("done")'>
+                                    <span class="h-2 w-2 rounded-full bg-emerald-400"></span>
+                                    <span>Done</span>
+                                    <span data-testid="board-tab-done-count"
+                                          class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("done") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@DoneTasks.Count</span>
+                                </button>
+                            </div>
+                            <p class="text-[11px] text-[#64748b]">@(IsBoardTab("active") ? "Everything that is not finished yet · review and blocked first" : "Newest first · shipped this cycle")</p>
+                        </div>
+
+                        <div id="board-panel"
+                             role="tabpanel"
+                             data-testid="board-panel"
+                             data-board-tab="@_boardTab"
+                             aria-labelledby="@($"board-tab-{_boardTab}")"
+                             class="space-y-2">
+                            @if (BoardTasks.Count == 0)
+                            {
+                                <div class="rounded-xl border border-dashed border-[#334155] px-4 py-8 text-center text-[12px] text-[#64748b]">@BoardEmptyText</div>
+                            }
+                            @foreach (var task in BoardTasks)
+                            {
+                                @if (task.ChildTaskCount > 0)
+                                {
+                                    <GoalRowView Goal="task"
+                                                 Children="ChildTasksOf(task)"
+                                                 Expanded="@_expandedGoalIds.Contains(task.Id)"
+                                                 Selected="IsTaskSelected(task)"
+                                                 SelectedTaskId="_selectedTaskId"
+                                                 OnToggle="ToggleGoal"
+                                                 OnSelect="SelectTaskAsync"
+                                                 OnSelectChild="SelectTaskAsync" />
+                                }
+                                else
+                                {
+                                    <TaskRowView Task="task" Selected="IsTaskSelected(task)" OnSelect="SelectTaskAsync" />
+                                }
+                            }
+                        </div>
+                    </section>
                 </div>
             </main>
             }
@@ -211,21 +257,21 @@ else
                                      ProjectId="@Snapshot.ProjectId"
                                      SelectedAgentId="_selectedAgentId"
                                      OnSelectAgent="SelectAgent"
-                                     OnBackToBoard="ShowBoard" />
+                                     OnBackToBoard="ShowBoardAsync" />
                 </main>
             }
 
             @if (_view == "board")
             {
-                <aside data-testid="board-detail-sidebar" class="hidden w-[400px] shrink-0 flex-col border-l border-white/10 bg-[#0b0f17]/50 xl:flex">
+                <aside data-testid="board-detail-sidebar" class="hidden h-full min-h-0 w-[400px] shrink-0 flex-col overflow-y-auto border-l border-[#334155] bg-[#111827]/50 scrollbar-thin xl:flex">
                 @if (SelectedTask is { } selectedTask)
                 {
-                    <div class="border-b border-white/10 p-5">
+                    <div class="shrink-0 border-b border-[#334155] p-5">
                         <div class="flex items-start justify-between gap-3">
                             <div class="min-w-0">
-                                <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Selected task</p>
-                                <h2 class="mt-1.5 truncate text-sm font-semibold text-white" title="@selectedTask.Title">@selectedTask.Title</h2>
-                                <p class="mt-1 truncate text-[10px] uppercase tracking-[0.16em] text-slate-500">@selectedTask.Role · P@(selectedTask.Priority) · @selectedTask.Status</p>
+                                <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Selected task</p>
+                                <h2 class="mt-1.5 truncate text-[15px] font-semibold text-white" title="@selectedTask.Title">@selectedTask.Title</h2>
+                                <p class="mt-1 truncate text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@selectedTask.Role · P@(selectedTask.Priority) · @DisplayStatus(selectedTask)</p>
                             </div>
                             @if (selectedTask.AgentInitials is not null)
                             {
@@ -234,93 +280,123 @@ else
                         </div>
                         @if (!string.IsNullOrWhiteSpace(selectedTask.Description))
                         {
-                            <p class="mt-3 text-[11px] leading-5 text-slate-400">@selectedTask.Description</p>
+                            <p class="mt-3 text-[13px] leading-5 text-[#94a3b8]">@selectedTask.Description</p>
+                        }
+                        @if (selectedTask.ParentTaskId is { } parentId &&
+                             Snapshot.Tasks.FirstOrDefault(task => task.Id == parentId) is { } parent)
+                        {
+                            <button type="button"
+                                    data-testid="task-parent-link"
+                                    class="mt-3 inline-flex max-w-full items-center gap-1 truncate rounded-full border border-[#f472b6]/30 bg-[#f472b6]/10 px-2 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#fbcfe8]"
+                                    @onclick="() => SelectTaskAsync(parent)">
+                                Part of goal · @parent.Title
+                            </button>
+                        }
+                        @if (ChildTasksOf(selectedTask) is { Count: > 0 } featureChildren)
+                        {
+                            <div data-testid="goal-children" class="mt-3 rounded-xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] p-3">
+                                <p class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#7dd3fc]">Feature tasks · @featureChildren.Count</p>
+                                <div class="mt-2 space-y-1.5">
+                                    @foreach (var child in featureChildren)
+                                    {
+                                        <button type="button"
+                                                class="flex w-full items-center justify-between gap-2 rounded-lg border border-[#334155] bg-[#0b1120]/60 px-2 py-1.5 text-left transition hover:border-[#38bdf8]/40"
+                                                @onclick="() => SelectTaskAsync(child)">
+                                            <span class="min-w-0">
+                                                <span class="block truncate text-[12px] text-[#e2e8f0]">@child.Title</span>
+                                                <span class="block text-[10px] uppercase tracking-[0.12em] text-[#64748b]">@child.Role · @child.Status</span>
+                                            </span>
+                                            <span class="shrink-0 font-mono text-[10px] text-[#94a3b8]">P@(child.Priority)</span>
+                                        </button>
+                                    }
+                                </div>
+                            </div>
                         }
                     </div>
 
-                    <div class="flex-1 overflow-y-auto p-5 scrollbar-thin" data-testid="task-run-panel" data-run-id="@(_runDetail?.Id)">
+                    <div class="p-5" data-testid="task-run-panel" data-run-id="@(_runDetail?.Id)">
                         <div class="flex items-center justify-between gap-2">
-                            <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500">Run evidence</p>
+                            <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Run evidence</p>
                             @if (selectedTask.LatestRun is { } latestRun)
                             {
-                                <span class="font-mono text-[10px] text-slate-500" title="@latestRun.Id">run @ShortId(latestRun.Id)</span>
+                                <span class="font-mono text-[11px] text-[#94a3b8]" title="@latestRun.Id">run @ShortId(latestRun.Id)</span>
                             }
                         </div>
 
                         @if (selectedTask.LatestRun is null)
                         {
                             <div data-testid="no-run">
-                                <p class="mt-3 text-sm leading-6 text-slate-400">No run selected.</p>
-                                <p class="mt-1 text-[11px] leading-5 text-slate-600">This task has no persisted run yet. The panel only shows rows from the run history.</p>
+                                <p class="mt-3 text-[14px] leading-6 text-[#94a3b8]">No run selected.</p>
+                                <p class="mt-1 text-[12px] leading-5 text-[#64748b]">This task has no persisted run yet. The panel only shows rows from the run history.</p>
                             </div>
                         }
                         else if (_runDetail is { } detail)
                         {
                             <div data-testid="run-detail" data-run-id="@detail.Id">
                                 <div class="mt-2 flex items-center justify-between gap-2">
-                                    <p class="font-mono text-[10px] uppercase tracking-[0.14em] text-slate-400">Attempt #@detail.Attempt</p>
+                                    <p class="font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Attempt #@detail.Attempt</p>
                                     <RunStatusPill Status="detail.Status" />
                                 </div>
-                                <p class="mt-2 font-mono text-[10px] leading-5 text-slate-500">
+                                <p class="mt-2 font-mono text-[11px] leading-5 text-[#94a3b8]">
                                     @RunDisplay.Timestamp(detail.StartedAt) → @RunDisplay.Timestamp(detail.EndedAt) · @RunDisplay.Duration(detail.Duration) · @RunDisplay.Cost(detail.CostUsd)
                                 </p>
 
-                                <h3 class="mt-4 font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Summary</h3>
-                                <p class="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 @(string.IsNullOrWhiteSpace(detail.Summary) ? "text-slate-600" : "text-slate-300")">@RunDisplay.Text(detail.Summary)</p>
+                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Summary</h3>
+                                <p class="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 @(string.IsNullOrWhiteSpace(detail.Summary) ? "text-[#64748b]" : "text-[#cbd5e1]")">@RunDisplay.Text(detail.Summary)</p>
 
-                                <h3 class="mt-4 font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Diff stat</h3>
-                                <pre class="mt-1 max-h-40 overflow-auto rounded-xl border border-white/10 bg-black/30 p-2 font-mono text-[10px] leading-4 whitespace-pre-wrap text-slate-300">@RunDisplay.Text(detail.DiffStat)</pre>
+                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Diff stat</h3>
+                                <pre class="mt-1 max-h-40 overflow-auto rounded-xl border border-[#334155] bg-black/30 p-2 font-mono text-[11px] leading-4 whitespace-pre-wrap text-[#cbd5e1]">@RunDisplay.Text(detail.DiffStat)</pre>
 
-                                <h3 class="mt-4 font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Commit and branch</h3>
+                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Commit and branch</h3>
                                 <dl class="mt-1 space-y-1.5">
                                     <div>
-                                        <dt class="font-mono text-[8px] uppercase tracking-[0.14em] text-slate-600">Commit</dt>
-                                        <dd data-testid="run-commit" class="break-all font-mono text-[10px] text-slate-300">@RunDisplay.Text(detail.CommitSha)</dd>
+                                        <dt class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">Commit</dt>
+                                        <dd data-testid="run-commit" class="break-all font-mono text-[11px] text-[#cbd5e1]">@RunDisplay.Text(detail.CommitSha)</dd>
                                     </div>
                                     <div>
-                                        <dt class="font-mono text-[8px] uppercase tracking-[0.14em] text-slate-600">Branch</dt>
-                                        <dd class="break-all font-mono text-[10px] text-slate-300">@RunDisplay.Text(detail.BranchName)</dd>
+                                        <dt class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">Branch</dt>
+                                        <dd class="break-all font-mono text-[11px] text-[#cbd5e1]">@RunDisplay.Text(detail.BranchName)</dd>
                                     </div>
                                     <div>
-                                        <dt class="font-mono text-[8px] uppercase tracking-[0.14em] text-slate-600">Worktree</dt>
-                                        <dd class="break-all font-mono text-[10px] text-slate-400">@RunDisplay.Text(detail.WorktreePath)</dd>
+                                        <dt class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">Worktree</dt>
+                                        <dd class="break-all font-mono text-[11px] text-[#94a3b8]">@RunDisplay.Text(detail.WorktreePath)</dd>
                                     </div>
                                 </dl>
 
                                 <div class="mt-4 flex items-center justify-between gap-2">
-                                    <h3 class="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Verify</h3>
+                                    <h3 class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Verify</h3>
                                     <span data-testid="verify-exit"
-                                          class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] @ExitTone(detail.VerifyExitCode)">Exit @(detail.VerifyExitCode?.ToString(CultureInfo.InvariantCulture) ?? RunDisplay.Missing)</span>
+                                          class="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] @ExitTone(detail.VerifyExitCode)">Exit @(detail.VerifyExitCode?.ToString(CultureInfo.InvariantCulture) ?? RunDisplay.Missing)</span>
                                 </div>
-                                <p class="mt-1 break-all font-mono text-[10px] text-slate-300">@RunDisplay.Text(detail.VerifyCommand)</p>
-                                <p class="mt-0.5 font-mono text-[9px] text-slate-600">@RunDisplay.Milliseconds(detail.VerifyDurationMs)</p>
-                                <p class="mt-2 font-mono text-[8px] uppercase tracking-[0.14em] text-slate-600">stdout</p>
-                                <pre class="mt-1 max-h-40 overflow-auto rounded-xl border border-white/10 bg-black/30 p-2 font-mono text-[10px] leading-4 whitespace-pre-wrap text-slate-300">@Excerpt(detail.VerifyStdout)</pre>
-                                <p class="mt-2 font-mono text-[8px] uppercase tracking-[0.14em] text-slate-600">stderr</p>
-                                <pre class="mt-1 max-h-40 overflow-auto rounded-xl border border-white/10 bg-black/30 p-2 font-mono text-[10px] leading-4 whitespace-pre-wrap text-slate-300">@Excerpt(detail.VerifyStderr)</pre>
+                                <p class="mt-1 break-all font-mono text-[11px] text-[#cbd5e1]">@RunDisplay.Text(detail.VerifyCommand)</p>
+                                <p class="mt-0.5 font-mono text-[10px] text-[#64748b]">@RunDisplay.Milliseconds(detail.VerifyDurationMs)</p>
+                                <p class="mt-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">stdout</p>
+                                <pre class="mt-1 max-h-40 overflow-auto rounded-xl border border-[#334155] bg-black/30 p-2 font-mono text-[11px] leading-4 whitespace-pre-wrap text-[#cbd5e1]">@Excerpt(detail.VerifyStdout)</pre>
+                                <p class="mt-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">stderr</p>
+                                <pre class="mt-1 max-h-40 overflow-auto rounded-xl border border-[#334155] bg-black/30 p-2 font-mono text-[11px] leading-4 whitespace-pre-wrap text-[#cbd5e1]">@Excerpt(detail.VerifyStderr)</pre>
 
-                                <h3 class="mt-4 font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Failure</h3>
-                                <p data-testid="run-failure" class="mt-1 break-words text-[11px] leading-5 @(string.IsNullOrWhiteSpace(detail.FailureReason) ? "text-slate-600" : "text-red-200/90")">@RunDisplay.Text(detail.FailureReason)</p>
+                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Failure</h3>
+                                <p data-testid="run-failure" class="mt-1 break-words text-[12px] leading-5 @(string.IsNullOrWhiteSpace(detail.FailureReason) ? "text-[#64748b]" : "text-red-200/90")">@RunDisplay.Text(detail.FailureReason)</p>
 
-                                <h3 class="mt-4 font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Feedback</h3>
-                                <p class="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-slate-300">@RunDisplay.Text(detail.Feedback)</p>
+                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Feedback</h3>
+                                <p class="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[#cbd5e1]">@RunDisplay.Text(detail.Feedback)</p>
 
                                 <ReviewPanel Detail="detail" OnDecided="OnReviewDecidedAsync" />
 
-                                <h3 class="mt-4 font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Timeline</h3>
+                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Timeline</h3>
                                 @if (detail.Events.Count == 0)
                                 {
-                                    <p data-testid="run-events-empty" class="mt-1 text-[11px] leading-5 text-slate-600">No run events recorded.</p>
+                                    <p data-testid="run-events-empty" class="mt-1 text-[12px] leading-5 text-[#64748b]">No run events recorded.</p>
                                 }
                                 else
                                 {
                                     <ol data-testid="run-events" class="mt-2 space-y-2">
                                         @foreach (var runEvent in detail.Events)
                                         {
-                                            <li class="border-l border-white/10 pl-3">
+                                            <li class="border-l border-[#334155] pl-3">
                                                 <div class="flex flex-wrap items-baseline gap-x-2">
-                                                    <time class="font-mono text-[9px] text-slate-500" datetime="@runEvent.CreatedAt.ToString("O")">@RunDisplay.Timestamp(runEvent.CreatedAt)</time>
-                                                    <span class="font-mono text-[10px] text-slate-300">@runEvent.Type</span>
+                                                    <time class="font-mono text-[10px] text-[#94a3b8]" datetime="@runEvent.CreatedAt.ToString("O")">@RunDisplay.Timestamp(runEvent.CreatedAt)</time>
+                                                    <span class="font-mono text-[11px] text-[#cbd5e1]">@runEvent.Type</span>
                                                 </div>
                                             </li>
                                         }
@@ -330,53 +406,136 @@ else
                         }
                         else if (_runDetailError is not null)
                         {
-                            <p role="alert" data-testid="run-detail-error" class="mt-3 text-[11px] leading-5 text-amber-200">@_runDetailError</p>
+                            <p role="alert" data-testid="run-detail-error" class="mt-3 text-[12px] leading-5 text-amber-200">@_runDetailError</p>
                         }
                         else
                         {
-                            <p class="mt-3 text-sm text-slate-500">Loading run evidence…</p>
+                            <p class="mt-3 text-[14px] text-[#94a3b8]">Loading run evidence…</p>
                         }
                     </div>
                 }
                 else if (SelectedAgent is { } selectedAgent)
                 {
-                    <div class="border-b border-white/10 p-5">
+                    <div class="border-b border-[#334155] p-5">
                         <div class="flex items-start justify-between gap-3">
                             <div class="flex min-w-0 items-center gap-3">
                                 <AgentAvatar Initials="@selectedAgent.Initials" Color="@selectedAgent.Color" Size="44" />
                                 <div class="min-w-0">
-                                    <p class="truncate text-sm font-semibold text-white">@selectedAgent.Name</p>
-                                    <p class="truncate text-[10px] uppercase tracking-[0.18em] text-slate-500">@selectedAgent.Role</p>
+                                    <p class="truncate text-[15px] font-semibold text-white">@selectedAgent.Name</p>
+                                    <p class="truncate text-[11px] uppercase tracking-[0.18em] text-[#94a3b8]">@selectedAgent.Role</p>
                                 </div>
                             </div>
                             <StatusPill State="selectedAgent.State" />
                         </div>
-                        <div class="mt-4 rounded-2xl border border-white/10 bg-white/[0.02] p-4">
-                            <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">Current task</p>
-                            <p class="mt-1 text-sm leading-5 text-white">@(selectedAgent.CurrentTask ?? "Waiting for work")</p>
-                            <p class="mt-2 font-mono text-[10px] text-slate-500">Desk @(selectedAgent.DeskIndex + 1) · $@selectedAgent.CostToday.ToString("0.00", CultureInfo.InvariantCulture) today</p>
+                        <div class="mt-4 rounded-2xl border border-[#334155] bg-[#172033] p-4">
+                            <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Current task</p>
+                            <p class="mt-1 text-[14px] leading-5 text-white">@(selectedAgent.CurrentTask ?? "Waiting for work")</p>
+                            <p class="mt-2 font-mono text-[11px] text-[#94a3b8]">Desk @(selectedAgent.DeskIndex + 1) · $@selectedAgent.CostToday.ToString("0.00", CultureInfo.InvariantCulture) today</p>
                         </div>
                     </div>
-                    <div class="flex-1 overflow-y-auto p-5 scrollbar-thin" data-testid="agent-run-panel">
-                        <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-slate-500">Run evidence</p>
-                        <p data-testid="no-run-selected" class="mt-3 text-sm leading-6 text-slate-400">No run selected.</p>
-                        <p class="mt-1 text-[11px] leading-5 text-slate-600">
+                    <div class="p-5" data-testid="agent-run-panel">
+                        <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Run evidence</p>
+                        <p data-testid="no-run-selected" class="mt-3 text-[14px] leading-6 text-[#94a3b8]">No run selected.</p>
+                        <p class="mt-1 text-[12px] leading-5 text-[#64748b]">
                             Select a task card to see its latest persisted run. The full history is on
-                            <a href="/runs" class="text-slate-400 underline decoration-white/20 transition hover:text-white">Runs</a>.
+                            <a href="/runs" class="text-[#94a3b8] underline decoration-[#334155] transition hover:text-white">Runs</a>.
                         </p>
                     </div>
                 }
                 else
                 {
-                    <div class="flex flex-1 items-center justify-center p-6 text-center text-sm text-slate-500">Select an agent or a task to inspect persisted state.</div>
+                    <div class="flex flex-1 items-center justify-center p-6 text-center text-[14px] text-[#94a3b8]">Select an agent or a task to inspect persisted state.</div>
                 }
             </aside>
             }
         </div>
+
+        @if (_showNewTask)
+        {
+            <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+                 data-testid="new-task-modal"
+                 @onclick="CloseNewTaskAsync">
+                <div role="dialog"
+                     aria-modal="true"
+                     aria-labelledby="new-task-title"
+                     class="w-full max-w-2xl rounded-2xl border border-[#334155] bg-[#111827] p-4 shadow-2xl lg:p-5"
+                     @onclick:stopPropagation>
+                    <div class="flex items-start justify-between gap-3">
+                        <div>
+                            <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">New request</p>
+                            <h2 id="new-task-title" class="mt-1 text-[18px] font-semibold text-white">Talk to Aria</h2>
+                            <p class="mt-1 text-[12px] leading-5 text-[#94a3b8]">Describe the feature in one message. Aria will read it, split it into tasks for the right specialists, and keep the steps under one goal.</p>
+                        </div>
+                        <button type="button" class="rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTaskAsync">Close</button>
+                    </div>
+
+                    <div id="intake-composer" class="mt-4 rounded-2xl border border-[#334155] bg-[#0b1120]">
+                        <textarea data-testid="new-task-message"
+                                  rows="6"
+                                  class="w-full resize-none rounded-t-2xl border-0 bg-transparent px-3 py-3 text-[13px] leading-6 text-[#e2e8f0] outline-none placeholder:text-[#64748b]"
+                                  placeholder="What should we build? Add screenshots, files or context…"
+                                  @bind="_intakeText"
+                                  @bind:event="oninput"></textarea>
+
+                        @if (_intakeAttachments.Count > 0)
+                        {
+                            <div class="flex flex-wrap gap-2 border-t border-[#334155] p-2">
+                                @foreach (var attachment in _intakeAttachments)
+                                {
+                                    <div data-testid="intake-attachment" class="flex max-w-full items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] p-1.5">
+                                        @if (attachment.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            <img src="data:@attachment.ContentType;base64,@Convert.ToBase64String(attachment.Bytes)" alt="@attachment.FileName" class="h-10 w-10 rounded-lg object-cover" />
+                                        }
+                                        else
+                                        {
+                                            <span class="grid h-10 w-10 place-items-center rounded-lg bg-[#0b1120] font-mono text-[9px] uppercase text-[#94a3b8]">FILE</span>
+                                        }
+                                        <span class="max-w-[220px] truncate text-[11px] text-[#cbd5e1]">@attachment.FileName</span>
+                                        <button type="button" class="rounded-md px-1 text-[13px] text-[#94a3b8] hover:text-white" aria-label="Remove @attachment.FileName" @onclick="() => RemoveIntakeAttachment(attachment)">×</button>
+                                    </div>
+                                }
+                            </div>
+                        }
+
+                        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[#334155] p-2">
+                            <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">
+                                + Attach
+                                <InputFile OnChange="OnFilesSelectedAsync"
+                                           multiple
+                                           class="hidden"
+                                           accept="image/*,.pdf,.txt,.md,.json,.log,.zip,.csv" />
+                            </label>
+                            <span data-testid="intake-paste-hint" class="text-[10px] leading-4 text-[#64748b]">Paste images or files with Ctrl+V</span>
+                            <span class="ml-auto font-mono text-[10px] text-[#64748b]">@_intakeAttachments.Count/@TaskIntakeService.MaxAttachments · max @(TaskIntakeService.MaxTotalAttachmentBytes / (1024 * 1024)) MB</span>
+                        </div>
+                    </div>
+
+                    @if (_taskError is not null)
+                    {
+                        <p data-testid="new-task-error" role="alert" class="mt-3 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_taskError</p>
+                    }
+
+                    <div class="mt-4 flex items-center justify-between gap-3">
+                        <p class="text-[11px] leading-4 text-[#64748b]">The goal gets its own planning run; every child task gets a worktree, reviewer and merge.</p>
+                        <div class="flex shrink-0 items-center gap-2">
+                            <button type="button" class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTaskAsync">Cancel</button>
+                            <button type="button"
+                                    data-testid="new-task-send"
+                                    disabled="@_intakeBusy"
+                                    class="rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/70 disabled:opacity-40"
+                                    @onclick="SendIntakeAsync">Send to Aria</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        }
     </div>
 }
 
 @code {
+    private const string IntakeComposerElementId = "intake-composer";
+
     /// <summary>
     /// How often the page re-reads the board snapshot. Zero or negative disables the loop, which
     /// keeps static renders and tests deterministic.
@@ -386,6 +545,7 @@ else
     private DashboardSnapshot? _snapshot;
     private bool _loading = true;
     private string _view = "board";
+    private string _boardTab = "active";
     private Guid? _selectedAgentId;
     private Guid? _selectedTaskId;
     private RunDetail? _runDetail;
@@ -398,6 +558,18 @@ else
     private long _loadVersion;
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
+    private bool _showNewTask;
+    private bool _intakeBusy;
+    private string? _taskError;
+    private string? _taskMessage;
+    private string _intakeText = string.Empty;
+    private readonly List<IntakeAttachment> _intakeAttachments = [];
+    private readonly HashSet<Guid> _expandedGoalIds = [];
+    private IJSObjectReference? _intakePasteModule;
+    private DotNetObjectReference<Home>? _intakePasteDotNetRef;
+    private bool _intakePasteInitialized;
+    private bool _intakePasteInitializing;
+    private bool _disposed;
 
     private DashboardSnapshot Snapshot => _snapshot!;
 
@@ -417,7 +589,7 @@ else
 
     private decimal SpendToday => _snapshot?.Agents.Sum(a => a.CostToday) ?? 0m;
 
-    private string OpenCodeDot => Snapshot.OpenCode.IsOnline ? "bg-lime-300" : "bg-amber-300";
+    private string OpenCodeDot => Snapshot.OpenCode.IsOnline ? "bg-[#a3e635]" : "bg-[#fbbf24]";
 
     private string LiveState => _refreshError is not null
         ? "paused"
@@ -427,16 +599,16 @@ else
 
     private string LiveTone => LiveState switch
     {
-        "live" => "border-lime-300/25 bg-lime-300/[0.06] text-lime-200",
-        "paused" => "border-amber-300/30 bg-amber-300/10 text-amber-200",
-        _ => "border-white/10 bg-white/[0.03] text-slate-400"
+        "live" => "border-[#a3e635]/25 bg-[#a3e635]/10 text-[#d9f99d]",
+        "paused" => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
+        _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
     };
 
     private string LiveDot => LiveState switch
     {
-        "live" => "bg-lime-300",
-        "paused" => "bg-amber-300",
-        _ => "bg-slate-500"
+        "live" => "bg-[#a3e635]",
+        "paused" => "bg-[#fbbf24]",
+        _ => "bg-[#64748b]"
     };
 
     private string LiveText => _refreshError is not null
@@ -470,32 +642,56 @@ else
             new Stat("Spend today", $"${SpendToday:0.00}", "sum of agent cost today")
         };
 
-    private static readonly ColumnDefinition[] Columns =
-    [
-        new("Ready", WorkItemStatus.Ready, "bg-sky-400", "Queued for an agent"),
-        new("Working", WorkItemStatus.Running, "bg-lime-400", "Agents are on it"),
-        new("Review", WorkItemStatus.Review, "bg-violet-400", "Waiting for a human"),
-        new("Done", WorkItemStatus.Done, "bg-emerald-400", "Shipped this cycle")
-    ];
+    /// <summary>
+    /// The shared navigation links to <c>/office</c> from the runs pages. The office route renders
+    /// this same page with <c>InitialView="office"</c>; Board is the default for <c>/</c>.
+    /// </summary>
+    [Parameter]
+    public string? InitialView { get; set; }
+
+    /// <summary>The project selected by the URL (<c>?project=</c>) or the default oldest project.</summary>
+    [Parameter]
+    public Guid? ProjectId { get; set; }
+
+    /// <summary>Test seam for the chat composer.</summary>
+    public string IntakeText
+    {
+        get => _intakeText;
+        set => _intakeText = value;
+    }
+
+    /// <summary>Test seam for the intake attachments.</summary>
+    public IReadOnlyList<IntakeAttachment> IntakeAttachments => _intakeAttachments;
 
     protected override async Task OnInitializedAsync()
     {
+        if (ProjectId is null)
+        {
+            ProjectId = ReadProjectFromUri();
+        }
+
+        if (string.Equals(InitialView, "office", StringComparison.OrdinalIgnoreCase))
+        {
+            _view = "office";
+        }
+
         await RefreshAsync();
         _loading = false;
     }
 
-    protected override Task OnAfterRenderAsync(bool firstRender)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         // Static prerendering never reaches this point; the interactive circuit starts the loop
         // once. A zero interval disables polling entirely (tests, static renders).
-        if (!firstRender || RefreshInterval <= TimeSpan.Zero || _loopCts is not null)
+        if (firstRender && RefreshInterval > TimeSpan.Zero && _loopCts is null)
         {
-            return Task.CompletedTask;
+            _loopCts = new CancellationTokenSource();
+            _loopTask = RunRefreshLoopAsync(_loopCts.Token);
         }
 
-        _loopCts = new CancellationTokenSource();
-        _loopTask = RunRefreshLoopAsync(_loopCts.Token);
-        return Task.CompletedTask;
+        // The modal composer is rendered conditionally, so the paste bridge is registered on the
+        // first render after the modal opens and released again when it closes.
+        await EnsureIntakePasteAsync();
     }
 
     private async Task RunRefreshLoopAsync(CancellationToken cancellationToken)
@@ -540,7 +736,7 @@ else
 
         try
         {
-            var snapshot = await Dashboard.GetSnapshotAsync(cancellationToken);
+            var snapshot = await Dashboard.GetSnapshotAsync(ProjectId, cancellationToken);
             if (version != _loadVersion)
             {
                 return;
@@ -736,6 +932,7 @@ else
         _snapshot = null;
         _selectedAgentId = null;
         _selectedTaskId = null;
+        _boardTab = "active";
         ClearRunDetail();
         _lastGoodAt = null;
     }
@@ -744,44 +941,489 @@ else
         (snapshot.Agents.FirstOrDefault(agent => agent.State == AgentState.Working)
             ?? snapshot.Agents.FirstOrDefault())?.Id;
 
-    private IReadOnlyList<TaskCard> TasksFor(WorkItemStatus status) =>
+    /// <summary>Not finished yet; review and blocked work is surfaced before the queue.</summary>
+    private IReadOnlyList<TaskCard> ActiveTasks =>
         _snapshot is null
             ? []
-            : BoardOrdering.Sort(_snapshot.Tasks.Where(t => t.Status == status));
+            : _snapshot.Tasks
+                .Where(task => task.ParentTaskId is null)
+                .Where(task => task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled
+                    || IsIncompleteGoal(task))
+                .OrderBy(task => IsIncompleteGoal(task) ? 0 : StatusRank(task.Status))
+                .ThenBy(task => task.Priority)
+                .ThenBy(task => task.CreatedAt)
+                .ToArray();
+
+    /// <summary>Finished work, newest first by the run end time, then creation.</summary>
+    private IReadOnlyList<TaskCard> DoneTasks =>
+        _snapshot is null
+            ? []
+            : _snapshot.Tasks
+                .Where(task => task.ParentTaskId is null)
+                .Where(task => (task.Status is WorkItemStatus.Done or WorkItemStatus.Cancelled)
+                    && !IsIncompleteGoal(task))
+                .OrderByDescending(task => task.LatestRun?.EndedAt ?? task.CreatedAt)
+                .ThenBy(task => task.Priority)
+                .ToArray();
+
+    /// <summary>The one list the tab panel draws; the other tab's tasks stay out of the DOM.</summary>
+    private IReadOnlyList<TaskCard> BoardTasks => IsBoardTab("active") ? ActiveTasks : DoneTasks;
+
+    private string BoardEmptyText => IsBoardTab("active") ? "No active tasks." : "Nothing has shipped yet.";
+
+    private bool IsBoardTab(string tab) => string.Equals(_boardTab, tab, StringComparison.Ordinal);
+
+    /// <summary>A goal remains a feature in progress until every child is finished.</summary>
+    private static bool IsIncompleteGoal(TaskCard task) =>
+        task.ChildTaskCount > 0 && task.ChildTasksDone < task.ChildTaskCount;
+
+    private static string DisplayStatus(TaskCard task) =>
+        IsIncompleteGoal(task) ? "Delegated" : task.Status.ToString();
+
+    private static int StatusRank(WorkItemStatus status) => status switch
+    {
+        WorkItemStatus.Review or WorkItemStatus.Blocked => 0,
+        WorkItemStatus.Running => 1,
+        WorkItemStatus.Ready => 2,
+        WorkItemStatus.Backlog => 3,
+        _ => 4
+    };
 
     private bool IsTaskSelected(TaskCard task) => _selectedTaskId == task.Id;
 
-    /// <summary>Switches to the board; the tab and page buttons call the same method.</summary>
-    public void ShowBoard() => _view = "board";
+    /// <summary>Expands or collapses the steps of one goal without selecting it.</summary>
+    public void ToggleGoal(TaskCard goal)
+    {
+        if (!_expandedGoalIds.Add(goal.Id))
+        {
+            _expandedGoalIds.Remove(goal.Id);
+        }
+    }
 
-    /// <summary>Switches to the office; the tab and page buttons call the same method.</summary>
-    public void ShowOffice() => _view = "office";
+    private IReadOnlyList<TaskCard> ChildTasksOf(TaskCard task) =>
+        _snapshot is null
+            ? []
+            : _snapshot.Tasks
+                .Where(candidate => candidate.ParentTaskId == task.Id &&
+                    candidate.Status != WorkItemStatus.Cancelled)
+                .OrderBy(candidate => candidate.Priority)
+                .ThenBy(candidate => candidate.CreatedAt)
+                .ToArray();
 
-    private string TabClass(string view) =>
-        $"rounded-lg px-3 py-1.5 text-[11px] font-medium transition {(view == _view ? "bg-white/[0.08] text-white shadow-sm" : "text-slate-500 hover:text-slate-200")}";
+    /// <summary>Reads <c>?project=</c> from the current URL for both the board and the office route.</summary>
+    private Guid? ReadProjectFromUri()
+    {
+        var query = Navigation.ToAbsoluteUri(Navigation.Uri).Query;
+        if (query.Length == 0)
+        {
+            return null;
+        }
 
-    private string ViewButtonClass(string view) =>
-        $"rounded-xl border px-3 py-2 text-[11px] font-medium transition {(view == _view ? "border-lime-300/40 bg-lime-300/10 text-lime-200" : "border-white/10 bg-white/[0.02] text-slate-400 hover:border-white/20 hover:text-white")}";
+        foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var separator = pair.IndexOf('=');
+            if (separator <= 0 ||
+                !string.Equals(pair[..separator], "project", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var value = Uri.UnescapeDataString(pair[(separator + 1)..]);
+            if (Guid.TryParse(value, out var projectId))
+            {
+                return projectId;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Switches the board to another persisted project and reloads it.</summary>
+    public async Task SelectProjectAsync(ChangeEventArgs args)
+    {
+        if (Guid.TryParse(args.Value?.ToString(), out var projectId))
+        {
+            await SelectProjectByIdAsync(projectId);
+        }
+    }
+
+    /// <summary>Switches in place, keeps the URL addressable and keeps the live circuit.</summary>
+    public async Task SelectProjectByIdAsync(Guid projectId)
+    {
+        ProjectId = projectId;
+        _selectedAgentId = null;
+        _selectedTaskId = null;
+        _boardTab = "active";
+        ClearRunDetail();
+        await ReplaceUrlAsync(projectId);
+        await RefreshAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>Opens the chat intake; Aria is always the receiving role.</summary>
+    public void OpenNewTaskAsync()
+    {
+        _taskError = null;
+        _taskMessage = null;
+        _intakeText = string.Empty;
+        _intakeAttachments.Clear();
+        _showNewTask = true;
+    }
+
+    public async Task CloseNewTaskAsync()
+    {
+        _showNewTask = false;
+        _taskError = null;
+        await ReleaseIntakePasteAsync();
+    }
+
+    /// <summary>
+    /// Registers the clipboard bridge on the rendered composer. The script only calls back for
+    /// actual files; a text-only paste keeps the browser's default textarea behaviour.
+    /// </summary>
+    private async Task EnsureIntakePasteAsync()
+    {
+        if (!_showNewTask || _intakePasteInitialized || _intakePasteInitializing || _disposed)
+        {
+            return;
+        }
+
+        _intakePasteInitializing = true;
+        try
+        {
+            var module = _intakePasteModule ??=
+                await JS.InvokeAsync<IJSObjectReference>("import", "./js/intake-paste.js");
+            _intakePasteDotNetRef ??= DotNetObjectReference.Create(this);
+            await module.InvokeVoidAsync("init", IntakeComposerElementId, _intakePasteDotNetRef);
+            _intakePasteInitialized = true;
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is already gone; there is nothing left to listen with.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The component was disposed while the import was in flight.
+        }
+        catch (JSException)
+        {
+            // Clipboard interop is an enhancement; the file picker keeps working without it.
+        }
+        catch (InvalidOperationException)
+        {
+            // Static prerendering has no JS runtime.
+        }
+        finally
+        {
+            _intakePasteInitializing = false;
+        }
+
+        if ((!_showNewTask || _disposed) && _intakePasteInitialized)
+        {
+            // The modal closed or the page was disposed while the import was still running.
+            await ReleaseIntakePasteAsync();
+        }
+    }
+
+    private async Task ReleaseIntakePasteAsync()
+    {
+        var module = _intakePasteModule;
+        var reference = _intakePasteDotNetRef;
+        _intakePasteModule = null;
+        _intakePasteDotNetRef = null;
+        _intakePasteInitialized = false;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("destroy");
+            }
+            catch (JSDisconnectedException)
+            {
+                // The circuit closed before the listener could be removed.
+            }
+            catch (ObjectDisposedException)
+            {
+                // The module was already released.
+            }
+            catch (JSException)
+            {
+                // A page without the script still needs to close its modal.
+            }
+            catch (InvalidOperationException)
+            {
+                // The renderer no longer accepts interop calls during teardown.
+            }
+
+            try
+            {
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // The circuit closed; the JS object is gone with it.
+            }
+            catch (ObjectDisposedException)
+            {
+                // The module was already released.
+            }
+        }
+
+        reference?.Dispose();
+    }
+
+    /// <summary>Reads the composer's files into memory, bounded by the service limits.</summary>
+    public async Task OnFilesSelectedAsync(InputFileChangeEventArgs args)
+    {
+        _taskError = null;
+
+        try
+        {
+            foreach (var file in args.GetMultipleFiles(TaskIntakeService.MaxAttachments))
+            {
+                var admission = CheckIntakeAttachmentSize(file.Size, file.Name);
+                if (admission == IntakeAttachmentAdmission.Stop)
+                {
+                    break;
+                }
+
+                if (admission == IntakeAttachmentAdmission.Skip)
+                {
+                    continue;
+                }
+
+                await using var stream = file.OpenReadStream(TaskIntakeService.MaxAttachmentBytes);
+                using var buffer = new MemoryStream();
+                await stream.CopyToAsync(buffer);
+                _intakeAttachments.Add(new IntakeAttachment(
+                    file.Name,
+                    file.ContentType ?? "application/octet-stream",
+                    buffer.ToArray()));
+            }
+        }
+        catch (Exception)
+        {
+            _taskError = "The selected file could not be read.";
+        }
+    }
+
+    /// <summary>
+    /// Receives files pasted into the composer from <c>intake-paste.js</c>. Text-only paste never
+    /// reaches this method because the script leaves the browser's default text paste alone.
+    /// </summary>
+    [JSInvokable]
+    public Task OnPasteAttachmentsAsync(PastedAttachment[]? attachments)
+    {
+        _taskError = null;
+
+        if (attachments is null || attachments.Length == 0)
+        {
+            StateHasChanged();
+            return Task.CompletedTask;
+        }
+
+        foreach (var pasted in attachments)
+        {
+            if (pasted is null || string.IsNullOrWhiteSpace(pasted.Base64))
+            {
+                continue;
+            }
+
+            byte[] bytes;
+            try
+            {
+                bytes = Convert.FromBase64String(pasted.Base64);
+            }
+            catch (FormatException)
+            {
+                _taskError = "The pasted file could not be read.";
+                continue;
+            }
+
+            var fileName = string.IsNullOrWhiteSpace(pasted.FileName)
+                ? $"pasted-{_intakeAttachments.Count + 1}"
+                : pasted.FileName.Trim();
+            var contentType = string.IsNullOrWhiteSpace(pasted.ContentType)
+                ? "application/octet-stream"
+                : pasted.ContentType.Trim();
+
+            var admission = CheckIntakeAttachmentSize(bytes.Length, fileName);
+            if (admission == IntakeAttachmentAdmission.Stop)
+            {
+                break;
+            }
+
+            if (admission == IntakeAttachmentAdmission.Skip)
+            {
+                continue;
+            }
+
+            _intakeAttachments.Add(new IntakeAttachment(fileName, contentType, bytes));
+        }
+
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// The one admission check shared by the file picker and clipboard paste, so both paths use
+    /// the same count, per-file and total limits and the same error text.
+    /// </summary>
+    private IntakeAttachmentAdmission CheckIntakeAttachmentSize(long size, string fileName)
+    {
+        if (_intakeAttachments.Count >= TaskIntakeService.MaxAttachments)
+        {
+            _taskError = $"At most {TaskIntakeService.MaxAttachments} attachments are allowed.";
+            return IntakeAttachmentAdmission.Stop;
+        }
+
+        var perFileMegabytes = TaskIntakeService.MaxAttachmentBytes / (1024 * 1024);
+        if (size > TaskIntakeService.MaxAttachmentBytes)
+        {
+            _taskError = $"{fileName} is larger than the {perFileMegabytes} MB limit.";
+            return IntakeAttachmentAdmission.Skip;
+        }
+
+        var total = _intakeAttachments.Sum(attachment => (long)attachment.Bytes.Length) + size;
+        if (total > TaskIntakeService.MaxTotalAttachmentBytes)
+        {
+            var totalMegabytes = TaskIntakeService.MaxTotalAttachmentBytes / (1024 * 1024);
+            _taskError = $"Attachments exceed the {totalMegabytes} MB total limit.";
+            return IntakeAttachmentAdmission.Stop;
+        }
+
+        return IntakeAttachmentAdmission.Accepted;
+    }
+
+    public void RemoveIntakeAttachment(IntakeAttachment attachment) =>
+        _intakeAttachments.Remove(attachment);
+
+    /// <summary>Sends the chat message to Aria and lets the orchestrator plan the tasks.</summary>
+    public async Task SendIntakeAsync()
+    {
+        if (_intakeBusy)
+        {
+            return;
+        }
+
+        _intakeBusy = true;
+        _taskError = null;
+        _taskMessage = null;
+
+        if (Snapshot.ProjectId is not { } projectId)
+        {
+            _intakeBusy = false;
+            _taskError = "The board has no persisted project.";
+            return;
+        }
+
+        try
+        {
+            var result = await Intake.CreateAsync(projectId, _intakeText, _intakeAttachments);
+            if (!result.Succeeded)
+            {
+                _taskError = result.Error;
+                return;
+            }
+
+            _showNewTask = false;
+            _taskMessage = "Sent to Aria · the orchestrator is planning the tasks.";
+            await ReleaseIntakePasteAsync();
+            await RefreshAsync();
+        }
+        catch (Exception)
+        {
+            _taskError = "The request could not be saved to the database.";
+        }
+        finally
+        {
+            _intakeBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>Switches to the board and keeps the address bar addressable.</summary>
+    public Task ShowBoardAsync() => SetViewAsync("board");
+
+    /// <summary>Switches to the office and keeps the address bar addressable.</summary>
+    public Task ShowOfficeAsync() => SetViewAsync("office");
+
+    /// <summary>
+    /// Switches the board panel between Active and Done. Selection, run evidence and expanded goals
+    /// are component state, so they survive the switch; only the drawn list changes.
+    /// </summary>
+    public void SelectBoardTab(string tab)
+    {
+        if (!string.Equals(tab, "active", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(tab, "done", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _boardTab = tab.ToLowerInvariant();
+    }
+
+    private string BoardTabClass(string tab) =>
+        IsBoardTab(tab)
+            ? "inline-flex items-center gap-2 rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-1.5 text-[12px] font-semibold text-[#7dd3fc] transition"
+            : "inline-flex items-center gap-2 rounded-lg border border-transparent px-3 py-1.5 text-[12px] font-medium text-[#94a3b8] transition hover:border-[#334155] hover:text-[#e2e8f0]";
+
+    private async Task SetViewAsync(string view)
+    {
+        _view = view;
+
+        // The same Home component serves both routes. Replace the history entry instead of
+        // navigating so the live circuit, selection and last-good snapshot survive the switch.
+        await ReplaceUrlAsync(ProjectId);
+    }
+
+    private async Task ReplaceUrlAsync(Guid? projectId)
+    {
+        var path = (_view == "office" ? "/office" : "/") +
+            (projectId is { } id ? $"?project={id}" : string.Empty);
+
+        try
+        {
+            await JS.InvokeVoidAsync("history.replaceState", null, "", path);
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone; the view still switched for this render.
+        }
+        catch (JSException)
+        {
+            // A browser that blocks history replacement must not break the view switch.
+        }
+        catch (InvalidOperationException)
+        {
+            // Static prerendering has no JS runtime.
+        }
+        catch (InvalidCastException)
+        {
+            // Test JS runtimes do not implement IJSVoidResult.
+        }
+    }
 
     private string AgentRowClass(AgentCard agent) =>
-        $"flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition {(_selectedAgentId == agent.Id && _selectedTaskId is null ? "border-white/20 bg-white/[0.06]" : "border-transparent hover:border-white/10 hover:bg-white/[0.03]")}";
+        $"flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition {(_selectedAgentId == agent.Id && _selectedTaskId is null ? "border-[#38bdf8]/40 bg-[#38bdf8]/10" : "border-transparent hover:border-[#334155] hover:bg-[#172033]")}";
 
     private static string StateDot(AgentState state) => state switch
     {
-        AgentState.Working => "bg-lime-300",
-        AgentState.Thinking => "bg-violet-300",
-        AgentState.WaitingForApproval => "bg-amber-300",
-        AgentState.Error => "bg-red-300",
-        AgentState.Done => "bg-emerald-300",
-        AgentState.Idle => "bg-slate-500",
-        _ => "bg-slate-700"
+        AgentState.Working => "bg-[#a3e635]",
+        AgentState.Thinking => "bg-[#f472b6]",
+        AgentState.WaitingForApproval => "bg-[#fbbf24]",
+        AgentState.Error => "bg-[#f87171]",
+        AgentState.Done => "bg-[#34d399]",
+        AgentState.Idle => "bg-[#64748b]",
+        _ => "bg-[#475569]"
     };
 
     private static string ExitTone(int? exitCode) => exitCode switch
     {
-        null => "border-white/10 bg-white/5 text-slate-300",
-        0 => "border-emerald-300/30 bg-emerald-300/10 text-emerald-200",
-        _ => "border-red-300/30 bg-red-300/10 text-red-200"
+        null => "border-[#334155] bg-[#1e293b] text-[#cbd5e1]",
+        0 => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]",
+        _ => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]"
     };
 
     private static string Excerpt(string? text, int max = 700)
@@ -802,11 +1444,23 @@ else
     private static string Describe(Exception exception) =>
         string.IsNullOrWhiteSpace(exception.Message) ? exception.GetType().Name : exception.Message;
 
+    /// <summary>One file sent by <c>intake-paste.js</c>; the bytes travel as base64.</summary>
+    public sealed record PastedAttachment(string? FileName, string? ContentType, string? Base64);
+
+    private enum IntakeAttachmentAdmission
+    {
+        Accepted,
+        Skip,
+        Stop
+    }
+
     private sealed record Stat(string Label, string Value, string Hint);
     private sealed record ColumnDefinition(string Title, WorkItemStatus Status, string Accent, string Hint);
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
+        _disposed = true;
+
         var cts = _loopCts;
         var loopTask = _loopTask;
         _loopCts = null;
@@ -820,7 +1474,7 @@ else
             _ = CancelLoopAsync(cts, loopTask);
         }
 
-        return ValueTask.CompletedTask;
+        await ReleaseIntakePasteAsync();
     }
 
     private static async Task CancelLoopAsync(CancellationTokenSource cts, Task? loopTask)

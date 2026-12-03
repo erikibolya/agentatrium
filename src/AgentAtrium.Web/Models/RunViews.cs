@@ -1,5 +1,6 @@
 using System.Globalization;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Reviews;
 
 namespace AgentAtrium.Web.Models;
 
@@ -63,16 +64,18 @@ public sealed record RunDetail(
     string? ProjectDefaultBranch = null,
     ReviewEvidence? Review = null,
     ReviewDecisionEvidence? Decision = null,
-    bool IsLatestRun = true)
+    bool IsLatestRun = true,
+    IReadOnlyList<ReviewScreenshot>? Screenshots = null,
+    string? WorkerName = null)
 {
     /// <summary>
-    /// A human may decide only while the task is still in Review, the run is Succeeded, this run is
-    /// the newest attempt and no human decision is persisted. The panel re-reads after an action,
-    /// so this is not optimistic.
+    /// A human may decide only while the task is still in Review, the run is Succeeded, the
+    /// reviewer approved it, this run is the newest attempt and no decision is persisted. A
+    /// reviewer reject or error retries automatically and never offers a human approval.
     /// </summary>
     public bool CanDecide =>
         IsLatestRun &&
-        Review is not null &&
+        Review is { Verdict: ReviewVerdict.Approve } &&
         TaskStatus == WorkItemStatus.Review &&
         Status == RunStatus.Succeeded &&
         Decision is null;

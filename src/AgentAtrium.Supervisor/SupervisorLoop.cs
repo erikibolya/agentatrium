@@ -95,9 +95,20 @@ public sealed class SupervisorLoop(
             return LoopOutcome.Idle;
         }
 
+        return await ExecuteOnceAsync(projectId.Value, cancellationToken);
+    }
+
+    /// <summary>
+    /// Runs one tick for an explicitly selected project. The worker uses this to schedule every
+    /// project whose loop is Running; the parameterless overload keeps the oldest-project default.
+    /// </summary>
+    public async Task<LoopOutcome> ExecuteOnceAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
         // GetOrCreate also repairs a project that has no loop row: the insert is Stopped, so a
         // fresh project is idle until a human starts its loop.
-        var loop = await loops.GetOrCreateAsync(projectId.Value, cancellationToken);
+        var loop = await loops.GetOrCreateAsync(projectId, cancellationToken);
         if (loop.Status is LoopStatus.Paused or LoopStatus.Stopped)
         {
             logger.LogDebug(
@@ -114,24 +125,24 @@ public sealed class SupervisorLoop(
         // Stop gates run for a Running loop, before any work is claimed. A human who paused or
         // stopped the row is handled above; a gate stop is persisted exactly once below.
         var decision = await EvaluateStopConditionsAsync(
-            projectId.Value,
+            projectId,
             loop,
             now,
             cancellationToken);
 
         if (decision is not null)
         {
-            return await StopAsync(projectId.Value, decision, now, cancellationToken);
+            return await StopAsync(projectId, decision, now, cancellationToken);
         }
 
         // The work source is consulted even when a run is active: the durable invariant is at most
         // one active run per task (ux_runs_active_task), not per project, so a project may execute
         // several tasks at once. The active-run check below only decides between "wait" and
         // "stop" when nothing is claimable, and is not a claim gate.
-        var work = await workSource.TryGetNextAsync(projectId.Value, workerId, cancellationToken);
+        var work = await workSource.TryGetNextAsync(projectId, workerId, cancellationToken);
         if (work is not null)
         {
-            if (work.ProjectId != projectId.Value)
+            if (work.ProjectId != projectId)
             {
                 // A work source may never hand the loop a task from another project. Claiming it
                 // would run against the wrong repository; treating it as an empty queue would stop
@@ -159,7 +170,7 @@ public sealed class SupervisorLoop(
             return await RunClaimedTaskAsync(work, claim, cancellationToken);
         }
 
-        if (await HasActiveRunAsync(projectId.Value, cancellationToken))
+        if (await HasActiveRunAsync(projectId, cancellationToken))
         {
             logger.LogDebug(
                 "The queue is empty but a run is still active for project {ProjectId}; polling again.",
@@ -169,7 +180,7 @@ public sealed class SupervisorLoop(
 
         // The claim source saw nothing. A Ready row only held back by AvailableAt is still work:
         // wait for the backoff instead of turning the retry into a queue-empty stop.
-        var nextReadyAt = await queue.GetNextReadyAtAsync(projectId.Value, cancellationToken);
+        var nextReadyAt = await queue.GetNextReadyAtAsync(projectId, cancellationToken);
         if (nextReadyAt is { } readyAt)
         {
             if (readyAt > now)
@@ -191,14 +202,15 @@ public sealed class SupervisorLoop(
             return LoopOutcome.NoWork;
         }
 
-        // A Review task is work waiting on a human, not an empty queue. If its reviewer pass never
-        // wrote a verdict (a crash or a process restart), recover it here before waiting. The gate
-        // is idempotent per run, so an existing approval is never reviewed twice.
-        var recoverable = await FindReviewToRecoverAsync(projectId.Value, cancellationToken);
+        // A Review task is not an empty queue. Advance it when the reviewer verdict is missing, a
+        // reviewer reject/error still needs to return to the queue, or an approved run is eligible
+        // for autonomous merge. The gate is idempotent per run, so an existing approval is never
+        // reviewed twice; the policy decorator applies the project mode.
+        var recoverable = await FindReviewToAdvanceAsync(projectId, cancellationToken);
         if (recoverable is not null)
         {
             logger.LogInformation(
-                "Recovering the missing reviewer verdict for run {RunId} task {TaskId}.",
+                "Advancing the review gate for run {RunId} task {TaskId}.",
                 recoverable.Id,
                 recoverable.TaskId);
 
@@ -209,7 +221,7 @@ public sealed class SupervisorLoop(
                     recoverable.TaskId,
                     cancellationToken);
                 logger.LogInformation(
-                    "Recovered reviewer verdict for run {RunId}: {Outcome} ({ErrorCode}).",
+                    "Advanced the review gate for run {RunId}: {Outcome} ({ErrorCode}).",
                     recoverable.Id,
                     result.Outcome,
                     result.ErrorCode);
@@ -222,29 +234,28 @@ public sealed class SupervisorLoop(
             {
                 logger.LogError(
                     ex,
-                    "The reviewer recovery for run {RunId} task {TaskId} failed; the next tick will retry.",
+                    "The review advance for run {RunId} task {TaskId} failed; the next tick will retry.",
                     recoverable.Id,
                     recoverable.TaskId);
             }
 
             return LoopOutcome.WaitingForReview(
-                "Recovered the missing reviewer verdict; waiting for a human review decision.");
+                "The review gate advanced the task; polling again.");
         }
 
-        // A Review task with a durable verdict (including a typed error) is work waiting on a
-        // human. Keeping the loop Running lets a rejection wake it into the retry instead of
-        // silently stopping the project.
-        if (await HasReviewTaskAsync(projectId.Value, cancellationToken))
+        // What remains in Review is reviewer-approved work waiting for a human. Keeping the loop
+        // Running lets a human decision wake it instead of silently stopping the project.
+        if (await HasReviewTaskAsync(projectId, cancellationToken))
         {
             logger.LogDebug(
-                "Project {ProjectId} has a task in Review; the loop stays Running for the human decision.",
+                "Project {ProjectId} has a reviewer-approved task in Review; the loop stays Running for the human decision.",
                 projectId);
             return LoopOutcome.WaitingForReview("Waiting for a human review decision.");
         }
 
         var detail = $"No ready task and no active run (worker '{workerId}').";
         return await StopAsync(
-            projectId.Value,
+            projectId,
             new StopDecision(LoopStopReason.QueueEmpty, detail),
             now,
             cancellationToken);
@@ -499,8 +510,9 @@ public sealed class SupervisorLoop(
     }
 
     /// <summary>
-    /// The supervisor runs the project the dashboard shows: the oldest project. The selection is
-    /// shared with <see cref="SupervisorRecovery"/> so both act on the same project.
+    /// The default project for a caller that does not name one: the oldest project, tie-broken by
+    /// id. The worker schedules every Running project explicitly, so this default only serves the
+    /// parameterless tick used by tests and host-only callers.
     /// </summary>
     private Task<Guid?> FindProjectIdAsync(CancellationToken cancellationToken) =>
         SupervisorProjectSelector.FindProjectIdAsync(factory, cancellationToken);
@@ -537,27 +549,58 @@ public sealed class SupervisorLoop(
     }
 
     /// <summary>
-    /// Finds the latest Succeeded run of a Review task with no durable reviewer approval. This is
-    /// the crash-recovery case: the executor committed and the lifecycle moved the task to Review,
-    /// but the process ended before the reviewer wrote <c>review.completed</c>.
+    /// Finds the next Review task the policy can advance: a missing reviewer verdict (crash
+    /// recovery), a reviewer reject/error with no decision (automatic retry), or a reviewer-approved
+    /// run in an autonomous project (automatic merge). Approved work in a human project is left for
+    /// the human and is not returned here.
     /// </summary>
-    private async Task<Run?> FindReviewToRecoverAsync(
+    private async Task<Run?> FindReviewToAdvanceAsync(
         Guid projectId,
         CancellationToken cancellationToken)
     {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var reviewMode = await db.Projects
+            .AsNoTracking()
+            .Where(project => project.Id == projectId)
+            .Select(project => project.ReviewMode)
+            .SingleOrDefaultAsync(cancellationToken);
+
         var candidates = await LoadReviewCandidatesAsync(projectId, cancellationToken);
         var candidate = candidates.FirstOrDefault(row =>
-            row.LatestRunStatus == RunStatus.Succeeded &&
-            row.LatestRunId is not null &&
-            !row.HasReview &&
-            !row.HasDecision);
+        {
+            if (row.LatestRunStatus != RunStatus.Succeeded ||
+                row.LatestRunId is null ||
+                row.HasDecision)
+            {
+                return false;
+            }
+
+            if (!row.HasReview)
+            {
+                return true;
+            }
+
+            if (row.ReviewVerdict is null)
+            {
+                // The approval row exists but its payload cannot be read. Running the idempotent
+                // gate again turns this into a typed error and the policy retries the task.
+                return true;
+            }
+
+            return row.ReviewVerdict switch
+            {
+                ReviewVerdict.Approve => reviewMode == ReviewMode.Autonomous,
+                ReviewVerdict.Reject => true,
+                ReviewVerdict.Error => true,
+                _ => false
+            };
+        });
 
         if (candidate?.LatestRunId is not { } runId)
         {
             return null;
         }
 
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
         return await db.Runs
             .AsNoTracking()
             .SingleOrDefaultAsync(run => run.Id == runId, cancellationToken);
@@ -586,19 +629,30 @@ public sealed class SupervisorLoop(
                         HasReview = run.Approvals.Any(approval =>
                             approval.Kind == ReviewSchema.ReviewKind),
                         HasDecision = run.Approvals.Any(approval =>
-                            approval.Kind == ReviewSchema.DecisionKind)
+                            approval.Kind == ReviewSchema.DecisionKind),
+                        ReviewPayloadJson = run.Approvals
+                            .Where(approval => approval.Kind == ReviewSchema.ReviewKind)
+                            .OrderByDescending(approval => approval.CreatedAt)
+                            .ThenByDescending(approval => approval.Id)
+                            .Select(approval => approval.PayloadJson)
+                            .FirstOrDefault()
                     })
                     .FirstOrDefault()
             })
             .ToListAsync(cancellationToken);
 
         return rows
-            .Select(row => new ReviewCandidate(
-                row.Id,
-                row.LatestRun?.Id,
-                row.LatestRun?.Status,
-                row.LatestRun?.HasReview ?? false,
-                row.LatestRun?.HasDecision ?? false))
+            .Select(row =>
+            {
+                var review = ReviewJson.Deserialize<ReviewApprovalPayload>(row.LatestRun?.ReviewPayloadJson);
+                return new ReviewCandidate(
+                    row.Id,
+                    row.LatestRun?.Id,
+                    row.LatestRun?.Status,
+                    row.LatestRun?.HasReview ?? false,
+                    row.LatestRun?.HasDecision ?? false,
+                    review?.Verdict);
+            })
             .ToArray();
     }
 
@@ -607,7 +661,8 @@ public sealed class SupervisorLoop(
         Guid? LatestRunId,
         RunStatus? LatestRunStatus,
         bool HasReview,
-        bool HasDecision);
+        bool HasDecision,
+        ReviewVerdict? ReviewVerdict);
 
     /// <summary>Stable UTC text for persisted stop details and logs.</summary>
     private static string FormatUtc(DateTimeOffset value) =>
