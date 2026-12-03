@@ -1,0 +1,364 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Workers;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using AgentAtrium.Web.Components.Pages;
+using AgentAtrium.Web.Models;
+using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// Project and agent configuration against PostgreSQL. The settings page is rendered and its real
+/// save methods are invoked; the assertions read the persisted rows, not the component state.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    [Fact]
+    public async Task GetAsync_ReturnsTheProjectRolesAndAgents()
+    {
+        var seed = await SeedAsync();
+        var service = CreateService();
+
+        var view = await service.GetAsync(seed.Graph.Project.Id);
+
+        Assert.NotNull(view);
+        Assert.Equal(seed.Graph.Project.Id, view!.ProjectId);
+        Assert.Equal(seed.Graph.Project.Name, view.Name);
+        Assert.Equal(ReviewMode.Human, view.ReviewMode);
+        Assert.Equal("Reviewer", view.ReviewerRoleName);
+        Assert.Single(view.Agents);
+        Assert.Equal("Test Agent", view.Agents[0].DisplayName);
+        Assert.Contains(view.Roles, role => role.Name == "Reviewer");
+    }
+
+    [Fact]
+    public async Task UpdateProjectAsync_PersistsEveryEditableField()
+    {
+        var seed = await SeedAsync();
+        var service = CreateService();
+
+        var result = await service.UpdateProjectAsync(
+            seed.Graph.Project.Id,
+            new ProjectSettingsUpdate
+            {
+                Name = "Renamed project",
+                RepoPath = "/tmp/renamed",
+                DefaultBranch = "dev",
+                SetupCommand = "npm ci",
+                VerifyCommand = "dotnet test",
+                WorktreeRoot = "/tmp/worktrees",
+                BudgetUsd = 42.50m,
+                DailyBudgetUsd = 7.25m,
+                ReviewMode = ReviewMode.Autonomous,
+                ReviewerRoleName = "Reviewer"
+            });
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal("Renamed project", result.Settings!.Name);
+
+        await using var db = Database.CreateDbContext();
+        var project = await db.Projects.AsNoTracking().SingleAsync(row => row.Id == seed.Graph.Project.Id);
+        Assert.Equal("Renamed project", project.Name);
+        Assert.Equal("/tmp/renamed", project.RepoPath);
+        Assert.Equal("dev", project.DefaultBranch);
+        Assert.Equal("npm ci", project.SetupCommand);
+        Assert.Equal("dotnet test", project.VerifyCommand);
+        Assert.Equal("/tmp/worktrees", project.WorktreeRoot);
+        Assert.Equal(42.50m, project.BudgetUsd);
+        Assert.Equal(7.25m, project.DailyBudgetUsd);
+        Assert.Equal(ReviewMode.Autonomous, project.ReviewMode);
+    }
+
+    [Fact]
+    public async Task AddUpdateAndRemoveAgent_PersistsTheProjectRosterAndModelOverride()
+    {
+        var seed = await SeedAsync();
+        var service = CreateService();
+
+        var added = await service.AddAgentAsync(
+            seed.Graph.Project.Id,
+            new AgentSettingsInput
+            {
+                RoleId = seed.Graph.Role.Id,
+                DisplayName = "Nova",
+                Initials = "no",
+                Color = "#a78bfa",
+                DeskIndex = 1,
+                Model = "deepseek/deepseek-flash"
+            });
+
+        Assert.True(added.Succeeded, added.Error);
+        Assert.Equal(2, added.Settings!.Agents.Count);
+        var nova = Assert.Single(added.Settings.Agents, agent => agent.DisplayName == "Nova");
+        Assert.Equal("NO", nova.Initials);
+        Assert.Equal("deepseek/deepseek-flash", nova.Model);
+        Assert.Equal("deepseek/deepseek-flash", nova.EffectiveModel);
+
+        var updated = await service.UpdateAgentAsync(
+            seed.Graph.Project.Id,
+            nova.Id,
+            new AgentSettingsInput
+            {
+                RoleId = seed.Reviewer.Id,
+                DisplayName = "Nova Review",
+                Initials = "NR",
+                Color = "#fbbf24",
+                DeskIndex = 2,
+                Model = null
+            });
+
+        Assert.True(updated.Succeeded, updated.Error);
+        var renamed = Assert.Single(updated.Settings!.Agents, agent => agent.Id == nova.Id);
+        Assert.Equal("Nova Review", renamed.DisplayName);
+        Assert.Equal("Reviewer", renamed.RoleName);
+        Assert.Null(renamed.Model);
+        Assert.Equal(renamed.EffectiveModel, updated.Settings.Roles.Single(role => role.Id == seed.Reviewer.Id).Model);
+
+        var removed = await service.RemoveAgentAsync(seed.Graph.Project.Id, nova.Id);
+        Assert.True(removed.Succeeded, removed.Error);
+        Assert.Single(removed.Settings!.Agents);
+    }
+
+    [Fact]
+    public async Task Validation_RejectsDuplicateDeskInvalidModelAndAnUnknownReviewerRole()
+    {
+        var seed = await SeedAsync();
+        var service = CreateService();
+
+        var duplicate = await service.AddAgentAsync(
+            seed.Graph.Project.Id,
+            new AgentSettingsInput
+            {
+                RoleId = seed.Graph.Role.Id,
+                DisplayName = "Duplicate",
+                Initials = "DU",
+                Color = "#ffffff",
+                DeskIndex = 0
+            });
+        Assert.False(duplicate.Succeeded);
+        Assert.Contains("already occupied", duplicate.Error, StringComparison.OrdinalIgnoreCase);
+
+        var invalidModel = await service.AddAgentAsync(
+            seed.Graph.Project.Id,
+            new AgentSettingsInput
+            {
+                RoleId = seed.Graph.Role.Id,
+                DisplayName = "Bad Model",
+                Initials = "BM",
+                Color = "#ffffff",
+                DeskIndex = 1,
+                Model = "not-a-model"
+            });
+        Assert.False(invalidModel.Succeeded);
+        Assert.Contains("model", invalidModel.Error, StringComparison.OrdinalIgnoreCase);
+
+        var update = await service.UpdateProjectAsync(
+            seed.Graph.Project.Id,
+            new ProjectSettingsUpdate
+            {
+                Name = seed.Graph.Project.Name,
+                RepoPath = seed.Graph.Project.RepoPath,
+                DefaultBranch = seed.Graph.Project.DefaultBranch,
+                BudgetUsd = 10m,
+                ReviewerRoleName = "Does-not-exist"
+            });
+        Assert.False(update.Succeeded);
+        Assert.Contains("does not exist", update.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task UpdateRoleAsync_ChangesTheFallbackModelAndValidatesThePermissionsJson()
+    {
+        var seed = await SeedAsync();
+        var service = CreateService();
+
+        var updated = await service.UpdateRoleAsync(
+            seed.Graph.Project.Id,
+            seed.Graph.Role.Id,
+            new RoleSettingsInput
+            {
+                AgentName = "build",
+                Model = "openai/gpt-5.4-mini",
+                SystemPrompt = "Build the task.",
+                PermissionsJson = """{"edit":"allow","shell":"ask"}"""
+            });
+
+        Assert.True(updated.Succeeded, updated.Error);
+        var agent = Assert.Single(updated.Settings!.Agents);
+        Assert.Equal("openai/gpt-5.4-mini", agent.EffectiveModel);
+
+        var invalid = await service.UpdateRoleAsync(
+            seed.Graph.Project.Id,
+            seed.Graph.Role.Id,
+            new RoleSettingsInput
+            {
+                AgentName = "build",
+                Model = "openai/gpt-5.4-mini",
+                SystemPrompt = "Build the task.",
+                PermissionsJson = "not-json"
+            });
+        Assert.False(invalid.Succeeded);
+        Assert.Contains("JSON", invalid.Error);
+    }
+
+    [Fact]
+    public async Task RemoveAgentAsync_RefusesAnAgentWithRunHistory()
+    {
+        var seed = await SeedAsync();
+        var service = CreateService();
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Runs.Add(new Run
+            {
+                TaskId = seed.Graph.Task.Id,
+                AgentInstanceId = seed.Graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 1,
+                StartedAt = DateTimeOffset.UtcNow.AddMinutes(-2),
+                EndedAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var result = await service.RemoveAgentAsync(seed.Graph.Project.Id, seed.Graph.Agent.Id);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("run history", result.Error, StringComparison.OrdinalIgnoreCase);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.True(await verify.Agents.AnyAsync(row => row.Id == seed.Graph.Agent.Id));
+    }
+
+    [Fact]
+    public async Task WorkerAssignments_PersistOnTheProjectAndAgent()
+    {
+        var seed = await SeedAsync();
+        var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
+        var created = await registry.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
+        var service = CreateService();
+
+        var project = await service.UpdateProjectAsync(
+            seed.Graph.Project.Id,
+            new ProjectSettingsUpdate
+            {
+                Name = seed.Graph.Project.Name,
+                RepoPath = seed.Graph.Project.RepoPath,
+                DefaultBranch = seed.Graph.Project.DefaultBranch,
+                BudgetUsd = 25m,
+                ReviewerRoleName = "Reviewer",
+                DefaultWorkerId = created.Worker!.Id
+            });
+        Assert.True(project.Succeeded, project.Error);
+        Assert.Equal(created.Worker.Id, project.Settings!.DefaultWorkerId);
+        Assert.Contains(project.Settings.Workers!, worker => worker.Id == created.Worker.Id && worker.Online);
+
+        var agent = await service.UpdateAgentAsync(
+            seed.Graph.Project.Id,
+            seed.Graph.Agent.Id,
+            new AgentSettingsInput
+            {
+                RoleId = seed.Graph.Role.Id,
+                DisplayName = seed.Graph.Agent.DisplayName,
+                Initials = seed.Graph.Agent.Initials,
+                Color = seed.Graph.Agent.Color,
+                DeskIndex = seed.Graph.Agent.DeskIndex,
+                WorkerId = created.Worker.Id
+            });
+        Assert.True(agent.Succeeded, agent.Error);
+        var assigned = Assert.Single(agent.Settings!.Agents);
+        Assert.Equal(created.Worker.Id, assigned.WorkerId);
+        Assert.Equal("erik-pc", assigned.WorkerName);
+    }
+
+    [Fact]
+    public async Task SettingsPage_RendersThePersistedProjectAndSavesThroughTheRealFormMethod()
+    {
+        var seed = await SeedAsync();
+        var factory = Database.CreateFactory();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
+        services.AddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddSingleton(new SupervisorSignal(TimeProvider.System));
+        services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+        services.AddSingleton<IOptions<SupervisorOptions>>(Options.Create(new SupervisorOptions
+        {
+            ReviewerRoleName = "Reviewer"
+        }));
+        services.AddSingleton<ProjectSettingsService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
+        services.AddSingleton<NavigationManager>(new StubNavigationManager());
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            ["ProjectId"] = seed.Graph.Project.Id
+        });
+        var component = await renderer.RenderAsync<ProjectSettings>(parameters);
+        var html = renderer.GetHtml(component.ComponentId);
+
+        Assert.Contains("Project settings", html);
+        Assert.Contains("data-testid=\"settings-project-name\"", html);
+        Assert.Contains(seed.Graph.Project.Name, html);
+        Assert.Contains("data-testid=\"settings-review-mode\"", html);
+        Assert.Contains("data-testid=\"settings-agent\"", html);
+        Assert.Contains("Test Agent", html);
+        Assert.Contains("Role library", html);
+
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            component.Component.ProjectDraft.Name = "UI-renamed project";
+            component.Component.ProjectDraft.ReviewMode = ReviewMode.Autonomous;
+            await component.Component.SaveProjectAsync();
+        });
+
+        await using var db = Database.CreateDbContext();
+        var project = await db.Projects.AsNoTracking().SingleAsync(row => row.Id == seed.Graph.Project.Id);
+        Assert.Equal("UI-renamed project", project.Name);
+        Assert.Equal(ReviewMode.Autonomous, project.ReviewMode);
+    }
+
+    private ProjectSettingsService CreateService() =>
+        new(
+            Database.CreateFactory(),
+            new SupervisorSignal(TimeProvider.System),
+            new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+            Options.Create(new SupervisorOptions { ReviewerRoleName = "Reviewer" }),
+            TimeProvider.System);
+
+    private async Task<SettingsSeed> SeedAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        var reviewer = new Role
+        {
+            Name = "Reviewer",
+            AgentName = "reviewer",
+            Model = "fake/fake-model",
+            SystemPrompt = "Review read only.",
+            PermissionsJson = """{"edit":"deny","shell":"deny"}"""
+        };
+        db.Roles.Add(reviewer);
+        var project = await db.Projects.SingleAsync(row => row.Id == graph.Project.Id);
+        project.ReviewerRoleName = "Reviewer";
+        graph.Role.Model = "fake/role-model";
+        await db.SaveChangesAsync();
+        return new SettingsSeed(graph, reviewer);
+    }
+
+    private sealed record SettingsSeed(TaskGraph Graph, Role Reviewer);
+}

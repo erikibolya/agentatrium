@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Text.Json;
+using AgentAtrium.Core.Delegation;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
@@ -65,6 +66,126 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal("Succeeded", payload.RootElement.GetProperty("reason").GetString());
         Assert.Equal(claim.Attempt, payload.RootElement.GetProperty("attempt").GetInt32());
         Assert.Equal(run.Id, payload.RootElement.GetProperty("runId").GetGuid());
+    }
+
+    [Fact]
+    public async Task Apply_OneTaskPlan_ReassignsTheGoalInsteadOfCreatingAChild()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistDelegatedRunAsync(graph, claim, cost: 0.12m);
+        var spec = new DelegatedTaskSpec(
+            graph.Role.Id,
+            graph.Role.Name,
+            "One specialist task",
+            "Do the whole request.",
+            "The specialist completes and verifies it.",
+            1,
+            3);
+        var outcome = new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = "One specialist can own this.",
+            CompletesTask = true,
+            DelegatedTasks = [spec]
+        };
+
+        var result = await CreateLifecycle().ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Reassigned, result.Action);
+        Assert.Equal(WorkItemStatus.Running, result.FromStatus);
+        Assert.Equal(WorkItemStatus.Ready, result.ToStatus);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.12m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(graph.Role.Id, task.RoleId);
+        Assert.Equal("One specialist task", task.Title);
+        Assert.Equal("Do the whole request.", task.Description);
+        Assert.Equal(1, task.Attempts);
+        Assert.Equal(4, task.MaxAttempts);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+        Assert.Null(task.StartedAt);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.False(await verify.TaskItems.AnyAsync(row => row.ParentTaskId == task.Id));
+
+        var events = await ReadEventsAsync(run.Id);
+        Assert.Contains(events, row => row.Type == "task.reassigned");
+        Assert.True((await ReadAgentAsync(graph.Agent.Id)).CostToday > SeedCost);
+    }
+
+    [Fact]
+    public async Task Apply_Delegation_CompletesTheGoalInsertsChildrenAndAddsCostOnce()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistDelegatedRunAsync(graph, claim, cost: 0.25m);
+        var spec = new DelegatedTaskSpec(
+            graph.Role.Id,
+            graph.Role.Name,
+            "Delegated child",
+            "Implement the child work.",
+            "The child is Ready with the parent link.",
+            2,
+            4);
+        var secondSpec = spec with { Title = "Delegated QA", Priority = 3 };
+        var outcome = new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = "Split into two children.",
+            CompletesTask = true,
+            DelegatedTasks = [spec, secondSpec]
+        };
+
+        var lifecycle = CreateLifecycle();
+        var result = await lifecycle.ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Delegated, result.Action);
+        Assert.Equal(WorkItemStatus.Running, result.FromStatus);
+        Assert.Equal(WorkItemStatus.Done, result.ToStatus);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.25m, result.CostAddedUsd);
+
+        var goal = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, goal.Status);
+        Assert.Equal(Clock, goal.CompletedAt);
+        Assert.Null(goal.LeaseOwner);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var children = await db.TaskItems.AsNoTracking()
+                .Where(task => task.ParentTaskId == goal.Id)
+                .OrderBy(task => task.Priority)
+                .ToListAsync();
+            Assert.Equal(2, children.Count);
+            Assert.Equal(WorkItemStatus.Ready, children[0].Status);
+            Assert.Equal(graph.Role.Id, children[0].RoleId);
+            Assert.Equal("Delegated child", children[0].Title);
+            Assert.Equal(2, children[0].Priority);
+            Assert.Equal(4, children[0].MaxAttempts);
+            Assert.Equal(0, children[0].Attempts);
+            Assert.Equal("Delegated QA", children[1].Title);
+        }
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(SeedCost + 0.25m, agent.CostToday);
+
+        var events = await ReadEventsAsync(run.Id);
+        var delegated = Assert.Single(events, row => row.Type == "task.delegated");
+        using var payload = JsonDocument.Parse(delegated.PayloadJson);
+        Assert.Equal(2, payload.RootElement.GetProperty("delegatedCount").GetInt32());
+
+        // A second application cannot duplicate the children or the cost.
+        var second = await lifecycle.ApplyAsync(outcome, claim);
+        Assert.Equal(RunLifecycleAction.NoOp, second.Action);
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(2, await verify.TaskItems.CountAsync(task => task.ParentTaskId == goal.Id));
+        Assert.Equal(SeedCost + 0.25m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
     }
 
     [Fact]
@@ -481,6 +602,29 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
+    public async Task Apply_InvalidDelegationPlan_RetriesInsteadOfBlocking()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistFailedRunAsync(
+            graph,
+            claim,
+            RunStatus.Failed,
+            RunFailureReason.DelegationPlanInvalid,
+            cost: 0.05m,
+            feedback: "The orchestrator plan was not accepted: acceptance criteria were too long.");
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.Retried, result.Action);
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(Clock.AddSeconds(BackoffSeconds), task.AvailableAt);
+        Assert.Null(task.LeaseOwner);
+    }
+
+    [Fact]
     public async Task Apply_LeaseLostWhileTheClaimStillOwnsTheTask_RetriesNormally()
     {
         var graph = await SeedGraphAsync();
@@ -733,6 +877,30 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
             """);
 
         Assert.Equal(1, rows);
+        return run;
+    }
+
+    /// <summary>Reproduces the orchestrator success state: run Succeeded, goal still Running and leased.</summary>
+    private async Task<Run> PersistDelegatedRunAsync(TaskGraph graph, TaskClaim claim, decimal cost)
+    {
+        await using var db = Database.CreateDbContext();
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            OpenCodeSessionId = $"ses_{Guid.NewGuid():N}",
+            Status = RunStatus.Succeeded,
+            Attempt = claim.Attempt,
+            WorktreePath = graph.Project.RepoPath,
+            BranchName = graph.Project.DefaultBranch,
+            Summary = "Orchestrator plan",
+            StartedAt = Clock,
+            EndedAt = Clock.AddMinutes(2),
+            CostUsd = cost
+        };
+
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
         return run;
     }
 

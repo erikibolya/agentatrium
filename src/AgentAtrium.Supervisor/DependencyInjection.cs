@@ -1,3 +1,4 @@
+using AgentAtrium.Core.Reviews;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -58,11 +59,14 @@ public static class DependencyInjection
             .ValidateOnStart();
 
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<IReviewEvidenceStore, NullReviewEvidenceStore>();
+        services.TryAddSingleton<IWorkerPathMapper, WorkerPathMapper>();
         services.TryAddSingleton<IWorkSource, QueueWorkSource>();
         services.AddSingleton<SupervisorState>();
         services.AddSingleton<SupervisorSignal>();
         services.AddSingleton<SupervisorEvents>();
         services.AddSingleton<SupervisorRecovery>();
+        services.AddSingleton<SupervisorKeepAlive>();
         services.AddSingleton<SupervisorLoop>();
 
         // The executor borrows every dependency per call and keeps no state between runs. The loop
@@ -74,7 +78,13 @@ public static class DependencyInjection
         services.AddTransient<RunLifecycle>();
         services.TryAddTransient<IRunLifecycle>(provider => provider.GetRequiredService<RunLifecycle>());
         services.AddTransient<ReviewGate>();
-        services.TryAddTransient<IReviewGate>(provider => provider.GetRequiredService<ReviewGate>());
+        services.AddTransient<ReviewPolicyGate>();
+        services.AddTransient<ReviewDecisionCoordinator>();
+        services.TryAddTransient<IReviewDecisionCoordinator>(
+            provider => provider.GetRequiredService<ReviewDecisionCoordinator>());
+
+        // The loop resolves the policy decorator; tests can still resolve the raw ReviewGate.
+        services.TryAddTransient<IReviewGate>(provider => provider.GetRequiredService<ReviewPolicyGate>());
 
         // Register the concrete worker once so tests can resolve it; the hosted-service
         // registration points at the same instance.

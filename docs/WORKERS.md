@@ -1,0 +1,130 @@
+# AgentAtrium workers (cluster fabric)
+
+AgentAtrium is the control plane. A **worker** is any computer that can run project work with its own local repository and its own OpenCode. The model is the same one RedLine uses: the server owns tasks, leases and review policy; the worker owns the checkout, OpenCode session and git operations.
+
+```
+                    Atrium server (Holly or any host)
+                    ├─ PostgreSQL: projects, tasks, runs, reviews
+                    ├─ worker registry: tokens, presence, repositories
+                    └─ board / office / runs / workers UI
+                              ▲
+                              │ HTTPS, worker token, heartbeat
+          ┌───────────────────┼───────────────────┐
+          │                   │                   │
+     erik-pc              colleague-pc        holly-worker
+     local repo           local repo          local repo
+     local OpenCode       local OpenCode      local OpenCode
+```
+
+A logical Atrium agent (Milo, Aria, Nova) is a project-scoped identity. A run creates an OpenCode session on the worker assigned to that agent/project, titled with the agent name and task title. The Atrium run persists the worker id and OpenCode session id, so the UI can show where it ran.
+
+## Current slices: registry, presence and OpenCode execution
+
+The first slice adds:
+
+- `Workers` table: one row per machine, one unique name, a SHA-256 token hash and the last reported repositories.
+- `POST /api/workers` creates a worker and returns its raw token **once**. Only the hash is stored.
+- `GET /api/workers` lists workers with online/offline state and reported repositories.
+- `POST /api/workers/{id}/revoke` revokes a token; the worker's next heartbeat is 401.
+- `POST /api/worker/heartbeat` (Bearer token) updates machine/OS/version, repositories, path mappings and `LastSeenAt`. A worker is online for 180 seconds after the last heartbeat.
+- `GET /api/worker/me` (Bearer token) reads the caller's worker without changing presence.
+- `/workers` displays the registry and lets the operator create/revoke tokens.
+- `AgentAtrium.Worker` is a Windows tray app. It stores server URL, token, repository root, OpenCode URL, path mappings and heartbeat interval, scans direct child git repositories and heartbeats every 30 seconds.
+
+The execution slice adds:
+
+- `Project.DefaultWorkerId` and an optional `AgentInstance.WorkerId` override, editable in `/settings`.
+- `Run.WorkerId`. The server selects `agent.WorkerId ?? project.DefaultWorkerId`; a null value keeps the run on the server-local OpenCode.
+- A durable `WorkerCommands` queue. The server enqueues OpenCode calls; the worker polls `POST /api/worker/commands/next`, executes them against its local OpenCode and posts the result to `/api/worker/commands/{id}/complete`.
+- `WorkerOpenCodeRouter` implements `IOpenCodeRunApi`. For a run with a worker it routes session creation and all session calls through the command queue and caches the `session -> worker` mapping; otherwise it calls the server-local OpenCode.
+- Path mappings (`server prefix -> local prefix`) are reported by the worker. The server renders the builder and reviewer prompts with the worker-local worktree/repository/evidence paths; the worker maps the session directory before calling its OpenCode.
+- The worker runs a command loop alongside the heartbeat. The server extends command leases from the periodic heartbeat, so a long `wait` stays alive; a dead worker's lease expires and the server request fails.
+
+The worker-owned slice adds:
+
+- `WorkerGitWorktreeService` implements `IWorktreeService` on the server. Every worktree call for a project with `DefaultWorkerId` (or a passed `Run.WorkerId`) is a typed command to that worker; projects without a worker keep the local service.
+- `WorktreeHandle.WorkerId` records which machine owns the checkout. All later calls (`IsDirty`, commit, diff, head, remove, merge, branch delete) route by that id, so a run stays on the machine that created it even if the project assignment changes.
+- `WorkerCommandRunner` runs the verify/setup command on the worker that owns the run worktree.
+- Typed git failures cross the worker boundary as a structured `WorkerCommandError`; the server rebuilds the `WorktreeException`, so `NothingToCommit` adoption, merge conflicts and stale/dirty-checkout safety keep their typed meaning instead of collapsing into `CommandFailed`.
+- The worker executes `git.*` and `command.run` in `WorkerGitExecutor` using the same `GitWorktreeService` and `ProcessCommandRunner` as the server, after mapping the project paths.
+- `Run.WorktreePath` stores the worker-local path. The server never opens it as a filesystem path; prompts are rendered with that path, and the worker maps it (or uses it as-is when there is no mapping).
+- The project switcher on `/` reads `?project=<id>` and lists every persisted project, so a second project (for example `D:\dev\AgentAtrium`) can be selected without editing the database.
+
+### Command lanes, deadlines and liveness
+
+The worker never waits for a command to finish inside the poll loop. The loop claims the next
+command as soon as the previous claim is handed to a lane, and each kind family executes on its own
+bounded lane:
+
+- `opencode.*` — one serial slot, so session calls keep their order.
+- `git.*` — one serial slot; a hung git operation cannot hold the OpenCode or verify lane.
+- `command.run` — one slot for verify/setup; a long build only occupies this lane.
+- `files.write` — one slot for intake attachments.
+
+Each lane has its own bounded queue (16 commands by default) and its own consumer tasks. The
+heartbeat and the server's command-lease extension run independently of every lane, so a hung
+command cannot stop presence or lease renewal.
+
+Every command also has an explicit deadline. `WorkerCommandTimeouts` in `AgentAtrium.Core` is the
+single source of truth used by both the server waiters and the worker:
+
+| Command | Deadline |
+| --- | --- |
+| `git.*` | 5 minutes (300 s) |
+| `opencode.createSession`, `setAgent`, `messages`, `stats`, `diff`, `interrupt` | 2 minutes |
+| `opencode.prompt` | 5 minutes |
+| `opencode.wait` | payload deadline + 6 minutes, with a 1-minute floor |
+| `command.run` | payload timeout + 5 minutes, or 6 hours when the payload timeout is infinite |
+| `files.write` | 2 minutes |
+
+When a deadline expires the worker cancels the executor's linked token, waits a short grace period
+(5 seconds by default) and abandons an executor that ignores cancellation. It then posts
+`CompleteCommandAsync` with `WorkerCommandResultRequest(false, null, "…timed out…")` using
+`CancellationToken.None`, so the server records a failed command instead of timing out its own
+waiter. A failed result post is swallowed into the tray status; the runtime stays `Online`, the
+heartbeat continues and the next command is still claimed. `StopAsync` cancels every lane and
+bounds the wait for a wedged executor (30 seconds), then disposes the client and executor when the
+abandoned work actually ends.
+
+A project whose `RepoPath` is a worker-local checkout does not need a shared mount and should have no server-prefix mapping. A worker that shares a Holly mount (the earlier preview setup) can keep the `/workspace` mapping for prompts; the worktree path the server stores is already worker-local.
+
+Evidence capture is still server-side: a worker-owned worktree's `.agentatrium/evidence` files are not visible to the server, so the gallery needs a worker evidence command in the next slice.
+
+On Windows, a merge can succeed while prune fails with `Permission denied` because the local OpenCode server still holds the worktree directory for the builder or reviewer session. The decision records `merged=true` with `pruneError`; do not redo the merge. Close the session (or restart the local OpenCode server), then retry prune. A second retry after the first `git worktree remove` partially succeeded can report "is not a working tree" because git removed the registration before failing on the files; the folder can then be deleted manually. Closing the session before prune is the next fix.
+
+## Tray app
+
+Build and run:
+
+```powershell
+dotnet run --project src/AgentAtrium.Worker
+```
+
+Settings are stored at `%APPDATA%\AgentAtrium\worker.json`. The token is currently stored in the user's profile file; it is revocable and is never logged. A later slice can move it to DPAPI/Windows Credential Manager.
+
+The tray menu shows `Online`/`Error`, the last heartbeat, the reported repositories, the active command, **Send heartbeat now**, **Settings…**, **Open Atrium** and **Exit**. Closing the settings window leaves the tray app running.
+
+For a worker that runs on the same host as the server, leave the path mappings empty. For a Windows PC that sees the Holly share, use the **project's server `RepoPath` as the server prefix** — in the live preview that is `/workspace`, which is the same directory as `Z:\repos\AgentAtrium-preview` on the PC. Set `Server path prefix` to `/workspace` and `Local path prefix` to `Z:\repos\AgentAtrium-preview`; both must point at the same files. A standalone Holly worker can use `/workspace` or its host path, whichever the server stores.
+
+## Token and security model
+
+- The worker token is created in `/workers`; it is shown once and stored only as a SHA-256 hash.
+- Worker endpoints require `Authorization: Bearer <token>`.
+- A revoked token is rejected immediately.
+- The registry API is an unauthenticated local/LAN surface until the M5 auth boundary, like the loop and review APIs. Do not expose it publicly before M5.
+- The token identifies the machine, not a human. A worker can only report its own presence/repositories; it cannot create claims or read other workers.
+- Repositories are worker-local paths. The server stores them for display and future routing; the server never uses them as its own filesystem path.
+
+## Next slices
+
+1. **Evidence and visual review on worker-owned checkouts.** Add a worker command that captures the prepared screenshots and manifest (and serves the bytes), so the review gallery works when the repository is not mounted on the server.
+2. **Claims and leases.** Let a worker claim task work directly (`next`/heartbeat/release) instead of only receiving OpenCode commands; the server caps concurrency and keeps one branch owner.
+3. **Live activity.** Add a worker activity endpoint with the last step/log lines and a live session transcript in the run page.
+4. **Assignment UI.** The current `/settings` selects one worker for a project and an optional override per agent. Add online/repo matching and fallback when the assigned worker is offline.
+5. **Tray packaging.** Installer/autostart, Windows service mode for headless PCs, update check and a dedicated OpenCode-server setting.
+
+## Why this shape
+
+The current single-node preview runs the supervisor and OpenCode in one Holly stack. That is useful for development, but it cannot use a PC's authenticated OpenCode. The first execution slice keeps the deterministic server-side loop, git and review policy, and moves only the OpenCode session runtime to the selected worker. The next slice moves the repository worktree itself so a worker can use a completely local checkout.
+
+RedLine's bridge is the reference for the operational contract: server authority, worker-initiated calls, heartbeat/lease, per-project device assignment and a visible online/offline status. AgentAtrium keeps its own task/review model and does not reuse RedLine code.

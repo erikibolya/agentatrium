@@ -54,7 +54,8 @@ public sealed class GitWorktreeService : IWorktreeService
     public async Task<WorktreeHandle> ResolveHandleAsync(
         Project project,
         TaskItem task,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(task);
@@ -142,16 +143,18 @@ public sealed class GitWorktreeService : IWorktreeService
     public async Task<WorktreeHandle> EnsureAsync(
         Project project,
         TaskItem task,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null)
     {
-        var result = await EnsureWithResultAsync(project, task, cancellationToken);
+        var result = await EnsureWithResultAsync(project, task, cancellationToken, workerId);
         return result.Handle;
     }
 
     public async Task<WorktreeEnsureResult> EnsureWithResultAsync(
         Project project,
         TaskItem task,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(task);
@@ -701,7 +704,8 @@ public sealed class GitWorktreeService : IWorktreeService
         string sourceBranch,
         string expectedCommitSha,
         string? message = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceBranch);
@@ -981,7 +985,8 @@ public sealed class GitWorktreeService : IWorktreeService
         Project project,
         string branch,
         bool force = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentException.ThrowIfNullOrWhiteSpace(branch);

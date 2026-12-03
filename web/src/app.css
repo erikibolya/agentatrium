@@ -6,13 +6,24 @@
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --color-atrium-bg: #080b11;
-  --color-atrium-panel: #0b0f17;
-  --color-atrium-line: #1b2433;
-  --color-atrium-lime: #b8f36b;
-  --color-atrium-cyan: #67e8f9;
-  --color-atrium-violet: #a78bfa;
+
+  /* Deep navy chrome, light floor, high-contrast accents. See docs/UI_POLISH.md. */
+  --color-atrium-bg: #0b1120;
+  --color-atrium-header: #111827;
+  --color-atrium-panel: #111827;
+  --color-atrium-card: #172033;
+  --color-atrium-raised: #1e293b;
+  --color-atrium-line: #334155;
+  --color-atrium-line-soft: #243044;
+  --color-atrium-text: #e2e8f0;
+  --color-atrium-muted: #94a3b8;
+  --color-atrium-faint: #64748b;
+  --color-atrium-cyan: #38bdf8;
+  --color-atrium-pink: #f472b6;
   --color-atrium-amber: #fbbf24;
+  --color-atrium-lime: #a3e635;
+  --color-atrium-danger: #f87171;
+  --color-atrium-success: #34d399;
 }
 
 @layer base {
@@ -24,6 +35,9 @@
   body {
     margin: 0;
     background: var(--color-atrium-bg);
+    color: var(--color-atrium-text);
+    font-size: 15px;
+    line-height: 1.5;
   }
 
   button {
@@ -31,20 +45,64 @@
   }
 
   ::selection {
-    background: var(--color-atrium-lime);
-    color: var(--color-atrium-bg);
+    background: var(--color-atrium-cyan);
+    color: #0b1120;
+  }
+}
+
+@layer components {
+  /* Shared chrome. The board and the office use the same card language. */
+  .atrium-panel {
+    border: 1px solid var(--color-atrium-line);
+    border-radius: 1rem;
+    background: var(--color-atrium-panel);
+  }
+
+  .atrium-card {
+    border: 1px solid var(--color-atrium-line);
+    border-radius: 1rem;
+    background: var(--color-atrium-card);
+  }
+
+  .atrium-label {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--color-atrium-muted);
+  }
+
+  .atrium-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border: 1px solid var(--color-atrium-line);
+    border-radius: 0.75rem;
+    background: color-mix(in srgb, var(--color-atrium-card) 82%, transparent);
+    padding: 0.5rem 0.75rem;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--color-atrium-text);
+    transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+  }
+
+  .atrium-button:hover {
+    border-color: color-mix(in srgb, var(--color-atrium-cyan) 55%, var(--color-atrium-line));
+    color: #ffffff;
   }
 }
 
 @layer utilities {
   .scrollbar-thin {
     scrollbar-width: thin;
-    scrollbar-color: #2a3547 transparent;
+    scrollbar-color: #334155 transparent;
   }
 
   .scrollbar-thin::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: 10px;
+    height: 10px;
   }
 
   .scrollbar-thin::-webkit-scrollbar-track {
@@ -52,12 +110,12 @@
   }
 
   .scrollbar-thin::-webkit-scrollbar-thumb {
-    background: #2a3547;
+    background: #334155;
     border-radius: 999px;
   }
 
   .scrollbar-thin::-webkit-scrollbar-thumb:hover {
-    background: #3a4a63;
+    background: #475569;
   }
 
   .grid-bg {
@@ -66,4 +124,166 @@
       linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
     background-size: 32px 32px;
   }
+}
+
+/* Light mode is an explicit, low-risk inversion of the chrome palette. The office canvas keeps
+   its own light floor; the semantic accents stay unchanged. */
+html.light {
+  color-scheme: light;
+  --color-atrium-bg: #f4f7fb;
+  --color-atrium-header: #ffffff;
+  --color-atrium-panel: #ffffff;
+  --color-atrium-card: #eef2f7;
+  --color-atrium-raised: #e2e8f0;
+  --color-atrium-line: #cbd5e1;
+  --color-atrium-line-soft: #dbe3ee;
+  --color-atrium-text: #0f172a;
+  --color-atrium-muted: #475569;
+}
+
+html.light body {
+  background: #f4f7fb;
+  color: #0f172a;
+}
+
+html.light [class^="bg-[#0b1120]"],
+html.light [class*=" bg-[#0b1120]"],
+html.light [class^="bg-[#111827]"],
+html.light [class*=" bg-[#111827]"] {
+  background-color: #ffffff !important;
+}
+
+html.light [class^="bg-[#172033]"],
+html.light [class*=" bg-[#172033]"] {
+  background-color: #eef2f7 !important;
+}
+
+html.light [class^="bg-[#1e293b]"],
+html.light [class*=" bg-[#1e293b]"] {
+  background-color: #e2e8f0 !important;
+}
+
+html.light [class^="bg-[#0f172a]"],
+html.light [class*=" bg-[#0f172a]"] {
+  background-color: #f8fafc !important;
+}
+
+html.light [class^="border-[#334155]"],
+html.light [class*=" border-[#334155]"],
+html.light [class~="border-white/10"] {
+  border-color: #cbd5e1 !important;
+}
+
+html.light [class~="bg-white/[0.02]"],
+html.light [class~="bg-white/[0.03]"],
+html.light [class~="bg-white/[0.04]"] {
+  background-color: #f8fafc !important;
+}
+
+html.light [class~="bg-black/20"],
+html.light [class~="bg-black/30"] {
+  background-color: rgb(15 23 42 / 0.04) !important;
+}
+
+html.light .text-white,
+html.light .text-\[\#e2e8f0\],
+html.light .text-\[\#cbd5e1\] {
+  color: #0f172a !important;
+}
+
+html.light .text-\[\#94a3b8\] {
+  color: #475569 !important;
+}
+
+html.light .text-\[\#7dd3fc\] {
+  color: #0369a1 !important;
+}
+
+html.light .scrollbar-thin {
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+html.light .text-slate-100,
+html.light .text-slate-200,
+html.light .text-slate-300 {
+  color: #0f172a !important;
+}
+
+html.light .text-slate-400,
+html.light .text-slate-500 {
+  color: #475569 !important;
+}
+
+html.light .text-\[\#fecaca\],
+html.light .text-red-100,
+html.light .text-red-200 {
+  color: #991b1b !important;
+}
+
+html.light .text-\[\#fde68a\],
+html.light .text-amber-100,
+html.light .text-amber-200,
+html.light .text-amber-300 {
+  color: #92400e !important;
+}
+
+html.light .text-\[\#a7f3d0\],
+html.light .text-emerald-100 {
+  color: #065f46 !important;
+}
+
+html.light [class^="bg-[#080b11]"],
+html.light [class*=" bg-[#080b11]"],
+html.light [class^="bg-[#0b0f17]"],
+html.light [class*=" bg-[#0b0f17]"] {
+  background-color: #f4f7fb !important;
+}
+
+/* Accent text needs a darker tone on the light chrome; the accent fills stay unchanged. */
+html.light [class^="text-[#a3e635]"],
+html.light [class*=" text-[#a3e635]"],
+html.light [class^="text-lime-300"],
+html.light [class*=" text-lime-300"] {
+  color: #4d7c0f !important;
+}
+
+html.light [class^="text-[#38bdf8]"],
+html.light [class*=" text-[#38bdf8]"] {
+  color: #0369a1 !important;
+}
+
+html.light [class^="text-[#34d399]"],
+html.light [class*=" text-[#34d399]"] {
+  color: #047857 !important;
+}
+
+html.light [class^="text-[#f472b6]"],
+html.light [class*=" text-[#f472b6]"] {
+  color: #9d174d !important;
+}
+
+html.light [class^="text-[#fbbf24]"],
+html.light [class*=" text-[#fbbf24]"] {
+  color: #92400e !important;
+}
+
+html.light .hover\:bg-\[\#1e293b\]:hover,
+html.light .hover\:bg-\[\#172033\]:hover {
+  background-color: #e2e8f0 !important;
+}
+
+html.light .hover\:text-white:hover,
+html.light .hover\:text-\[\#e2e8f0\]:hover {
+  color: #0f172a !important;
+}
+
+html.light .text-\[\#d9f99d\] {
+  color: #4d7c0f !important;
+}
+
+html.light .text-\[\#bae6fd\],
+html.light .text-\[\#fbcfe8\],
+html.light .text-\[\#fed7aa\],
+html.light .text-\[\#fca5a5\] {
+  color: #0f172a !important;
 }

@@ -6,6 +6,7 @@ namespace AgentAtrium.Web.Api;
 public sealed record LoopStatusResponse(
     Guid ProjectId,
     string ProjectName,
+    string ReviewMode,
     string Status,
     string? StopReason,
     string? StopDetail,
@@ -22,6 +23,7 @@ public sealed record LoopStatusResponse(
     public static LoopStatusResponse From(LoopStatusView status) => new(
         status.ProjectId,
         status.ProjectName,
+        status.ReviewMode.ToString(),
         status.Status.ToString(),
         status.StopReason?.ToString(),
         status.StopDetail,
@@ -57,3 +59,6 @@ public sealed record LoopWorkerResponse(
     Guid? ActiveTaskId);
 
 public sealed record LoopErrorResponse(string Error, string? Message);
+
+/// <summary>Request body for the project review-mode switch.</summary>
+public sealed record ReviewModeRequest(string? Mode);

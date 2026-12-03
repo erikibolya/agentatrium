@@ -36,7 +36,8 @@ public interface IWorktreeService
     Task<WorktreeHandle> ResolveHandleAsync(
         Project project,
         TaskItem task,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null);
 
     /// <summary>
     /// Creates the <c>atrium/&lt;task-id&gt;</c> branch in a new worktree under the project's
@@ -60,7 +61,8 @@ public interface IWorktreeService
     Task<WorktreeHandle> EnsureAsync(
         Project project,
         TaskItem task,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null);
 
     /// <summary>
     /// Same as <see cref="EnsureAsync"/> but also reports whether the checkout was created,
@@ -71,7 +73,8 @@ public interface IWorktreeService
     Task<WorktreeEnsureResult> EnsureWithResultAsync(
         Project project,
         TaskItem task,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null);
 
     /// <summary>Returns <c>true</c> when <c>git status --porcelain</c> reports any change.</summary>
     /// <exception cref="WorktreeException">The worktree is missing or git failed.</exception>
@@ -149,7 +152,8 @@ public interface IWorktreeService
         string sourceBranch,
         string expectedCommitSha,
         string? message = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null);
 
     /// <summary>
     /// Deletes the run branch after a successful merge. Returns <c>true</c> when it was deleted and
@@ -167,5 +171,6 @@ public interface IWorktreeService
         Project project,
         string branch,
         bool force = false,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null);
 }

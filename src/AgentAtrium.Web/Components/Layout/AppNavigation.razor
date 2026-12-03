@@ -1,0 +1,74 @@
+@using Microsoft.AspNetCore.Components
+
+<nav data-testid="app-nav"
+     aria-label="Primary"
+     class="flex w-full items-center gap-1 rounded-xl border border-[#334155] bg-[#0f172a] p-1 md:w-auto">
+    @if (OnBoard.HasDelegate)
+    {
+        <button type="button"
+                data-testid="nav-board"
+                aria-current="@(Current == "board" ? "page" : null)"
+                class="@ItemClass(Current == "board")"
+                @onclick="OnBoard">Board</button>
+    }
+    else
+    {
+        <a href="/"
+           data-testid="nav-board"
+           aria-current="@(Current == "board" ? "page" : null)"
+           class="@ItemClass(Current == "board")">Board</a>
+    }
+
+    @if (OnOffice.HasDelegate)
+    {
+        <button type="button"
+                data-testid="nav-office"
+                aria-current="@(Current == "office" ? "page" : null)"
+                class="@ItemClass(Current == "office")"
+                @onclick="OnOffice">Office</button>
+    }
+    else
+    {
+        <a href="/office"
+           data-testid="nav-office"
+           aria-current="@(Current == "office" ? "page" : null)"
+           class="@ItemClass(Current == "office")">Office</a>
+    }
+
+    <a href="/runs"
+       data-testid="nav-runs"
+       aria-current="@(Current == "runs" ? "page" : null)"
+       class="@ItemClass(Current == "runs")">Runs</a>
+
+    <a href="/projects"
+       data-testid="nav-projects"
+       aria-current="@(Current == "projects" ? "page" : null)"
+       class="@ItemClass(Current == "projects")">Projects</a>
+
+    <a href="/settings"
+       data-testid="nav-settings"
+       aria-current="@(Current == "settings" ? "page" : null)"
+       class="@ItemClass(Current == "settings")">Settings</a>
+
+    <a href="/workers"
+       data-testid="nav-workers"
+       aria-current="@(Current == "workers" ? "page" : null)"
+       class="@ItemClass(Current == "workers")">Workers</a>
+
+    <ThemeToggle />
+</nav>
+
+@code {
+    /// <summary>Which primary link is the current page: <c>board</c>, <c>office</c> or <c>runs</c>.</summary>
+    [Parameter] public string Current { get; set; } = "board";
+
+    /// <summary>When set, Board switches the current page in place instead of reloading it.</summary>
+    [Parameter] public EventCallback OnBoard { get; set; }
+
+    /// <summary>When set, Office switches the current page in place instead of navigating.</summary>
+    [Parameter] public EventCallback OnOffice { get; set; }
+
+    private static string ItemClass(bool active) => active
+        ? "inline-flex items-center justify-center rounded-lg bg-[#38bdf8]/15 px-3 py-2 text-xs font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition md:px-3.5"
+        : "inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5";
+}

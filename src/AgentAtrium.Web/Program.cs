@@ -1,4 +1,9 @@
+using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Processes;
+using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure;
+using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Api;
 using AgentAtrium.Web.Components;
@@ -20,6 +25,23 @@ builder.Services.AddScoped<IRunQueryService>(services => services.GetRequiredSer
 builder.Services.AddScoped<LoopControlService>();
 builder.Services.AddScoped<ReviewService>();
 builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());
+builder.Services.AddScoped<ProjectSettingsService>();
+builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
+builder.Services.AddScoped<ITaskService, TaskService>();
+builder.Services.AddScoped<ITaskIntakeService, TaskIntakeService>();
+builder.Services.AddScoped<IProjectService, ProjectService>();
+builder.Services.AddScoped<WorkerRegistryService>();
+builder.Services.AddSingleton<WorkerCommandService>();
+builder.Services.AddSingleton<WorkerOpenCodeRouter>();
+builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
+
+// Worker-owned git/verify. Projects without an assigned worker still use the local services.
+builder.Services.AddSingleton<GitWorktreeService>();
+builder.Services.AddSingleton<WorkerGitWorktreeService>();
+builder.Services.AddSingleton<IWorktreeService>(services => services.GetRequiredService<WorkerGitWorktreeService>());
+builder.Services.AddSingleton<ProcessCommandRunner>();
+builder.Services.AddSingleton<WorkerCommandRunner>();
+builder.Services.AddSingleton<ICommandRunner>(services => services.GetRequiredService<WorkerCommandRunner>());
 
 var app = builder.Build();
 
@@ -53,6 +75,13 @@ app.MapLoopApi();
 
 // The review decision surface follows the same local/LAN rule: no app auth in M3, no public route.
 app.MapReviewApi();
+
+// Screenshot evidence is read-only and follows the same local/LAN boundary.
+app.MapReviewEvidenceApi();
+
+// Worker registration and heartbeat. Tokens are per worker; the registry UI is local/LAN only
+// until the M5 auth boundary.
+app.MapWorkerApi();
 
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();

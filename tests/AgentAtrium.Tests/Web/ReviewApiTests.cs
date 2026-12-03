@@ -5,6 +5,7 @@ using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
@@ -37,8 +38,8 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
         var scenario = await ReviewScenarioFactory.SeedAsync(
             Database,
             repo,
-            reviewerVerdict: ReviewVerdict.Reject,
-            reviewerFeedback: "The regression test is missing.");
+            reviewerVerdict: ReviewVerdict.Approve,
+            reviewerFeedback: "Ship it.");
         await using var host = await ReviewApiHost.StartAsync(Database);
 
         var read = await host.Client.GetFromJsonAsync<ReviewResponse>(
@@ -48,10 +49,10 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal("Succeeded", read.RunStatus);
         Assert.True(read.CanDecide);
         Assert.NotNull(read.Reviewer);
-        Assert.Equal("Reject", read.Reviewer!.Verdict);
-        Assert.Equal("The regression test is missing.", read.Reviewer.Feedback);
+        Assert.Equal("Approve", read.Reviewer!.Verdict);
+        Assert.Equal("Ship it.", read.Reviewer.Feedback);
         Assert.Single(read.Reviewer.Findings);
-        Assert.Equal("Major", read.Reviewer.Findings[0].Severity);
+        Assert.Equal("Nit", read.Reviewer.Findings[0].Severity);
         Assert.Equal(ReviewScenarioFactory.ChangeFile, read.Reviewer.Findings[0].File);
         Assert.Equal(scenario.DiffStat, read.Reviewer.DiffStat);
         Assert.NotNull(read.Reviewer.Verify);
@@ -85,6 +86,48 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.NotNull(error);
         Assert.Equal("conflict", error.Error);
         Assert.Contains("reject", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Evidence_ListsAndStreamsTheCapturedScreenshot()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var store = new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance);
+        var source = await store.PrepareAsync(scenario.Handle.Path);
+        await File.WriteAllBytesAsync(Path.Combine(source, "office.png"), [137, 80, 78, 71]);
+        await File.WriteAllTextAsync(
+            Path.Combine(source, ReviewEvidenceStore.ManifestFileName),
+            """
+            {"items":[{"file":"office.png","title":"Office","caption":"New palette."}]}
+            """);
+        await store.CaptureAsync(scenario.Run, scenario.Project);
+
+        await using var host = await ReviewApiHost.StartAsync(Database);
+
+        var list = await host.Client.GetFromJsonAsync<ReviewEvidenceListResponse>(
+            $"/api/runs/{scenario.Run.Id}/evidence");
+        Assert.NotNull(list);
+        var screenshot = Assert.Single(list.Screenshots);
+        Assert.Equal("Office", screenshot.Title);
+        Assert.Equal("New palette.", screenshot.Caption);
+        Assert.Equal("image/png", screenshot.ContentType);
+        Assert.StartsWith($"/api/runs/{scenario.Run.Id}/evidence/", screenshot.Url);
+
+        var file = await host.Client.GetAsync(screenshot.Url);
+        Assert.Equal(HttpStatusCode.OK, file.StatusCode);
+        Assert.Equal("image/png", file.Content.Headers.ContentType?.MediaType);
+        Assert.Equal([137, 80, 78, 71], await file.Content.ReadAsByteArrayAsync());
+
+        Assert.Equal(
+            HttpStatusCode.NotFound,
+            (await host.Client.GetAsync($"/api/runs/{scenario.Run.Id}/evidence/missing.png")).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.NotFound,
+            (await host.Client.GetAsync($"/api/runs/{Guid.NewGuid()}/evidence")).StatusCode);
     }
 
     [Fact]
@@ -333,21 +376,37 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
             builder.Services.AddLogging();
             builder.Services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
             builder.Services.AddSingleton(time);
-            builder.Services.AddSingleton<IWorktreeService>(
-                new GitWorktreeService(NullLogger<GitWorktreeService>.Instance));
             builder.Services.AddSingleton<IRunEventSink>(new RunEventStore(factory, time));
-            builder.Services.AddSingleton(new SupervisorSignal(time));
-            builder.Services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
-            builder.Services.AddSingleton<IOptions<SupervisorOptions>>(Options.Create(new SupervisorOptions
+            var signal = new SupervisorSignal(time);
+            var supervisorEvents = new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
+            builder.Services.AddSingleton(signal);
+            builder.Services.AddSingleton(supervisorEvents);
+            var options = Options.Create(new SupervisorOptions
             {
                 RetryBackoffSeconds = 0,
                 ReviewerRoleName = "Reviewer"
-            }));
+            });
+            builder.Services.AddSingleton<IOptions<SupervisorOptions>>(options);
+            builder.Services.AddSingleton<IWorktreeService>(
+                new GitWorktreeService(NullLogger<GitWorktreeService>.Instance));
+            builder.Services.AddSingleton<IReviewEvidenceStore>(
+                new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance));
+            builder.Services.AddSingleton<IReviewDecisionCoordinator>(
+                new ReviewDecisionCoordinator(
+                    factory,
+                    new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+                    new RunEventStore(factory, time),
+                    options,
+                    signal,
+                    supervisorEvents,
+                    time,
+                    NullLogger<ReviewDecisionCoordinator>.Instance));
             builder.Services.AddScoped<ReviewService>();
             builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());
 
             var app = builder.Build();
             app.MapReviewApi();
+            app.MapReviewEvidenceApi();
             await app.StartAsync();
 
             var address = app.Services

@@ -1,0 +1,159 @@
+@using System.Globalization
+@using AgentAtrium.Web.Models
+
+@* A compact board row. The status stays visible on the right; the goal link keeps a feature's
+   child tasks connected without spending a whole Kanban column on each state. *@
+<button type="button"
+        @onclick="() => OnSelect.InvokeAsync(Task)"
+        data-task-id="@Task.Id"
+        class="group flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition @CardClass">
+    <span class="h-2.5 w-2.5 shrink-0 rounded-full @StatusDot"></span>
+    <span class="min-w-0 flex-1">
+        <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span class="min-w-0 truncate text-[13px] font-semibold text-white">@Task.Title</span>
+            @if (Task.ChildTaskCount > 0)
+            {
+                <span data-testid="row-goal-badge" class="inline-flex shrink-0 items-center rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#7dd3fc]">
+                    Goal @Task.ChildTasksDone/@Task.ChildTaskCount
+                </span>
+            }
+            @if (ShowParentBadge && Task.ParentTaskId is not null)
+            {
+                <span data-testid="row-parent-badge" title="Part of goal: @Task.ParentTitle" class="inline-flex max-w-[240px] shrink-0 items-center truncate rounded-full border border-[#f472b6]/30 bg-[#f472b6]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#fbcfe8]">
+                    From goal · @(Task.ParentTitle ?? "delegated")
+                </span>
+            }
+        </span>
+        <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#94a3b8]">
+            <span>@Task.Role</span>
+            <span>P@(Task.Priority)</span>
+            <span>@(Task.AgentName ?? "Unassigned")</span>
+            @if (Task.LatestRun is { } run)
+            {
+                <span data-testid="task-run-evidence" data-run-id="@run.Id" data-verify="@VerifyState">#@run.Attempt · @run.Status · exit @(run.VerifyExitCode?.ToString(CultureInfo.InvariantCulture) ?? "—") · @RunDisplay.Cost(run.CostUsd)</span>
+                @if (run.Decision is { } decision)
+                {
+                    <span>@decision.DecisionLabel</span>
+                }
+                else if (run.Review is { } review)
+                {
+                    <span>@review.VerdictLabel · @review.Findings.Count finding@(review.Findings.Count == 1 ? "" : "s")</span>
+                }
+                @if (!string.IsNullOrWhiteSpace(run.FailureReason))
+                {
+                    <span class="text-[#fca5a5]">@run.FailureReason</span>
+                }
+            }
+            else
+            {
+                <span>No run yet</span>
+            }
+        </span>
+        @if (Task.LatestRun is { } evidenceRun)
+        {
+            <span class="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[9px] text-[#64748b]">
+                <span>@VerifyLabel</span>
+                <span class="truncate">@RunDisplay.Text(evidenceRun.BranchName) · @CommitShort(evidenceRun)</span>
+            </span>
+        }
+    </span>
+    <span data-task-status="@Task.Status"
+          data-display-status="@DisplayStatus"
+          class="shrink-0 rounded-full border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] @StatusTone">@StatusLabel</span>
+    <span class="hidden shrink-0 font-mono text-[10px] text-[#94a3b8] sm:block">@Elapsed(Task.StartedAt)</span>
+</button>
+
+@code {
+    [Parameter, EditorRequired] public TaskCard Task { get; set; } = null!;
+    [Parameter] public bool Selected { get; set; }
+    [Parameter] public EventCallback<TaskCard> OnSelect { get; set; }
+
+    /// <summary>Nested step rows already sit under their goal; hide the redundant From goal pill.</summary>
+    [Parameter] public bool ShowParentBadge { get; set; } = true;
+
+    private string CardClass => Selected
+        ? "border-[#38bdf8]/55 bg-[#38bdf8]/[0.08] shadow-[0_0_0_1px_rgba(56,189,248,0.16)]"
+        : "border-[#334155] bg-[#172033] hover:border-[#475569] hover:bg-[#1e293b]";
+
+    private bool IsIncompleteGoal =>
+        Task.ChildTaskCount > 0 && Task.ChildTasksDone < Task.ChildTaskCount;
+
+    private string DisplayStatus => IsIncompleteGoal ? "Delegated" : Task.Status.ToString();
+
+    private string StatusLabel => IsIncompleteGoal
+        ? "Delegated"
+        : Task.Status switch
+        {
+            WorkItemStatus.Ready => "Ready",
+            WorkItemStatus.Running => "Working",
+            WorkItemStatus.Review => "Review",
+            WorkItemStatus.Blocked => "Blocked",
+            WorkItemStatus.Done => "Done",
+            WorkItemStatus.Cancelled => "Cancelled",
+            _ => "Backlog"
+        };
+
+    private string StatusDot => IsIncompleteGoal
+        ? "bg-[#38bdf8]"
+        : Task.Status switch
+        {
+            WorkItemStatus.Ready => "bg-sky-400",
+            WorkItemStatus.Running => "bg-[#a3e635]",
+            WorkItemStatus.Review => "bg-[#f472b6]",
+            WorkItemStatus.Blocked => "bg-[#f87171]",
+            WorkItemStatus.Done => "bg-emerald-400",
+            WorkItemStatus.Cancelled => "bg-[#64748b]",
+            _ => "bg-[#64748b]"
+        };
+
+    private string StatusTone => IsIncompleteGoal
+        ? "border-[#38bdf8]/30 bg-[#38bdf8]/10 text-[#7dd3fc]"
+        : Task.Status switch
+        {
+            WorkItemStatus.Ready => "border-sky-400/30 bg-sky-400/10 text-[#bae6fd]",
+            WorkItemStatus.Running => "border-[#a3e635]/30 bg-[#a3e635]/10 text-[#d9f99d]",
+            WorkItemStatus.Review => "border-[#f472b6]/30 bg-[#f472b6]/10 text-[#fbcfe8]",
+            WorkItemStatus.Blocked => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+            WorkItemStatus.Done => "border-emerald-400/30 bg-emerald-400/10 text-[#a7f3d0]",
+            WorkItemStatus.Cancelled => "border-[#334155] bg-[#1e293b] text-[#94a3b8]",
+            _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
+        };
+
+    private string VerifyState => Task.LatestRun?.VerifyExitCode switch
+    {
+        null => "none",
+        0 => "verified",
+        _ => "failed"
+    };
+
+    private string VerifyLabel => VerifyState switch
+    {
+        "verified" => "verified",
+        "failed" => "verify failed",
+        _ => "no verify"
+    };
+
+    private static string CommitShort(TaskRunEvidence run) =>
+        run.CommitSha is { Length: > 0 } sha ? sha[..Math.Min(7, sha.Length)] : RunDisplay.Missing;
+
+    private static string Elapsed(DateTimeOffset? startedAt)
+    {
+        if (startedAt is null)
+        {
+            return string.Empty;
+        }
+
+        var span = DateTimeOffset.UtcNow - startedAt.Value;
+        if (span.TotalMinutes < 1)
+        {
+            return "now";
+        }
+
+        if (span.TotalHours < 1)
+        {
+            return $"{(int)span.TotalMinutes}m";
+        }
+
+        return $"{(int)span.TotalHours}h {span.Minutes}m";
+    }
+}

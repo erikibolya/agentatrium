@@ -1,0 +1,42 @@
+@using AgentAtrium.Web.Models
+
+@* A goal is one board item; its steps are visible only after expanding the row. *@
+<div data-testid="goal-row" data-goal-id="@Goal.Id">
+    <div class="flex items-stretch gap-1">
+        <div class="min-w-0 flex-1">
+            <TaskRowView Task="Goal" Selected="Selected" OnSelect="OnSelect" />
+        </div>
+        <button type="button"
+                data-testid="goal-toggle"
+                aria-expanded="@(Expanded ? "true" : "false")"
+                aria-label="@(Expanded ? "Collapse steps" : "Expand steps")"
+                class="shrink-0 rounded-xl border border-[#334155] bg-[#172033] px-2.5 text-[13px] text-[#94a3b8] transition hover:border-[#38bdf8]/40 hover:text-white"
+                @onclick="() => OnToggle.InvokeAsync(Goal)">
+            @(Expanded ? "▴" : "▾")
+        </button>
+    </div>
+
+    @if (Expanded)
+    {
+        <div data-testid="goal-steps" class="mt-1 space-y-1.5 border-l border-[#334155] pl-4">
+            @foreach (var child in Children)
+            {
+                <TaskRowView Task="child"
+                             Selected="@(child.Id == SelectedTaskId)"
+                             OnSelect="OnSelectChild"
+                             ShowParentBadge="false" />
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public TaskCard Goal { get; set; } = null!;
+    [Parameter, EditorRequired] public IReadOnlyList<TaskCard> Children { get; set; } = [];
+    [Parameter] public bool Expanded { get; set; }
+    [Parameter] public bool Selected { get; set; }
+    [Parameter] public Guid? SelectedTaskId { get; set; }
+    [Parameter] public EventCallback<TaskCard> OnToggle { get; set; }
+    [Parameter] public EventCallback<TaskCard> OnSelect { get; set; }
+    [Parameter] public EventCallback<TaskCard> OnSelectChild { get; set; }
+}

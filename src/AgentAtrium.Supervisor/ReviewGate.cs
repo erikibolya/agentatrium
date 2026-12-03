@@ -35,6 +35,8 @@ public sealed class ReviewGate(
     IOpenCodeRunApi openCode,
     IWorktreeService worktrees,
     IRunEventSink events,
+    IReviewEvidenceStore evidence,
+    IWorkerPathMapper workerPaths,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<ReviewGate> logger) : IReviewGate
@@ -121,7 +123,8 @@ public sealed class ReviewGate(
         var handle = new WorktreeHandle(
             context.Run.WorktreePath!,
             context.Run.BranchName!,
-            context.Project.DefaultBranch);
+            context.Project.DefaultBranch,
+            context.Run.WorkerId);
 
         string headBefore;
         try
@@ -170,7 +173,18 @@ public sealed class ReviewGate(
                 cancellationToken);
         }
 
-        var prompt = RenderPrompt(context);
+        // Copy the builder's ignored visual evidence before the reviewer session. A capture failure
+        // is never allowed to invalidate an otherwise valid review.
+        try
+        {
+            await evidence.CaptureAsync(context.Run, context.Project, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Visual evidence for run {RunId} could not be captured.", context.Run.Id);
+        }
+
+        var prompt = await RenderPromptAsync(context, cancellationToken);
         var title = "Review: " + context.Task.Title;
 
         OpenCodeCreatedSession created;
@@ -478,9 +492,25 @@ public sealed class ReviewGate(
         var roles = await db.Roles
             .AsNoTracking()
             .ToListAsync(cancellationToken);
-        var reviewerName = options.Value.ReviewerRoleName;
+        var reviewerName = string.IsNullOrWhiteSpace(project.ReviewerRoleName)
+            ? options.Value.ReviewerRoleName
+            : project.ReviewerRoleName.Trim();
         var reviewerRole = roles.FirstOrDefault(role =>
             string.Equals(role.Name, reviewerName, StringComparison.OrdinalIgnoreCase));
+
+        // A project row from before the settings migration has the default name "Reviewer".
+        // Deployments and tests may have renamed the role through Supervisor:ReviewerRoleName;
+        // fall back to that configured name when the project-specific one does not exist.
+        if (reviewerRole is null &&
+            !string.Equals(reviewerName, options.Value.ReviewerRoleName, StringComparison.OrdinalIgnoreCase))
+        {
+            reviewerRole = roles.FirstOrDefault(role =>
+                string.Equals(role.Name, options.Value.ReviewerRoleName, StringComparison.OrdinalIgnoreCase));
+            if (reviewerRole is not null)
+            {
+                reviewerName = reviewerRole.Name;
+            }
+        }
 
         return new GateContext(
             run,
@@ -698,13 +728,26 @@ public sealed class ReviewGate(
         }
     }
 
-    private static string RenderPrompt(GateContext context) =>
-        ReviewPromptRenderer.Render(new ReviewPromptInput
+    private async Task<string> RenderPromptAsync(
+        GateContext context,
+        CancellationToken cancellationToken)
+    {
+        var worktree = context.Run.WorktreePath!;
+        var evidence = Path.Combine(worktree, ".agentatrium", "evidence");
+        var promptWorktree = await workerPaths.MapAsync(context.Run.WorkerId, worktree, cancellationToken);
+        var promptRepository = await workerPaths.MapAsync(
+            context.Run.WorkerId,
+            context.Project.RepoPath,
+            cancellationToken);
+        var promptEvidence = await workerPaths.MapAsync(context.Run.WorkerId, evidence, cancellationToken);
+
+        return ReviewPromptRenderer.Render(new ReviewPromptInput
         {
             ProjectName = context.Project.Name,
-            RepositoryPath = context.Project.RepoPath,
+            RepositoryPath = promptRepository,
             BaseBranch = context.Project.DefaultBranch,
-            WorktreePath = context.Run.WorktreePath!,
+            WorktreePath = promptWorktree,
+            EvidencePath = promptEvidence,
             TaskTitle = context.Task.Title,
             TaskDescription = context.Task.Description,
             AcceptanceCriteria = context.Task.AcceptanceCriteria,
@@ -719,6 +762,7 @@ public sealed class ReviewGate(
             VerifyStdout = context.Run.VerifyStdout,
             VerifyStderr = context.Run.VerifyStderr
         });
+    }
 
     private static string? DescribeOpenCodeFailure(OpenCodeMessages? messages, OpenCodeStats? stats)
     {
