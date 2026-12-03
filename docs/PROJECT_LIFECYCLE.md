@@ -31,6 +31,7 @@ died without recording an error) or **failed** (`DeleteError` is set).
 | **Stalled delete** | `LifecycleState = Deleting`, `DeleteError IS NULL` and a delete heartbeat older than 60 seconds. The worker is gone; no step failed and no project row was removed. |
 | **Workspace artifacts** | The worktrees, local `atrium/<taskId>` branches, `.atrium/evidence/<runId>` folders and `.atrium/intake/<taskId>` folders that AgentAtrium created for the project. The repository checkout is **not** a workspace artifact. |
 | **Worker command** | Any supervisor or runner operation that can mutate project state or the filesystem: claim, lease renewal, worktree create/remove, setup, verify, OpenCode session create/prompt/interrupt, reviewer pass. |
+| **Lifecycle-aware claim** | A `TaskItems` claim that takes a `FOR SHARE` lock on the project's `Projects` row and grants work only while `LifecycleState = Active` (section 5.8). Archive and delete rely on it; without it a claim can start work after the safety checks. |
 
 ### 1.1 Lifecycle states
 
@@ -62,11 +63,14 @@ Every goal in the task card maps to a decision, exact copy and automation handle
 | 7 | Archived visibility and restore path | Section 9: archived filter, badge and read-only banner; Restore from card or Danger zone; loop stays stopped | `COPY_ARCHIVED_*`, `COPY_RESTORE_*` | `project-card-archived-badge`, `project-card-restore`, `project-archived-banner` |
 | 8 | Keyboard, ARIA and `data-testid` contract | Section 10: native controls, roving menu focus, modal focus trap, live regions and stable test IDs | `COPY_ARCHIVE_CONFIRM`, `COPY_DELETE_CONFIRM`, `COPY_RESTORE_CONFIRM` | `project-archive-confirm`, `project-delete-confirm`, `project-restore-confirm`, Section 10.3 list |
 
-Supplementary decision required by goals 2 and 4 (not a separate task-card bullet): a delete whose
+Supplementary decisions required by goals 2 and 4 (not separate task-card bullets): a delete whose
 worker dies before Phase C is **stalled**, not silently in progress. Section 5.7 defines the
-heartbeat, the three deleting sub-states, the exact copy and the retry entry point. Its handles are
-`project-card-deletion-status`, `project-delete-progress`, `project-delete-stalled`,
-`danger-retry-delete` and `project-delete-retry-dialog`, all listed in section 10.3.
+heartbeat, the three deleting sub-states, the exact copy and the retry entry point. Section 5.8
+defines the claim side of the safety story: a claim takes the project's `FOR SHARE` lock and may
+only start work while the project is `Active`, so archive/delete cannot race a claim into starting
+work. Their handles are `project-card-deletion-status`, `project-delete-progress`,
+`project-delete-stalled`, `danger-retry-delete` and `project-delete-retry-dialog`, all listed in
+section 10.3; the claim rule is asserted by persisted-state tests, not by UI copy.
 
 Every test ID named in this document appears verbatim in the section 10.3 table; the table is the
 single source of truth for the automation contract.
@@ -125,8 +129,8 @@ The settings page ends with one Danger zone section:
     The page re-reads the row every 5 seconds; on completion it redirects to `/projects` and
     announces `COPY_DELETE_SUCCESS`.
   - **stalled**: `project-delete-stalled` with `COPY_STATUS_DELETING`,
-    `COPY_DELETE_STALLED_BODY`, the last heartbeat time and an enabled `Retry deletion`
-    (`danger-retry-delete`).
+    `COPY_DELETE_STALLED_BODY`, the last heartbeat time (or `COPY_DELETE_NO_HEARTBEAT` when the
+    row never recorded one) and an enabled `Retry deletion` (`danger-retry-delete`).
   - **failed**: `project-delete-stalled` with `COPY_STATUS_DELETING`, the persisted `DeleteError`
     rendered as `COPY_DELETE_RETRY_ERROR` and an enabled `danger-retry-delete`.
   - Both retry variants open the retry dialog in section 5.7; there is no inline retry and no
@@ -192,8 +196,13 @@ enough; there is no typing step.
 On confirm, in one database transaction:
 
 1. Re-check the human actor, the project is `Active` and no blocker from section 6 exists.
-2. Take a row lock on the project and re-check active runs and live leases, so a supervisor claim
-   cannot start between the check and the state change.
+2. Lock the project row (`SELECT … FOR UPDATE` on `Projects`) **first**, then re-read the active
+   runs and live leases inside that same transaction. Reading them before the lock or from the
+   dialog's snapshot proves nothing. Section 5.8 defines the claim side of this handshake: a
+   supervisor claim takes a `FOR SHARE` lock on the same row before it updates `TaskItems` and
+   claims nothing unless the project is still `Active`. Whichever transaction takes the row first
+   wins; the other either sees the new lease (archive refuses with `live_lease`) or the new
+   `Archived` state (claim returns no task).
 3. Stop the loop if it is `Running` or `Paused`: `Status = Stopped`, `StopReason =
    StoppedByHuman`, `StopDetail = "Project archived by human."`, `UpdatedBy = human`.
 4. Set `LifecycleState = Archived`, `LifecycleChangedAt = now`, `LifecycleChangedBy = human`.
@@ -279,7 +288,10 @@ idempotent so a crash can be retried from the Danger zone.
 2. Collect blockers; any blocker aborts with no change.
 3. Validate every artifact path (section 8). Any path escape or foreign worktree aborts with no
    change.
-4. Lock the project row; re-check no live lease and no active run.
+4. Lock the project row (`SELECT … FOR UPDATE`) as the **first** statement, then re-check no live
+   lease and no active run inside the same transaction, exactly as in section 5.2 step 2 and
+   section 5.8. Without the lock-first order a claim committed between the check and the state
+   change would start work whose rows and artifacts Phase B/C then removes.
 5. Stop the loop as in archive.
 6. Set `LifecycleState = Deleting`, `DeleteRequestedAt`, `DeletePhase = Cleanup`,
    `DeleteHeartbeatAt = now`, `DeleteError = null`, and write the artifact inventory and counts
@@ -326,6 +338,12 @@ client flag.
 | `DeleteError IS NOT NULL` | `failed` | `COPY_STATUS_DELETING` plus `COPY_DELETE_RETRY_ERROR` | Yes |
 | `DeleteError IS NULL` and `DeleteHeartbeatAt > now - 60s` | `in_progress` | `COPY_STATUS_DELETING_PROGRESS` plus the phase and counts | No |
 | `DeleteError IS NULL` and `DeleteHeartbeatAt <= now - 60s` | `stalled` | `COPY_STATUS_DELETING` plus `COPY_DELETE_STALLED_BODY` | Yes |
+| `DeleteError IS NULL` and `DeleteHeartbeatAt IS NULL` | `stalled` | `COPY_STATUS_DELETING` plus `COPY_DELETE_STALLED_BODY` | Yes |
+
+The third and fourth rows are the same `stalled` state. A null heartbeat is never `in_progress`: it
+means no delete worker ever recorded a beat, so nothing proves the delete is alive. Every reader
+(the Danger zone, the card status, the retry update) must therefore test null explicitly, because
+`NULL <= @staleBefore` is unknown, not true.
 
 Timing constants: `DeleteHeartbeatInterval = 10s`, `DeleteStalledAfter = 60s`; the retry predicate
 uses `@staleBefore = @now - DeleteStalledAfter`. The threshold is six missed heartbeats, so a
@@ -345,20 +363,31 @@ would imply the first delete might not have happened. `Retry deletion` opens a d
 (`project-delete-retry-dialog`, title `COPY_DELETE_RETRY_TITLE`, body `COPY_DELETE_RETRY_BODY`,
 `COPY_DELETE_CANCEL`, confirm `COPY_DELETE_RETRY_CONFIRM`) that names the project, states the
 cleanup is safe to repeat and repeats that the repository checkout is kept. Cancel is focused; the
-common dialog rules in section 5.1 apply. On confirm the server re-checkes actor `human`,
-`LifecycleState = Deleting` and that no active run or live lease exists; a blocker found there uses
-the section 6 blocker list and copy, so a resurrected worker is refused rather than half-deleted.
-The confirm then acquires the delete with one conditional update, which is the only concurrency
-control:
+common dialog rules in section 5.1 apply. The confirm runs one transaction whose first statement is
+the conditional update below; that update is the only concurrency control and takes the row lock.
+Inside the same transaction, after the lock is held, the server re-checks actor `human`,
+`LifecycleState = Deleting` and that no active run or live lease exists; a blocker found there
+rolls the transaction back (the heartbeat write is discarded, nothing applied) and uses the
+section 6 blocker list and copy, so a resurrected worker is refused rather than half-deleted.
+Checking the lease before the lock would repeat the archive race that section 5.8 closes:
 
 ```sql
 UPDATE "Projects"
 SET "DeletePhase" = 'Cleanup', "DeleteHeartbeatAt" = @now, "DeleteError" = NULL
 WHERE "Id" = @id
   AND "LifecycleState" = 'Deleting'
-  AND ("DeleteError" IS NOT NULL OR "DeleteHeartbeatAt" <= @staleBefore)
+  AND (
+        "DeleteError" IS NOT NULL
+        OR "DeleteHeartbeatAt" IS NULL
+        OR "DeleteHeartbeatAt" <= @staleBefore
+      )
 RETURNING "Id";
 ```
+
+The three-branch predicate is the SQL form of the section 5.7 table: `failed`, `stalled`, and the
+null-heartbeat variant of `stalled`. A null heartbeat must be matched by `IS NULL`; writing only
+`"DeleteHeartbeatAt" <= @staleBefore` would evaluate to unknown for that row and match nothing, so
+the human's retry would do nothing on the exact `stalled` state the document promises to retry.
 
 Zero rows means the delete is already running or the project is no longer deleting; the dialog
 closes, the page re-reads the row and shows the current sub-state with the already-running or race
@@ -374,6 +403,83 @@ replacement was itself archived or deleted in the meantime, Phase C applies sect
 archived replacement is restored, a replacement that no longer exists falls back to the oldest
 remaining active project, and if none remains the atrium opens empty. The `project.deleted` receipt
 records the replacement that actually applied, so the audit cannot claim a project that is gone.
+
+### 5.8 Lifecycle-aware claim — no work starts after archive or delete
+
+A row lock on `Projects` alone does not stop a supervisor claim: today's claim path reads the loop
+row and then updates only `TaskItems` (`SupervisorLoop.ExecuteOnceAsync` → `QueueWorkSource` →
+`DapperTaskQueue.TryClaimAsync`), so it never touches `Projects` and never waits for the lifecycle
+transaction. The claim path is therefore part of this contract, not an implementation detail of the
+lifecycle service. Until it changes, archive and delete are unsafe and must not ship.
+
+**The rule.** One claim, one transaction, and the `Projects` row is locked **before**
+`TaskItems` is touched:
+
+1. `SELECT "LifecycleState" FROM "Projects" WHERE "Id" = @projectId FOR SHARE`.
+   - No row: the project is gone; return no claim.
+   - Not `Active`: return no claim. No lease, no run, no worktree, no session.
+2. Run the existing claim update for `TaskItems`, extended with a project guard so the same
+   predicate holds even if the lock read is ever removed:
+
+```sql
+UPDATE "TaskItems"
+SET "Status" = 'Running', "Attempts" = "Attempts" + 1,
+    "LeaseOwner" = @owner, "LeaseUntil" = @leaseUntil, "StartedAt" = @now
+WHERE "Id" = (
+    SELECT "Id" FROM "TaskItems"
+    WHERE "ProjectId" = @projectId
+      AND "Status" = 'Ready'
+      AND "AvailableAt" <= @now
+      AND "Attempts" < "MaxAttempts"
+    ORDER BY "Priority" ASC, "CreatedAt" ASC
+    FOR UPDATE SKIP LOCKED
+    LIMIT 1)
+  AND EXISTS (
+    SELECT 1 FROM "Projects"
+    WHERE "Id" = @projectId AND "LifecycleState" = 'Active')
+RETURNING *;
+```
+
+3. Commit. The `FOR SHARE` lock is held until commit, so the state cannot change between step 1 and
+   step 3.
+
+`FOR SHARE` does not block another claim (many claims may share the lock) and does block the
+lifecycle transaction's `FOR UPDATE`. The two cases are exhaustive:
+
+- **Claim first.** The claim commits a `Running` task with a live lease. The lifecycle transaction
+  then acquires `FOR UPDATE` and, *after* the lock, reads `TaskItems`: it sees the live lease and
+  refuses with `live_lease`. Nothing is archived or deleted; the human retries after the run ends.
+  Reading the lease before the lock would miss exactly this row.
+- **Lifecycle first.** The lifecycle transaction commits `Archived` or `Deleting`. The waiting
+  `FOR SHARE` is granted on the new row version (PostgreSQL re-reads the updated row under READ
+  COMMITTED), the claim sees a non-`Active` state and returns no task. The loop writes nothing and
+  no lease exists, so Phase B/C cannot race a claim into starting work.
+
+Both paths take the `Projects` lock before `TaskItems`, so the lock order is the same everywhere and
+cannot deadlock. PostgreSQL queues a waiting `FOR UPDATE` ahead of later `FOR SHARE` requests, so
+new claims cannot starve a pending archive. Stated as a testable invariant: **no transaction
+updates `TaskItems` for a project without first locking that project's `Projects` row, and no
+lifecycle transaction reads `TaskItems` before it holds the `FOR UPDATE` lock.**
+
+The rest of the tick is guarded the same way, because a claim is not the only way work starts:
+
+- `SupervisorProjectSelector` filters `LifecycleState = 'Active'` in its project query, and
+  `SupervisorLoop` re-checks it after `GetOrCreateAsync` and after a null claim. An archived or
+  deleting project returns `LoopOutcome.Idle`; a null claim for a project that just left `Active`
+  is `Idle`, never a `QueueEmpty` stop and never a loop-row write.
+- The reviewer recovery pass starts a session without a live claim, so `ReviewGate` takes the same
+  `FOR SHARE` lock and reads `LifecycleState` before it creates the reviewer session; a non-`Active`
+  project skips the pass. It writes `review.session_started` with the session id on the run before
+  the first prompt (§6), so a reviewer that started earlier is the `active_session` blocker instead
+  of an invisible session.
+- `RunExecutor` re-checks the state under its live claim before it creates a worktree or session;
+  the lease already blocks archive/delete, this is the second fence.
+- Lease renewal does not need the row lock: an expired lease is not live, and recovery only returns
+  a task to `Ready`, which the next claim gates on `Active`.
+
+The lifecycle side never compensates by killing a worker. If a claim or a reviewer pass slipped
+through, the safe outcome is a visible blocker and a refused action, not a cleanup of a running
+process.
 
 ## 6. Refusal states
 
@@ -391,10 +497,13 @@ intro is `COPY_BLOCKER_ARCHIVE_INTRO` or `COPY_BLOCKER_DELETE_INTRO`.
 | `race` | `COPY_BLOCKER_RACE` | The state changed after the dialog opened. The UI re-reads and shows the current blockers; no action was applied. |
 
 The active-run check uses the run row, the lease check uses `LeaseUntil > now`, and the session
-check uses the recorded run session IDs against the OpenCode active-session endpoint. A terminal
-run with a still-active OpenCode session is a blocker; a terminal run whose session is gone is
-not. An OpenCode health failure is an `opencode_unreachable` blocker for both archive and delete,
-because the product cannot prove that no agent is still writing.
+check uses the recorded run session IDs — the executor session (`Runs.OpenCodeSessionId`) and every
+reviewer session recorded in a `review.session_started` run event — against the OpenCode
+active-session endpoint. The reviewer gate writes that event before the first reviewer prompt, so a
+reviewer already talking to OpenCode is discoverable by the blocker check instead of only after its
+verdict is stored. A terminal run with a still-active OpenCode session is a blocker; a terminal run
+whose session is gone is not. An OpenCode health failure is an `opencode_unreachable` blocker for
+both archive and delete, because the product cannot prove that no agent is still writing.
 
 A server-side race (a claim between the snapshot and the request) returns the same `race` copy and
 HTTP 409; it never half-applies. A name mismatch, missing replacement, invalid actor or a retry of a
@@ -438,8 +547,8 @@ project checkout.
 | Local branches `atrium/<taskId>` (`Runs.BranchName`) | Kept. | Removed with `git branch -D` after the worktree is gone. | Exact recorded names only. Never delete `DefaultBranch`, `main`/`master`, a remote ref or the current `HEAD`. Unmerged branches are included; the dialog counts them. |
 | `.atrium/evidence/<runId>` (under `<RepoPath>/.atrium`) | Kept. | Removed for recorded run IDs only. | Never remove the `.atrium` directory itself, `worktrees`, `intake` rows for another project, or a path outside the project's `.atrium` tree. |
 | `.atrium/intake/<taskId>` (under `<RepoPath>/.atrium`) | Kept; read-only source material. | Removed for recorded task IDs only. | Intake files may be the only copy of uploaded material; the delete dialog counts the folders before the human types the name. Same path containment as evidence. |
-| OpenCode sessions (`Runs.OpenCodeSessionId`) | Stored IDs kept as history; no session is created, prompted or deleted. | Stored IDs removed with the run rows; AgentAtrium does **not** delete the external OpenCode session store. | Any active recorded session blocks both actions. After a delete the OpenCode server keeps its own history. |
-| Worker commands (claims, leases, setup/verify, reviewer passes) | No new claim or command starts; queued work stays in the read-only task history. The loop is `Stopped`. | No new command after Phase A; a live lease or run blocks Phase A. Queue/loop rows are removed in Phase C. | AgentAtrium never kills an arbitrary OS process. A live worker command must finish or be stopped through its normal run/loop control first. |
+| OpenCode sessions (`Runs.OpenCodeSessionId`, plus reviewer session ids in `review.session_started` run events) | Stored IDs kept as history; no session is created, prompted or deleted. | Stored IDs removed with the run rows; AgentAtrium does **not** delete the external OpenCode session store. | Any active recorded session blocks both actions. After a delete the OpenCode server keeps its own history. |
+| Worker commands (claims, leases, setup/verify, reviewer passes) | No new claim or command starts: the claim is lifecycle-aware, so it takes the project's `FOR SHARE` lock and returns no task once the project is `Archived` (section 5.8). Queued work stays in the read-only task history. The loop is `Stopped`. | No new command after Phase A: the claim requires `LifecycleState = Active`, and a live lease or run blocks Phase A. A reviewer pass start also re-checks the state under the same lock. Queue/loop rows are removed in Phase C. | AgentAtrium never kills an arbitrary OS process. A live worker command must finish or be stopped through its normal run/loop control first. |
 | Repository checkout (`RepoPath`, `.git`, source and user files) | Kept. | **Kept; never deleted.** | No lifecycle phase targets `RepoPath`. The delete dialog repeats this in `COPY_DELETE_KEPT_1`; success copy repeats it. |
 
 `WorktreeRoot` may be outside the repository. Evidence and intake remain under
@@ -544,7 +653,8 @@ Required data attributes:
 - `project-card-deletion-status`: `data-kind` (`in_progress`, `stalled`, `failed`), `data-phase`
   (`cleanup`, `rows`) and `data-project-id`. It never carries a menu or lifecycle button.
 - `project-delete-progress`: `data-phase`, `data-heartbeat-at`, and `data-count` on its count line.
-- `project-delete-stalled`: `data-kind` (`stalled`, `failed`) and `data-last-heartbeat-at`.
+- `project-delete-stalled`: `data-kind` (`stalled`, `failed`) and `data-last-heartbeat-at`
+  (omitted when `DeleteHeartbeatAt` is null; the body then shows `COPY_DELETE_NO_HEARTBEAT`).
 - `danger-retry-delete`: `data-kind` (`stalled`, `failed`) when enabled; `aria-disabled="true"`
   when the delete is in progress.
 - `project-lifecycle-error`: `data-reason` (`delete_in_progress`, `race`).
@@ -593,6 +703,7 @@ sentence case, punctuation and capitalisation exactly as written.
 | `COPY_DELETE_PROGRESS_COUNTS` | `{done} of {total} workspace artifacts removed.` |
 | `COPY_DELETE_PROGRESS_NOTE` | `A delete is already running for this project. This page refreshes every 5 seconds; the project disappears when the delete finishes.` |
 | `COPY_DELETE_STALLED_BODY` | `No delete progress for more than {stalledSeconds} seconds, so the delete stopped before it finished. No step failed and no project row was removed. Retry deletion to finish removing the project; completed steps are skipped.` |
+| `COPY_DELETE_NO_HEARTBEAT` | `No delete heartbeat was recorded.` |
 | `COPY_DELETE_ALREADY_RUNNING` | `A delete is already running for this project. Nothing was changed. Wait until it finishes or stops responding before retrying.` |
 | `COPY_DELETE_RETRY` | `Retry deletion` |
 | `COPY_DELETE_RETRY_ERROR` | `Deletion could not finish. {reason} The project remains in Deleting state; retry when the path is available.` |
@@ -721,8 +832,10 @@ project-owned rows; the audit receipts are the only surviving records and contai
 content.
 
 `LifecycleState = Archived` or `Deleting` is checked by the supervisor before every claim and by
-the dashboard snapshot when it resolves the switcher and board default. A project in either state
-is never selected by `SupervisorProjectSelector`.
+the dashboard snapshot when it resolves the switcher and board default. The claim check is not a
+read-then-act: `TryClaimAsync` takes the project's `FOR SHARE` row lock and requires
+`LifecycleState = Active` in the same transaction that updates `TaskItems` (section 5.8). A project
+in either state is never selected by `SupervisorProjectSelector` and never produces a lease.
 
 ## 13. Test plan
 
@@ -746,8 +859,9 @@ UI / component:
   readable, restore dialog and restored state.
 - Deleting cards and settings: `in_progress` renders the progress copy with no retry and no menu;
   `stalled` and `failed` render the exact copy, `data-kind`, `data-last-heartbeat-at` and an enabled
-  `Retry deletion`; the in-progress retry renders disabled with `aria-disabled="true"`, and no
-  request is sent when it is activated.
+  `Retry deletion`; a null-heartbeat `stalled` row omits `data-last-heartbeat-at` and renders
+  `COPY_DELETE_NO_HEARTBEAT`; the in-progress retry renders disabled with `aria-disabled="true"`,
+  and no request is sent when it is activated.
 - Retry dialog: exact copy, `Cancel` focused, no name field and no replacement picker, busy state
   disables both buttons, success removes the project and redirects, failure keeps the dialog and
   announces `COPY_DELETE_RETRY_FAILURE`; a retry against a fresh heartbeat shows
@@ -776,6 +890,20 @@ Integration (Postgres + a temporary git repository):
   `project.delete_retried` plus `project.deleted` receipts exist with actor `human`.
 - A retry while the heartbeat is fresh updates zero rows and changes no state; a retry of a project
   that is not `Deleting` is refused.
+- Null-heartbeat retry: a `Deleting` row with `DeleteError IS NULL` and `DeleteHeartbeatAt IS NULL`
+  classifies as `stalled`, the retry update matches it (one row returned), the retry completes and
+  Phase C removes the project. A regression test asserts the predicate matches the null row, so a
+  retry on the document's own stalled state can never be a zero-row no-op.
+- Claim/archive serialization (section 5.8), two connections and an explicit lock step:
+  - claim before archive: `TryClaimAsync` commits a Running task with a live lease, the archive
+    transaction then blocks on `FOR UPDATE`, proceeds after the claim commit and refuses with
+    `live_lease`; the task stays Running, the project stays `Active`;
+  - archive before claim: the archive transaction commits `Archived` while a claim waits on
+    `FOR SHARE`; the claim returns no task, `TaskItems` is unchanged (still `Ready`), no lease and
+    no run exist, and the project stays `Archived`;
+  - the same two cases for `Deleting` and for a reviewer pass start through `ReviewGate`;
+  - a claim for an archived or deleting project writes nothing even when the loop thinks it is
+    `Running`.
 - A live lease, active run, active session and unreachable OpenCode each abort with no state
   change; an expired lease does not block.
 - The database constraint rejects a non-human audit actor.
