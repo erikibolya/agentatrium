@@ -60,6 +60,8 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Concurrent lookups on a cold server return one initialized handle | `PostgresServerColdStartTests.ConcurrentLookups_ReturnOneFullyInitializedHandle` | ✅ |
 | Migrations are applied on fixture initialization | `PostgresHarnessTests.Fixture_AppliesInitialMigration` | ✅ |
 | M2 migration applies to an empty database and leaves no pending migrations | `QueueSchemaMigrationTests.MigrateAsync_OnAnEmptyDatabase_AppliesAllMigrationsWithoutPending` | ✅ |
+| Dependency/scope migration applies to an empty database, adds the jsonb and nullable scope columns and leaves no pending migrations | `QueueSchemaMigrationTests.MigrateAsync_OnAnEmptyDatabase_AppliesAllMigrationsWithoutPending` / `MigratedColumns_KeepTheirDatabaseDefaults` | ✅ |
+| Dependency/scope migration backfills existing tasks with an empty dependency array and a null scope | `QueueSchemaMigrationTests.Migration_BackfillsEmptyDependenciesAndNullWorkScopeOnExistingTasks` | ✅ |
 | M2 migration preserves Initial rows and backfills one project loop per project | `QueueSchemaMigrationTests.Migration_OnTheInitialSchemaWithRows_PreservesDataAndBackfillsOneLoopPerProject` | ✅ |
 | M2 migration renumbers attempts and reconciles `TaskItems.Attempts` | `QueueSchemaMigrationTests.Migration_RenumbersAttemptsWhenATaskAlreadyHasMultipleRuns` | ✅ |
 | M2 migration closes older active runs, expires their pending approvals and keeps events | `QueueSchemaMigrationTests.Migration_ClosesOlderActiveRunsBeforeCreatingTheUniqueIndex` | ✅ |
@@ -67,7 +69,7 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | M2 migration upgrades the real demo seed without losing rows | `QueueSchemaMigrationTests.Migration_OnTheRealDemoSeed_PreservesRowsAndCreatesOneLoopPerProject` | ✅ |
 | Migrated columns keep their database defaults | `QueueSchemaMigrationTests.MigratedColumns_KeepTheirDatabaseDefaults` | ✅ |
 | Existing projects get `ReviewMode=Human` and `ReviewerRoleName=Reviewer` on migration | `QueueSchemaMigrationTests.Migration_FromTheM2Schema_BackfillsReviewDefaultsOnExistingProjects` | ✅ |
-| Down migration removes the M2 table, columns and raw indexes (schema only, not the data repair) | `QueueSchemaMigrationTests.DownMigration_RemovesTheAddedTableColumnsAndIndexes` | ✅ |
+| Down migration removes the M2 table, columns, raw indexes and the dependency/scope columns (schema only, not the data repair) | `QueueSchemaMigrationTests.DownMigration_RemovesTheAddedTableColumnsAndIndexes` | ✅ |
 | Queue and run indexes exist with their partial predicates | `QueueIndexTests.QueueIndexes_ExistWithTheirPartialPredicates` | ✅ |
 | One active run per task is enforced | `QueueIndexTests.ActiveRunIndex_RejectsASecondActiveRunForTheSameTask` | ✅ |
 | Attempt numbers are unique per task and advance on retry | `QueueIndexTests.AttemptIndex_RejectsTwoAttemptsWithTheSameNumberAndAllowsTheNextOne` | ✅ |
@@ -76,6 +78,11 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | A row locked by another transaction is skipped without blocking | `TaskQueueTests.TryClaim_SkipsRowsLockedByAnotherTransactionWithoutBlocking` | ✅ |
 | A task whose `AvailableAt` is in the future is skipped | `TaskQueueTests.TryClaim_SkipsTasksWhoseAvailableAtIsInTheFuture` | ✅ |
 | Claims are scoped to the project | `TaskQueueTests.TryClaim_IsScopedToTheRequestedProject` | ✅ |
+| A dependent task waits while its dependency is Ready, Running, Review, Blocked or Cancelled and is claimed only after it is Done | `TaskQueueTests.TryClaim_DoesNotTakeATaskWhileItsDependencyIsNotDone` / `TryClaim_DoesNotTakeADependentTaskUntilItsReadyDependencyIsDone` | ✅ |
+| Every dependency must be Done and a missing dependency never satisfies a task | `TaskQueueTests.TryClaim_RequiresEveryDependencyToBeDone` / `TryClaim_DoesNotTakeATaskWhoseDependencyIsMissing` | ✅ |
+| Same-scope tasks claim oldest-first even when a newer task has higher priority, and never overlap while the earlier one is Running or Review | `TaskQueueTests.TryClaim_SameScopeClaimsOldestFirstEvenWhenTheNewerTaskHasHigherPriority` / `TryClaim_DoesNotTakeASameScopeTaskWhileAnEarlierOneIsRunningOrInReview` / `TryClaim_TwoConcurrentClaimersInOneScopeReceiveAtMostOneTask` | ✅ |
+| Done, Blocked and Cancelled release the next same-scope task | `TaskQueueTests.TryClaim_AfterAnEarlierSameScopeTaskIsReleased_ClaimsTheNextTask` / `TryClaim_AfterAnEarlierSameScopeTaskIsBlockedByTheQueue_ClaimsTheNextTask` | ✅ |
+| Tasks in different scopes remain claimable by two concurrent claimers | `TaskQueueTests.TryClaim_TasksInDifferentScopesAreClaimableByTwoConcurrentClaimers` | ✅ |
 | A task that exhausted its attempts is not claimed | `TaskQueueTests.TryClaim_DoesNotTakeATaskThatExhaustedItsAttempts` | ✅ |
 | Renewing a lease moves `LeaseUntil` for the current owner | `TaskQueueTests.Renew_ExtendsTheLeaseForTheCurrentOwner` | ✅ |
 | A stale owner cannot renew, release, requeue or block | `TaskQueueTests.StaleOwner_CannotRenewReleaseRequeueOrBlock` | ✅ |

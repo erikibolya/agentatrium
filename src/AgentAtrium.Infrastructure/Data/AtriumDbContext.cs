@@ -1,5 +1,8 @@
+using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace AgentAtrium.Infrastructure.Data;
 
@@ -15,6 +18,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<Approval> Approvals => Set<Approval>();
     public DbSet<WorkerNode> Workers => Set<WorkerNode>();
     public DbSet<WorkerCommand> WorkerCommands => Set<WorkerCommand>();
+
+    private static readonly JsonSerializerOptions DependsOnJsonOptions = new(JsonSerializerDefaults.Web);
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -92,6 +97,24 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.AvailableAt).IsRequired().HasDefaultValueSql("now()");
             entity.Property(x => x.LeaseOwner).HasMaxLength(200);
             entity.Property(x => x.StopReason).HasConversion<string>().HasMaxLength(64);
+            entity.Property(x => x.WorkScope).HasMaxLength(120);
+
+            // The dependency list is a jsonb array of task ids. The comparer lets EF notice an
+            // in-place list mutation; without it a changed list would not be persisted.
+            var dependsOnTaskIds = new ValueConverter<List<Guid>, string>(
+                ids => JsonSerializer.Serialize(ids, DependsOnJsonOptions),
+                json => JsonSerializer.Deserialize<List<Guid>>(json, DependsOnJsonOptions) ?? new List<Guid>());
+            var dependsOnTaskIdsComparer = new ValueComparer<List<Guid>>(
+                (left, right) => left!.SequenceEqual(right!),
+                ids => ids.Aggregate(0, (hash, id) => HashCode.Combine(hash, id)),
+                ids => ids.ToList());
+
+            entity.Property(x => x.DependsOnTaskIds)
+                .HasColumnType("jsonb")
+                .HasConversion(dependsOnTaskIds, dependsOnTaskIdsComparer)
+                .IsRequired()
+                .HasDefaultValueSql("'[]'::jsonb");
+
             entity.HasIndex(x => new { x.ProjectId, x.Status, x.Priority });
 
             entity.HasOne(x => x.Project)

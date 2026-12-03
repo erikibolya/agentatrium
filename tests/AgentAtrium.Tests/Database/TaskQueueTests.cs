@@ -162,6 +162,281 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(exhausted.Id)).Status);
     }
 
+    [Theory]
+    [InlineData(WorkItemStatus.Running)]
+    [InlineData(WorkItemStatus.Review)]
+    [InlineData(WorkItemStatus.Blocked)]
+    [InlineData(WorkItemStatus.Cancelled)]
+    public async Task TryClaim_DoesNotTakeATaskWhileItsDependencyIsNotDone(WorkItemStatus dependencyStatus)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var dependency = TestData.NewTask(
+            project,
+            "dependency",
+            createdAt: now.AddMinutes(-10),
+            status: dependencyStatus);
+        var dependent = TestData.NewTask(
+            project,
+            "dependent",
+            createdAt: now.AddMinutes(-5),
+            dependsOn: [dependency.Id]);
+        await SaveAsync(project, dependency, dependent);
+
+        Assert.Null(await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10)));
+        Assert.Equal(0, await Queue.CountReadyAsync(project.Id));
+        Assert.Null(await Queue.GetNextReadyAtAsync(project.Id));
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(dependent.Id)).Status);
+
+        await SetStatusAsync(dependency.Id, WorkItemStatus.Done);
+
+        Assert.Equal(1, await Queue.CountReadyAsync(project.Id));
+        var nextReadyAt = await Queue.GetNextReadyAtAsync(project.Id);
+        Assert.NotNull(nextReadyAt);
+        Assert.Equal(dependent.AvailableAt, nextReadyAt.Value, TimeSpan.FromMilliseconds(1));
+
+        var claim = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
+        Assert.NotNull(claim);
+        Assert.Equal(dependent.Id, claim.TaskId);
+        Assert.Equal([dependency.Id], claim.Task.DependsOnTaskIds);
+    }
+
+    [Fact]
+    public async Task TryClaim_DoesNotTakeADependentTaskUntilItsReadyDependencyIsDone()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var dependency = TestData.NewTask(project, "dependency", createdAt: now.AddMinutes(-10));
+        var dependent = TestData.NewTask(
+            project,
+            "dependent",
+            createdAt: now.AddMinutes(-5),
+            dependsOn: [dependency.Id]);
+        await SaveAsync(project, dependency, dependent);
+
+        var first = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
+        Assert.NotNull(first);
+        Assert.Equal(dependency.Id, first.TaskId);
+
+        // The dependency is now Running, so the dependent task still waits even though it is due.
+        Assert.Null(await Queue.TryClaimAsync(project.Id, "worker-2", TimeSpan.FromMinutes(10)));
+        Assert.Equal(0, await Queue.CountReadyAsync(project.Id));
+        Assert.Null(await Queue.GetNextReadyAtAsync(project.Id));
+
+        await SetStatusAsync(dependency.Id, WorkItemStatus.Done);
+
+        Assert.Equal(1, await Queue.CountReadyAsync(project.Id));
+        var second = await Queue.TryClaimAsync(project.Id, "worker-2", TimeSpan.FromMinutes(10));
+        Assert.NotNull(second);
+        Assert.Equal(dependent.Id, second.TaskId);
+    }
+
+    [Fact]
+    public async Task TryClaim_RequiresEveryDependencyToBeDone()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var doneDependency = TestData.NewTask(
+            project,
+            "done-dependency",
+            createdAt: now.AddMinutes(-15),
+            status: WorkItemStatus.Done);
+        var unfinishedDependency = TestData.NewTask(
+            project,
+            "unfinished-dependency",
+            createdAt: now.AddMinutes(-12),
+            status: WorkItemStatus.Running);
+        var dependent = TestData.NewTask(
+            project,
+            "dependent",
+            createdAt: now.AddMinutes(-5),
+            dependsOn: [doneDependency.Id, unfinishedDependency.Id]);
+        await SaveAsync(project, doneDependency, unfinishedDependency, dependent);
+
+        Assert.Null(await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10)));
+        Assert.Equal(0, await Queue.CountReadyAsync(project.Id));
+
+        await SetStatusAsync(unfinishedDependency.Id, WorkItemStatus.Done);
+
+        var claim = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
+        Assert.NotNull(claim);
+        Assert.Equal(dependent.Id, claim.TaskId);
+    }
+
+    [Fact]
+    public async Task TryClaim_DoesNotTakeATaskWhoseDependencyIsMissing()
+    {
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var missingDependencyId = Guid.NewGuid();
+        var dependent = TestData.NewTask(
+            project,
+            "dependent",
+            dependsOn: [missingDependencyId]);
+        await SaveAsync(project, dependent);
+
+        // A dangling dependency can never be Done, so it can never satisfy the task.
+        Assert.Null(await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10)));
+        Assert.Equal(0, await Queue.CountReadyAsync(project.Id));
+        Assert.Null(await Queue.GetNextReadyAtAsync(project.Id));
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(dependent.Id)).Status);
+    }
+
+    [Fact]
+    public async Task TryClaim_SameScopeClaimsOldestFirstEvenWhenTheNewerTaskHasHigherPriority()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var older = TestData.NewTask(
+            project,
+            "older",
+            priority: 3,
+            createdAt: now.AddMinutes(-10),
+            workScope: "checkout");
+        var newer = TestData.NewTask(
+            project,
+            "newer",
+            priority: 1,
+            createdAt: now.AddMinutes(-5),
+            workScope: "checkout");
+        await SaveAsync(project, older, newer);
+
+        // The newer task has the better priority, but the scope still starts with the oldest.
+        Assert.Equal(1, await Queue.CountReadyAsync(project.Id));
+        var nextReadyAt = await Queue.GetNextReadyAtAsync(project.Id);
+        Assert.NotNull(nextReadyAt);
+        Assert.Equal(older.AvailableAt, nextReadyAt.Value, TimeSpan.FromMilliseconds(1));
+
+        var first = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
+        Assert.NotNull(first);
+        Assert.Equal(older.Id, first.TaskId);
+
+        // The older task is Running now: the newer one must not overlap it.
+        Assert.Null(await Queue.TryClaimAsync(project.Id, "worker-2", TimeSpan.FromMinutes(10)));
+        Assert.Equal(0, await Queue.CountReadyAsync(project.Id));
+        Assert.Null(await Queue.GetNextReadyAtAsync(project.Id));
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(newer.Id)).Status);
+    }
+
+    [Theory]
+    [InlineData(WorkItemStatus.Running)]
+    [InlineData(WorkItemStatus.Review)]
+    public async Task TryClaim_DoesNotTakeASameScopeTaskWhileAnEarlierOneIsRunningOrInReview(
+        WorkItemStatus earlierStatus)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var earlier = TestData.NewTask(
+            project,
+            "earlier",
+            createdAt: now.AddMinutes(-10),
+            status: earlierStatus,
+            workScope: "checkout");
+        var later = TestData.NewTask(
+            project,
+            "later",
+            createdAt: now.AddMinutes(-5),
+            workScope: "checkout");
+        await SaveAsync(project, earlier, later);
+
+        Assert.Null(await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10)));
+        Assert.Equal(0, await Queue.CountReadyAsync(project.Id));
+        Assert.Null(await Queue.GetNextReadyAtAsync(project.Id));
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(later.Id)).Status);
+    }
+
+    [Theory]
+    [InlineData(WorkItemStatus.Done)]
+    [InlineData(WorkItemStatus.Blocked)]
+    [InlineData(WorkItemStatus.Cancelled)]
+    public async Task TryClaim_AfterAnEarlierSameScopeTaskIsReleased_ClaimsTheNextTask(
+        WorkItemStatus releasedStatus)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var earlier = TestData.NewTask(
+            project,
+            "earlier",
+            createdAt: now.AddMinutes(-10),
+            status: releasedStatus,
+            workScope: "checkout");
+        var later = TestData.NewTask(
+            project,
+            "later",
+            createdAt: now.AddMinutes(-5),
+            workScope: "checkout");
+        await SaveAsync(project, earlier, later);
+
+        Assert.Equal(1, await Queue.CountReadyAsync(project.Id));
+        var nextReadyAt = await Queue.GetNextReadyAtAsync(project.Id);
+        Assert.NotNull(nextReadyAt);
+        Assert.Equal(later.AvailableAt, nextReadyAt.Value, TimeSpan.FromMilliseconds(1));
+
+        var claim = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
+        Assert.NotNull(claim);
+        Assert.Equal(later.Id, claim.TaskId);
+        Assert.Equal("checkout", claim.Task.WorkScope);
+    }
+
+    [Fact]
+    public async Task TryClaim_AfterAnEarlierSameScopeTaskIsBlockedByTheQueue_ClaimsTheNextTask()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var earlier = TestData.NewTask(
+            project,
+            "earlier",
+            createdAt: now.AddMinutes(-10),
+            workScope: "checkout");
+        var later = TestData.NewTask(
+            project,
+            "later",
+            createdAt: now.AddMinutes(-5),
+            workScope: "checkout");
+        await SaveAsync(project, earlier, later);
+
+        var first = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
+        Assert.NotNull(first);
+        Assert.Equal(earlier.Id, first.TaskId);
+        Assert.Null(await Queue.TryClaimAsync(project.Id, "worker-2", TimeSpan.FromMinutes(10)));
+
+        Assert.True(await Queue.BlockAsync(first, TaskStopReason.HumanBlocked, "released by test"));
+
+        var second = await Queue.TryClaimAsync(project.Id, "worker-2", TimeSpan.FromMinutes(10));
+        Assert.NotNull(second);
+        Assert.Equal(later.Id, second.TaskId);
+    }
+
+    [Fact]
+    public async Task TryClaim_TasksInDifferentScopesAreClaimableByTwoConcurrentClaimers()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var first = TestData.NewTask(
+            project,
+            "api-task",
+            createdAt: now.AddMinutes(-10),
+            workScope: "api");
+        var second = TestData.NewTask(
+            project,
+            "web-task",
+            createdAt: now.AddMinutes(-5),
+            workScope: "web");
+        await SaveAsync(project, first, second);
+
+        var queueA = new DapperTaskQueue(Database.CreateFactory());
+        var queueB = new DapperTaskQueue(Database.CreateFactory());
+        var claims = await Task.WhenAll(
+            queueA.TryClaimAsync(project.Id, "worker-a", TimeSpan.FromMinutes(10)),
+            queueB.TryClaimAsync(project.Id, "worker-b", TimeSpan.FromMinutes(10)));
+
+        var claimA = Assert.IsType<TaskClaim>(claims[0]);
+        var claimB = Assert.IsType<TaskClaim>(claims[1]);
+        Assert.NotEqual(claimA.TaskId, claimB.TaskId);
+        Assert.Equal(
+            new[] { first.Id, second.Id }.OrderBy(id => id),
+            new[] { claimA.TaskId, claimB.TaskId }.OrderBy(id => id));
+    }
+
     [Fact]
     public async Task Renew_ExtendsTheLeaseForTheCurrentOwner()
     {
@@ -765,6 +1040,39 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal("worker-b", untouched.LeaseOwner);
     }
 
+    [Fact]
+    public async Task TryClaim_TwoConcurrentClaimersInOneScopeReceiveAtMostOneTask()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        var older = TestData.NewTask(
+            project,
+            "older",
+            createdAt: now.AddMinutes(-10),
+            workScope: "checkout");
+        var newer = TestData.NewTask(
+            project,
+            "newer",
+            createdAt: now.AddMinutes(-5),
+            workScope: "checkout");
+        await SaveAsync(project, older, newer);
+
+        var queueA = new DapperTaskQueue(Database.CreateFactory());
+        var queueB = new DapperTaskQueue(Database.CreateFactory());
+        var claims = await Task.WhenAll(
+            queueA.TryClaimAsync(project.Id, "worker-a", TimeSpan.FromMinutes(10)),
+            queueB.TryClaimAsync(project.Id, "worker-b", TimeSpan.FromMinutes(10)));
+
+        var winner = Assert.Single(claims.OfType<TaskClaim>());
+        Assert.Equal(older.Id, winner.TaskId);
+
+        var stored = await ReadTasksAsync(project.Id);
+        Assert.Single(stored, task => task.Status == WorkItemStatus.Running);
+        Assert.Single(stored, task => task.Status == WorkItemStatus.Ready);
+        Assert.Equal(older.Id, stored.Single(task => task.Status == WorkItemStatus.Running).Id);
+        Assert.Equal(newer.Id, stored.Single(task => task.Status == WorkItemStatus.Ready).Id);
+    }
+
     private async Task<TaskGraph> SeedGraphAsync(int attempts = 0, int maxAttempts = 3)
     {
         await using var db = Database.CreateDbContext();
@@ -834,6 +1142,14 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         await db.TaskItems
             .Where(task => task.Id == taskId)
             .ExecuteUpdateAsync(setters => setters.SetProperty(task => task.AvailableAt, availableAt));
+    }
+
+    private async Task SetStatusAsync(Guid taskId, WorkItemStatus status)
+    {
+        await using var db = Database.CreateDbContext();
+        await db.TaskItems
+            .Where(task => task.Id == taskId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(task => task.Status, status));
     }
 
     private async Task ExpireLeaseAsync(Guid taskId)
