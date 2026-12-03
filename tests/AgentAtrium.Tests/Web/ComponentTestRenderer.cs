@@ -71,7 +71,7 @@ internal sealed class ComponentTestRenderer : Renderer, IAsyncDisposable
         return Task.CompletedTask;
     }
 
-    private static void RenderFrames(
+    private void RenderFrames(
         StringBuilder html,
         RenderTreeFrame[] frames,
         int start,
@@ -104,8 +104,10 @@ internal sealed class ComponentTestRenderer : Renderer, IAsyncDisposable
                     break;
 
                 case RenderTreeFrameType.Component:
-                    // The panel has no child components; a future child component's own frames live
-                    // in its tree and would need a separate lookup.
+                    // Child components keep their frames in their own tree; render that subtree so
+                    // assertions see the same rows the browser would (goal rows, task rows, office).
+                    var childFrames = GetCurrentRenderTreeFrames(frame.ComponentId);
+                    RenderFrames(html, childFrames.Array, 0, childFrames.Count);
                     index += frame.ComponentSubtreeLength;
                     break;
 
@@ -116,7 +118,7 @@ internal sealed class ComponentTestRenderer : Renderer, IAsyncDisposable
         }
     }
 
-    private static void RenderElement(
+    private void RenderElement(
         StringBuilder html,
         RenderTreeFrame[] frames,
         int index,

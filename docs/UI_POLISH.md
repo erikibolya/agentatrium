@@ -155,10 +155,12 @@ The operations floor is editable from the app, not only from SQL:
 
 ## Board list
 
-The board is a list, not a four-column Kanban. **Active tasks** contains everything that is not
-Done/Cancelled, ordered Review/Blocked first, then Running, Ready and Backlog. The **Done** section
-is a collapsed `details` panel, newest first. A compact row shows the title, status pill, role,
-priority, agent, the newest run/verify/review evidence, and the `Goal`/`From goal` feature link.
+The board is a list, not a four-column Kanban. **Active** and **Done** are tabs with their counts
+in the labels. Active contains everything that is not Done/Cancelled, ordered Review/Blocked
+first, then Running, Ready and Backlog. Done is newest first. Only the selected tab's rows render,
+each with its own empty state; a tab switch keeps the selected task, its run evidence and any
+expanded goal. A compact row shows the title, status pill, role, priority, agent, the newest
+run/verify/review evidence, and the `Goal`/`From goal` feature link.
 Selecting a row opens the same detail sidebar; the full run evidence stays there instead of being
 duplicated on every card.
 

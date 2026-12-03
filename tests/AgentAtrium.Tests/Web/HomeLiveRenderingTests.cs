@@ -35,6 +35,16 @@ public sealed class HomeLiveRenderingTests
     private static readonly Guid TaskId = Guid.Parse("33333333-3333-4333-8333-333333333333");
     private static readonly Guid RunIdA = Guid.Parse("44444444-4444-4444-8444-444444444444");
     private static readonly Guid RunIdB = Guid.Parse("55555555-5555-4555-8555-555555555555");
+    private static readonly Guid ActiveTaskId = Guid.Parse("a1111111-1111-4111-8111-111111111111");
+    private static readonly Guid ReviewTaskId = Guid.Parse("a2222222-2222-4222-8222-222222222222");
+    private static readonly Guid ActiveGoalId = Guid.Parse("a3333333-3333-4333-8333-333333333333");
+    private static readonly Guid ActiveStepId = Guid.Parse("a4444444-4444-4444-8444-444444444444");
+    private static readonly Guid ActiveStepDoneId = Guid.Parse("a5555555-5555-4555-8555-555555555555");
+    private static readonly Guid DoneTaskId = Guid.Parse("d1111111-1111-4111-8111-111111111111");
+    private static readonly Guid DoneGoalId = Guid.Parse("d2222222-2222-4222-8222-222222222222");
+    private static readonly Guid DoneStepOneId = Guid.Parse("d3333333-3333-4333-8333-333333333333");
+    private static readonly Guid DoneStepTwoId = Guid.Parse("d4444444-4444-4444-8444-444444444444");
+    private static readonly Guid TabRunId = Guid.Parse("e1111111-1111-4111-8111-111111111111");
 
     [Fact]
     public async Task Home_RendersThePersistedRunEvidenceAndNotTheRemovedFakeScript()
@@ -530,6 +540,263 @@ public sealed class HomeLiveRenderingTests
         return html[start..end];
     }
 
+    private static string ExtractBoardSection(string html)
+    {
+        var start = html.IndexOf("data-testid=\"board\"", StringComparison.Ordinal);
+        Assert.True(start >= 0, "Missing the board section.");
+        var end = html.IndexOf("</section>", start, StringComparison.Ordinal);
+        Assert.True(end > start, "The board section did not close.");
+        return html[start..end];
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_DefaultToActiveAndRenderOnlyActiveTasksWithCounts()
+    {
+        var snapshot = BuildTabSnapshot();
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService().Add(BuildRunDetail(TabRunId, "Tab run summary.")),
+            TimeSpan.Zero);
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+        var board = WebUtility.HtmlDecode(ExtractBoardSection(html));
+
+        // Exactly two tabs, Active selected, both counts in their labels.
+        Assert.Equal(2, CountOccurrences(html, "role=\"tab\""));
+        Assert.Contains("aria-selected=\"true\"", ExtractTag(html, "data-testid=\"board-tab-active\""));
+        Assert.Contains("aria-selected=\"false\"", ExtractTag(html, "data-testid=\"board-tab-done\""));
+        Assert.Equal("3", TextOf(html, "data-testid=\"board-tab-active-count\""));
+        Assert.Equal("2", TextOf(html, "data-testid=\"board-tab-done-count\""));
+        Assert.Contains("data-board-tab=\"active\"", html);
+
+        // Only the active list is in the DOM; the old stacked heading and disclosure are gone.
+        Assert.Contains("Running intake", board);
+        Assert.Contains("Review the gate", board);
+        Assert.Contains("Goal in flight", board);
+        Assert.DoesNotContain("Shipped pipeline", board);
+        Assert.DoesNotContain("Completed rollout", board);
+        Assert.DoesNotContain("data-testid=\"done-tasks\"", html);
+        Assert.DoesNotContain(">Active tasks<", rendered);
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_DoneShowsOnlyDoneTasksAndKeepsTheCounts()
+    {
+        var snapshot = BuildTabSnapshot();
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.SelectBoardTab("done"));
+
+        var html = host.Html;
+        var board = WebUtility.HtmlDecode(ExtractBoardSection(html));
+
+        Assert.Contains("data-board-tab=\"done\"", html);
+        Assert.Contains("aria-selected=\"true\"", ExtractTag(html, "data-testid=\"board-tab-done\""));
+        Assert.Contains("aria-selected=\"false\"", ExtractTag(html, "data-testid=\"board-tab-active\""));
+        Assert.Equal("3", TextOf(html, "data-testid=\"board-tab-active-count\""));
+        Assert.Equal("2", TextOf(html, "data-testid=\"board-tab-done-count\""));
+
+        Assert.Contains("Shipped pipeline", board);
+        Assert.Contains("Completed rollout", board);
+        Assert.DoesNotContain("Running intake", board);
+        Assert.DoesNotContain("Review the gate", board);
+        Assert.DoesNotContain("Goal in flight", board);
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_RenderTheEmptyStateOfTheSelectedList()
+    {
+        var doneOnly = BuildTabSnapshot(includeActive: false);
+        await using (var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(doneOnly),
+            new FakeRunQueryService(),
+            TimeSpan.Zero))
+        {
+            Assert.Contains("No active tasks.", WebUtility.HtmlDecode(host.Html));
+
+            await host.InvokeAsync(() => host.Page.SelectBoardTab("done"));
+
+            var board = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
+            Assert.Contains("Shipped pipeline", board);
+            Assert.DoesNotContain("No active tasks.", board);
+        }
+
+        var activeOnly = BuildTabSnapshot(includeDone: false);
+        await using (var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(activeOnly),
+            new FakeRunQueryService(),
+            TimeSpan.Zero))
+        {
+            Assert.Contains("Running intake", WebUtility.HtmlDecode(ExtractBoardSection(host.Html)));
+
+            await host.InvokeAsync(() => host.Page.SelectBoardTab("done"));
+
+            var board = WebUtility.HtmlDecode(ExtractBoardSection(host.Html));
+            Assert.Contains("Nothing has shipped yet.", board);
+            Assert.DoesNotContain("Running intake", board);
+        }
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_GoalRowsExpandAndCollapseInBothTabs()
+    {
+        var snapshot = BuildTabSnapshot();
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        var activeGoal = snapshot.Tasks.Single(task => task.Id == ActiveGoalId);
+
+        Assert.Contains("aria-expanded=\"false\"", ExtractGoalToggle(host.Html, ActiveGoalId));
+        await host.InvokeAsync(() => host.Page.ToggleGoal(activeGoal));
+        Assert.Contains("aria-expanded=\"true\"", ExtractGoalToggle(host.Html, ActiveGoalId));
+        Assert.Contains("Step one of the goal", WebUtility.HtmlDecode(host.Html));
+        Assert.Contains("Step two of the goal", WebUtility.HtmlDecode(host.Html));
+
+        await host.InvokeAsync(() => host.Page.SelectBoardTab("done"));
+        var doneGoal = snapshot.Tasks.Single(task => task.Id == DoneGoalId);
+
+        Assert.Contains("aria-expanded=\"false\"", ExtractGoalToggle(host.Html, DoneGoalId));
+        await host.InvokeAsync(() => host.Page.ToggleGoal(doneGoal));
+
+        var doneHtml = host.Html;
+        var rendered = WebUtility.HtmlDecode(doneHtml);
+        Assert.Contains("aria-expanded=\"true\"", ExtractGoalToggle(doneHtml, DoneGoalId));
+        Assert.Contains("Rollout north", rendered);
+        Assert.Contains("Rollout south", rendered);
+
+        await host.InvokeAsync(() => host.Page.ToggleGoal(doneGoal));
+        Assert.Contains("aria-expanded=\"false\"", ExtractGoalToggle(host.Html, DoneGoalId));
+        Assert.DoesNotContain("Rollout north", WebUtility.HtmlDecode(host.Html));
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_SwitchingKeepsTheSelectedRunEvidenceAndExpandedGoal()
+    {
+        var snapshot = BuildTabSnapshot();
+        var runQuery = new FakeRunQueryService()
+            .Add(BuildRunDetail(TabRunId, "Tab switch run summary."));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            runQuery,
+            TimeSpan.Zero);
+
+        var activeTask = snapshot.Tasks.Single(task => task.Id == ActiveTaskId);
+        var activeGoal = snapshot.Tasks.Single(task => task.Id == ActiveGoalId);
+
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(activeTask));
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("Tab switch run summary."),
+            "the selected task's run detail");
+        await host.InvokeAsync(() => host.Page.ToggleGoal(activeGoal));
+
+        Assert.Contains("data-testid=\"board-detail-sidebar\"", host.Html);
+
+        await host.InvokeAsync(() => host.Page.SelectBoardTab("done"));
+        var doneHtml = host.Html;
+        var doneRendered = WebUtility.HtmlDecode(doneHtml);
+        Assert.Contains("data-testid=\"board-detail-sidebar\"", doneHtml);
+        Assert.Contains("data-testid=\"task-run-panel\"", doneHtml);
+        Assert.Contains($"data-run-id=\"{TabRunId}\"", doneHtml);
+        Assert.Contains("Tab switch run summary.", doneRendered);
+        Assert.Contains("Shipped pipeline", WebUtility.HtmlDecode(ExtractBoardSection(doneHtml)));
+        Assert.DoesNotContain("Step one of the goal", WebUtility.HtmlDecode(ExtractBoardSection(doneHtml)));
+
+        // Round trip twice: expanded goals and the selected row are component state, not tab state.
+        await host.InvokeAsync(() => host.Page.SelectBoardTab("active"));
+        await host.InvokeAsync(() => host.Page.SelectBoardTab("done"));
+        await host.InvokeAsync(() => host.Page.SelectBoardTab("active"));
+
+        var backHtml = host.Html;
+        var backRendered = WebUtility.HtmlDecode(backHtml);
+        Assert.Contains("Tab switch run summary.", backRendered);
+        Assert.Contains("Step one of the goal", backRendered);
+        Assert.Contains("aria-expanded=\"true\"", ExtractGoalToggle(backHtml, ActiveGoalId));
+        Assert.Contains("border-[#38bdf8]/55", ExtractRowTag(backHtml, ActiveTaskId));
+        Assert.DoesNotContain("border-[#38bdf8]/55", ExtractRowTag(backHtml, ReviewTaskId));
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_KeepTheNewTaskButtonAndTheLiveRefreshAfterASwitch()
+    {
+        var first = BuildTabSnapshot();
+        var second = BuildTabSnapshot(
+            activeTaskTitle: "Running intake, refreshed",
+            doneTaskTitle: "Shipped pipeline, refreshed");
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(first, second),
+            new FakeRunQueryService(),
+            TimeSpan.FromMilliseconds(200));
+
+        Assert.Contains("data-testid=\"new-task-button\"", host.Html);
+        Assert.Contains("data-live=\"live\"", host.Html);
+
+        await host.InvokeAsync(() => host.Page.SelectBoardTab("done"));
+        Assert.Contains("data-testid=\"new-task-button\"", host.Html);
+        Assert.Contains("data-testid=\"board-tab-done\"", host.Html);
+
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("Shipped pipeline, refreshed"),
+            "the refreshed Done tab after the switch");
+
+        var html = host.Html;
+        var board = WebUtility.HtmlDecode(ExtractBoardSection(html));
+        Assert.Contains("data-board-tab=\"done\"", html);
+        Assert.Contains("data-testid=\"new-task-button\"", html);
+        Assert.Contains("data-live=\"live\"", html);
+        Assert.Contains("Shipped pipeline, refreshed", board);
+        Assert.DoesNotContain("Running intake", board);
+    }
+
+    private static string ExtractGoalToggle(string html, Guid goalId)
+    {
+        var goal = html.IndexOf($"data-goal-id=\"{goalId}\"", StringComparison.Ordinal);
+        Assert.True(goal >= 0, $"Missing the goal row {goalId}.");
+        var toggle = html.IndexOf("data-testid=\"goal-toggle\"", goal, StringComparison.Ordinal);
+        Assert.True(toggle > goal, $"The goal row {goalId} has no chevron.");
+        var tagStart = html.LastIndexOf('<', toggle);
+        var tagEnd = html.IndexOf('>', toggle);
+        return html[tagStart..(tagEnd + 1)];
+    }
+
+    private static string ExtractRowTag(string html, Guid taskId)
+    {
+        var marker = $"data-task-id=\"{taskId}\"";
+        var start = html.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Missing the task row {taskId}.");
+        var tagStart = html.LastIndexOf('<', start);
+        var tagEnd = html.IndexOf('>', start);
+        return html[tagStart..(tagEnd + 1)];
+    }
+
+    private static string TextOf(string html, string marker)
+    {
+        var start = html.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Missing {marker}.");
+        var openEnd = html.IndexOf('>', start);
+        var close = html.IndexOf('<', openEnd + 1);
+        Assert.True(openEnd > start && close > openEnd, $"The element containing {marker} has no text.");
+        return html[(openEnd + 1)..close].Trim();
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+
+        return count;
+    }
+
     [Fact]
     public async Task Home_SelectedTask_RendersThePersistedRunDetailAndEventTimeline()
     {
@@ -847,7 +1114,8 @@ public sealed class HomeLiveRenderingTests
         Assert.DoesNotContain("data-testid=\"board\"", officeHtml);
         Assert.DoesNotContain("data-testid=\"board-project-sidebar\"", officeHtml);
         Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", officeHtml);
-        Assert.DoesNotContain("Office task", officeHtml);
+        Assert.DoesNotContain("data-testid=\"board-panel\"", officeHtml);
+        Assert.DoesNotContain("data-testid=\"board-tab-active\"", officeHtml);
         Assert.DoesNotContain("No run selected.", officeHtml);
 
         var init = Assert.Single(host.Js.Module.CallsFor("init"));
@@ -1082,6 +1350,167 @@ public sealed class HomeLiveRenderingTests
         0,
         new SupervisorSnapshot(false, string.Empty, "idle", null, null),
         projects);
+
+    private static DashboardSnapshot BuildTabSnapshot(
+        string projectName = "Tab project",
+        string activeTaskTitle = "Running intake",
+        string doneTaskTitle = "Shipped pipeline",
+        bool includeActive = true,
+        bool includeDone = true)
+    {
+        var run = new TaskRunEvidence(
+            TabRunId,
+            RunStatus.Succeeded,
+            1,
+            null,
+            0,
+            "aaaabbbbcccc",
+            "atrium/tabs",
+            0.31m,
+            Now.AddMinutes(-12),
+            Now.AddMinutes(-8));
+        var tasks = new List<TaskCard>();
+
+        if (includeActive)
+        {
+            tasks.Add(new TaskCard(
+                ActiveTaskId,
+                activeTaskTitle,
+                "Programmer",
+                WorkItemStatus.Running,
+                1,
+                "Aria",
+                "AR",
+                "#b8f36b",
+                Now.AddMinutes(-5),
+                "Active task description",
+                Now.AddHours(-1),
+                run));
+            tasks.Add(new TaskCard(
+                ReviewTaskId,
+                "Review the gate",
+                "Reviewer",
+                WorkItemStatus.Review,
+                2,
+                "Nova",
+                "NO",
+                "#38bdf8",
+                Now.AddMinutes(-4),
+                "Review task description",
+                Now.AddHours(-2)));
+            tasks.Add(new TaskCard(
+                ActiveGoalId,
+                "Goal in flight",
+                "Orchestrator",
+                WorkItemStatus.Running,
+                1,
+                "Aria",
+                "AR",
+                "#b8f36b",
+                Now.AddMinutes(-6),
+                "Active goal description",
+                Now.AddHours(-3),
+                ChildTaskCount: 2,
+                ChildTasksDone: 1));
+            tasks.Add(new TaskCard(
+                ActiveStepId,
+                "Step one of the goal",
+                "Programmer",
+                WorkItemStatus.Ready,
+                2,
+                "Aria",
+                "AR",
+                "#b8f36b",
+                null,
+                "Active step description",
+                Now.AddHours(-2),
+                ParentTaskId: ActiveGoalId,
+                ParentTitle: "Goal in flight"));
+            tasks.Add(new TaskCard(
+                ActiveStepDoneId,
+                "Step two of the goal",
+                "Programmer",
+                WorkItemStatus.Done,
+                3,
+                "Aria",
+                "AR",
+                "#b8f36b",
+                null,
+                "Active step description",
+                Now.AddHours(-2),
+                ParentTaskId: ActiveGoalId,
+                ParentTitle: "Goal in flight"));
+        }
+
+        if (includeDone)
+        {
+            tasks.Add(new TaskCard(
+                DoneTaskId,
+                doneTaskTitle,
+                "Programmer",
+                WorkItemStatus.Done,
+                2,
+                "Nova",
+                "NO",
+                "#38bdf8",
+                Now.AddMinutes(-20),
+                "Done task description",
+                Now.AddDays(-1)));
+            tasks.Add(new TaskCard(
+                DoneGoalId,
+                "Completed rollout",
+                "Orchestrator",
+                WorkItemStatus.Done,
+                1,
+                "Aria",
+                "AR",
+                "#b8f36b",
+                Now.AddMinutes(-30),
+                "Done goal description",
+                Now.AddDays(-2),
+                ChildTaskCount: 2,
+                ChildTasksDone: 2));
+            tasks.Add(new TaskCard(
+                DoneStepOneId,
+                "Rollout north",
+                "Programmer",
+                WorkItemStatus.Done,
+                1,
+                "Aria",
+                "AR",
+                "#b8f36b",
+                null,
+                "Done step description",
+                Now.AddDays(-2),
+                ParentTaskId: DoneGoalId,
+                ParentTitle: "Completed rollout"));
+            tasks.Add(new TaskCard(
+                DoneStepTwoId,
+                "Rollout south",
+                "Programmer",
+                WorkItemStatus.Done,
+                2,
+                "Aria",
+                "AR",
+                "#b8f36b",
+                null,
+                "Done step description",
+                Now.AddDays(-2),
+                ParentTaskId: DoneGoalId,
+                ParentTitle: "Completed rollout"));
+        }
+
+        return new DashboardSnapshot(
+            Guid.Parse("cccccccc-cccc-4ccc-8ccc-cccccccccccc"),
+            projectName,
+            "/tmp/agentatrium",
+            "dev",
+            [Agent(AriaId, "Aria", AgentState.Working, activeTaskTitle), Agent(NovaId, "Nova", AgentState.Idle, null)],
+            BoardOrdering.Sort(tasks),
+            new OpenCodeHealth(false, null, "offline"),
+            0,
+            new SupervisorSnapshot(false, string.Empty, "idle", null, null));
+    }
 
     private static AgentCard Agent(Guid id, string name, AgentState state, string? currentTask) => new(
         id,
