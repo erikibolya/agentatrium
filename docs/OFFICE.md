@@ -148,3 +148,20 @@ dependency. CI verifies `wwwroot/app.css` and `wwwroot/js/office-pixel.js` exist
 - Later follow-up: a collapsible mobile sidebar, overflow-desk representation, and visual
   regression coverage for the canvas. The board and office already share one selection and one
   read policy.
+
+## Desk close-up
+
+Clicking a `Working` agent (canvas or sidebar) switches `Home` to `DeskView` for that same persisted
+agent. The app header, project context and the same `DashboardSnapshot` stay in place; the back
+button returns to the office with the shared selection intact.
+
+`DeskView` reads `IDeskTranscriptService`, which selects the agent's newest active persisted `Run`
+(`Starting`, `Running` or `WaitingForApproval`) by `AgentInstanceId` and reads only that row's
+`OpenCodeSessionId`. The OpenCode adapter normalizes user/assistant messages, reasoning/thinking,
+tool calls with their reported status and generated images that carry a real URL or path. Image
+parts without a usable source render an explicit unavailable state.
+
+The view is honest about its data: no active run, no session id, an unknown session, an offline
+OpenCode, a paused board and a protocol error are separate states. Polling runs only while the desk
+is visible and OpenCode is online, and it stops on back, dispose or an offline snapshot. The newest
+40 messages are shown; the client bounds the request and never fabricates a session or content.
