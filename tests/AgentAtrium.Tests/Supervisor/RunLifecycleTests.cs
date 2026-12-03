@@ -132,13 +132,14 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
             "The child is Ready with the parent link.",
             2,
             4);
+        var secondSpec = spec with { Title = "Delegated QA", Priority = 3 };
         var outcome = new RunOutcome
         {
             RunId = run.Id,
             Status = RunStatus.Succeeded,
-            Summary = "Split into one child.",
+            Summary = "Split into two children.",
             CompletesTask = true,
-            DelegatedTasks = [spec]
+            DelegatedTasks = [spec, secondSpec]
         };
 
         var lifecycle = CreateLifecycle();
@@ -157,13 +158,18 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
 
         await using (var db = Database.CreateDbContext())
         {
-            var child = await db.TaskItems.AsNoTracking().SingleAsync(task => task.ParentTaskId == goal.Id);
-            Assert.Equal(WorkItemStatus.Ready, child.Status);
-            Assert.Equal(graph.Role.Id, child.RoleId);
-            Assert.Equal("Delegated child", child.Title);
-            Assert.Equal(2, child.Priority);
-            Assert.Equal(4, child.MaxAttempts);
-            Assert.Equal(0, child.Attempts);
+            var children = await db.TaskItems.AsNoTracking()
+                .Where(task => task.ParentTaskId == goal.Id)
+                .OrderBy(task => task.Priority)
+                .ToListAsync();
+            Assert.Equal(2, children.Count);
+            Assert.Equal(WorkItemStatus.Ready, children[0].Status);
+            Assert.Equal(graph.Role.Id, children[0].RoleId);
+            Assert.Equal("Delegated child", children[0].Title);
+            Assert.Equal(2, children[0].Priority);
+            Assert.Equal(4, children[0].MaxAttempts);
+            Assert.Equal(0, children[0].Attempts);
+            Assert.Equal("Delegated QA", children[1].Title);
         }
 
         var agent = await ReadAgentAsync(graph.Agent.Id);
@@ -172,13 +178,13 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         var events = await ReadEventsAsync(run.Id);
         var delegated = Assert.Single(events, row => row.Type == "task.delegated");
         using var payload = JsonDocument.Parse(delegated.PayloadJson);
-        Assert.Equal(1, payload.RootElement.GetProperty("delegatedCount").GetInt32());
+        Assert.Equal(2, payload.RootElement.GetProperty("delegatedCount").GetInt32());
 
         // A second application cannot duplicate the children or the cost.
         var second = await lifecycle.ApplyAsync(outcome, claim);
         Assert.Equal(RunLifecycleAction.NoOp, second.Action);
         await using var verify = Database.CreateDbContext();
-        Assert.Equal(1, await verify.TaskItems.CountAsync(task => task.ParentTaskId == goal.Id));
+        Assert.Equal(2, await verify.TaskItems.CountAsync(task => task.ParentTaskId == goal.Id));
         Assert.Equal(SeedCost + 0.25m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
     }
 

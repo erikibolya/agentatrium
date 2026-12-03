@@ -996,7 +996,8 @@ else
         _snapshot is null
             ? []
             : _snapshot.Tasks
-                .Where(candidate => candidate.ParentTaskId == task.Id)
+                .Where(candidate => candidate.ParentTaskId == task.Id &&
+                    candidate.Status != WorkItemStatus.Cancelled)
                 .OrderBy(candidate => candidate.Priority)
                 .ThenBy(candidate => candidate.CreatedAt)
                 .ToArray();

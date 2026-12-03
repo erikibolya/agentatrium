@@ -135,7 +135,7 @@ public sealed class DashboardService(
         // without shipping every child row or inventing a count from the visible columns.
         var childStats = await db.TaskItems
             .AsNoTracking()
-            .Where(t => t.ProjectId == project.Id && t.ParentTaskId != null)
+            .Where(t => t.ProjectId == project.Id && t.ParentTaskId != null && t.Status != WorkItemStatus.Cancelled)
             .GroupBy(t => t.ParentTaskId!.Value)
             .Select(group => new
             {
