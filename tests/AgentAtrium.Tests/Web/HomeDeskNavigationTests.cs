@@ -38,7 +38,7 @@ public sealed class HomeDeskNavigationTests
         var transcriptService = new FakeDeskTranscriptService();
         await using var host = await HomeHost.StartAsync(snapshot, transcriptService);
 
-        await host.InvokeAsync(host.Page.ShowOffice);
+        await host.InvokeAsync(host.Page.ShowOfficeAsync);
         await host.WaitForAsync(html => html.Contains("data-testid=\"office\"", StringComparison.Ordinal));
 
         await ClickCanvasAgentAsync(host, AriaId);
@@ -67,7 +67,7 @@ public sealed class HomeDeskNavigationTests
         Assert.Contains("data-testid=\"live-indicator\"", officeHtml);
 
         // The same agent selection survives the round trip.
-        await host.InvokeAsync(host.Page.ShowBoard);
+        await host.InvokeAsync(host.Page.ShowBoardAsync);
         var board = WebUtility.HtmlDecode(host.Html);
         Assert.Contains("data-testid=\"agent-run-panel\"", host.Html);
         Assert.Contains("Aria", board);
@@ -81,7 +81,7 @@ public sealed class HomeDeskNavigationTests
         var transcriptService = new FakeDeskTranscriptService();
         await using var host = await HomeHost.StartAsync(snapshot, transcriptService);
 
-        await host.InvokeAsync(host.Page.ShowOffice);
+        await host.InvokeAsync(host.Page.ShowOfficeAsync);
         await host.WaitForAsync(html => html.Contains("data-testid=\"office\"", StringComparison.Ordinal));
 
         await ClickCanvasAgentAsync(host, NovaId);
@@ -91,7 +91,7 @@ public sealed class HomeDeskNavigationTests
         Assert.DoesNotContain("data-testid=\"desk\"", officeHtml);
         Assert.Equal(0, transcriptService.Calls);
 
-        await host.InvokeAsync(host.Page.ShowBoard);
+        await host.InvokeAsync(host.Page.ShowBoardAsync);
         var board = WebUtility.HtmlDecode(host.Html);
         Assert.Contains("data-testid=\"agent-run-panel\"", host.Html);
         Assert.Contains("Nova", board);
