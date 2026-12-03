@@ -1,0 +1,14 @@
+{
+  "items": [
+    {
+      "file": "board-1440.png",
+      "title": "Board at 1440 px with the bounded supervisor pool settings",
+      "caption": "The supervisor card now shows the live active/limit concurrency count and a validated 1..32 number input with Save. This run is stopped at 0/3 with the durable limit already set to 3."
+    },
+    {
+      "file": "loop-panel-1440.png",
+      "title": "Loop panel detail",
+      "caption": "Close crop of the changed loop panel: concurrency sits next to the queue, active task and lease recovery rows and keeps the existing Start/Pause/Resume/Stop controls."
+    }
+  ]
+}
