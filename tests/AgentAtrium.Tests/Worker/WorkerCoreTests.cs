@@ -172,6 +172,18 @@ public sealed class WorkerCoreTests
     }
 
     [Fact]
+    public void WorkerPathMapper_PreservesUnixLocalPrefixesOnEveryHost()
+    {
+        var mapper = new WorkerPathMapper(
+        [
+            new WorkerPathMapping("/mnt/user", "/srv/atrium")
+        ]);
+
+        Assert.Equal("/srv/atrium/repos/app", mapper.Map("/mnt/user/repos/app"));
+        Assert.Equal("/srv/atrium", mapper.Map("/mnt/user"));
+    }
+
+    [Fact]
     public async Task WorkerRuntime_BeatsImmediatelyAndReportsOnline()
     {
         using var directory = new TemporaryDirectory();
