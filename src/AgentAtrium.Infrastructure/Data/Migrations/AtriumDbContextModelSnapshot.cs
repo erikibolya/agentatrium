@@ -404,6 +404,27 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("RunEvents");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.SupervisorSettings", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MaxConcurrentRuns")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("SupervisorSettings");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.TaskItem", b =>
                 {
                     b.Property<Guid>("Id")
@@ -427,6 +448,12 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DependsOnTaskIds")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValueSql("'[]'::jsonb");
 
                     b.Property<string>("Description")
                         .IsRequired()
@@ -475,6 +502,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
+
+                    b.Property<string>("WorkScope")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
 
                     b.HasKey("Id");
 

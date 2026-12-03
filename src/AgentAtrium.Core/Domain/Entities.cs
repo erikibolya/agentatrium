@@ -141,6 +141,24 @@ public sealed class TaskItem
     public Guid? ParentTaskId { get; set; }
     public TaskItem? ParentTask { get; set; }
 
+    /// <summary>
+    /// Tasks that must be <see cref="WorkItemStatus.Done"/> before this task may be claimed.
+    /// Stored as a jsonb array of task ids; an empty list means the task has no dependencies.
+    /// A dependency that does not exist is treated like an unfinished one, so a dangling id can
+    /// never make a task claimable.
+    /// </summary>
+    public List<Guid> DependsOnTaskIds { get; set; } = [];
+
+    /// <summary>
+    /// Optional work-scope key. Ready tasks that share a scope are claimed strictly oldest-first
+    /// and never concurrently: a task is not claimable while an earlier task in the same scope is
+    /// <see cref="WorkItemStatus.Ready"/>, <see cref="WorkItemStatus.Running"/> or
+    /// <see cref="WorkItemStatus.Review"/>. <see cref="WorkItemStatus.Done"/>,
+    /// <see cref="WorkItemStatus.Blocked"/> and <see cref="WorkItemStatus.Cancelled"/> release the
+    /// next task. A null scope means the task is independent of every scope.
+    /// </summary>
+    public string? WorkScope { get; set; }
+
     public List<Run> Runs { get; set; } = [];
 }
 

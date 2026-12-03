@@ -60,6 +60,8 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Concurrent lookups on a cold server return one initialized handle | `PostgresServerColdStartTests.ConcurrentLookups_ReturnOneFullyInitializedHandle` | ✅ |
 | Migrations are applied on fixture initialization | `PostgresHarnessTests.Fixture_AppliesInitialMigration` | ✅ |
 | M2 migration applies to an empty database and leaves no pending migrations | `QueueSchemaMigrationTests.MigrateAsync_OnAnEmptyDatabase_AppliesAllMigrationsWithoutPending` | ✅ |
+| Dependency/scope migration applies to an empty database, adds the jsonb and nullable scope columns and leaves no pending migrations | `QueueSchemaMigrationTests.MigrateAsync_OnAnEmptyDatabase_AppliesAllMigrationsWithoutPending` / `MigratedColumns_KeepTheirDatabaseDefaults` | ✅ |
+| Dependency/scope migration backfills existing tasks with an empty dependency array and a null scope | `QueueSchemaMigrationTests.Migration_BackfillsEmptyDependenciesAndNullWorkScopeOnExistingTasks` | ✅ |
 | M2 migration preserves Initial rows and backfills one project loop per project | `QueueSchemaMigrationTests.Migration_OnTheInitialSchemaWithRows_PreservesDataAndBackfillsOneLoopPerProject` | ✅ |
 | M2 migration renumbers attempts and reconciles `TaskItems.Attempts` | `QueueSchemaMigrationTests.Migration_RenumbersAttemptsWhenATaskAlreadyHasMultipleRuns` | ✅ |
 | M2 migration closes older active runs, expires their pending approvals and keeps events | `QueueSchemaMigrationTests.Migration_ClosesOlderActiveRunsBeforeCreatingTheUniqueIndex` | ✅ |
@@ -67,7 +69,7 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | M2 migration upgrades the real demo seed without losing rows | `QueueSchemaMigrationTests.Migration_OnTheRealDemoSeed_PreservesRowsAndCreatesOneLoopPerProject` | ✅ |
 | Migrated columns keep their database defaults | `QueueSchemaMigrationTests.MigratedColumns_KeepTheirDatabaseDefaults` | ✅ |
 | Existing projects get `ReviewMode=Human` and `ReviewerRoleName=Reviewer` on migration | `QueueSchemaMigrationTests.Migration_FromTheM2Schema_BackfillsReviewDefaultsOnExistingProjects` | ✅ |
-| Down migration removes the M2 table, columns and raw indexes (schema only, not the data repair) | `QueueSchemaMigrationTests.DownMigration_RemovesTheAddedTableColumnsAndIndexes` | ✅ |
+| Down migration removes the M2 table, columns, raw indexes and the dependency/scope columns (schema only, not the data repair) | `QueueSchemaMigrationTests.DownMigration_RemovesTheAddedTableColumnsAndIndexes` | ✅ |
 | Queue and run indexes exist with their partial predicates | `QueueIndexTests.QueueIndexes_ExistWithTheirPartialPredicates` | ✅ |
 | One active run per task is enforced | `QueueIndexTests.ActiveRunIndex_RejectsASecondActiveRunForTheSameTask` | ✅ |
 | Attempt numbers are unique per task and advance on retry | `QueueIndexTests.AttemptIndex_RejectsTwoAttemptsWithTheSameNumberAndAllowsTheNextOne` | ✅ |
@@ -76,6 +78,11 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | A row locked by another transaction is skipped without blocking | `TaskQueueTests.TryClaim_SkipsRowsLockedByAnotherTransactionWithoutBlocking` | ✅ |
 | A task whose `AvailableAt` is in the future is skipped | `TaskQueueTests.TryClaim_SkipsTasksWhoseAvailableAtIsInTheFuture` | ✅ |
 | Claims are scoped to the project | `TaskQueueTests.TryClaim_IsScopedToTheRequestedProject` | ✅ |
+| A dependent task waits while its dependency is Ready, Running, Review, Blocked or Cancelled and is claimed only after it is Done | `TaskQueueTests.TryClaim_DoesNotTakeATaskWhileItsDependencyIsNotDone` / `TryClaim_DoesNotTakeADependentTaskUntilItsReadyDependencyIsDone` | ✅ |
+| Every dependency must be Done and a missing dependency never satisfies a task | `TaskQueueTests.TryClaim_RequiresEveryDependencyToBeDone` / `TryClaim_DoesNotTakeATaskWhoseDependencyIsMissing` | ✅ |
+| Same-scope tasks claim oldest-first even when a newer task has higher priority, and never overlap while the earlier one is Running or Review | `TaskQueueTests.TryClaim_SameScopeClaimsOldestFirstEvenWhenTheNewerTaskHasHigherPriority` / `TryClaim_DoesNotTakeASameScopeTaskWhileAnEarlierOneIsRunningOrInReview` / `TryClaim_TwoConcurrentClaimersInOneScopeReceiveAtMostOneTask` | ✅ |
+| Done, Blocked and Cancelled release the next same-scope task | `TaskQueueTests.TryClaim_AfterAnEarlierSameScopeTaskIsReleased_ClaimsTheNextTask` / `TryClaim_AfterAnEarlierSameScopeTaskIsBlockedByTheQueue_ClaimsTheNextTask` | ✅ |
+| Tasks in different scopes remain claimable by two concurrent claimers | `TaskQueueTests.TryClaim_TasksInDifferentScopesAreClaimableByTwoConcurrentClaimers` | ✅ |
 | A task that exhausted its attempts is not claimed | `TaskQueueTests.TryClaim_DoesNotTakeATaskThatExhaustedItsAttempts` | ✅ |
 | Renewing a lease moves `LeaseUntil` for the current owner | `TaskQueueTests.Renew_ExtendsTheLeaseForTheCurrentOwner` | ✅ |
 | A stale owner cannot renew, release, requeue or block | `TaskQueueTests.StaleOwner_CannotRenewReleaseRequeueOrBlock` | ✅ |
@@ -178,6 +185,17 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | A signal wait times out on the injected clock and honours cancellation | `SupervisorSignalTests.Wait_WithoutASignal_TimesOutWhenTheClockAdvances` / `Wait_IsCancelledByTheCaller` | ✅ |
 | A supervisor event reaches every subscriber even when one throws | `SupervisorEventsTests.NotifyChanged_InvokesEverySubscriberEvenWhenOneThrows` | ✅ |
 | A throwing tick records `error` and the worker keeps polling | `SupervisorWorkerTests.ExecuteAsync_WhenATickThrows_RecordsErrorAndKeepsPolling` | ✅ |
+| Limit 2 lets two distinct Ready tasks into the pipeline before either returns, with distinct claims and worktrees and both review gates executing | `SupervisorPoolTests.LimitTwo_StartsTwoDistinctTasksBeforeEitherReturns` / `LimitTwo_WithTwoReadyTasks_ClaimsEachOnceBeforeEitherReturns` | ✅ |
+| Limit 1 serialises two ready tasks; the second starts only after the first finishes | `SupervisorPoolTests.LimitOne_SerialisesTwoReadyTasks` | ✅ |
+| Three ready tasks never exceed limit 2, each task is claimed once and each review runs once | `SupervisorPoolTests.ThreeReadyTasks_NeverExceedTheLimit_AndEachRunsOnce` | ✅ |
+| No QueueEmpty stop is written while a supervisor pipeline is in flight | `SupervisorPoolTests.NoQueueEmptyStop_WhileAPipelineIsInFlight` | ✅ |
+| Pause/Stop lets an in-flight run finish with the same lease and without a second claim | `SupervisorPoolTests.PauseOrStop_LetsAnInFlightRunFinishWithoutASecondClaim` | ✅ |
+| The worker reads the new durable limit on its next pool pass without a restart | `SupervisorPoolTests.Worker_ReadsTheDurableLimitOnTheNextPoolPass` | ✅ |
+| The pool runs independent tasks concurrently, waits for dependencies and same-scope predecessors to be Done before claiming their successors, and leaves one active run per task | `SupervisorPoolQueueOrderingTests.IndependentRunTogether_DependentAndSameScopeWait_ThenRun_WithOneActiveRunPerTask` | ✅ |
+| The durable limit defaults, validates 0/-1/33 and both bounds, updates one row and survives a restarted store | `SupervisorSettingsStoreTests.Get_WithoutARow_UsesTheConfiguredDefault` / `Set_ValidValue_PersistsAndSurvivesARestartedServiceProvider` / `Set_InvalidValue_ReturnsAMessageAndWritesNothing` / `Set_AcceptsBothBounds` / `Set_UpdatesAnExistingRowInsteadOfCreatingASecondOne` | ✅ |
+| The settings API round-trips the limit through PostgreSQL and a restarted host, and rejects invalid values with 400 | `LoopApiTests.SupervisorSettings_RoundTripsThroughTheApiAndSurvivesARestartedHost` / `SupervisorSettings_InvalidValue_ReturnsBadRequestAndWritesNothing` | ✅ |
+| The loop panel renders the live active/limit count and the durable limit, saves a new value and reports an invalid one | `LoopPanelRenderingTests.RunningLoop_RendersTheActiveCountAgainstTheDurableLimit` / `SavingTheLimit_PersistsItAndRendersTheNewActiveLimit` / `SavingAnInvalidLimit_RendersTheMessageAndKeepsTheDurableSetting` | ✅ |
+| Supervisor DI binds and validates `MaxConcurrentRuns`, registers the coordinator and settings store, and keeps the loop and worker on the same coordinator | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerQueueSourceAndPipelineSeams` / `AddAtriumSupervisor_BindsEveryOptionFromConfiguration` / `AddAtriumSupervisor_RejectsInvalidOptions` | ✅ |
 | Supervisor DI binds every option and registers the loop, recovery, signal, events, worker, queue source, queue, executor and lifecycle | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerQueueSourceAndPipelineSeams` / `AddAtriumSupervisor_BindsEveryOptionFromConfiguration` / `AddAtriumSupervisor_WithoutConfiguration_UsesTheDocumentedDefaults` | ✅ |
 | A pre-registered `IWorkSource`/`IRunExecutor` wins over the production registration | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_WithPreRegisteredSeams_KeepsTheTestOverrides` | ✅ |
 | The M2 exit path drains five ready tasks with the real queue, worktree, OpenCode adapter, verify runner, executor and lifecycle | `SupervisorPipelineTests.ExecuteOnce_WithFiveReadyTasks_DrainsThemToDoneAndStopsQueueEmpty` | ✅ |
