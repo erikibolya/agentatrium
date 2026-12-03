@@ -17,6 +17,15 @@
                     Goal @Task.ChildTasksDone/@Task.ChildTaskCount
                 </span>
             }
+            @if (Task.ChildTaskCount > 0 && Task.ChildTasksRunning > 0)
+            {
+                <span data-testid="row-goal-active-badge"
+                      title="@ActiveStepsTitle"
+                      class="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#a3e635]/30 bg-[#a3e635]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#d9f99d]">
+                    <span class="h-1 w-1 shrink-0 animate-pulse rounded-full bg-[#a3e635]"></span>
+                    @ActiveStepsLabel
+                </span>
+            }
             @if (ShowParentBadge && Task.ParentTaskId is not null)
             {
                 <span data-testid="row-parent-badge" title="Part of goal: @Task.ParentTitle" class="inline-flex max-w-[240px] shrink-0 items-center truncate rounded-full border border-[#f472b6]/30 bg-[#f472b6]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#fbcfe8]">
@@ -77,6 +86,16 @@
 
     private bool IsIncompleteGoal =>
         Task.ChildTaskCount > 0 && Task.ChildTasksDone < Task.ChildTaskCount;
+
+    /// <summary>
+    /// A collapsed goal still reports which of its steps is running, so the row says someone is
+    /// on it without expanding the steps.
+    /// </summary>
+    private string ActiveStepsLabel =>
+        $"Working · {Task.ChildTasksRunning} step{(Task.ChildTasksRunning == 1 ? string.Empty : "s")}";
+
+    private string ActiveStepsTitle =>
+        $"{Task.ChildTasksRunning} of {Task.ChildTaskCount} steps is being worked on";
 
     private string DisplayStatus => IsIncompleteGoal ? "Delegated" : Task.Status.ToString();
 

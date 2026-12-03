@@ -229,6 +229,8 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | The board card shows the Goal and From goal badges | `TaskCardViewRenderingTests.GoalAndChildCards_RenderTheFeatureLink` | ✅ |
 | An incomplete goal stays Active as Delegated until its children finish | `TaskCardViewRenderingTests.RowView_ShowsTheStatusAndTheFeatureLink` | ✅ |
 | A goal row hides its steps until expanded and shows Delegated until they finish | `GoalRowViewRenderingTests.CollapsedGoal_HidesTheStepsAndShowsDelegatedProgress` / `ExpandedGoal_ShowsEveryStepWithItsOwnStatus` | ✅ |
+| The board counts only Running children of a goal, so the collapsed badge stays honest | `DashboardServiceTests.GetSnapshot_CountsOnlyRunningChildrenForTheCollapsedGoalBadge` | ✅ |
+| A collapsed goal with a Running child shows the pulsing `Working · N step` badge next to Goal x/y, and hides it otherwise | `GoalRowViewRenderingTests.CollapsedGoal_WithARunningChild_ShowsTheWorkingBadgeNextToTheGoalPill` / `CollapsedGoal_WithoutARunningChild_HidesTheWorkingBadge` | ✅ |
 | The board has Active/Done tabs with counts; only the selected tab's tasks render | `HomeLiveRenderingTests.Home_BoardTabs_DefaultToActiveAndRenderOnlyActiveTasksWithCounts` / `Home_BoardTabs_DoneShowsOnlyDoneTasksAndKeepsTheCounts` / `TaskCardViewRenderingTests.RowView_ShowsTheStatusAndTheFeatureLink` | ✅ |
 | Each board tab has its own empty state and keeps both counts visible | `HomeLiveRenderingTests.Home_BoardTabs_RenderTheEmptyStateOfTheSelectedList` | ✅ |
 | Goal rows expand and collapse their nested steps in both board tabs | `HomeLiveRenderingTests.Home_BoardTabs_GoalRowsExpandAndCollapseInBothTabs` | ✅ |

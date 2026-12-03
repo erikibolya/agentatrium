@@ -131,8 +131,9 @@ public sealed class DashboardService(
             })
             .ToListAsync(cancellationToken);
 
-        // Child progress is a separate grouped read so the board card can say "2/3 done"
-        // without shipping every child row or inventing a count from the visible columns.
+        // Child progress is a separate grouped read so the board card can say "2/3 done" and
+        // show that a collapsed goal has a step running, without shipping every child row or
+        // inventing a count from the visible columns. Cancelled children are not progress.
         var childStats = await db.TaskItems
             .AsNoTracking()
             .Where(t => t.ProjectId == project.Id && t.ParentTaskId != null && t.Status != WorkItemStatus.Cancelled)
@@ -141,9 +142,13 @@ public sealed class DashboardService(
             {
                 ParentId = group.Key,
                 Total = group.Count(),
-                Done = group.Count(child => child.Status == WorkItemStatus.Done)
+                Done = group.Count(child => child.Status == WorkItemStatus.Done),
+                Running = group.Count(child => child.Status == WorkItemStatus.Running)
             })
-            .ToDictionaryAsync(row => row.ParentId, row => (row.Total, row.Done), cancellationToken);
+            .ToDictionaryAsync(
+                row => row.ParentId,
+                row => (row.Total, row.Done, row.Running),
+                cancellationToken);
 
         var agentCards = agents
             .Select(a => new AgentCard(
@@ -200,7 +205,8 @@ public sealed class DashboardService(
                 t.ParentTaskId,
                 t.ParentTitle,
                 childStats.TryGetValue(t.Id, out var child) ? child.Total : 0,
-                childStats.TryGetValue(t.Id, out var childDone) ? childDone.Done : 0)));
+                childStats.TryGetValue(t.Id, out var childDone) ? childDone.Done : 0,
+                childStats.TryGetValue(t.Id, out var childRunning) ? childRunning.Running : 0)));
 
         return new DashboardSnapshot(
             project.Id,
