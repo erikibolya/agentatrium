@@ -449,6 +449,36 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - Themes: the dark operations floor is the default; the header toggle switches the chrome to the documented light palette. The office canvas keeps its own light floor in both themes.
 - Start/Pause/Stop the loop per project is available on the board from M2.12a.
 
+### Project lifecycle (M4+)
+
+A project is `Active`, `Archived` or, while a confirmed delete is running, `Deleting`. Archive and
+delete are human-only owner actions on the LAN/VPN control surface; agents, the supervisor and API
+clients cannot invoke them. Both are reachable from the `/projects` card menu and the
+`/settings/{projectId}` Danger zone.
+
+- **Archive** stops the loop and hides the project from the switcher and board/office default. It
+  keeps tasks, runs, agents, approvals, evidence, intake files, worktrees and branches as
+  read-only history. It is reversible through `Restore project`; restore leaves the loop stopped
+  until a human presses Start.
+- **Delete** is permanent. It requires typing the exact project name and shows the rows, worktrees,
+  local `atrium/<taskId>` branches, `.atrium/evidence/<runId>` and `.atrium/intake/<taskId>` that
+  will be removed. When it is the last active project, a required replacement picker chooses the
+  next board project (restoring an archived choice) or explicitly leaves the atrium empty.
+- The repository checkout at `Project.RepoPath`, its `.git` directory and files AgentAtrium did not
+  create are **never** deleted. Delete removes only recorded project artifacts after path
+  containment checks; no `rm -rf` of the repository, `git clean` or `git reset` is allowed.
+- Archive and delete are refused while an active run, a live lease or an active OpenCode session
+  exists. The dialog lists every blocker with recovery copy and never applies a partial action.
+- Archived projects appear only under the `/projects` Archived filter and read-only routes; they
+  are excluded from the switcher, the board/office default and supervisor selection. Their run
+  history stays readable at `/runs`.
+- Every action records the explicit human actor in `ProjectLifecycleEvents` (`archived`,
+  `restored`, `delete_requested`, `deleted`). A delete leaves content-free audit receipts after
+  the project rows are gone.
+
+Exact confirmation copy, blocker copy, the file/branch policy table, keyboard/ARIA rules and the
+`data-testid` contract are in `docs/PROJECT_LIFECYCLE.md`.
+
 ## 12. Safety and budgets
 
 - One git worktree per task run. Never let two coding agents share a checkout. The run worktree and branch are retained until review/merge; the human approve path prunes them only after a successful merge into the project default branch, and a reject keeps them for the retry.
