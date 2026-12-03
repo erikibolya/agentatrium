@@ -1,5 +1,6 @@
 #pragma warning disable BL0006 // Test-only renderer walks the render tree directly.
 using System.Reflection;
+using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Web.Components.Office;
 using AgentAtrium.Web.Models;
@@ -70,6 +71,9 @@ public sealed class PixelOfficeViewRenderingTests
         Assert.Contains("data-testid=\"office-live\"", html);
         Assert.Contains("data-live=\"live\"", html);
         Assert.Contains("Floor 01 · Operations", html);
+        Assert.Contains("data-testid=\"office-selection\"", html);
+        Assert.Contains($"data-agent-id=\"{selected}\"", html);
+        Assert.Contains("Wire the OpenCode event stream", html);
         Assert.DoesNotContain("Demo", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Chat", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Leaderboard", html, StringComparison.OrdinalIgnoreCase);
@@ -399,6 +403,325 @@ public sealed class PixelOfficeViewRenderingTests
 
         return count;
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(8)]
+    [InlineData(12)]
+    public async Task Payload_HasExactlyOneDeskPerAgentWithANameAndRoleAndNoEmptyDesk(int count)
+    {
+        var agents = OfficeTestSupport.CreateAgents(count, AgentState.Working);
+        var snapshot = OfficeTestSupport.CreateSnapshot(agents: agents);
+
+        await using var host = await PixelOfficeHost.StartAsync(
+            snapshot,
+            OfficeTestSupport.Now,
+            "live",
+            selectedAgentId: null);
+        await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
+
+        var payload = OfficeTestSupport.Parse(Assert.Single(host.Js.Module.CallsFor("init")).Args?[1]);
+        var desks = payload.GetProperty("desks");
+
+        Assert.Equal(count, desks.GetArrayLength());
+
+        var seen = new HashSet<string>();
+        for (var index = 0; index < desks.GetArrayLength(); index++)
+        {
+            var desk = desks[index];
+            var id = desk.GetProperty("agentId").GetString();
+            Assert.NotNull(id);
+            Assert.True(seen.Add(id!), "A desk was rendered twice.");
+
+            var agent = Assert.Single(agents, candidate => candidate.Id.ToString() == id);
+            Assert.Equal(agent.Name, desk.GetProperty("name").GetString());
+            Assert.Equal(agent.Role, desk.GetProperty("role").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(desk.GetProperty("name").GetString()));
+            Assert.False(string.IsNullOrWhiteSpace(desk.GetProperty("role").GetString()));
+            Assert.Equal("Working", desk.GetProperty("state").GetString());
+            Assert.True(desk.GetProperty("atDesk").GetBoolean());
+            Assert.Equal("working", desk.GetProperty("pose").GetString());
+            Assert.Equal(JsonValueKind.Null, desk.GetProperty("idle").ValueKind);
+        }
+
+        Assert.Equal(agents.Count, seen.Count);
+        Assert.DoesNotContain("OPEN DESK", host.Html, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(count, CountOccurrences(host.Html, "data-testid=\"office-desk\""));
+    }
+
+    [Theory]
+    [InlineData(8, 2)]
+    [InlineData(12, 3)]
+    public async Task Desks_AreOrderedByDeskIndexAndWrapIntoMoreRows(int count, int expectedRows)
+    {
+        var agents = OfficeTestSupport.CreateAgents(count, AgentState.Working);
+        var snapshot = OfficeTestSupport.CreateSnapshot(agents: agents);
+
+        await using var host = await PixelOfficeHost.StartAsync(
+            snapshot,
+            OfficeTestSupport.Now,
+            "live",
+            selectedAgentId: null);
+        await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
+
+        var payload = OfficeTestSupport.Parse(Assert.Single(host.Js.Module.CallsFor("init")).Args?[1]);
+        var desks = payload.GetProperty("desks");
+        var expected = agents
+            .OrderBy(agent => agent.DeskIndex)
+            .ThenBy(agent => agent.Id)
+            .ToList();
+
+        Assert.Equal(expectedRows, desks.EnumerateArray().Max(desk => desk.GetProperty("row").GetInt32()) + 1);
+
+        for (var index = 0; index < expected.Count; index++)
+        {
+            var desk = desks[index];
+            Assert.Equal(expected[index].Id.ToString(), desk.GetProperty("agentId").GetString());
+            Assert.Equal(expected[index].DeskIndex, desk.GetProperty("deskIndex").GetInt32());
+            Assert.Equal(index, desk.GetProperty("seat").GetInt32());
+            Assert.Equal(index / OfficeFloor.DeskColumns, desk.GetProperty("row").GetInt32());
+            Assert.Equal(index % OfficeFloor.DeskColumns, desk.GetProperty("column").GetInt32());
+        }
+    }
+
+    [Fact]
+    public void IdlePlans_AreDeterministicForTheSameStableSeed()
+    {
+        var agents = OfficeTestSupport.CreateAgents(6, AgentState.Idle);
+
+        var first = OfficeFloor.BuildIdlePlans(agents);
+        var second = OfficeFloor.BuildIdlePlans(agents);
+
+        Assert.Equal(agents.Count, first.Count);
+        foreach (var agent in agents)
+        {
+            var left = first[agent.Id];
+            var right = second[agent.Id];
+            Assert.Equal(left.Seed, right.Seed);
+            Assert.Equal(left.EpochMilliseconds, right.EpochMilliseconds);
+            Assert.Equal(left.PartnerAgentId, right.PartnerAgentId);
+            Assert.Equal(
+                left.Slots.Select(slot => slot.Id),
+                right.Slots.Select(slot => slot.Id));
+        }
+    }
+
+    [Fact]
+    public void IdlePlans_ResetWhenThePersistedStateEpochChanges_AndDisappearWhenTheAgentWorks()
+    {
+        var agents = OfficeTestSupport.CreateAgents(4, AgentState.Idle);
+        var before = OfficeFloor.BuildIdlePlans(agents);
+
+        var bumped = agents
+            .Select(agent => agent with { StateChangedAt = agent.StateChangedAt!.Value.AddSeconds(9) })
+            .ToList();
+        var after = OfficeFloor.BuildIdlePlans(bumped);
+
+        foreach (var agent in agents)
+        {
+            Assert.NotEqual(before[agent.Id].Seed, after[agent.Id].Seed);
+            Assert.NotEqual(before[agent.Id].EpochMilliseconds, after[agent.Id].EpochMilliseconds);
+            Assert.NotEqual(
+                string.Join(",", before[agent.Id].Slots.Select(slot => slot.Id)),
+                string.Join(",", after[agent.Id].Slots.Select(slot => slot.Id)));
+        }
+
+        var working = bumped
+            .Select(agent => agent with { State = AgentState.Working, CurrentTask = "Persisted task" })
+            .ToList();
+        var desks = OfficeFloor.BuildDesks(working);
+
+        Assert.All(desks, desk =>
+        {
+            Assert.True(desk.AtDesk);
+            Assert.Null(desk.Idle);
+            Assert.Equal("working", desk.Pose);
+        });
+    }
+
+    [Fact]
+    public void SingleIdleAgent_GetsSoloActivitiesAndNeverTableTennis()
+    {
+        var plan = Assert.Single(OfficeFloor.BuildIdlePlans(
+            OfficeTestSupport.CreateAgents(1, AgentState.Idle))).Value;
+        var ids = plan.Slots.Select(slot => slot.Id).ToList();
+
+        Assert.Contains("coffee", ids);
+        Assert.Contains("lounge", ids);
+        Assert.Contains("fridge", ids);
+        Assert.Contains("waterCooler", ids);
+        Assert.Contains("windowGaze", ids);
+        Assert.DoesNotContain("tableTennis", ids);
+        Assert.Null(plan.PartnerAgentId);
+    }
+
+    [Fact]
+    public void IdleAgents_ArePairedForTableTennisOnlyWhenASecondIdleAgentExists()
+    {
+        var two = OfficeFloor.BuildIdlePlans(OfficeTestSupport.CreateAgents(2, AgentState.Idle));
+        Assert.Equal(2, two.Count);
+
+        var keys = two.Keys.ToList();
+        var firstId = keys[0];
+        var first = two[firstId];
+        var partnerId = Assert.IsType<Guid>(first.PartnerAgentId);
+        var second = two[partnerId];
+
+        Assert.NotEqual(firstId, partnerId);
+        Assert.Equal(firstId, second.PartnerAgentId);
+
+        var firstTennis = IndexOf(first, "tableTennis");
+        var secondTennis = IndexOf(second, "tableTennis");
+        Assert.True(firstTennis >= 0);
+        Assert.Equal(firstTennis, secondTennis);
+
+        foreach (var plan in new[] { first, second })
+        {
+            Assert.Contains("coffee", plan.Slots.Select(slot => slot.Id));
+            Assert.Contains("lounge", plan.Slots.Select(slot => slot.Id));
+            Assert.Contains("fridge", plan.Slots.Select(slot => slot.Id));
+            Assert.Contains("waterCooler", plan.Slots.Select(slot => slot.Id));
+            Assert.Contains("windowGaze", plan.Slots.Select(slot => slot.Id));
+        }
+
+        var five = OfficeFloor.BuildIdlePlans(OfficeTestSupport.CreateAgents(5, AgentState.Idle));
+        Assert.Equal(5, five.Count);
+        Assert.Equal(4, five.Values.Count(plan => plan.PartnerAgentId is not null));
+        Assert.Single(five.Values, plan => plan.PartnerAgentId is null);
+        Assert.Single(five.Values, plan => plan.PartnerAgentId is null && IndexOf(plan, "tableTennis") < 0);
+    }
+
+    [Fact]
+    public void NonIdleAgents_StayAtTheirDeskAndUseOnlyThePersistedState()
+    {
+        var states = new[]
+        {
+            AgentState.Working,
+            AgentState.Thinking,
+            AgentState.WaitingForApproval,
+            AgentState.Error,
+            AgentState.Done,
+            AgentState.Idle
+        };
+        var agents = OfficeTestSupport.CreateAgents(states.Length, AgentState.Working)
+            .Select((agent, index) => agent with
+            {
+                State = states[index],
+                CurrentTask = states[index] == AgentState.Idle ? null : $"Persisted task {index + 1}"
+            })
+            .ToList();
+
+        var desks = OfficeFloor.BuildDesks(agents);
+
+        Assert.Equal(agents.Count, desks.Count);
+        Assert.All(desks, desk =>
+        {
+            var agent = agents.Single(candidate => candidate.Id == desk.AgentId);
+            Assert.Equal(agent.State, desk.State);
+            Assert.Equal(agent.CurrentTask, desk.Task);
+            Assert.Equal(agent.Name, desk.Name);
+            Assert.Equal(agent.Role, desk.Role);
+
+            if (agent.State == AgentState.Idle)
+            {
+                Assert.False(desk.AtDesk);
+                Assert.Equal("idle", desk.Pose);
+                Assert.NotNull(desk.Idle);
+            }
+            else
+            {
+                Assert.True(desk.AtDesk);
+                Assert.NotEqual("idle", desk.Pose);
+                Assert.Null(desk.Idle);
+            }
+        });
+
+        Assert.Equal("working", desks.Single(desk => desk.State == AgentState.Working).Pose);
+        Assert.Equal("thinking", desks.Single(desk => desk.State == AgentState.Thinking).Pose);
+        Assert.Equal("waiting", desks.Single(desk => desk.State == AgentState.WaitingForApproval).Pose);
+        Assert.Equal("error", desks.Single(desk => desk.State == AgentState.Error).Pose);
+        Assert.Equal("done", desks.Single(desk => desk.State == AgentState.Done).Pose);
+    }
+
+    [Fact]
+    public async Task IdleAgents_DoNotAddTaskRunOrMeetingStateToThePayload()
+    {
+        var agents = OfficeTestSupport.CreateAgents(4, AgentState.Idle);
+        var snapshot = OfficeTestSupport.CreateSnapshot(agents: agents);
+
+        await using var host = await PixelOfficeHost.StartAsync(
+            snapshot,
+            OfficeTestSupport.Now,
+            "live",
+            selectedAgentId: null);
+        await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
+
+        var payload = OfficeTestSupport.Parse(Assert.Single(host.Js.Module.CallsFor("init")).Args?[1]);
+        Assert.False(payload.TryGetProperty("runs", out _));
+        Assert.False(payload.TryGetProperty("meetings", out _));
+
+        foreach (var desk in payload.GetProperty("desks").EnumerateArray())
+        {
+            Assert.Equal(JsonValueKind.Null, desk.GetProperty("task").ValueKind);
+            Assert.Equal(JsonValueKind.Object, desk.GetProperty("idle").ValueKind);
+            Assert.False(desk.TryGetProperty("run", out _));
+        }
+    }
+
+    [Fact]
+    public async Task MeetingRoom_IsExplicitlyLabelledAsDecoration()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+
+        await using var host = await PixelOfficeHost.StartAsync(
+            snapshot,
+            OfficeTestSupport.Now,
+            "live",
+            snapshot.Agents[0].Id);
+        await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
+
+        var payload = OfficeTestSupport.Parse(Assert.Single(host.Js.Module.CallsFor("init")).Args?[1]);
+        var meeting = payload.GetProperty("meeting");
+        Assert.Equal("MEETING", meeting.GetProperty("label").GetString());
+        Assert.True(meeting.GetProperty("decoration").GetBoolean());
+        Assert.Contains("Decoration", meeting.GetProperty("note").GetString());
+
+        Assert.Contains("data-testid=\"office-meeting-decoration\"", host.Html);
+        Assert.Contains("data-testid=\"office-room-legend\"", host.Html);
+        Assert.Contains("Meeting room · decoration", host.Html);
+    }
+
+    [Fact]
+    public async Task Roster_RendersTheFullNameAndRoleForEveryDesk()
+    {
+        var agents = OfficeTestSupport.CreateAgents(12, AgentState.Idle);
+        var snapshot = OfficeTestSupport.CreateSnapshot(agents: agents);
+
+        await using var host = await PixelOfficeHost.StartAsync(
+            snapshot,
+            OfficeTestSupport.Now,
+            "live",
+            selectedAgentId: null);
+        await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
+
+        Assert.Contains("data-testid=\"office-floor-roster\"", host.Html);
+        Assert.Equal(agents.Count, CountOccurrences(host.Html, "data-testid=\"office-desk\""));
+        foreach (var agent in agents)
+        {
+            Assert.Contains($"data-agent-id=\"{agent.Id}\"", host.Html);
+            Assert.Contains(agent.Name, host.Html);
+            Assert.Contains(agent.Role, host.Html);
+        }
+    }
+
+    private static int IndexOf(OfficeIdlePlan plan, string id) =>
+        plan.Slots
+            .Select((slot, index) => (slot, index))
+            .Where(pair => pair.slot.Id == id)
+            .Select(pair => pair.index)
+            .DefaultIfEmpty(-1)
+            .First();
 
     private sealed class PixelOfficeHost : IAsyncDisposable
     {
