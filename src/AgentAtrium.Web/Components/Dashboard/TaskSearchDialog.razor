@@ -1,0 +1,332 @@
+@using AgentAtrium.Web.Models
+@using Microsoft.AspNetCore.Components.Web
+
+@* A search-first command palette over the live board snapshot. It reads no database and only ever
+   ranks the active task set, so the modal cannot surface work the board hides. *@
+<div class="fixed inset-0 z-50 flex items-start justify-center bg-black/70 p-4 pt-[8vh] backdrop-blur-sm"
+     data-testid="search-dialog"
+     @onclick="CloseAsync">
+    <div role="dialog"
+         aria-modal="true"
+         aria-labelledby="task-search-title"
+         class="w-full max-w-2xl rounded-2xl border border-[#334155] bg-[#111827] p-4 shadow-2xl lg:p-5"
+         @onclick:stopPropagation>
+        <div class="flex items-start justify-between gap-3">
+            <div>
+                <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">Find work</p>
+                <h2 id="task-search-title" class="mt-1 text-[18px] font-semibold text-white">Search active tasks</h2>
+                <p class="mt-1 text-[12px] leading-5 text-[#94a3b8]">Title, description, acceptance criteria, role, agent or parent goal. Done and cancelled work stays out.</p>
+            </div>
+            <button type="button"
+                    data-testid="search-close"
+                    class="rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-[#94a3b8] transition hover:text-white"
+                    @onclick="CloseAsync">Close</button>
+        </div>
+
+        <div class="mt-4 rounded-2xl border border-[#38bdf8]/25 bg-[#0b1120] focus-within:border-[#38bdf8]/60">
+            <input id="task-search-input"
+                   data-testid="search-input"
+                   @ref="_input"
+                   type="search"
+                   autocomplete="off"
+                   spellcheck="false"
+                   value="@_query"
+                   placeholder="Search the active board…"
+                   aria-label="Search active tasks"
+                   aria-controls="task-search-results"
+                   aria-activedescendant="@ActiveDescendantId"
+                   class="w-full rounded-2xl border-0 bg-transparent px-3 py-3 text-[14px] leading-6 text-[#e2e8f0] outline-none placeholder:text-[#64748b]"
+                   @oninput="OnInputAsync"
+                   @onkeydown="HandleKeyDownAsync" />
+        </div>
+
+        <div class="mt-2 flex items-center justify-between gap-2 px-1">
+            <p class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">
+                <span class="text-[#94a3b8]">↑↓</span> navigate ·
+                <span class="text-[#94a3b8]">Enter</span> select ·
+                <span class="text-[#94a3b8]">Esc</span> close
+            </p>
+            @if (!IsEmptyQuery)
+            {
+                <p data-testid="search-result-count" class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#7dd3fc]">
+                    @_results.Count result@(_results.Count == 1 ? string.Empty : "s")
+                </p>
+            }
+        </div>
+
+        @if (IsEmptyQuery)
+        {
+            <p data-testid="search-hint" class="mt-3 rounded-xl border border-dashed border-[#334155] px-4 py-6 text-center text-[12px] leading-5 text-[#64748b]">
+                Type to search the active board. Try a task title, an agent name or a word from the acceptance criteria.
+            </p>
+        }
+        else if (_results.Count == 0)
+        {
+            <p data-testid="search-no-results" class="mt-3 rounded-xl border border-dashed border-[#334155] px-4 py-6 text-center text-[12px] leading-5 text-[#94a3b8]">
+                No active task matches “@_query.Trim()”. Done and cancelled tasks are never searched.
+            </p>
+        }
+        else
+        {
+            <div id="task-search-results"
+                 role="listbox"
+                 aria-label="Active task suggestions"
+                 data-testid="search-results"
+                 class="mt-1 max-h-[46vh] space-y-1 overflow-y-auto scrollbar-thin">
+                @for (var index = 0; index < _results.Count; index++)
+                {
+                    var result = _results[index];
+                    var isActive = index == _activeIndex;
+                    <button type="button"
+                            role="option"
+                            id="@ResultElementId(index)"
+                            data-testid="search-result"
+                            data-task-id="@result.Task.Id"
+                            data-active="@(isActive ? "true" : "false")"
+                            aria-selected="@(isActive ? "true" : "false")"
+                            class="flex w-full items-start gap-3 rounded-xl border px-3 py-2.5 text-left transition @ResultClass(isActive)"
+                            @onmousemove="() => SetActive(index)"
+                            @onclick="() => SelectAndCloseAsync(result.Task)">
+                        <span class="mt-0.5 h-2 w-2 shrink-0 rounded-full @StatusDot(result.Task)"></span>
+                        <span class="min-w-0 flex-1">
+                            <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                <span data-testid="search-result-title" class="min-w-0 truncate text-[13px] font-semibold text-white">
+                                    @Highlighted(result.Task.Title)
+                                </span>
+                                @if (result.Task.ChildTaskCount > 0)
+                                {
+                                    <span class="inline-flex shrink-0 items-center rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#7dd3fc]">
+                                        Goal @result.Task.ChildTasksDone/@result.Task.ChildTaskCount
+                                    </span>
+                                }
+                                <span data-testid="search-match-kind" class="inline-flex shrink-0 items-center rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#94a3b8]">
+                                    @MatchLabel(result.Match)
+                                </span>
+                            </span>
+                            @if (!string.IsNullOrWhiteSpace(result.Task.Description))
+                            {
+                                <span data-testid="search-result-description" class="mt-0.5 block truncate text-[11px] leading-4 text-[#94a3b8]">
+                                    @Highlighted(result.Task.Description)
+                                </span>
+                            }
+                            <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#64748b]">
+                                <span>@Highlighted(result.Task.Role)</span>
+                                <span>P@(result.Task.Priority)</span>
+                                <span>@Highlighted(result.Task.AgentName ?? "Unassigned")</span>
+                                @if (result.Task.ParentTitle is { Length: > 0 } parentTitle)
+                                {
+                                    <span data-testid="search-result-goal" class="text-[#fbcfe8]">From goal · @Highlighted(parentTitle)</span>
+                                }
+                            </span>
+                        </span>
+                        <span data-task-status="@result.Task.Status"
+                              class="shrink-0 rounded-full border border-[#334155] bg-[#0f172a] px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.08em] text-[#94a3b8]">
+                            @DisplayStatus(result.Task)
+                        </span>
+                    </button>
+                }
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<TaskCard> Tasks { get; set; } = [];
+    [Parameter] public EventCallback<TaskCard> OnSelect { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private ElementReference _input;
+    private string _query = string.Empty;
+    private IReadOnlyList<TaskCard> _activeTasks = [];
+    private IReadOnlyList<TaskSearchResult> _results = [];
+    private int _activeIndex;
+
+    /// <summary>The typed query, exposed as a test seam for the live filtering path.</summary>
+    public string Query => _query;
+
+    /// <summary>The current suggestions in relevance order.</summary>
+    public IReadOnlyList<TaskSearchResult> Results => _results;
+
+    /// <summary>The keyboard cursor into <see cref="Results"/>.</summary>
+    public int ActiveIndex => _activeIndex;
+
+    /// <summary>The active task set the dialog ranks, exposed for scope assertions.</summary>
+    public IReadOnlyList<TaskCard> ActiveTasks => _activeTasks;
+
+    private bool IsEmptyQuery => string.IsNullOrWhiteSpace(_query);
+
+    private string ActiveDescendantId =>
+        _results.Count > 0 && _activeIndex >= 0 && _activeIndex < _results.Count
+            ? ResultElementId(_activeIndex)
+            : string.Empty;
+
+    private static string ResultElementId(int index) => $"task-search-result-{index}";
+
+    protected override void OnParametersSet()
+    {
+        _activeTasks = TaskSearch.ActiveTasks(Tasks);
+        _results = TaskSearch.Search(Tasks, _query);
+        _activeIndex = Math.Clamp(_activeIndex, 0, Math.Max(0, _results.Count - 1));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            await _input.FocusAsync();
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone; there is nothing left to focus.
+        }
+        catch (InvalidOperationException)
+        {
+            // Static prerendering has no JS runtime.
+        }
+        catch (JSException)
+        {
+            // Focus is an enhancement; the keyboard handler still works once focused.
+        }
+    }
+
+    /// <summary>Replaces the query, re-ranks the live suggestions and resets the cursor.</summary>
+    public void SetQuery(string? query)
+    {
+        var next = query ?? string.Empty;
+        if (string.Equals(next, _query, StringComparison.Ordinal))
+        {
+            StateHasChanged();
+            return;
+        }
+
+        _query = next;
+        _activeIndex = 0;
+        _results = TaskSearch.Search(Tasks, _query);
+        StateHasChanged();
+    }
+
+    public Task OnInputAsync(ChangeEventArgs args)
+    {
+        SetQuery(args.Value?.ToString());
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Handles ↑/↓/Enter/Esc while the search input has focus.</summary>
+    public async Task HandleKeyDownAsync(KeyboardEventArgs args)
+    {
+        switch (args.Key)
+        {
+            case "ArrowDown":
+                MoveActive(1);
+                break;
+            case "ArrowUp":
+                MoveActive(-1);
+                break;
+            case "Enter":
+                await SelectActiveAsync();
+                break;
+            case "Escape":
+                await OnClose.InvokeAsync();
+                break;
+        }
+    }
+
+    /// <summary>Moves the keyboard cursor and keeps it inside the result list.</summary>
+    public void MoveActive(int delta)
+    {
+        if (_results.Count == 0)
+        {
+            return;
+        }
+
+        _activeIndex = Math.Clamp(_activeIndex + delta, 0, _results.Count - 1);
+        StateHasChanged();
+    }
+
+    /// <summary>Marks one suggestion as the keyboard/hover cursor.</summary>
+    public void SetActive(int index)
+    {
+        if (index < 0 || index >= _results.Count || index == _activeIndex)
+        {
+            return;
+        }
+
+        _activeIndex = index;
+        StateHasChanged();
+    }
+
+    /// <summary>Selects the current suggestion, closes the dialog and hands the task to Home.</summary>
+    public async Task SelectActiveAsync()
+    {
+        if (_results.Count == 0)
+        {
+            return;
+        }
+
+        await SelectAndCloseAsync(_results[_activeIndex].Task);
+    }
+
+    public async Task SelectAndCloseAsync(TaskCard task)
+    {
+        await OnSelect.InvokeAsync(task);
+        await OnClose.InvokeAsync();
+    }
+
+    public Task CloseAsync() => OnClose.InvokeAsync();
+
+    private string ResultClass(bool isActive) => isActive
+        ? "border-[#38bdf8]/55 bg-[#38bdf8]/[0.08]"
+        : "border-transparent bg-transparent hover:border-[#334155] hover:bg-[#172033]";
+
+    private static string MatchLabel(TaskSearchMatch match) => match switch
+    {
+        TaskSearchMatch.TitlePrefix => "Title prefix",
+        TaskSearchMatch.Title => "Title",
+        _ => "Matched field"
+    };
+
+    private static string DisplayStatus(TaskCard task) =>
+        task.ChildTaskCount > 0 && task.ChildTasksDone < task.ChildTaskCount
+            ? "Delegated"
+            : task.Status.ToString();
+
+    private static string StatusDot(TaskCard task) =>
+        task.ChildTaskCount > 0 && task.ChildTasksDone < task.ChildTaskCount
+            ? "bg-[#38bdf8]"
+            : task.Status switch
+            {
+                WorkItemStatus.Ready => "bg-sky-400",
+                WorkItemStatus.Running => "bg-[#a3e635]",
+                WorkItemStatus.Review => "bg-[#f472b6]",
+                WorkItemStatus.Blocked => "bg-[#f87171]",
+                WorkItemStatus.Done => "bg-emerald-400",
+                WorkItemStatus.Cancelled => "bg-[#64748b]",
+                _ => "bg-[#64748b]"
+            };
+
+    /// <summary>Renders a field with every query occurrence wrapped in a mark element.</summary>
+    private RenderFragment Highlighted(string? text) => builder =>
+    {
+        var sequence = 0;
+        foreach (var segment in TaskSearch.Highlight(text, _query))
+        {
+            if (segment.Highlighted)
+            {
+                builder.OpenElement(sequence++, "mark");
+                builder.AddAttribute(sequence++, "data-testid", "search-highlight");
+                builder.AddAttribute(sequence++, "class", "rounded bg-[#38bdf8]/20 px-0.5 text-[#bae6fd]");
+                builder.AddContent(sequence++, segment.Text);
+                builder.CloseElement();
+            }
+            else
+            {
+                builder.AddContent(sequence++, segment.Text);
+            }
+        }
+    };
+}
