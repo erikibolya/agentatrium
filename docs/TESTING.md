@@ -517,7 +517,9 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Reviewer-approved work is the only human-decidable state | `ReviewDecisionServiceTests.HumanDecision_CannotApproveOrRejectAReviewerRejectedRun` / `ReviewPanelRenderingTests.ReviewerReject_HidesTheHumanControlsAndExplainsTheAutomaticRetry` | ✅ |
 | Autonomous mode merges and prunes a reviewer-approved run | `ReviewGateTests.ExecuteOnce_WithAutonomousMode_ReviewerApproves_AutoMergesAndPrunes` / `ReviewDecisionServiceTests.AutonomousApprove_WithAMergeConflict_BlocksTheTaskInsteadOfWaitingForAHuman` | ✅ |
 | Review mode is a persisted project setting with an API and panel toggle | `LoopApiTests.ReviewMode_SwitchesBetweenHumanAndAutonomousAndRejectsUnknownModes` / `LoopPanelRenderingTests.ReviewMode_DefaultsToHumanAndTogglesFullAutonomyThroughThePanel` | ✅ |
-| Screenshot evidence is ignored, captured, listed and streamed | `ReviewEvidenceStoreTests.PrepareAsync_CreatesASelfIgnoringEvidenceFolder` / `CaptureAsync_CopiesImagesAndNormalizesTheManifestCaptions` / `OpenAsync_RejectsPathTraversalAndUnknownFiles` / `ReviewApiTests.Evidence_ListsAndStreamsTheCapturedScreenshot` / `ReviewPanelRenderingTests.Screenshots_RenderAGalleryWithTitlesCaptionsAndTheEvidenceUrl` | ✅ |
+| Screenshot evidence is ignored, captured, listed and streamed | `ReviewEvidenceStoreTests.PrepareAsync_CreatesASelfIgnoringEvidenceFolderForALocalRun` / `CaptureAsync_CopiesImagesAndNormalizesTheManifestCaptions` / `OpenAsync_RejectsPathTraversalAndUnknownFiles` / `ReviewApiTests.Evidence_ListsAndStreamsTheCapturedScreenshot` / `ReviewPanelRenderingTests.Screenshots_RenderAGalleryWithTitlesCaptionsAndTheEvidenceUrl` | ✅ |
+| Worker evidence is prepared and uploaded on the worker, never on the app host | `ReviewEvidenceStoreTests.RemoteRun_PreparesAndCapturesOnTheWorkerWithoutTouchingItsHostPath` / `WorkerEvidenceCommandTests.PrepareAndCapture_RunOnTheWorkerAndUploadTheManifest` / `WorkerGitWorktreeServiceTests.Evidence_IsUploadedFromTheWorkerIntoTheServerStore` | ✅ |
+| Worker evidence failure keeps the review and records a visible notice | `ReviewEvidenceStoreTests.RemoteFailure_KeepsThePreviousGalleryAndReturnsAClearWarning` / `ReviewGateTests.WorkerEvidenceFailure_DoesNotFailTheReviewAndRecordsAVisibleNotice` / `ReviewPanelRenderingTests.EvidenceNotice_RendersWhenTheWorkerCouldNotProvideScreenshots` | ✅ |
 | Reviewer verdict, human merge and prune | `ReviewGateTests.ExecuteOnce_Success_LeavesTheTaskInReviewAndPersistsTheReviewerVerdict` / `ReviewDecisionServiceTests.Approve_MergesIntoTheDefaultBranchTransitionsToDoneAndPrunes` / `ReviewApiTests.Approve_MergesPrunesAndASecondApproveIsIdempotent` | ✅ |
 | Project settings read/write, validation and the real settings page | `ProjectSettingsServiceTests.GetAsync_ReturnsTheProjectRolesAndAgents` / `UpdateProjectAsync_PersistsEveryEditableField` / `AddUpdateAndRemoveAgent_PersistsTheProjectRosterAndModelOverride` / `Validation_RejectsDuplicateDeskInvalidModelAndAnUnknownReviewerRole` / `UpdateRoleAsync_ChangesTheFallbackModelAndValidatesThePermissionsJson` / `RemoveAgentAsync_RefusesAnAgentWithRunHistory` / `SettingsPage_RendersThePersistedProjectAndSavesThroughTheRealFormMethod` | ✅ |
 | Worker registry hashes tokens, tracks presence and validates repositories | `WorkerRegistryServiceTests.CreateAsync_ReturnsTheTokenOnceAndStoresOnlyItsHash` / `HeartbeatAsync_UpdatesPresenceAndRepositoriesAndOnlineWindow` / `HeartbeatAsync_RejectsUnknownAndRevokedTokens` / `CreateAsync_RejectsADuplicateName` | ✅ |
@@ -753,8 +755,12 @@ builder and reviewer sessions return different answers.
   no approval exists and the worktree is kept.
 - Missing reviewer role: typed `ReviewerRoleMissing`, a pending approval, one builder session and
   the policy retries it automatically.
-- The evidence store test runs against a real git repository: `.agentatrium/evidence` is ignored,
-  the manifest captions survive the durable copy, and path traversal is rejected.
+- The evidence store test runs against a real git repository: a local `.agentatrium/evidence` is
+  ignored, the manifest captions survive the server-managed copy, and path traversal is rejected.
+- A worker-owned run delegates preparation and capture to the worker command bridge; the app never
+  creates or reads the worker's host worktree path. A worker upload stores the images and manifest
+  under the configured server evidence root and the gallery reads that root. A failed worker capture
+  keeps the previous gallery, adds a visible notice to the review payload and never fails the review.
 - Default options: `AutoCompleteReview=false`, `ReviewTimeoutSeconds=900`,
   `ReviewerRoleName="Reviewer"`.
 

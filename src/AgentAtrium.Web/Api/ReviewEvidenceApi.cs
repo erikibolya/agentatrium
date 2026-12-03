@@ -34,13 +34,12 @@ public static class ReviewEvidenceApi
             IReviewEvidenceStore evidence,
             CancellationToken cancellationToken) =>
         {
-            var project = await LoadProjectAsync(factory, runId, cancellationToken);
-            if (project is null)
+            if (!await RunExistsAsync(factory, runId, cancellationToken))
             {
                 return Results.NotFound();
             }
 
-            var screenshots = await evidence.ListAsync(project.RepoPath, runId, cancellationToken);
+            var screenshots = await evidence.ListAsync(runId, cancellationToken);
             return Results.Ok(new ReviewEvidenceListResponse(
                 runId,
                 screenshots.Select(screenshot => new ReviewScreenshotResponse(
@@ -59,13 +58,12 @@ public static class ReviewEvidenceApi
             IReviewEvidenceStore evidence,
             CancellationToken cancellationToken) =>
         {
-            var project = await LoadProjectAsync(factory, runId, cancellationToken);
-            if (project is null)
+            if (!await RunExistsAsync(factory, runId, cancellationToken))
             {
                 return Results.NotFound();
             }
 
-            var file = await evidence.OpenAsync(project.RepoPath, runId, fileName, cancellationToken);
+            var file = await evidence.OpenAsync(runId, fileName, cancellationToken);
             return file is null
                 ? Results.NotFound()
                 : Results.File(file.Path, file.ContentType, enableRangeProcessing: true);
@@ -74,7 +72,7 @@ public static class ReviewEvidenceApi
         return app;
     }
 
-    private static async Task<ProjectPath?> LoadProjectAsync(
+    private static async Task<bool> RunExistsAsync(
         IDbContextFactory<AtriumDbContext> factory,
         Guid runId,
         CancellationToken cancellationToken)
@@ -82,10 +80,6 @@ public static class ReviewEvidenceApi
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         return await db.Runs
             .AsNoTracking()
-            .Where(run => run.Id == runId)
-            .Select(run => new ProjectPath(run.Task.Project.RepoPath))
-            .FirstOrDefaultAsync(cancellationToken);
+            .AnyAsync(run => run.Id == runId, cancellationToken);
     }
-
-    private sealed record ProjectPath(string RepoPath);
 }

@@ -249,7 +249,9 @@ public sealed class RunExecutor(
                 "The task lease could not be renewed before the OpenCode session started.");
         }
 
-        var evidencePath = await reviewEvidence.PrepareAsync(handle.Path, cancellationToken);
+        // The evidence folder lives in the builder's worktree. For a worker-owned run the worker
+        // creates it; the app container must never create the worker's host path.
+        var evidencePath = await reviewEvidence.PrepareAsync(handle.Path, run.WorkerId, cancellationToken);
         var promptWorktree = await workerPaths.MapAsync(run.WorkerId, handle.Path, cancellationToken);
         var promptRepository = await workerPaths.MapAsync(run.WorkerId, project.RepoPath, cancellationToken);
         var promptEvidence = await workerPaths.MapAsync(run.WorkerId, evidencePath, cancellationToken);

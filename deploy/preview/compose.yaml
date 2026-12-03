@@ -74,6 +74,10 @@ services:
       OpenCode__Username: opencode
       OpenCode__Password: ${OPENCODE_PASSWORD:?set OPENCODE_PASSWORD in deploy/preview/.env}
 
+      # Captured review screenshots live on the server, never in a worker checkout. The preview
+      # keeps them in the mounted clone so they survive an app container restart.
+      Evidence__RootPath: /workspace/.atrium/evidence
+
     volumes:
       # Read-write on purpose: the supervisor creates worktrees, commits and verify output under
       # this preview clone. The dedicated opencode service mounts the same path, so session

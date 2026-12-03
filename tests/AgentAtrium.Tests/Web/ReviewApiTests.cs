@@ -96,17 +96,21 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
             Database,
             repo,
             reviewerVerdict: ReviewVerdict.Approve);
-        var store = new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance);
-        var source = await store.PrepareAsync(scenario.Handle.Path);
+        var store = new ReviewEvidenceStore(
+            NullLogger<ReviewEvidenceStore>.Instance,
+            Options.Create(new ReviewEvidenceOptions { RootPath = Path.Combine(repo.Path, "server-evidence") }));
+        var source = await store.PrepareAsync(scenario.Handle.Path, workerId: null);
         await File.WriteAllBytesAsync(Path.Combine(source, "office.png"), [137, 80, 78, 71]);
         await File.WriteAllTextAsync(
             Path.Combine(source, ReviewEvidenceStore.ManifestFileName),
             """
             {"items":[{"file":"office.png","title":"Office","caption":"New palette."}]}
             """);
-        await store.CaptureAsync(scenario.Run, scenario.Project);
+        await store.CaptureAsync(scenario.Run);
 
-        await using var host = await ReviewApiHost.StartAsync(Database);
+        await using var host = await ReviewApiHost.StartAsync(
+            Database,
+            Path.Combine(repo.Path, "server-evidence"));
 
         var list = await host.Client.GetFromJsonAsync<ReviewEvidenceListResponse>(
             $"/api/runs/{scenario.Run.Id}/evidence");
@@ -361,7 +365,7 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
 
         public HttpClient Client => _client;
 
-        public static async Task<ReviewApiHost> StartAsync(DatabaseHarness database)
+        public static async Task<ReviewApiHost> StartAsync(DatabaseHarness database, string? evidenceRoot = null)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -390,7 +394,9 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
             builder.Services.AddSingleton<IWorktreeService>(
                 new GitWorktreeService(NullLogger<GitWorktreeService>.Instance));
             builder.Services.AddSingleton<IReviewEvidenceStore>(
-                new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance));
+                new ReviewEvidenceStore(
+                    NullLogger<ReviewEvidenceStore>.Instance,
+                    Options.Create(new ReviewEvidenceOptions { RootPath = evidenceRoot })));
             builder.Services.AddSingleton<IReviewDecisionCoordinator>(
                 new ReviewDecisionCoordinator(
                     factory,

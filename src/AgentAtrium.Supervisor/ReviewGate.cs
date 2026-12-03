@@ -174,13 +174,16 @@ public sealed class ReviewGate(
         }
 
         // Copy the builder's ignored visual evidence before the reviewer session. A capture failure
-        // is never allowed to invalidate an otherwise valid review.
+        // is never allowed to invalidate an otherwise valid review; it becomes a visible notice.
+        string? evidenceWarning = null;
         try
         {
-            await evidence.CaptureAsync(context.Run, context.Project, CancellationToken.None);
+            var capture = await evidence.CaptureAsync(context.Run, CancellationToken.None);
+            evidenceWarning = capture.Warning;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            evidenceWarning = "The run's visual evidence could not be captured: " + ex.Message;
             logger.LogWarning(ex, "Visual evidence for run {RunId} could not be captured.", context.Run.Id);
         }
 
@@ -409,6 +412,7 @@ public sealed class ReviewGate(
                 context.Run.VerifyDurationMs,
                 Cap(context.Run.VerifyStdout, VerifyExcerptCap),
                 Cap(context.Run.VerifyStderr, VerifyExcerptCap)),
+            EvidenceNotice = evidenceWarning,
             CreatedAt = now,
             CostUsd = stats?.Cost ?? 0m,
             Tokens = stats?.Tokens ?? 0
@@ -713,6 +717,7 @@ public sealed class ReviewGate(
                     findings = payload.Findings.Count,
                     errorCode = payload.ErrorCode,
                     error = payload.Error,
+                    evidenceNotice = payload.EvidenceNotice,
                     reviewer = payload.Reviewer.AgentName,
                     sessionId = payload.Reviewer.SessionId,
                     commitSha = payload.CommitSha
@@ -733,7 +738,7 @@ public sealed class ReviewGate(
         CancellationToken cancellationToken)
     {
         var worktree = context.Run.WorktreePath!;
-        var evidence = Path.Combine(worktree, ".agentatrium", "evidence");
+        var evidence = ReviewEvidenceLimits.EvidencePathUnder(worktree);
         var promptWorktree = await workerPaths.MapAsync(context.Run.WorkerId, worktree, cancellationToken);
         var promptRepository = await workerPaths.MapAsync(
             context.Run.WorkerId,

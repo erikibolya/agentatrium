@@ -63,6 +63,30 @@ public sealed record WorkerFileWriteRequest(string Path, string Base64, bool Ove
 /// <summary>Result of a worker file write.</summary>
 public sealed record WorkerFileWriteResult(string Path, int Bytes);
 
+/// <summary>Prepare or read a worker-local evidence folder.</summary>
+public sealed record WorkerEvidencePathRequest(string Path);
+
+/// <summary>The worker-local evidence folder that was created.</summary>
+public sealed record WorkerEvidencePathResult(string Path);
+
+/// <summary>
+/// One screenshot the worker read from the builder's evidence folder. The bytes travel as base64 so
+/// the server never needs to mount or reach the worker's filesystem.
+/// </summary>
+public sealed record WorkerEvidenceFile(string FileName, string Base64, long ByteLength);
+
+/// <summary>
+/// The complete evidence folder as captured by the worker: the optional builder manifest plus the
+/// accepted image files. An absent folder is an empty snapshot, not a failure.
+/// </summary>
+public sealed record WorkerEvidenceSnapshot(
+    string Path,
+    string? ManifestJson,
+    IReadOnlyList<WorkerEvidenceFile> Files)
+{
+    public static WorkerEvidenceSnapshot Empty(string path) => new(path, null, []);
+}
+
 /// <summary>Result of a worker process command.</summary>
 public sealed record WorkerProcessResult(
     int ExitCode,
