@@ -258,6 +258,38 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_DetailSidebar_IsTheSingleScrollContainerForLongTaskText()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "A task with a lot of detail",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null);
+        var task = snapshot.Tasks.Single();
+        snapshot = snapshot with
+        {
+            Tasks = [task with { Description = string.Join(" ", Enumerable.Repeat("Long detail", 120)) }]
+        };
+
+        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var sidebar = ExtractTag(html, "data-testid=\"board-detail-sidebar\"");
+        Assert.Contains("overflow-y-auto", sidebar);
+        Assert.Contains("min-h-0", sidebar);
+
+        var agentPanel = ExtractTag(html, "data-testid=\"agent-run-panel\"");
+        Assert.DoesNotContain("overflow-y-auto", agentPanel);
+    }
+
+    private static string ExtractTag(string html, string marker)
+    {
+        var start = html.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Missing {marker}.");
+        var end = html.IndexOf('>', start);
+        Assert.True(end > start, $"The tag containing {marker} did not close.");
+        return html[start..end];
+    }
+
+    [Fact]
     public async Task Home_SelectedTask_RendersThePersistedRunDetailAndEventTimeline()
     {
         var run = new TaskRunEvidence(RunIdA, RunStatus.Failed, 2, "VerifyFailed", 1, null, "atrium/live-board", 0.84m, Now.AddMinutes(-10), Now.AddMinutes(-2));

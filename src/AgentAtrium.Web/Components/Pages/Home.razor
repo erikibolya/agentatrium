@@ -273,10 +273,10 @@ else
 
             @if (_view == "board")
             {
-                <aside data-testid="board-detail-sidebar" class="hidden w-[400px] shrink-0 flex-col border-l border-[#334155] bg-[#111827]/50 xl:flex">
+                <aside data-testid="board-detail-sidebar" class="hidden h-full min-h-0 w-[400px] shrink-0 flex-col overflow-y-auto border-l border-[#334155] bg-[#111827]/50 scrollbar-thin xl:flex">
                 @if (SelectedTask is { } selectedTask)
                 {
-                    <div class="border-b border-[#334155] p-5">
+                    <div class="shrink-0 border-b border-[#334155] p-5">
                         <div class="flex items-start justify-between gap-3">
                             <div class="min-w-0">
                                 <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Selected task</p>
@@ -324,7 +324,7 @@ else
                         }
                     </div>
 
-                    <div class="flex-1 overflow-y-auto p-5 scrollbar-thin" data-testid="task-run-panel" data-run-id="@(_runDetail?.Id)">
+                    <div class="p-5" data-testid="task-run-panel" data-run-id="@(_runDetail?.Id)">
                         <div class="flex items-center justify-between gap-2">
                             <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Run evidence</p>
                             @if (selectedTask.LatestRun is { } latestRun)
@@ -443,7 +443,7 @@ else
                             <p class="mt-2 font-mono text-[11px] text-[#94a3b8]">Desk @(selectedAgent.DeskIndex + 1) · $@selectedAgent.CostToday.ToString("0.00", CultureInfo.InvariantCulture) today</p>
                         </div>
                     </div>
-                    <div class="flex-1 overflow-y-auto p-5 scrollbar-thin" data-testid="agent-run-panel">
+                    <div class="p-5" data-testid="agent-run-panel">
                         <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Run evidence</p>
                         <p data-testid="no-run-selected" class="mt-3 text-[14px] leading-6 text-[#94a3b8]">No run selected.</p>
                         <p class="mt-1 text-[12px] leading-5 text-[#64748b]">
