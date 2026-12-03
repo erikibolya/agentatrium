@@ -30,6 +30,13 @@ public sealed class Project
     /// </summary>
     public decimal? DailyBudgetUsd { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>
+    /// Set when a human archives the project. An archived project is hidden from the project
+    /// directory and the supervisor, cannot be claimed from, and keeps every task, run, agent and
+    /// workspace artifact as read-only history. Restore clears it.
+    /// </summary>
+    public DateTimeOffset? ArchivedAt { get; set; }
     public List<AgentInstance> Agents { get; set; } = [];
     public List<TaskItem> Tasks { get; set; } = [];
     public ProjectLoop? Loop { get; set; }
@@ -61,6 +68,16 @@ public static class ProjectLoopActors
     public const string Supervisor = "supervisor";
     public const string Migration = "migration";
     public const string Seed = "seed";
+}
+
+/// <summary>
+/// The only actor allowed to archive, restore or permanently delete a project. The lifecycle
+/// service rejects every other actor before it reads or writes project state; agents, the
+/// supervisor and API clients have no lifecycle method.
+/// </summary>
+public static class ProjectLifecycleActors
+{
+    public const string Human = "human";
 }
 
 public sealed class Role

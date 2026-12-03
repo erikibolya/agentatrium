@@ -52,6 +52,12 @@ public sealed class DapperTaskQueue(
             FOR UPDATE SKIP LOCKED
             LIMIT 1
         )
+          AND EXISTS (
+              SELECT 1
+              FROM "Projects"
+              WHERE "Id" = @projectId
+                AND "ArchivedAt" IS NULL
+          )
         RETURNING *;
         """;
 
@@ -108,7 +114,13 @@ public sealed class DapperTaskQueue(
         WHERE "ProjectId" = @projectId
           AND "Status" = 'Ready'
           AND "AvailableAt" <= @now
-          AND "Attempts" < "MaxAttempts";
+          AND "Attempts" < "MaxAttempts"
+          AND EXISTS (
+              SELECT 1
+              FROM "Projects"
+              WHERE "Id" = @projectId
+                AND "ArchivedAt" IS NULL
+          );
         """;
 
     private const string NextReadyAtSql = """
@@ -116,7 +128,13 @@ public sealed class DapperTaskQueue(
         FROM "TaskItems"
         WHERE "ProjectId" = @projectId
           AND "Status" = 'Ready'
-          AND "Attempts" < "MaxAttempts";
+          AND "Attempts" < "MaxAttempts"
+          AND EXISTS (
+              SELECT 1
+              FROM "Projects"
+              WHERE "Id" = @projectId
+                AND "ArchivedAt" IS NULL
+          );
         """;
 
     private const string SelectExpiredSql = """

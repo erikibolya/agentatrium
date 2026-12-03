@@ -28,6 +28,11 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.BudgetUsd).HasPrecision(18, 2);
             entity.Property(x => x.DailyBudgetUsd).HasPrecision(18, 2);
             entity.HasIndex(x => x.Name).IsUnique();
+            // The active-project queries (directory, board default, supervisor selector) all
+            // filter on this column; a partial index keeps the common active path cheap.
+            entity.HasIndex(x => x.ArchivedAt)
+                .HasDatabaseName("ix_projects_archived_at")
+                .HasFilter("\"ArchivedAt\" IS NULL");
         });
 
         modelBuilder.Entity<Role>(entity =>
