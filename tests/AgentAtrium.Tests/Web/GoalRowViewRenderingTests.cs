@@ -49,8 +49,42 @@ public sealed class GoalRowViewRenderingTests
         Assert.Contains("aria-expanded=\"true\"", html);
     }
 
-    private static async Task<string> RenderAsync(bool expanded)
+    [Fact]
+    public async Task CollapsedGoal_WithARunningChild_ShowsTheWorkingBadgeNextToTheGoalPill()
     {
+        var html = WebUtility.HtmlDecode(await RenderAsync(expanded: false));
+
+        Assert.Contains("data-testid=\"row-goal-active-badge\"", html);
+        Assert.Contains("Working · 1 step", html);
+        Assert.Contains("1 of 2 steps is being worked on", html);
+        Assert.Contains("animate-pulse", html);
+        Assert.DoesNotContain("Working · 1 steps", html);
+
+        // The badge sits right after the existing Goal x/y pill, the row stays collapsed and
+        // the goal keeps its Delegated status instead of turning into a running task.
+        Assert.True(
+            html.IndexOf("data-testid=\"row-goal-badge\"", StringComparison.Ordinal) <
+            html.IndexOf("data-testid=\"row-goal-active-badge\"", StringComparison.Ordinal));
+        Assert.Contains("Goal 1/2", html);
+        Assert.Contains("data-display-status=\"Delegated\"", html);
+        Assert.DoesNotContain("data-testid=\"goal-steps\"", html);
+    }
+
+    [Fact]
+    public async Task CollapsedGoal_WithoutARunningChild_HidesTheWorkingBadge()
+    {
+        var html = WebUtility.HtmlDecode(await RenderAsync(expanded: false, withRunningChild: false));
+
+        Assert.Contains("data-testid=\"row-goal-badge\"", html);
+        Assert.DoesNotContain("data-testid=\"row-goal-active-badge\"", html);
+        Assert.DoesNotContain("Working ·", html);
+    }
+
+    private static async Task<string> RenderAsync(bool expanded, bool withRunningChild = true)
+    {
+        var childStatuses = withRunningChild
+            ? new[] { WorkItemStatus.Running, WorkItemStatus.Ready }
+            : [WorkItemStatus.Ready, WorkItemStatus.Done];
         var goal = new TaskCard(
             GoalId,
             "Vrchní menu",
@@ -65,14 +99,15 @@ public sealed class GoalRowViewRenderingTests
             Now.AddHours(-1),
             LatestRun: null,
             ChildTaskCount: 2,
-            ChildTasksDone: 1);
+            ChildTasksDone: 1,
+            ChildTasksRunning: withRunningChild ? 1 : 0);
         var children = new[]
         {
             new TaskCard(
                 ChildA,
                 "Unify the top menu",
                 "Programmer",
-                WorkItemStatus.Running,
+                childStatuses[0],
                 2,
                 "Milo",
                 "MI",
@@ -87,7 +122,7 @@ public sealed class GoalRowViewRenderingTests
                 ChildB,
                 "Prove the menu",
                 "QA",
-                WorkItemStatus.Ready,
+                childStatuses[1],
                 3,
                 null,
                 null,

@@ -47,7 +47,8 @@ public sealed record TaskCard(
     Guid? ParentTaskId = null,
     string? ParentTitle = null,
     int ChildTaskCount = 0,
-    int ChildTasksDone = 0);
+    int ChildTasksDone = 0,
+    int ChildTasksRunning = 0);
 
 /// <summary>
 /// The newest persisted run of a task, projected for the board card. It carries only columns
