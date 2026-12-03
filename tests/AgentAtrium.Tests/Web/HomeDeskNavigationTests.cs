@@ -232,8 +232,11 @@ public sealed class HomeDeskNavigationTests
             services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
             var js = new FakeJSRuntime();
             services.AddSingleton<IJSRuntime>(js);
+            services.AddSingleton<NavigationManager>(new AcceptanceNavigationManager());
             services.AddSingleton<IDashboardService>(new FixedDashboardService(snapshot));
             services.AddSingleton<IRunQueryService>(new FakeRunQueryService());
+            services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
+            services.AddSingleton<IProjectDirectory>(new EmptyProjectDirectory());
             services.AddSingleton(transcriptService);
             OfficeTestSupport.AddLoopServices(services);
             services.AddSingleton<IReviewService, StubReviewService>();
@@ -284,5 +287,20 @@ public sealed class HomeDeskNavigationTests
     {
         public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<DashboardSnapshot?>(snapshot);
+    }
+
+    private sealed class StubTaskIntakeService : ITaskIntakeService
+    {
+        public Task<IntakeResult> CreateAsync(
+            Guid projectId,
+            string message,
+            IReadOnlyList<IntakeAttachment> attachments,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(IntakeResult.Created(Guid.NewGuid()));
+    }
+
+    private sealed class AcceptanceNavigationManager : NavigationManager
+    {
+        public AcceptanceNavigationManager() => Initialize("http://localhost/office", "http://localhost/office");
     }
 }
