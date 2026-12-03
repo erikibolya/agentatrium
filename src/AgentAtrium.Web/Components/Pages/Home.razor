@@ -183,21 +183,49 @@ else
                     }
 
                     <section class="mt-4 space-y-2" data-testid="board">
-                        <div class="flex items-end justify-between gap-3 px-1">
-                            <div>
-                                <p class="font-mono text-[11px] uppercase tracking-[0.18em] text-[#94a3b8]">Active tasks</p>
-                                <p class="mt-0.5 text-[11px] text-[#64748b]">Everything that is not finished yet · review and blocked first</p>
+                        <div class="flex flex-wrap items-end justify-between gap-3 px-1">
+                            <div role="tablist" aria-label="Board tasks" class="inline-flex items-center gap-1 rounded-xl border border-[#334155] bg-[#172033] p-1">
+                                <button type="button"
+                                        role="tab"
+                                        id="board-tab-active"
+                                        data-testid="board-tab-active"
+                                        aria-selected="@(IsBoardTab("active") ? "true" : "false")"
+                                        aria-controls="board-panel"
+                                        class="@BoardTabClass("active")"
+                                        @onclick='() => SelectBoardTab("active")'>
+                                    <span class="h-2 w-2 rounded-full bg-sky-400"></span>
+                                    <span>Active</span>
+                                    <span data-testid="board-tab-active-count"
+                                          class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("active") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@ActiveTasks.Count</span>
+                                </button>
+                                <button type="button"
+                                        role="tab"
+                                        id="board-tab-done"
+                                        data-testid="board-tab-done"
+                                        aria-selected="@(IsBoardTab("done") ? "true" : "false")"
+                                        aria-controls="board-panel"
+                                        class="@BoardTabClass("done")"
+                                        @onclick='() => SelectBoardTab("done")'>
+                                    <span class="h-2 w-2 rounded-full bg-emerald-400"></span>
+                                    <span>Done</span>
+                                    <span data-testid="board-tab-done-count"
+                                          class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("done") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@DoneTasks.Count</span>
+                                </button>
                             </div>
-                            <span class="rounded-full border border-[#334155] bg-[#172033] px-2 py-0.5 font-mono text-[11px] text-[#94a3b8]">@ActiveTasks.Count</span>
+                            <p class="text-[11px] text-[#64748b]">@(IsBoardTab("active") ? "Everything that is not finished yet · review and blocked first" : "Newest first · shipped this cycle")</p>
                         </div>
 
-                        @if (ActiveTasks.Count == 0)
-                        {
-                            <div class="rounded-xl border border-dashed border-[#334155] px-4 py-8 text-center text-[12px] text-[#64748b]">No active tasks.</div>
-                        }
-                        else
-                        {
-                            @foreach (var task in ActiveTasks)
+                        <div id="board-panel"
+                             role="tabpanel"
+                             data-testid="board-panel"
+                             data-board-tab="@_boardTab"
+                             aria-labelledby="@($"board-tab-{_boardTab}")"
+                             class="space-y-2">
+                            @if (BoardTasks.Count == 0)
+                            {
+                                <div class="rounded-xl border border-dashed border-[#334155] px-4 py-8 text-center text-[12px] text-[#64748b]">@BoardEmptyText</div>
+                            }
+                            @foreach (var task in BoardTasks)
                             {
                                 @if (task.ChildTaskCount > 0)
                                 {
@@ -215,45 +243,7 @@ else
                                     <TaskRowView Task="task" Selected="IsTaskSelected(task)" OnSelect="SelectTaskAsync" />
                                 }
                             }
-                        }
-
-                        <details class="mt-5 rounded-2xl border border-[#334155] bg-[#111827]/70" data-testid="done-tasks">
-                            <summary class="flex cursor-pointer list-none items-center justify-between gap-3 px-3 py-2.5 [&::-webkit-details-marker]:hidden">
-                                <span class="flex items-center gap-2">
-                                    <span class="h-2 w-2 rounded-full bg-emerald-400"></span>
-                                    <span class="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#e2e8f0]">Done</span>
-                                    <span class="rounded-full border border-[#334155] bg-[#1e293b] px-1.5 py-0.5 font-mono text-[10px] text-[#94a3b8]">@DoneTasks.Count</span>
-                                </span>
-                                <span class="text-[10px] text-[#64748b]">Newest first · click to expand</span>
-                            </summary>
-                            <div class="space-y-2 border-t border-[#334155] p-2">
-                                @if (DoneTasks.Count == 0)
-                                {
-                                    <p class="px-2 py-4 text-center text-[12px] text-[#64748b]">Nothing has shipped yet.</p>
-                                }
-                                else
-                                {
-                                    @foreach (var task in DoneTasks)
-                                    {
-                                        @if (task.ChildTaskCount > 0)
-                                        {
-                                            <GoalRowView Goal="task"
-                                                         Children="ChildTasksOf(task)"
-                                                         Expanded="@_expandedGoalIds.Contains(task.Id)"
-                                                         Selected="IsTaskSelected(task)"
-                                                         SelectedTaskId="_selectedTaskId"
-                                                         OnToggle="ToggleGoal"
-                                                         OnSelect="SelectTaskAsync"
-                                                         OnSelectChild="SelectTaskAsync" />
-                                        }
-                                        else
-                                        {
-                                            <TaskRowView Task="task" Selected="IsTaskSelected(task)" OnSelect="SelectTaskAsync" />
-                                        }
-                                    }
-                                }
-                            </div>
-                        </details>
+                        </div>
                     </section>
                 </div>
             </main>
@@ -555,6 +545,7 @@ else
     private DashboardSnapshot? _snapshot;
     private bool _loading = true;
     private string _view = "board";
+    private string _boardTab = "active";
     private Guid? _selectedAgentId;
     private Guid? _selectedTaskId;
     private RunDetail? _runDetail;
@@ -941,6 +932,7 @@ else
         _snapshot = null;
         _selectedAgentId = null;
         _selectedTaskId = null;
+        _boardTab = "active";
         ClearRunDetail();
         _lastGoodAt = null;
     }
@@ -973,6 +965,13 @@ else
                 .OrderByDescending(task => task.LatestRun?.EndedAt ?? task.CreatedAt)
                 .ThenBy(task => task.Priority)
                 .ToArray();
+
+    /// <summary>The one list the tab panel draws; the other tab's tasks stay out of the DOM.</summary>
+    private IReadOnlyList<TaskCard> BoardTasks => IsBoardTab("active") ? ActiveTasks : DoneTasks;
+
+    private string BoardEmptyText => IsBoardTab("active") ? "No active tasks." : "Nothing has shipped yet.";
+
+    private bool IsBoardTab(string tab) => string.Equals(_boardTab, tab, StringComparison.Ordinal);
 
     /// <summary>A goal remains a feature in progress until every child is finished.</summary>
     private static bool IsIncompleteGoal(TaskCard task) =>
@@ -1054,6 +1053,7 @@ else
         ProjectId = projectId;
         _selectedAgentId = null;
         _selectedTaskId = null;
+        _boardTab = "active";
         ClearRunDetail();
         await ReplaceUrlAsync(projectId);
         await RefreshAsync();
@@ -1348,6 +1348,26 @@ else
 
     /// <summary>Switches to the office and keeps the address bar addressable.</summary>
     public Task ShowOfficeAsync() => SetViewAsync("office");
+
+    /// <summary>
+    /// Switches the board panel between Active and Done. Selection, run evidence and expanded goals
+    /// are component state, so they survive the switch; only the drawn list changes.
+    /// </summary>
+    public void SelectBoardTab(string tab)
+    {
+        if (!string.Equals(tab, "active", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(tab, "done", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _boardTab = tab.ToLowerInvariant();
+    }
+
+    private string BoardTabClass(string tab) =>
+        IsBoardTab(tab)
+            ? "inline-flex items-center gap-2 rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-1.5 text-[12px] font-semibold text-[#7dd3fc] transition"
+            : "inline-flex items-center gap-2 rounded-lg border border-transparent px-3 py-1.5 text-[12px] font-medium text-[#94a3b8] transition hover:border-[#334155] hover:text-[#e2e8f0]";
 
     private async Task SetViewAsync(string view)
     {

@@ -3,7 +3,7 @@
 **A self-hosted operations floor for autonomous AI agents.**
 
 AgentAtrium is a .NET/Blazor control room for a team of AI agents. Each agent has a role, a project and a desk. The board shows what is queued, what is running and what needs a human. The office view is the same state, drawn as a pixel floor. Underneath, OpenCode provides the agent runtime, sessions and tools.
-The board now has two lists: Active holds queued and running work, and Done holds finished work.
+The board now has Active and Done tabs: Active holds queued and running work, and Done holds finished work.
 
 > Status: the supervisor loop and the review gate are real. The supervisor claims ready tasks from PostgreSQL, runs them in retained git worktrees through OpenCode, verifies the result and leaves the task in Review with a read-only reviewer verdict stored on an `Approval` row. A human approves the run on the board or run page: AgentAtrium merges the run branch into the project default branch with `--no-ff`, moves the task to Done and only then prunes the worktree and branch. A reject returns the task to Ready (or Blocked at the attempt budget) with the reviewer findings and human feedback in the next prompt. The merge never targets `main`/`master`; a conflict is aborted and typed. Before each claim the supervisor enforces the loop deadline, the project and daily budgets and the consecutive-failure streak, and it waits for a retry backoff instead of treating it as an empty queue. Expired leases are recovered on startup and on a periodic timer, even while a loop is stopped. The board and the full-bleed pixel office refresh live from the same persisted state; a failed read pauses both views and keeps the last good snapshot. Run evidence and review decisions link to `/runs/{id}`.
 
