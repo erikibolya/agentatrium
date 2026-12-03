@@ -258,6 +258,247 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_NewTask_ModalShowsThePasteHintAndKeepsTheTextBinding()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+
+        await BoundedWait.UntilAsync(
+            () => host.Js.Module.CallsFor("init").Any(call => (call.Args?[0] as string) == "intake-composer"),
+            "the composer paste bridge");
+
+        Assert.Contains("id=\"intake-composer\"", host.Html);
+        Assert.Contains("data-testid=\"intake-paste-hint\"", host.Html);
+        Assert.Contains("Paste images or files with Ctrl+V", host.Html);
+
+        var init = Assert.Single(host.Js.Module.CallsFor("init"));
+        Assert.Equal("intake-composer", init.Args?[0] as string);
+        Assert.IsType<DotNetObjectReference<Home>>(init.Args?[1]);
+
+        await host.InvokeAsync(() => host.Page.IntakeText = "Keep this message in the textarea");
+
+        Assert.Contains("data-testid=\"new-task-message\"", host.Html);
+        Assert.Contains("Keep this message in the textarea", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_PasteAddsAnImagePreviewAndAFileChip()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+        [
+            Pasted("pasted-shot.png", "image/png", [0x89, 0x50, 0x4E, 0x47]),
+            Pasted("notes.txt", "text/plain", "hello"u8.ToArray())
+        ]));
+
+        Assert.Equal(2, host.Page.IntakeAttachments.Count);
+        Assert.Equal("pasted-shot.png", host.Page.IntakeAttachments[0].FileName);
+        Assert.Equal("notes.txt", host.Page.IntakeAttachments[1].FileName);
+
+        Assert.Contains("data:image/png;base64,", host.Html);
+        Assert.Contains("pasted-shot.png", host.Html);
+        Assert.Contains(">FILE</span>", host.Html);
+        Assert.Contains("notes.txt", host.Html);
+        Assert.DoesNotContain("data-testid=\"new-task-error\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_PasteRejectsTheSixthAttachmentWithTheFiveAttachmentError()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+        [
+            Pasted("one.txt", "text/plain", [1]),
+            Pasted("two.txt", "text/plain", [2]),
+            Pasted("three.txt", "text/plain", [3]),
+            Pasted("four.txt", "text/plain", [4]),
+            Pasted("five.txt", "text/plain", [5])
+        ]));
+        Assert.Equal(5, host.Page.IntakeAttachments.Count);
+
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+            [Pasted("six.txt", "text/plain", [6])]));
+
+        Assert.Equal(5, host.Page.IntakeAttachments.Count);
+        Assert.DoesNotContain("six.txt", host.Page.IntakeAttachments.Select(a => a.FileName));
+        Assert.Contains("At most 5 attachments are allowed.", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_PasteRejectsAFileOverFiveMegabytes()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+        [
+            Pasted("too-big.bin", "application/octet-stream",
+                new byte[TaskIntakeService.MaxAttachmentBytes + 1])
+        ]));
+
+        Assert.Empty(host.Page.IntakeAttachments);
+        Assert.Contains("too-big.bin is larger than the 5 MB limit.", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_PasteRejectsATotalOverTenMegabytes()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+        [
+            Pasted("first.bin", "application/octet-stream", new byte[TaskIntakeService.MaxAttachmentBytes]),
+            Pasted("second.bin", "application/octet-stream", new byte[TaskIntakeService.MaxAttachmentBytes])
+        ]));
+        Assert.Equal(2, host.Page.IntakeAttachments.Count);
+
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+            [Pasted("overflow.bin", "application/octet-stream", [1])]));
+
+        Assert.Equal(2, host.Page.IntakeAttachments.Count);
+        Assert.Contains("Attachments exceed the 10 MB total limit.", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_EmptyOrTextOnlyPasteAddsNoAttachments()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync([]));
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+        [
+            new Home.PastedAttachment(null, null, null),
+            new Home.PastedAttachment("", "", "")
+        ]));
+
+        Assert.Empty(host.Page.IntakeAttachments);
+        Assert.DoesNotContain("data-testid=\"new-task-error\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_SendForwardsPastedAttachments()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var intake = new RecordingIntakeService();
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot, snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            intake);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.InvokeAsync(() => host.Page.OnPasteAttachmentsAsync(
+        [
+            Pasted("pasted-shot.png", "image/png", [0x89, 0x50, 0x4E, 0x47]),
+            Pasted("notes.txt", "text/plain", "keep me"u8.ToArray())
+        ]));
+        host.Page.IntakeText = "Use the pasted screenshot and notes.";
+
+        await host.InvokeAsync(() => host.Page.SendIntakeAsync());
+
+        Assert.Equal("Use the pasted screenshot and notes.", intake.LastMessage);
+        Assert.Equal(2, intake.LastAttachments.Count);
+        Assert.Equal("pasted-shot.png", intake.LastAttachments[0].FileName);
+        Assert.Equal("image/png", intake.LastAttachments[0].ContentType);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, intake.LastAttachments[0].Bytes);
+        Assert.Equal("notes.txt", intake.LastAttachments[1].FileName);
+        Assert.Equal("keep me"u8.ToArray(), intake.LastAttachments[1].Bytes);
+        Assert.Contains("Sent to Aria", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_ClosingTheModalDestroysThePasteBridge()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await BoundedWait.UntilAsync(
+            () => host.Js.Module.CallsFor("init").Any(call => (call.Args?[0] as string) == "intake-composer"),
+            "the composer paste bridge");
+
+        await host.InvokeAsync(() => host.Page.CloseNewTaskAsync());
+
+        Assert.DoesNotContain("data-testid=\"new-task-modal\"", host.Html);
+        Assert.Single(host.Js.Module.CallsFor("destroy"));
+        Assert.True(host.Js.Module.Disposed, "Closing the modal must dispose the paste module.");
+    }
+
+    [Fact]
     public async Task Home_DetailSidebar_IsTheSingleScrollContainerForLongTaskText()
     {
         var snapshot = BuildSnapshot(
@@ -805,6 +1046,9 @@ public sealed class HomeLiveRenderingTests
 
         return host.Html;
     }
+
+    private static Home.PastedAttachment Pasted(string fileName, string contentType, byte[] bytes) =>
+        new(fileName, contentType, Convert.ToBase64String(bytes));
 
     private static DashboardSnapshot BuildSnapshot(
         string projectName,

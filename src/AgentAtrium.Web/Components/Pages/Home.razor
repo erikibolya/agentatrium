@@ -464,7 +464,7 @@ else
         {
             <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
                  data-testid="new-task-modal"
-                 @onclick="CloseNewTask">
+                 @onclick="CloseNewTaskAsync">
                 <div role="dialog"
                      aria-modal="true"
                      aria-labelledby="new-task-title"
@@ -476,10 +476,10 @@ else
                             <h2 id="new-task-title" class="mt-1 text-[18px] font-semibold text-white">Talk to Aria</h2>
                             <p class="mt-1 text-[12px] leading-5 text-[#94a3b8]">Describe the feature in one message. Aria will read it, split it into tasks for the right specialists, and keep the steps under one goal.</p>
                         </div>
-                        <button type="button" class="rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTask">Close</button>
+                        <button type="button" class="rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTaskAsync">Close</button>
                     </div>
 
-                    <div class="mt-4 rounded-2xl border border-[#334155] bg-[#0b1120]">
+                    <div id="intake-composer" class="mt-4 rounded-2xl border border-[#334155] bg-[#0b1120]">
                         <textarea data-testid="new-task-message"
                                   rows="6"
                                   class="w-full resize-none rounded-t-2xl border-0 bg-transparent px-3 py-3 text-[13px] leading-6 text-[#e2e8f0] outline-none placeholder:text-[#64748b]"
@@ -516,7 +516,8 @@ else
                                            class="hidden"
                                            accept="image/*,.pdf,.txt,.md,.json,.log,.zip,.csv" />
                             </label>
-                            <span class="font-mono text-[10px] text-[#64748b]">@_intakeAttachments.Count/5 · max 10 MB</span>
+                            <span data-testid="intake-paste-hint" class="text-[10px] leading-4 text-[#64748b]">Paste images or files with Ctrl+V</span>
+                            <span class="ml-auto font-mono text-[10px] text-[#64748b]">@_intakeAttachments.Count/@TaskIntakeService.MaxAttachments · max @(TaskIntakeService.MaxTotalAttachmentBytes / (1024 * 1024)) MB</span>
                         </div>
                     </div>
 
@@ -528,7 +529,7 @@ else
                     <div class="mt-4 flex items-center justify-between gap-3">
                         <p class="text-[11px] leading-4 text-[#64748b]">The goal gets its own planning run; every child task gets a worktree, reviewer and merge.</p>
                         <div class="flex shrink-0 items-center gap-2">
-                            <button type="button" class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTask">Cancel</button>
+                            <button type="button" class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTaskAsync">Cancel</button>
                             <button type="button"
                                     data-testid="new-task-send"
                                     disabled="@_intakeBusy"
@@ -543,6 +544,8 @@ else
 }
 
 @code {
+    private const string IntakeComposerElementId = "intake-composer";
+
     /// <summary>
     /// How often the page re-reads the board snapshot. Zero or negative disables the loop, which
     /// keeps static renders and tests deterministic.
@@ -571,6 +574,11 @@ else
     private string _intakeText = string.Empty;
     private readonly List<IntakeAttachment> _intakeAttachments = [];
     private readonly HashSet<Guid> _expandedGoalIds = [];
+    private IJSObjectReference? _intakePasteModule;
+    private DotNetObjectReference<Home>? _intakePasteDotNetRef;
+    private bool _intakePasteInitialized;
+    private bool _intakePasteInitializing;
+    private bool _disposed;
 
     private DashboardSnapshot Snapshot => _snapshot!;
 
@@ -680,18 +688,19 @@ else
         _loading = false;
     }
 
-    protected override Task OnAfterRenderAsync(bool firstRender)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         // Static prerendering never reaches this point; the interactive circuit starts the loop
         // once. A zero interval disables polling entirely (tests, static renders).
-        if (!firstRender || RefreshInterval <= TimeSpan.Zero || _loopCts is not null)
+        if (firstRender && RefreshInterval > TimeSpan.Zero && _loopCts is null)
         {
-            return Task.CompletedTask;
+            _loopCts = new CancellationTokenSource();
+            _loopTask = RunRefreshLoopAsync(_loopCts.Token);
         }
 
-        _loopCts = new CancellationTokenSource();
-        _loopTask = RunRefreshLoopAsync(_loopCts.Token);
-        return Task.CompletedTask;
+        // The modal composer is rendered conditionally, so the paste bridge is registered on the
+        // first render after the modal opens and released again when it closes.
+        await EnsureIntakePasteAsync();
     }
 
     private async Task RunRefreshLoopAsync(CancellationToken cancellationToken)
@@ -1061,10 +1070,107 @@ else
         _showNewTask = true;
     }
 
-    public void CloseNewTask()
+    public async Task CloseNewTaskAsync()
     {
         _showNewTask = false;
         _taskError = null;
+        await ReleaseIntakePasteAsync();
+    }
+
+    /// <summary>
+    /// Registers the clipboard bridge on the rendered composer. The script only calls back for
+    /// actual files; a text-only paste keeps the browser's default textarea behaviour.
+    /// </summary>
+    private async Task EnsureIntakePasteAsync()
+    {
+        if (!_showNewTask || _intakePasteInitialized || _intakePasteInitializing || _disposed)
+        {
+            return;
+        }
+
+        _intakePasteInitializing = true;
+        try
+        {
+            var module = _intakePasteModule ??=
+                await JS.InvokeAsync<IJSObjectReference>("import", "./js/intake-paste.js");
+            _intakePasteDotNetRef ??= DotNetObjectReference.Create(this);
+            await module.InvokeVoidAsync("init", IntakeComposerElementId, _intakePasteDotNetRef);
+            _intakePasteInitialized = true;
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is already gone; there is nothing left to listen with.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The component was disposed while the import was in flight.
+        }
+        catch (JSException)
+        {
+            // Clipboard interop is an enhancement; the file picker keeps working without it.
+        }
+        catch (InvalidOperationException)
+        {
+            // Static prerendering has no JS runtime.
+        }
+        finally
+        {
+            _intakePasteInitializing = false;
+        }
+
+        if ((!_showNewTask || _disposed) && _intakePasteInitialized)
+        {
+            // The modal closed or the page was disposed while the import was still running.
+            await ReleaseIntakePasteAsync();
+        }
+    }
+
+    private async Task ReleaseIntakePasteAsync()
+    {
+        var module = _intakePasteModule;
+        var reference = _intakePasteDotNetRef;
+        _intakePasteModule = null;
+        _intakePasteDotNetRef = null;
+        _intakePasteInitialized = false;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("destroy");
+            }
+            catch (JSDisconnectedException)
+            {
+                // The circuit closed before the listener could be removed.
+            }
+            catch (ObjectDisposedException)
+            {
+                // The module was already released.
+            }
+            catch (JSException)
+            {
+                // A page without the script still needs to close its modal.
+            }
+            catch (InvalidOperationException)
+            {
+                // The renderer no longer accepts interop calls during teardown.
+            }
+
+            try
+            {
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // The circuit closed; the JS object is gone with it.
+            }
+            catch (ObjectDisposedException)
+            {
+                // The module was already released.
+            }
+        }
+
+        reference?.Dispose();
     }
 
     /// <summary>Reads the composer's files into memory, bounded by the service limits.</summary>
@@ -1074,28 +1180,20 @@ else
 
         try
         {
-            foreach (var file in args.GetMultipleFiles(5))
+            foreach (var file in args.GetMultipleFiles(TaskIntakeService.MaxAttachments))
             {
-                if (_intakeAttachments.Count >= 5)
+                var admission = CheckIntakeAttachmentSize(file.Size, file.Name);
+                if (admission == IntakeAttachmentAdmission.Stop)
                 {
-                    _taskError = "At most 5 attachments are allowed.";
                     break;
                 }
 
-                if (file.Size > 5 * 1024 * 1024)
+                if (admission == IntakeAttachmentAdmission.Skip)
                 {
-                    _taskError = $"{file.Name} is larger than the 5 MB limit.";
                     continue;
                 }
 
-                var total = _intakeAttachments.Sum(attachment => attachment.Bytes.Length) + file.Size;
-                if (total > 10 * 1024 * 1024)
-                {
-                    _taskError = "Attachments exceed the 10 MB total limit.";
-                    break;
-                }
-
-                await using var stream = file.OpenReadStream(5 * 1024 * 1024);
+                await using var stream = file.OpenReadStream(TaskIntakeService.MaxAttachmentBytes);
                 using var buffer = new MemoryStream();
                 await stream.CopyToAsync(buffer);
                 _intakeAttachments.Add(new IntakeAttachment(
@@ -1108,6 +1206,94 @@ else
         {
             _taskError = "The selected file could not be read.";
         }
+    }
+
+    /// <summary>
+    /// Receives files pasted into the composer from <c>intake-paste.js</c>. Text-only paste never
+    /// reaches this method because the script leaves the browser's default text paste alone.
+    /// </summary>
+    [JSInvokable]
+    public Task OnPasteAttachmentsAsync(PastedAttachment[]? attachments)
+    {
+        _taskError = null;
+
+        if (attachments is null || attachments.Length == 0)
+        {
+            StateHasChanged();
+            return Task.CompletedTask;
+        }
+
+        foreach (var pasted in attachments)
+        {
+            if (pasted is null || string.IsNullOrWhiteSpace(pasted.Base64))
+            {
+                continue;
+            }
+
+            byte[] bytes;
+            try
+            {
+                bytes = Convert.FromBase64String(pasted.Base64);
+            }
+            catch (FormatException)
+            {
+                _taskError = "The pasted file could not be read.";
+                continue;
+            }
+
+            var fileName = string.IsNullOrWhiteSpace(pasted.FileName)
+                ? $"pasted-{_intakeAttachments.Count + 1}"
+                : pasted.FileName.Trim();
+            var contentType = string.IsNullOrWhiteSpace(pasted.ContentType)
+                ? "application/octet-stream"
+                : pasted.ContentType.Trim();
+
+            var admission = CheckIntakeAttachmentSize(bytes.Length, fileName);
+            if (admission == IntakeAttachmentAdmission.Stop)
+            {
+                break;
+            }
+
+            if (admission == IntakeAttachmentAdmission.Skip)
+            {
+                continue;
+            }
+
+            _intakeAttachments.Add(new IntakeAttachment(fileName, contentType, bytes));
+        }
+
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// The one admission check shared by the file picker and clipboard paste, so both paths use
+    /// the same count, per-file and total limits and the same error text.
+    /// </summary>
+    private IntakeAttachmentAdmission CheckIntakeAttachmentSize(long size, string fileName)
+    {
+        if (_intakeAttachments.Count >= TaskIntakeService.MaxAttachments)
+        {
+            _taskError = $"At most {TaskIntakeService.MaxAttachments} attachments are allowed.";
+            return IntakeAttachmentAdmission.Stop;
+        }
+
+        var perFileMegabytes = TaskIntakeService.MaxAttachmentBytes / (1024 * 1024);
+        if (size > TaskIntakeService.MaxAttachmentBytes)
+        {
+            _taskError = $"{fileName} is larger than the {perFileMegabytes} MB limit.";
+            return IntakeAttachmentAdmission.Skip;
+        }
+
+        var total = _intakeAttachments.Sum(attachment => (long)attachment.Bytes.Length) + size;
+        if (total > TaskIntakeService.MaxTotalAttachmentBytes)
+        {
+            var totalMegabytes = TaskIntakeService.MaxTotalAttachmentBytes / (1024 * 1024);
+            _taskError = $"Attachments exceed the {totalMegabytes} MB total limit.";
+            return IntakeAttachmentAdmission.Stop;
+        }
+
+        return IntakeAttachmentAdmission.Accepted;
     }
 
     public void RemoveIntakeAttachment(IntakeAttachment attachment) =>
@@ -1143,6 +1329,7 @@ else
 
             _showNewTask = false;
             _taskMessage = "Sent to Aria · the orchestrator is planning the tasks.";
+            await ReleaseIntakePasteAsync();
             await RefreshAsync();
         }
         catch (Exception)
@@ -1237,11 +1424,23 @@ else
     private static string Describe(Exception exception) =>
         string.IsNullOrWhiteSpace(exception.Message) ? exception.GetType().Name : exception.Message;
 
+    /// <summary>One file sent by <c>intake-paste.js</c>; the bytes travel as base64.</summary>
+    public sealed record PastedAttachment(string? FileName, string? ContentType, string? Base64);
+
+    private enum IntakeAttachmentAdmission
+    {
+        Accepted,
+        Skip,
+        Stop
+    }
+
     private sealed record Stat(string Label, string Value, string Hint);
     private sealed record ColumnDefinition(string Title, WorkItemStatus Status, string Accent, string Hint);
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
+        _disposed = true;
+
         var cts = _loopCts;
         var loopTask = _loopTask;
         _loopCts = null;
@@ -1255,7 +1454,7 @@ else
             _ = CancelLoopAsync(cts, loopTask);
         }
 
-        return ValueTask.CompletedTask;
+        await ReleaseIntakePasteAsync();
     }
 
     private static async Task CancelLoopAsync(CancellationTokenSource cts, Task? loopTask)
