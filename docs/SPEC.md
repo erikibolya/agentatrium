@@ -144,7 +144,7 @@ while not stopped:
 - A human presses Pause or Stop.
 - A required approval is rejected.
 
-A ready task held back by a retry backoff is **not** an empty queue. The loop asks the queue for the earliest `AvailableAt` across claimable Ready rows (status Ready and `Attempts < MaxAttempts`, the same predicate as the claim), returns `NoWork` while it is in the future and keeps polling; the next claim after the backoff runs the retry instead of stopping the project. A Ready row that is already due but was not claimed (another worker or a race) is also a wait, not a stop. A Ready row at or above its attempt limit is unclaimable and is ignored, so legacy or hand-repaired data cannot hold the loop in a backoff wait forever.
+A ready task held back by a retry backoff is **not** an empty queue. The loop asks the queue for the earliest `AvailableAt` across claimable Ready rows (status Ready and `Attempts < MaxAttempts`, with finished dependencies and no earlier same-scope task in `Ready`/`Running`/`Review` — the same predicate as the claim), returns `NoWork` while it is in the future and keeps polling; the next claim after the backoff runs the retry instead of stopping the project. A Ready row that is already due but was not claimed (another worker or a race) is also a wait, not a stop. A Ready row at or above its attempt limit is unclaimable and is ignored, so legacy or hand-repaired data cannot hold the loop in a backoff wait forever. A Ready row that is waiting on an unfinished dependency or on an earlier task in its work scope is likewise not claimable and is not counted as queued work: it cannot make the loop spin, and when no other task is claimable the normal `QueueEmpty` stop applies.
 
 The queue-empty decision is a snapshot, not a reservation. With more than one supervisor, another worker can claim or requeue the last Ready row between the `GetNextReadyAtAsync` read and `TryStopAsync`; the stop is still written and the Ready task waits for the next Start. Queue invariants are not violated, and the intended deployment is one worker per project. Budget and deadline checks are likewise per tick rather than atomic with a claim.
 
@@ -246,7 +246,7 @@ Core tables:
 | `Projects` | `Id`, `Name`, `RepoPath`, `DefaultBranch`, `SetupCommand`, `VerifyCommand`, `WorktreeRoot`, `BudgetUsd`, `DailyBudgetUsd` |
 | `Roles` | `Id`, `Name`, `AgentName`, `Model`, `SystemPrompt`, `PermissionsJson` |
 | `Agents` | `Id`, `ProjectId`, `RoleId`, `DisplayName`, `Initials`, `Color`, `DeskIndex`, `State`, `CurrentTask`, `CostToday` |
-| `TaskItems` | `Id`, `ProjectId`, `RoleId`, `Title`, `Description`, `AcceptanceCriteria`, `Status`, `Priority`, `Attempts`, `MaxAttempts`, `AvailableAt`, `LeaseOwner`, `LeaseUntil`, `StopReason`, `StopDetail` |
+| `TaskItems` | `Id`, `ProjectId`, `RoleId`, `Title`, `Description`, `AcceptanceCriteria`, `Status`, `Priority`, `Attempts`, `MaxAttempts`, `AvailableAt`, `LeaseOwner`, `LeaseUntil`, `StopReason`, `StopDetail`, `DependsOnTaskIds` (jsonb), `WorkScope` |
 | `Runs` | `Id`, `TaskId`, `AgentInstanceId`, `OpenCodeSessionId`, `Status`, `Attempt`, `WorktreePath`, `BranchName`, `CommitSha`, `PromptText`, `UsageJson`, `DiffStat`, `VerifyCommand`, `VerifyExitCode`, `VerifyStdout`, `VerifyStderr`, `VerifyDurationMs`, `FailureReason`, `Feedback`, `StartedAt`, `EndedAt`, `CostUsd`, `Tokens`, `Summary` |
 | `RunEvents` | `Id` (UUIDv7), `RunId`, `Type`, `PayloadJson`, `CreatedAt` |
 | `ProjectLoops` | `Id`, `ProjectId` (unique), `Status`, `StopReason`, `StopDetail`, `StartedAt`, `DeadlineAt`, `UpdatedAt`, `UpdatedBy`, `LastHeartbeatAt` |
@@ -262,19 +262,43 @@ SET "Status" = 'Running',
     "LeaseUntil" = @leaseUntil,
     "StartedAt" = @now
 WHERE "Id" = (
-  SELECT "Id" FROM "TaskItems"
-  WHERE "ProjectId" = @projectId
-    AND "Status" = 'Ready'
-    AND "AvailableAt" <= @now
-    AND "Attempts" < "MaxAttempts"
-  ORDER BY "Priority" ASC, "CreatedAt" ASC
+  SELECT t."Id" FROM "TaskItems" AS t
+  WHERE t."ProjectId" = @projectId
+    AND t."AvailableAt" <= @now
+    AND t."Status" = 'Ready'
+    AND t."Attempts" < t."MaxAttempts"
+    AND NOT EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements_text(t."DependsOnTaskIds") AS dependency(id)
+      LEFT JOIN "TaskItems" AS dependency_task ON dependency_task."Id" = dependency.id::uuid
+      WHERE dependency_task."Id" IS NULL OR dependency_task."Status" <> 'Done'
+    )
+    AND (
+      t."WorkScope" IS NULL
+      OR NOT EXISTS (
+        SELECT 1 FROM "TaskItems" AS earlier
+        WHERE earlier."ProjectId" = t."ProjectId"
+          AND earlier."WorkScope" = t."WorkScope"
+          AND earlier."Id" <> t."Id"
+          AND (earlier."CreatedAt" < t."CreatedAt"
+               OR (earlier."CreatedAt" = t."CreatedAt" AND earlier."Id" < t."Id"))
+          AND earlier."Status" IN ('Ready', 'Running', 'Review')
+      )
+    )
+  ORDER BY t."Priority" ASC, t."CreatedAt" ASC, t."Id" ASC
   FOR UPDATE SKIP LOCKED
   LIMIT 1
 )
 RETURNING *;
 ```
 
-`DapperTaskQueue.TryClaimAsync` runs that statement in a transaction and returns a `TaskClaim` with the task, its incremented attempt and the lease. Priority 1 is the highest; equal priorities go to the oldest `CreatedAt`. The project id is part of the query so the claim can use `ix_tasks_claim`, whose leading column is `ProjectId`.
+`DapperTaskQueue.TryClaimAsync` runs that statement in a transaction and returns a `TaskClaim` with the task, its incremented attempt and the lease. Priority 1 is the highest; equal priorities go to the oldest `CreatedAt`, and `Id` is the final deterministic tie-break. The project id is part of the query so the claim can use `ix_tasks_claim`, whose leading column is `ProjectId`.
+
+Dependencies and work scope are part of the claim predicate, not a post-claim filter:
+
+- **Dependencies.** `TaskItems.DependsOnTaskIds` is a jsonb array of task ids. A Ready task is claimable only when every referenced task has status `Done`. `Ready`, `Running`, `Review`, `Blocked`, `Cancelled`, `Backlog` and a missing row all fail the predicate, so a dangling id can only hold work back, never release it. The array is empty (not null) for every task without dependencies.
+- **Work scope.** `TaskItems.WorkScope` is an optional key. Tasks that share a non-null scope are strictly serialized in the project: a task is not claimable while any earlier same-scope task (`CreatedAt`, then `Id`) is `Ready`, `Running` or `Review`. `Done`, `Blocked` and `Cancelled` release the next same-scope task, and other non-queue states do not hold it. A null scope is independent of every other task, so unscoped work and different scopes can be claimed concurrently.
+- **Same predicate everywhere.** `CountReadyAsync` and `GetNextReadyAtAsync` embed the same fragment as the claim: Ready, due, attempts left, dependencies `Done` and no earlier same-scope task in `Ready`/`Running`/`Review`. The supervisor therefore counts and waits on exactly the work the claimant could take; a scope-blocked or dependency-blocked task is not queued work and cannot make the loop spin or wait for a backoff that will never arrive. If every remaining task is blocked by a dependency or a scope, the project has no claimable work and the loop's normal `QueueEmpty` decision applies.
 
 After the claim every mutation is guarded by `"LeaseOwner" = @owner AND "Attempts" = @attempt`:
 
@@ -294,6 +318,8 @@ The M2 schema adds the lease columns and the queue indexes:
 - `ux_runs_active_task` allows at most one `Starting`, `Running` or `WaitingForApproval` run per task.
 - `ux_runs_task_attempt` makes `("TaskId", "Attempt")` unique, so a retry always gets a new attempt number.
 - `ix_runs_active` serves the active-run lookup.
+
+The `AddTaskDependenciesAndWorkScope` migration adds the two queue-ordering columns: `TaskItems.DependsOnTaskIds` (`jsonb`, not null, default `'[]'::jsonb`) and `TaskItems.WorkScope` (`character varying(120)`, nullable). Existing rows are backfilled by the column definition: dependencies become an empty array and the scope stays `NULL`, which is an independent task. The migration only adds and drops those columns; it does not rewrite task, run or approval data.
 
 `AvailableAt` defaults to `now()` and `Runs.Attempt` defaults to `1`; existing rows are backfilled by the migration. Enums are stored as their names. `ProjectLoops` has exactly one row per project: the migration inserts a `Stopped` row for every existing project, the demo seed creates it for a fresh database, and `ProjectLoopStore.GetOrCreateAsync` creates it for projects added later.
 
