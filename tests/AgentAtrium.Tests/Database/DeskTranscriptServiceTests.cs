@@ -94,6 +94,24 @@ public sealed class DeskTranscriptServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task Get_ClampsTheMessageWindowBeforeReadingTheSession()
+    {
+        var graph = await SeedGraphAsync();
+        var openCode = new RecordingOpenCodeClient(Transcript("ses_capped"));
+        await AddActiveRunAsync(graph, "ses_capped");
+
+        var service = new DeskTranscriptService(Database.CreateFactory(), openCode);
+
+        await service.GetAsync(graph.Agent.Id, maxMessages: int.MaxValue);
+        await service.GetAsync(graph.Agent.Id, maxMessages: 0);
+
+        // The desk can never ask OpenCode for an unbounded or empty window.
+        Assert.Equal(
+            [OpenCodeTranscriptLimits.MaxMessages, 1],
+            openCode.Limits);
+    }
+
+    [Fact]
     public async Task Get_ProjectsThinkingToolImagesAndUnavailableImageHonestly()
     {
         var graph = await SeedGraphAsync();
