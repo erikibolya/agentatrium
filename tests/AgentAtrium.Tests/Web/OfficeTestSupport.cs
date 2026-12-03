@@ -74,6 +74,34 @@ internal static class OfficeTestSupport
             null, 5, Now.AddMinutes(-60), 0.00m)
     ];
 
+    /// <summary>
+    /// A roster of <paramref name="count"/> deterministic agents. Desk indexes are deliberately
+    /// in reverse order so the office ordering test has something to prove.
+    /// </summary>
+    public static IReadOnlyList<AgentCard> CreateAgents(int count, AgentState state = AgentState.Idle)
+    {
+        var agents = new List<AgentCard>(count);
+        for (var index = 0; index < count; index++)
+        {
+            agents.Add(new AgentCard(
+                IdFor(index),
+                $"Agent {index + 1}",
+                index % 2 == 0 ? "Programmer" : "Reviewer",
+                $"A{index + 1}",
+                index % 2 == 0 ? "#67e8f9" : "#fbbf24",
+                state,
+                state == AgentState.Idle ? null : $"Persisted task {index + 1}",
+                DeskIndex: count - index,
+                StateChangedAt: Now.AddMinutes(-index),
+                CostToday: 1.25m));
+        }
+
+        return agents;
+    }
+
+    public static Guid IdFor(int index) =>
+        Guid.Parse($"00000000-0000-0000-0000-{index + 1:D12}");
+
     public static IReadOnlyList<TaskCard> CreateTasks()
     {
         var running = new TaskCard(
