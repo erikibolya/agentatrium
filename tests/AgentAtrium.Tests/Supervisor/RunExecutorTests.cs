@@ -2369,5 +2369,11 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>([]);
+
+        public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
+            string sessionId,
+            int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
+            CancellationToken cancellationToken = default) =>
+            Task.FromException<OpenCodeSessionTranscript>(new OpenCodeSessionNotFoundException(sessionId));
     }
 }

@@ -5,7 +5,7 @@
 @inject IRunQueryService RunQuery
 @implements IAsyncDisposable
 
-<PageTitle>AgentAtrium — @(_view == "office" ? "Office" : "Board")</PageTitle>
+<PageTitle>AgentAtrium — @(_view switch { "office" => "Office", "desk" => "Desk", _ => "Board" })</PageTitle>
 
 @if (_loading)
 {
@@ -202,6 +202,18 @@ else
                 </div>
             </main>
             }
+            else if (_view == "desk" && DeskAgent is { } deskAgent)
+            {
+                <main data-testid="desk"
+                      data-agent-id="@deskAgent.Id"
+                      class="flex min-w-0 flex-1 overflow-hidden">
+                    <DeskView Agent="deskAgent"
+                              Snapshot="Snapshot"
+                              SnapshotAt="_lastGoodAt"
+                              LiveState="@LiveState"
+                              OnBack="ShowOffice" />
+                </main>
+            }
             else
             {
                 <main class="flex min-w-0 flex-1 overflow-hidden" data-testid="office">
@@ -210,7 +222,7 @@ else
                                      LiveState="@LiveState"
                                      ProjectId="@Snapshot.ProjectId"
                                      SelectedAgentId="_selectedAgentId"
-                                     OnSelectAgent="SelectAgent"
+                                     OnSelectAgent="SelectAgentFromOffice"
                                      OnBackToBoard="ShowBoard" />
                 </main>
             }
@@ -387,6 +399,7 @@ else
     private bool _loading = true;
     private string _view = "board";
     private Guid? _selectedAgentId;
+    private Guid? _deskAgentId;
     private Guid? _selectedTaskId;
     private RunDetail? _runDetail;
     private Guid? _loadedRunId;
@@ -403,6 +416,9 @@ else
 
     private AgentCard? SelectedAgent =>
         _snapshot?.Agents.FirstOrDefault(a => a.Id == _selectedAgentId);
+
+    private AgentCard? DeskAgent =>
+        _snapshot?.Agents.FirstOrDefault(a => a.Id == _deskAgentId);
 
     private TaskCard? SelectedTask =>
         _snapshot?.Tasks.FirstOrDefault(t => t.Id == _selectedTaskId);
@@ -595,6 +611,17 @@ else
             _selectedAgentId = DefaultAgentId(snapshot);
         }
 
+        // The close-up is tied to one persisted agent. If that agent disappears, return to the
+        // office instead of keeping a desk for a row the snapshot no longer has.
+        if (_deskAgentId is { } deskAgentId && snapshot.Agents.All(agent => agent.Id != deskAgentId))
+        {
+            _deskAgentId = null;
+            if (_view == "desk")
+            {
+                _view = "office";
+            }
+        }
+
         if (_selectedTaskId is { } taskId && snapshot.Tasks.All(task => task.Id != taskId))
         {
             _selectedTaskId = null;
@@ -685,6 +712,23 @@ else
     }
 
     /// <summary>
+    /// Selects an agent from the office. A click on a working agent opens the close-up desk for
+    /// that same persisted agent; an idle (or any non-working) agent only changes the shared
+    /// selection, so the floor stays in view.
+    /// </summary>
+    public void SelectAgentFromOffice(Guid id)
+    {
+        var agent = _snapshot?.Agents.FirstOrDefault(candidate => candidate.Id == id);
+        SelectAgent(id);
+
+        if (agent is { State: AgentState.Working })
+        {
+            _deskAgentId = id;
+            _view = "desk";
+        }
+    }
+
+    /// <summary>
     /// Selects a task from a card and loads its newest persisted run. This is the same entry point
     /// the card's click uses, so a test can drive the user-visible path without a browser.
     /// </summary>
@@ -736,6 +780,7 @@ else
         _snapshot = null;
         _selectedAgentId = null;
         _selectedTaskId = null;
+        _deskAgentId = null;
         ClearRunDetail();
         _lastGoodAt = null;
     }
@@ -752,16 +797,30 @@ else
     private bool IsTaskSelected(TaskCard task) => _selectedTaskId == task.Id;
 
     /// <summary>Switches to the board; the tab and page buttons call the same method.</summary>
-    public void ShowBoard() => _view = "board";
+    public void ShowBoard()
+    {
+        _view = "board";
+        _deskAgentId = null;
+    }
 
-    /// <summary>Switches to the office; the tab and page buttons call the same method.</summary>
-    public void ShowOffice() => _view = "office";
+    /// <summary>
+    /// Switches to the office; the tab, page buttons and the desk back action call the same
+    /// method. The snapshot, project shell and shared agent selection are preserved.
+    /// </summary>
+    public void ShowOffice()
+    {
+        _view = "office";
+        _deskAgentId = null;
+    }
+
+    private bool IsViewActive(string view) =>
+        view == _view || (view == "office" && _view == "desk");
 
     private string TabClass(string view) =>
-        $"rounded-lg px-3 py-1.5 text-[11px] font-medium transition {(view == _view ? "bg-white/[0.08] text-white shadow-sm" : "text-slate-500 hover:text-slate-200")}";
+        $"rounded-lg px-3 py-1.5 text-[11px] font-medium transition {(IsViewActive(view) ? "bg-white/[0.08] text-white shadow-sm" : "text-slate-500 hover:text-slate-200")}";
 
     private string ViewButtonClass(string view) =>
-        $"rounded-xl border px-3 py-2 text-[11px] font-medium transition {(view == _view ? "border-lime-300/40 bg-lime-300/10 text-lime-200" : "border-white/10 bg-white/[0.02] text-slate-400 hover:border-white/20 hover:text-white")}";
+        $"rounded-xl border px-3 py-2 text-[11px] font-medium transition {(IsViewActive(view) ? "border-lime-300/40 bg-lime-300/10 text-lime-200" : "border-white/10 bg-white/[0.02] text-slate-400 hover:border-white/20 hover:text-white")}";
 
     private string AgentRowClass(AgentCard agent) =>
         $"flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition {(_selectedAgentId == agent.Id && _selectedTaskId is null ? "border-white/20 bg-white/[0.06]" : "border-transparent hover:border-white/10 hover:bg-white/[0.03]")}";
