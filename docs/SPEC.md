@@ -103,6 +103,8 @@ A run is terminal when it is `Succeeded` or `Cancelled`. `Failed` and `TimedOut`
 
 The supervisor is a deterministic `BackgroundService`. It does not ask a model to keep going.
 
+`SupervisorWorker` runs a bounded pool of pipelines. Each wake reads the durable `Supervisor:MaxConcurrentRuns` setting (default 2, valid 1..32), starts up to that many `SupervisorLoop.ExecuteOnceAsync` calls and refills a freed slot after a pipeline that ran a task. Each `ExecuteOnceAsync` is still the single-claim unit: one claim through `IWorkSource`/`ITaskQueue` and one executor → lifecycle → reviewer pipeline. `SupervisorRunCoordinator` serialises only the claim decision, registers the claimed task in flight before releasing the gate, and lets all pipelines execute concurrently. That is what makes a QueueEmpty stop safe: it is never written while one of the worker's pipelines is in flight, and a Pause/Stop lets the in-flight runs finish instead of cancelling them. The claim itself still guarantees one active run per task, a distinct worktree per task and the normal lease heartbeat.
+
 ```
 on startup: recover_expired_leases()          # before the first claim
 every RecoveryIntervalSeconds: recover_expired_leases()  # even while Paused/Stopped
@@ -137,12 +139,16 @@ while not stopped:
 
 ### Stop conditions
 
-- The project has no claimable Ready task at all, no run is active and no task is waiting in `Review`.
+- The project has no claimable Ready task at all, no run is active, and none of the worker's own pipelines is in flight.
 - The project budget or the optional daily budget is exhausted.
 - The loop deadline is reached.
 - The last `MaxConsecutiveFailures` terminal runs that started since the current Start are all failures.
 - A human presses Pause or Stop.
 - A required approval is rejected.
+
+A human Pause/Stop is not a cancellation of the bounded pool: the worker stops starting new pipelines, and every pipeline already in flight finishes its claim, executor, lifecycle and reviewer before the loop row is observed again. This avoids dropping a lease or duplicating a claim.
+
+The limit is a durable setting, not a process-lifetime option. `SupervisorSettings` has one global row (`MaxConcurrentRuns`, `UpdatedAt`, `UpdatedBy`), validated 1..32 and also guarded by a PostgreSQL check constraint. A missing row falls back to `Supervisor:MaxConcurrentRuns`. The worker re-reads the row on every pool pass, so a value saved on the board or through `PUT /api/loop/settings` applies on the next wake without a restart; the UI shows the live `active / limit` count.
 
 A ready task held back by a retry backoff is **not** an empty queue. The loop asks the queue for the earliest `AvailableAt` across claimable Ready rows (status Ready and `Attempts < MaxAttempts`, the same predicate as the claim), returns `NoWork` while it is in the future and keeps polling; the next claim after the backoff runs the retry instead of stopping the project. A Ready row that is already due but was not claimed (another worker or a race) is also a wait, not a stop. A Ready row at or above its attempt limit is unclaimable and is ignored, so legacy or hand-repaired data cannot hold the loop in a backoff wait forever.
 
@@ -250,6 +256,7 @@ Core tables:
 | `Runs` | `Id`, `TaskId`, `AgentInstanceId`, `OpenCodeSessionId`, `Status`, `Attempt`, `WorktreePath`, `BranchName`, `CommitSha`, `PromptText`, `UsageJson`, `DiffStat`, `VerifyCommand`, `VerifyExitCode`, `VerifyStdout`, `VerifyStderr`, `VerifyDurationMs`, `FailureReason`, `Feedback`, `StartedAt`, `EndedAt`, `CostUsd`, `Tokens`, `Summary` |
 | `RunEvents` | `Id` (UUIDv7), `RunId`, `Type`, `PayloadJson`, `CreatedAt` |
 | `ProjectLoops` | `Id`, `ProjectId` (unique), `Status`, `StopReason`, `StopDetail`, `StartedAt`, `DeadlineAt`, `UpdatedAt`, `UpdatedBy`, `LastHeartbeatAt` |
+| `SupervisorSettings` | Singleton `Id`, `MaxConcurrentRuns` (validated 1..32, check constraint), `UpdatedAt`, `UpdatedBy` |
 | `Approvals` | `Id`, `RunId`, `Kind`, `PayloadJson`, `Status`, `CreatedAt`, `DecidedAt` — also stores the reviewer verdict (`Kind="review"`) and the human decision (`Kind="review.decision"`) without a schema change |
 
 Queue claim (Postgres):
@@ -310,7 +317,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - Card: title, role, priority, agent avatar, elapsed time, and the newest persisted run of that task: run id, status, attempt, verify result (`verified`, `verify failed`, `no verify`), exit code, commit (short), branch, cost, ended time and the failure reason. A task without a run says `No run yet`; the card never invents evidence.
 - Click a card: select the task (and its agent when one is persisted) in the detail panel.
 - Detail panel: for a selected task, the latest persisted run from `RunQueryService.GetAsync(runId)` — summary, diff stat, commit/branch/worktree, verify command/exit/stdout/stderr excerpt, failure and feedback, and the real `RunEvents` timeline (type + time, or `No run events recorded.`). For an agent selection it shows the persisted state, current task and cost with `No run selected.`. The panel is read-only and has no role scripts, tool-call list or disabled controls.
-- Supervisor card: loop state pill, stop reason/detail, claimable queue depth, active task, last supervisor tick, last lease recovery count/time or its error, and worker-alive dot. Start is offered only while Stopped, Pause/Stop while Running, and Resume/Stop while Paused. An action re-reads the durable row; an invalid or lost race shows a message and the real state instead of an optimistic change.
+- Supervisor card: loop state pill, stop reason/detail, claimable queue depth, active task, last supervisor tick, last lease recovery count/time or its error, worker-alive dot and the live `active / limit` concurrency count with a validated number input (1..32) and Save. Start is offered only while Stopped, Pause/Stop while Running, and Resume/Stop while Paused. An action re-reads the durable row; an invalid or lost race shows a message and the real state instead of an optimistic change.
 - Live refresh: the page re-reads the snapshot every 3 seconds (`RefreshInterval` on `Home` via `PeriodicTimer`; zero or negative disables polling). The selected agent, selected task and board/office view survive a refresh; a selection is pruned only when its id disappears. Loads never overlap. The header shows `Live · updated HH:mm:ss` after a successful read. A failed read keeps the last good snapshot, shows `Paused · last update HH:mm:ss` and the error banner, and is never reported as live.
 - Read failures and empty data: the read path never falls back to demo data. A database failure (including a cancelled read) propagates; the first failed read shows a read-failed screen with the error and the paused indicator. A reachable database without a project shows the empty-atrium screen. The live indicator is visible at every viewport width.
 

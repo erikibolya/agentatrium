@@ -44,6 +44,7 @@ public sealed record LoopStatusView(
     int ReadyCount,
     int ActiveRunCount,
     LoopActiveTask? ActiveTask,
+    int MaxConcurrentRuns,
     SupervisorSnapshot Worker);
 
 public sealed record LoopActiveTask(

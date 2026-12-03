@@ -47,6 +47,9 @@ public static class DependencyInjection
                 options => options.MaxConsecutiveFailures > 0,
                 "Supervisor:MaxConsecutiveFailures must be positive.")
             .Validate(
+                options => AgentAtrium.Core.Domain.SupervisorConcurrencyLimits.IsValid(options.MaxConcurrentRuns),
+                "Supervisor:MaxConcurrentRuns must be between 1 and 32.")
+            .Validate(
                 options => options.ReviewTimeoutSeconds > 0,
                 "Supervisor:ReviewTimeoutSeconds must be positive.")
             .Validate(
@@ -62,6 +65,8 @@ public static class DependencyInjection
         services.AddSingleton<SupervisorState>();
         services.AddSingleton<SupervisorSignal>();
         services.AddSingleton<SupervisorEvents>();
+        services.AddSingleton<SupervisorRunCoordinator>();
+        services.AddSingleton<SupervisorSettingsStore>();
         services.AddSingleton<SupervisorRecovery>();
         services.AddSingleton<SupervisorLoop>();
 

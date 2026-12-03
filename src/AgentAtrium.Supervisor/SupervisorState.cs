@@ -1,9 +1,17 @@
+using AgentAtrium.Core.Domain;
+
 namespace AgentAtrium.Supervisor;
 
 /// <summary>
 /// In-memory view of the supervisor for the dashboard. This is process state only; the durable
 /// project-loop row is the source of truth for stops and pauses.
 /// </summary>
+/// <remarks>
+/// A bounded supervisor can execute several pipelines at once, so the state keeps every active task
+/// id, not just the newest one. <see cref="SupervisorSnapshot.ActiveTaskId"/> remains the first
+/// active id for callers that still expect one task. The concurrency limit is mirrored here so the
+/// board can render <c>active / limit</c> without reading the durable settings row itself.
+/// </remarks>
 public sealed class SupervisorState(TimeProvider time)
 {
     private readonly object _gate = new();
@@ -11,25 +19,29 @@ public sealed class SupervisorState(TimeProvider time)
     private string _workerId = string.Empty;
     private string _status = "idle";
     private DateTimeOffset? _lastTick;
-    private Guid? _activeTaskId;
+    private readonly List<Guid> _activeTaskIds = [];
     private DateTimeOffset? _lastRecoveryAt;
     private int? _lastRecoveredCount;
     private string? _lastRecoveryError;
     private string? _statusBeforeRecovery;
+    private int _maxConcurrentRuns = SupervisorConcurrencyLimits.Default;
 
     public SupervisorSnapshot Snapshot()
     {
         lock (_gate)
         {
+            var activeTaskIds = _activeTaskIds.ToArray();
             return new SupervisorSnapshot(
                 _isAlive,
                 _workerId,
                 _status,
                 _lastTick,
-                _activeTaskId,
+                activeTaskIds.Length > 0 ? activeTaskIds[0] : null,
                 _lastRecoveryAt,
                 _lastRecoveredCount,
-                _lastRecoveryError);
+                _lastRecoveryError,
+                activeTaskIds,
+                _maxConcurrentRuns);
         }
     }
 
@@ -50,7 +62,7 @@ public sealed class SupervisorState(TimeProvider time)
         {
             _isAlive = false;
             _status = "stopped";
-            _activeTaskId = null;
+            _activeTaskIds.Clear();
             _statusBeforeRecovery = null;
         }
     }
@@ -64,12 +76,61 @@ public sealed class SupervisorState(TimeProvider time)
         }
     }
 
+    /// <summary>
+    /// Projects a status. Passing an active task id replaces the active set with that one id;
+    /// omitting it clears the set. Pipeline code must use <see cref="AddActiveTask"/> and
+    /// <see cref="RemoveActiveTask"/> so concurrent pipelines do not erase each other.
+    /// </summary>
     public void SetStatus(string status, Guid? activeTaskId = null)
     {
         lock (_gate)
         {
             _status = status;
-            _activeTaskId = activeTaskId;
+            _activeTaskIds.Clear();
+            if (activeTaskId is { } id)
+            {
+                _activeTaskIds.Add(id);
+            }
+        }
+    }
+
+    /// <summary>Adds one in-flight task and reports the worker as running.</summary>
+    public void AddActiveTask(Guid taskId)
+    {
+        lock (_gate)
+        {
+            if (!_activeTaskIds.Contains(taskId))
+            {
+                _activeTaskIds.Add(taskId);
+            }
+
+            _status = "running";
+        }
+    }
+
+    /// <summary>
+    /// Removes one finished task. The status returns to idle only when no other pipeline remains;
+    /// a concurrent pipeline must keep the worker shown as running.
+    /// </summary>
+    public void RemoveActiveTask(Guid taskId)
+    {
+        lock (_gate)
+        {
+            _activeTaskIds.Remove(taskId);
+            if (_activeTaskIds.Count == 0
+                && string.Equals(_status, "running", StringComparison.Ordinal))
+            {
+                _status = "idle";
+            }
+        }
+    }
+
+    /// <summary>Records the effective concurrency limit for the board.</summary>
+    public void SetConcurrencyLimit(int limit)
+    {
+        lock (_gate)
+        {
+            _maxConcurrentRuns = SupervisorConcurrencyLimits.Normalize(limit);
         }
     }
 
@@ -144,4 +205,17 @@ public sealed record SupervisorSnapshot(
     Guid? ActiveTaskId,
     DateTimeOffset? LastRecoveryAt = null,
     int? LastRecoveredCount = null,
-    string? LastRecoveryError = null);
+    string? LastRecoveryError = null,
+    IReadOnlyList<Guid>? ActiveTaskIds = null,
+    int MaxConcurrentRuns = SupervisorConcurrencyLimits.Default)
+{
+    /// <summary>
+    /// Every in-flight task. A snapshot built by older test code with only
+    /// <see cref="ActiveTaskId"/> still reports one active task instead of none.
+    /// </summary>
+    public IReadOnlyList<Guid> ActiveTasks => ActiveTaskIds
+        ?? (ActiveTaskId is { } id ? [id] : Array.Empty<Guid>());
+
+    /// <summary>The number of pipelines currently in flight.</summary>
+    public int ActiveCount => ActiveTasks.Count;
+}

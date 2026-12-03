@@ -53,6 +53,36 @@
             </div>
         </dl>
 
+        <div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
+            <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Concurrency</p>
+            <div class="mt-1 flex items-center justify-between gap-2">
+                <p class="text-[11px] font-medium text-slate-200" data-testid="loop-concurrency">
+                    @ConcurrencyLabel
+                </p>
+                <div class="flex items-center gap-1.5">
+                    <input id="loop-limit-input"
+                           type="number"
+                           min="@SupervisorConcurrencyLimits.Min"
+                           max="@SupervisorConcurrencyLimits.Max"
+                           value="@_limitInput"
+                           aria-label="Max concurrent runs"
+                           data-testid="loop-limit-input"
+                           class="w-14 rounded-lg border border-white/10 bg-black/20 px-1.5 py-1 text-center font-mono text-[11px] text-slate-200 focus:border-lime-300/40 focus:outline-none disabled:opacity-50"
+                           disabled="@_limitBusy"
+                           @onchange="OnLimitChanged" />
+                    <button type="button"
+                            data-loop-action="save-limit"
+                            class="rounded-lg border border-lime-300/30 bg-lime-300/10 px-2 py-1 text-[10px] font-semibold text-lime-200 transition hover:bg-lime-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+                            disabled="@_limitBusy"
+                            @onclick="SaveLimitAsync">Save</button>
+                </div>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(_limitMessage))
+            {
+                <p role="alert" class="mt-1.5 text-[10px] leading-4 text-amber-200">@_limitMessage</p>
+            }
+        </div>
+
         @if (_status.StopReason is { } stopReason)
         {
             <div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
@@ -127,6 +157,10 @@
     private bool _subscribed;
     private Guid? _loadedProjectId;
     private CancellationTokenSource? _pollCts;
+    private int _limitInput = SupervisorConcurrencyLimits.Default;
+    private bool _limitBusy;
+    private bool _limitDirty;
+    private string? _limitMessage;
 
     private string WorkerDot => _status?.Worker.IsAlive == true ? "bg-lime-300" : "bg-slate-500";
 
@@ -171,6 +205,10 @@
         { ActiveTask: { } task } => task.Title,
         _ => "None"
     };
+
+    /// <summary>Live pool occupancy against the durable limit, not the persisted active-run count.</summary>
+    private string ConcurrencyLabel =>
+        $"{_status?.Worker.ActiveCount ?? 0} / {_status?.MaxConcurrentRuns ?? _limitInput} active";
 
     private string StatusPillClass => _status?.Status switch
     {
@@ -232,6 +270,68 @@
     /// <summary>Stops the loop and re-reads the persisted row.</summary>
     public Task StopLoopAsync() => ApplyAsync("stop", LoopControl.StopAsync);
 
+    /// <summary>Updates the limit draft from the number input.</summary>
+    public void OnLimitChanged(ChangeEventArgs args)
+    {
+        if (int.TryParse(args.Value?.ToString(), out var parsed))
+        {
+            _limitInput = parsed;
+            _limitDirty = true;
+            _limitMessage = null;
+        }
+    }
+
+    /// <summary>Saves the current input value.</summary>
+    public Task SaveLimitAsync() => SaveLimitAsync(_limitInput);
+
+    /// <summary>
+    /// Persists the global concurrency limit, re-reads the durable value and reports a validation
+    /// message without changing the row when the value is invalid.
+    /// </summary>
+    public async Task SaveLimitAsync(int maxConcurrentRuns)
+    {
+        if (_limitBusy)
+        {
+            return;
+        }
+
+        _limitBusy = true;
+        _limitMessage = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await LoopControl.SetMaxConcurrentRunsAsync(
+                maxConcurrentRuns,
+                ProjectLoopActors.Human,
+                CancellationToken.None);
+
+            if (result.Succeeded)
+            {
+                _limitDirty = false;
+                _limitInput = result.Settings!.MaxConcurrentRuns;
+                _limitMessage = null;
+                await LoadAsync();
+            }
+            else
+            {
+                _limitInput = maxConcurrentRuns;
+                _limitDirty = true;
+                _limitMessage = result.Message ?? "The concurrency limit was not saved.";
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Saving the supervisor concurrency limit failed.");
+            _limitMessage = "Could not save the concurrency limit. Reload and try again.";
+        }
+        finally
+        {
+            _limitBusy = false;
+            StateHasChanged();
+        }
+    }
+
     private async Task ApplyAsync(
         string action,
         Func<Guid, string, CancellationToken, Task<LoopControlResult>> operation)
@@ -291,6 +391,10 @@
             {
                 _status = result.Status;
                 _loadError = null;
+                if (!_limitDirty)
+                {
+                    _limitInput = result.Status!.MaxConcurrentRuns;
+                }
             }
             else
             {

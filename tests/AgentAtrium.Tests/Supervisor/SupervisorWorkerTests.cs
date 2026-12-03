@@ -379,7 +379,13 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         SupervisorOptions? options = null)
     {
         var factory = Database.CreateFactory();
-        var supervisorOptions = Options.Create(options ?? new SupervisorOptions { WorkerId = WorkerId });
+        var supervisorOptions = Options.Create(options ?? new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            // Existing burst tests assert the sequential one-shot behaviour; concurrency is
+            // covered explicitly by SupervisorPoolTests.
+            MaxConcurrentRuns = 1
+        });
         var taskQueue = queue ?? new DapperTaskQueue(factory, time);
         var supervisorSignal = signal ?? new SupervisorSignal(time);
         var supervisorEvents = events ?? new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
