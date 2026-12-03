@@ -16,6 +16,10 @@ A project is **active** when `Project.LifecycleState = Active`. It is **archived
 request and the removal of its rows (`LifecycleState = Deleting`). A deleted project has no
 `Projects` row.
 
+A deleting project is always in exactly one of three sub-states, classified only from the
+`Projects` row (section 5.7): **in progress** (a delete worker is alive), **stalled** (the worker
+died without recording an error) or **failed** (`DeleteError` is set).
+
 | Term | Meaning in this document |
 |---|---|
 | **Board default** | The active project the board and the office open when no project is explicitly selected. It is never an archived or deleting project. |
@@ -23,6 +27,8 @@ request and the removal of its rows (`LifecycleState = Deleting`). A deleted pro
 | **Live lease** | A `TaskItems` row with `Status = Running`, `LeaseOwner IS NOT NULL` and `LeaseUntil > now`. An expired lease is not live; normal lease recovery owns it. |
 | **Active run** | A `Runs` row in `Starting`, `Running` or `WaitingForApproval`. |
 | **Active OpenCode session** | A recorded run session for this project that OpenCode reports as running or waiting for approval. |
+| **Delete heartbeat** | `Projects.DeleteHeartbeatAt`, advanced by the delete worker after every artifact and at least every 10 seconds. It is the only evidence that a delete is still alive. |
+| **Stalled delete** | `LifecycleState = Deleting`, `DeleteError IS NULL` and a delete heartbeat older than 60 seconds. The worker is gone; no step failed and no project row was removed. |
 | **Workspace artifacts** | The worktrees, local `atrium/<taskId>` branches, `.atrium/evidence/<runId>` folders and `.atrium/intake/<taskId>` folders that AgentAtrium created for the project. The repository checkout is **not** a workspace artifact. |
 | **Worker command** | Any supervisor or runner operation that can mutate project state or the filesystem: claim, lease renewal, worktree create/remove, setup, verify, OpenCode session create/prompt/interrupt, reviewer pass. |
 
@@ -33,11 +39,13 @@ Active --archive--> Archived --restore--> Active
 Active --delete--> Deleting --cleanup + row removal--> (gone)
 Archived --delete--> Deleting --cleanup + row removal--> (gone)
 Deleting --cleanup failure--> Deleting (DeleteError set; retry only)
+Deleting --heartbeat stops, no error--> Deleting (stalled; retry only)
 ```
 
 Only `Active` and `Archived` are user-selectable states. `Deleting` is an internal, hidden state
-used to make a permanent delete crash-safe; it is never offered as a board default and is never
-listed in the project switcher.
+used to make a permanent delete crash-safe; it is never offered as a board default, is never listed
+in the project switcher, and exposes only the deletion status and, when stalled or failed, a retry.
+`Deleting` has no direct transition to `Archived` or `Active`.
 
 ## 2. Requirement map
 
@@ -51,8 +59,17 @@ Every goal in the task card maps to a decision, exact copy and automation handle
 | 4 | Refusal states for active runs, live leases and OpenCode sessions | Section 6: all blockers are collected and shown; no partial action; exact copy per reason | `COPY_BLOCKER_*` | `project-lifecycle-blocker` |
 | 5 | File and branch policy | Section 8 table; delete validates and removes only recorded project paths; repository checkout is never deleted | `COPY_DELETE_REMOVED_*`, `COPY_DELETE_KEPT_*` | `project-delete-removed`, `project-delete-kept` |
 | 6 | Owner/human-only rule and explicit human actor | Section 7: UI-only actions; server stamps `human`; no agent, supervisor or API path; audit receipts record the human actor | `COPY_HUMAN_ONLY_*` | `danger-human-only`, `project-lifecycle-audit` |
-| 7 | Archived visibility and restore path | Section 9: archived filter, badge and read-only banner; Restore from card or Danger zone; loop stays stopped | `COPY_ARCHIVED_*`, `COPY_RESTORE_*` | `project-archived-badge`, `project-restore`, `project-archived-banner` |
+| 7 | Archived visibility and restore path | Section 9: archived filter, badge and read-only banner; Restore from card or Danger zone; loop stays stopped | `COPY_ARCHIVED_*`, `COPY_RESTORE_*` | `project-card-archived-badge`, `project-card-restore`, `project-archived-banner` |
 | 8 | Keyboard, ARIA and `data-testid` contract | Section 10: native controls, roving menu focus, modal focus trap, live regions and stable test IDs | `COPY_ARCHIVE_CONFIRM`, `COPY_DELETE_CONFIRM`, `COPY_RESTORE_CONFIRM` | `project-archive-confirm`, `project-delete-confirm`, `project-restore-confirm`, Section 10.3 list |
+
+Supplementary decision required by goals 2 and 4 (not a separate task-card bullet): a delete whose
+worker dies before Phase C is **stalled**, not silently in progress. Section 5.7 defines the
+heartbeat, the three deleting sub-states, the exact copy and the retry entry point. Its handles are
+`project-card-deletion-status`, `project-delete-progress`, `project-delete-stalled`,
+`danger-retry-delete` and `project-delete-retry-dialog`, all listed in section 10.3.
+
+Every test ID named in this document appears verbatim in the section 10.3 table; the table is the
+single source of truth for the automation contract.
 
 ## 3. Entry points
 
@@ -62,15 +79,26 @@ The projects page has a page heading, an `Active` / `Archived` filter and a card
 shows the project name, default branch, repository path, budget, active/archived status, task and
 run counts.
 
-- Every card has an overflow button labelled `Project actions` (`aria-label="Project actions for
-  {project}"`). The menu never triggers the card link.
+- Every **active or archived** card has an overflow button labelled `Project actions`
+  (`aria-label="Project actions for {project}"`). The menu never triggers the card link.
 - An **active** card menu contains `Archive project` and `Delete project permanently`.
 - An **archived** card menu contains `Restore project` and `Delete project permanently`; it does
   not offer `Archive project`.
-- A **deleting** project is not in the switcher or the normal grid. If its cleanup failed, it
-  appears only at the top of the Archived filter as `Deletion did not finish` with one action,
-  `Retry deletion`, which opens `/settings/{projectId}`. This is the only path back into a
-  half-deleted project.
+- A **deleting** project never appears in the project switcher, the board/office default or the
+  `Active` filter. Under `/projects?filter=archived` it appears at the top of the grid as a status
+  card (`data-testid="project-card-deletion-status"`, `data-state="deleting"`, `data-kind`,
+  `data-phase`) with three variants, all read-only and all reached without a menu:
+  - **in progress** (`data-kind="in_progress"`): badge `COPY_STATUS_DELETING_PROGRESS`, phase line
+    `COPY_DELETE_PROGRESS_DETAIL`, no archive, delete or retry action. One link,
+    `COPY_MENU_VIEW_DELETE` (`View deletion status`), opens `/settings/{projectId}`.
+  - **stalled** (`data-kind="stalled"`, no `DeleteError`): badge `COPY_STATUS_DELETING`
+    (`Deletion did not finish`), body `COPY_DELETE_STALLED_BODY` and one action,
+    `COPY_DELETE_RETRY` (`Retry deletion`), which opens `/settings/{projectId}`.
+  - **failed** (`data-kind="failed"`, `DeleteError` set): badge `COPY_STATUS_DELETING`, the
+    persisted error rendered as `COPY_DELETE_RETRY_ERROR` and the same `Retry deletion` action.
+- A deleting card has no overflow menu. The card never retries a delete itself: `Retry deletion`
+  only navigates, and the request is sent from the Danger zone after the retry confirm in section
+  5.7. A stale page that posts a retry while the delete is alive gets the already-running refusal.
 - Menu actions open the dialogs from section 5. They never act immediately, even when the project
   is already stopped.
 - The card itself opens the active project board. An archived card opens the read-only project
@@ -89,13 +117,26 @@ The settings page ends with one Danger zone section:
 - Active project: `Archive project` and `Delete project permanently` buttons.
 - Archived project: `Restore project` and `Delete project permanently` buttons; the archived
   banner and archived date also appear at the top of the page.
-- Deleting project with an error: `Retry deletion`, the persisted error, and no other lifecycle
-  action.
+- Deleting project — the Danger zone shows exactly one of the three sub-states from section 5.7,
+  never an archive, restore or delete button:
+  - **in progress**: `project-delete-progress` with `COPY_STATUS_DELETING_PROGRESS`,
+    `COPY_DELETE_PROGRESS_DETAIL`, `COPY_DELETE_PROGRESS_COUNTS`, `COPY_DELETE_PROGRESS_NOTE`,
+    the delete start time, and `danger-retry-delete` rendered disabled (`aria-disabled="true"`).
+    The page re-reads the row every 5 seconds; on completion it redirects to `/projects` and
+    announces `COPY_DELETE_SUCCESS`.
+  - **stalled**: `project-delete-stalled` with `COPY_STATUS_DELETING`,
+    `COPY_DELETE_STALLED_BODY`, the last heartbeat time and an enabled `Retry deletion`
+    (`danger-retry-delete`).
+  - **failed**: `project-delete-stalled` with `COPY_STATUS_DELETING`, the persisted `DeleteError`
+    rendered as `COPY_DELETE_RETRY_ERROR` and an enabled `danger-retry-delete`.
+  - Both retry variants open the retry dialog in section 5.7; there is no inline retry and no
+    second `Danger zone` section.
 - The buttons open the same dialogs as the cards; there is no second confirmation implementation.
 - A static human-only note is always present (see section 7).
 
 Test IDs: `project-settings-page`, `project-danger-zone`, `danger-archive-project`,
-`danger-delete-project`, `danger-restore-project`, `project-lifecycle-status`,
+`danger-delete-project`, `danger-restore-project`, `danger-retry-delete`,
+`project-delete-progress`, `project-delete-stalled`, `project-lifecycle-status`,
 `project-lifecycle-audit`, `danger-human-only`.
 
 ### 3.3 What is not an entry point
@@ -117,7 +158,7 @@ routes above.
 | OpenCode sessions | Stored session IDs retained; no session is started or deleted. | Refused while any recorded session is active; external OpenCode history is kept, stored IDs are removed with the run rows. |
 | Repository checkout | Kept. | **Kept. Never deleted, never cleaned, never reset.** |
 | Switcher and board default | Hidden from both. | Removed from both; replacement rule applies when it was the last active project. |
-| Audit | `project.archived` with actor `human`. | `project.delete_requested` and `project.deleted` with actor `human`; content-free audit receipts survive. |
+| Audit | `project.archived` with actor `human`. | `project.delete_requested` (plus `project.delete_retried` on every retry) and `project.deleted` with actor `human`; content-free audit receipts survive. |
 
 Archive is the normal "stop working on this, keep the history" action. Delete is the irreversible
 "remove this project from AgentAtrium" action. The UI never uses the word "remove" for archive and
@@ -129,8 +170,8 @@ never presents archive as a form of delete.
 
 - One shared modal component is used from both entry points.
 - The title is the dialog's accessible name; the description is `aria-describedby`.
-- The destructive button is never pre-focused. Archive and restore focus `Cancel`; delete focuses
-  the name input.
+- The destructive button is never pre-focused. Archive, restore and delete-retry focus `Cancel`;
+  delete focuses the name input.
 - `Escape`, the close button and `Cancel` close the dialog without a request while `busy` is
   false. While a request is running, `Escape` and outside clicks do nothing, both buttons are
   disabled and the dialog has `aria-busy="true"`.
@@ -240,8 +281,10 @@ idempotent so a crash can be retried from the Danger zone.
    change.
 4. Lock the project row; re-check no live lease and no active run.
 5. Stop the loop as in archive.
-6. Set `LifecycleState = Deleting`, `DeleteRequestedAt`, `DeleteError = null`, and write the
-   artifact inventory and counts into the `project.delete_requested` audit payload.
+6. Set `LifecycleState = Deleting`, `DeleteRequestedAt`, `DeletePhase = Cleanup`,
+   `DeleteHeartbeatAt = now`, `DeleteError = null`, and write the artifact inventory and counts
+   into the `project.delete_requested` audit payload. The inventory is the retry input: no later
+   phase reads paths or ids from a browser request.
 
 **Phase B — workspace cleanup (filesystem, then git).**
 
@@ -251,6 +294,9 @@ idempotent so a crash can be retried from the Danger zone.
    remote branch, the default branch, `main`/`master`, or the current `HEAD`.
 3. Remove `.atrium/evidence/<runId>` for the recorded run IDs and
    `.atrium/intake/<taskId>` for the recorded task IDs.
+4. Write `DeleteHeartbeatAt = now` after every removed artifact and at least every 10 seconds, so
+   a slow worktree removal never looks dead. Phase B success sets `DeletePhase = Rows` and writes
+   the heartbeat again.
 
 A failure here sets `DeleteError` and keeps the project `Deleting`. No project row is removed, so
 the human can retry or ask an operator to inspect the path. The error copy is
@@ -258,14 +304,76 @@ the human can retry or ask an operator to inspect the path. The error copy is
 
 **Phase C — remove rows (database transaction).**
 
-Delete in child-first order: `Approvals`, `RunEvents`, `Runs`, `TaskItems`, `AgentInstances`,
-`ProjectLoops`, then `Projects`. Restore the chosen archived replacement to `Active` in the same
-transaction. Append `project.deleted` with the project name, id, counts, replacement and actor
-`human`. Audit rows have no foreign key to the deleted project, so the receipts survive.
+Delete in child-first order: `Approvals`, `RunEvents`, `Runs`, `TaskItems`, `Agents` (the EF entity
+is `AgentInstance`; the table is `Agents` in `docs/SPEC.md` §10), `ProjectLoops`, then `Projects`.
+Restore the chosen archived replacement to `Active` in the same transaction. Append
+`project.deleted` with the project name, id, counts, replacement and actor `human`. Audit rows have
+no foreign key to the deleted project, so the receipts survive.
 
-Only Phase C makes the project permanently gone. A crash after Phase B and before Phase C leaves a
-retryable `Deleting` project with no workspace artifacts; the retry skips missing artifacts and
-finishes. A crash during Phase A rolls back, because no filesystem change has happened yet.
+Only Phase C makes the project permanently gone. A crash after Phase A and before Phase C leaves a
+`Deleting` project that section 5.7 reports as **in progress** while its heartbeat is fresh and as
+**stalled** afterwards; the retry skips missing artifacts and finishes. A crash during Phase A
+rolls back, because no filesystem change has happened yet.
+
+### 5.7 Delete progress, stall detection and retry
+
+These are the only three states a `Deleting` project can be observed in, and the classification is
+read from the `Projects` row alone — never from an in-memory job list, a log line or an optimistic
+client flag.
+
+| Condition | `data-kind` | What the human sees | Retry offered |
+|---|---|---|---|
+| `DeleteError IS NOT NULL` | `failed` | `COPY_STATUS_DELETING` plus `COPY_DELETE_RETRY_ERROR` | Yes |
+| `DeleteError IS NULL` and `DeleteHeartbeatAt > now - 60s` | `in_progress` | `COPY_STATUS_DELETING_PROGRESS` plus the phase and counts | No |
+| `DeleteError IS NULL` and `DeleteHeartbeatAt <= now - 60s` | `stalled` | `COPY_STATUS_DELETING` plus `COPY_DELETE_STALLED_BODY` | Yes |
+
+Timing constants: `DeleteHeartbeatInterval = 10s`, `DeleteStalledAfter = 60s`; the retry predicate
+uses `@staleBefore = @now - DeleteStalledAfter`. The threshold is six missed heartbeats, so a
+legitimately slow git operation is never reported as stalled. A process killed between Phase B and
+Phase C stops beating and becomes `stalled` after at most 60 seconds; it is never reported as
+`in_progress` forever.
+
+**In progress is not retryable, and the server says so.** The Danger zone renders
+`danger-retry-delete` disabled while `data-kind="in_progress"`. If a retry request still arrives —
+second tab, stale page, double submit — the server changes nothing and returns
+`COPY_DELETE_ALREADY_RUNNING` with `data-reason="delete_in_progress"` in `project-lifecycle-error`
+and HTTP 409. A project that is not `Deleting` returns the same refusal path with the race copy.
+
+**Retry is one confirm, not a second name typing.** The original confirmation, exact name and
+artifact inventory are already persisted in `project.delete_requested`; asking for the name again
+would imply the first delete might not have happened. `Retry deletion` opens a dialog
+(`project-delete-retry-dialog`, title `COPY_DELETE_RETRY_TITLE`, body `COPY_DELETE_RETRY_BODY`,
+`COPY_DELETE_CANCEL`, confirm `COPY_DELETE_RETRY_CONFIRM`) that names the project, states the
+cleanup is safe to repeat and repeats that the repository checkout is kept. Cancel is focused; the
+common dialog rules in section 5.1 apply. On confirm the server re-checkes actor `human`,
+`LifecycleState = Deleting` and that no active run or live lease exists; a blocker found there uses
+the section 6 blocker list and copy, so a resurrected worker is refused rather than half-deleted.
+The confirm then acquires the delete with one conditional update, which is the only concurrency
+control:
+
+```sql
+UPDATE "Projects"
+SET "DeletePhase" = 'Cleanup', "DeleteHeartbeatAt" = @now, "DeleteError" = NULL
+WHERE "Id" = @id
+  AND "LifecycleState" = 'Deleting'
+  AND ("DeleteError" IS NOT NULL OR "DeleteHeartbeatAt" <= @staleBefore)
+RETURNING "Id";
+```
+
+Zero rows means the delete is already running or the project is no longer deleting; the dialog
+closes, the page re-reads the row and shows the current sub-state with the already-running or race
+copy. A successful retry appends `project.delete_retried` with the actor `human` and the phase it
+resumed from, then re-runs Phase B from the recorded inventory (missing artifacts are skipped) and
+Phase C. It never asks for a new name, new paths or a new replacement. If the retry fails again the
+dialog stays open, the confirm returns to enabled and `COPY_DELETE_RETRY_FAILURE` is rendered in
+`project-lifecycle-error` with `role="alert"`; the persisted `DeleteError` is also written, so the
+next page load shows the `failed` sub-state.
+
+The replacement chosen at the original confirmation is still applied by Phase C. If that
+replacement was itself archived or deleted in the meantime, Phase C applies section 5.4: an
+archived replacement is restored, a replacement that no longer exists falls back to the oldest
+remaining active project, and if none remains the atrium opens empty. The `project.deleted` receipt
+records the replacement that actually applied, so the audit cannot claim a project that is gone.
 
 ## 6. Refusal states
 
@@ -289,22 +397,24 @@ not. An OpenCode health failure is an `opencode_unreachable` blocker for both ar
 because the product cannot prove that no agent is still writing.
 
 A server-side race (a claim between the snapshot and the request) returns the same `race` copy and
-HTTP 409; it never half-applies. A name mismatch, missing replacement or invalid actor is a form
-error, not a blocker list.
+HTTP 409; it never half-applies. A name mismatch, missing replacement, invalid actor or a retry of a
+delete that is still running (`delete_in_progress`) is a form error with `project-lifecycle-error`,
+not a blocker list.
 
 ## 7. Human-only rule and the explicit actor
 
-AgentAtrium is a LAN/VPN control surface for shell-capable agents. Archiving and deleting a project
-is reserved for the human owner. This is a product guard, not a substitute for the M5 auth
-boundary; the app still must not be exposed publicly before M5.
+AgentAtrium is a LAN/VPN control surface for shell-capable agents. Archiving, restoring, retrying a
+delete and deleting a project are reserved for the human owner. This is a product guard, not a
+substitute for the M5 auth boundary; the app still must not be exposed publicly before M5.
 
 Rules:
 
 - The only callers are the two Blazor routes. The component calls the lifecycle service with the
-  constant `ProjectLifecycleActors.Human`; there is no request parameter, query string, hidden
-  field or agent role that can set another actor.
+  constant `ProjectLifecycleActors.Human` for archive, restore, delete and retry; there is no
+  request parameter, query string, hidden field or agent role that can set another actor.
 - The supervisor, run executor, reviewer gate, task queue, scheduler, OpenCode adapter, MCP tools
-  and subagents have no lifecycle method and no permission that grants one.
+  and subagents have no lifecycle method and no permission that grants one. No retry job is exposed
+  as a background API: a retry is only started by the human's confirmed request.
 - The service rejects any actor other than `human` before it reads or writes project state. The
   rejection is `COPY_HUMAN_ONLY_REFUSAL` and changes nothing.
 - Every accepted action appends an audit row with `Actor = "human"`. The table has a database check
@@ -342,8 +452,10 @@ linked worktree of the project is a typed refusal (`InvalidWorktreePath` or
 While archived:
 
 - The project is absent from the project switcher and from board/office default resolution.
-- It is present under `/projects?filter=archived` with `data-testid="project-archived-badge"` and
-  `COPY_ARCHIVED_BADGE` / `COPY_ARCHIVED_SINCE`.
+- It is present under `/projects?filter=archived` with
+  `data-testid="project-card-archived-badge"` (`data-archived-at`) and `COPY_ARCHIVED_BADGE` /
+  `COPY_ARCHIVED_SINCE`. The same filter also lists deleting status cards from section 3.1; those
+  are not archived projects, carry no Restore action and cannot be opened as history.
 - The read-only overview and settings page show the banner (`COPY_ARCHIVED_BANNER`,
   `data-testid="project-archived-banner"`). The board, office and review controls are not live:
   no Start/Pause/Resume/Stop, no approve/reject, no Retry prune, no task edits.
@@ -372,8 +484,10 @@ switcher and is eligible for the board default; if the atrium was empty, it beco
   returns focus to the button; `Tab` closes the menu and moves naturally.
 - Menu items are real `<button role="menuitem">` elements. No action triggers on hover.
 - Dialog: focus is trapped; `Tab`/`Shift+Tab` cycle inside; `Escape` closes only when not busy;
-  focus returns to the invoking control. Delete focuses the name input; archive and restore focus
-  `Cancel`.
+  focus returns to the invoking control. Delete focuses the name input; archive, restore and the
+  delete-retry dialog focus `Cancel`.
+- The delete-retry dialog follows the same rules. `Enter` on the retry confirm sends the retry;
+  there is no name field and no replacement picker in it.
 - Replacement choices are native radio inputs in a `radiogroup`; arrow keys change the selection;
   the group is required and cannot be skipped by `Enter`.
 - `Enter` in the name input sends the request only when the name and replacement rules pass.
@@ -386,6 +500,13 @@ switcher and is eligible for the board default; if the atrium was empty, it beco
   description; the page behind is `inert`.
 - Status/success: `role="status"`, `aria-live="polite"`.
 - Blockers, mismatch and request errors: `role="alert"`.
+- Delete in progress (`project-delete-progress`) is a `role="status"` region with
+  `aria-live="polite"`; its phase change is announced, not shouted.
+- A `stalled` or `failed` delete loaded from the database is static text inside
+  `project-delete-stalled`, not `role="alert"`: `role="alert"` is reserved for errors caused by the
+  current interaction. A retry that is refused while the delete is alive is `role="alert"` and
+  carries `data-reason="delete_in_progress"`.
+- Deleting, stalled and failed states are conveyed by text, not colour alone.
 - Name input: labelled `COPY_DELETE_NAME_LABEL`, described by hint and error; `aria-invalid` only
   for a non-empty mismatch.
 - Replacement group: `role="radiogroup"`, `aria-labelledby`, `aria-describedby` for the required
@@ -394,7 +515,8 @@ switcher and is eligible for the board default; if the atrium was empty, it beco
 - The Danger zone uses a heading and `aria-describedby` for the reversible/permanent distinction.
 - Buttons have accessible names that include the project when the surrounding context is not
   enough: `aria-label="Archive project {project}"`, `aria-label="Delete project {project}
-  permanently"`, `aria-label="Restore project {project}"`.
+  permanently"`, `aria-label="Restore project {project}"`,
+  `aria-label="Retry deletion of {project}"`.
 
 ### 10.3 `data-testid` contract
 
@@ -402,24 +524,38 @@ These names are part of the automation contract and must not be renamed or local
 
 | Area | Test IDs |
 |---|---|
-| Projects page | `projects-page`, `projects-filter-active`, `projects-filter-archived`, `project-card`, `project-card-menu`, `project-card-archive`, `project-card-delete`, `project-card-restore`, `project-card-archived-badge`, `project-card-deletion-error`, `project-empty-active`, `project-empty-archived` |
-| Settings | `project-settings-page`, `project-lifecycle-status`, `project-lifecycle-audit`, `project-danger-zone`, `danger-archive-project`, `danger-delete-project`, `danger-restore-project`, `danger-human-only` |
-| Shared blockers | `project-lifecycle-blockers`, `project-lifecycle-blocker`, `project-lifecycle-error`, `project-lifecycle-status-message`, `project-lifecycle-busy` |
+| Projects page | `projects-page`, `projects-filter-active`, `projects-filter-archived`, `project-card`, `project-card-menu`, `project-card-archive`, `project-card-delete`, `project-card-restore`, `project-card-archived-badge`, `project-card-deletion-status`, `project-empty-active`, `project-empty-archived` |
+| Settings | `project-settings-page`, `project-lifecycle-status`, `project-lifecycle-audit`, `project-danger-zone`, `danger-archive-project`, `danger-delete-project`, `danger-restore-project`, `danger-retry-delete`, `danger-human-only` |
+| Shared blockers and states | `project-lifecycle-blockers`, `project-lifecycle-blocker`, `project-lifecycle-error`, `project-lifecycle-status-message`, `project-lifecycle-busy` |
 | Archive dialog | `project-archive-dialog`, `project-archive-title`, `project-archive-description`, `project-archive-kept`, `project-archive-cancel`, `project-archive-confirm` |
 | Delete dialog | `project-delete-dialog`, `project-delete-title`, `project-delete-description`, `project-delete-removed`, `project-delete-kept`, `project-delete-replacement`, `project-delete-replacement-option`, `project-delete-replacement-empty`, `project-delete-replacement-required`, `project-delete-name`, `project-delete-name-hint`, `project-delete-name-error`, `project-delete-cancel`, `project-delete-confirm` |
+| Delete progress and retry | `project-delete-progress`, `project-delete-stalled`, `project-delete-retry-dialog`, `project-delete-retry-confirm`, `project-delete-retry-cancel` |
 | Restore dialog | `project-restore-dialog`, `project-restore-confirm`, `project-restore-cancel` |
 | Archived view | `project-archived-banner`, `project-readonly`, `project-readonly-history` |
+
+The archived badge is `project-card-archived-badge` and the archived-card restore action is
+`project-card-restore` everywhere: requirement map, sections 3, 9 and this table. No other spelling
+of either name is valid.
 
 Required data attributes:
 
 - `project-card`: `data-project-id`, `data-state`.
 - `project-card-archived-badge`: `data-archived-at`.
+- `project-card-deletion-status`: `data-kind` (`in_progress`, `stalled`, `failed`), `data-phase`
+  (`cleanup`, `rows`) and `data-project-id`. It never carries a menu or lifecycle button.
+- `project-delete-progress`: `data-phase`, `data-heartbeat-at`, and `data-count` on its count line.
+- `project-delete-stalled`: `data-kind` (`stalled`, `failed`) and `data-last-heartbeat-at`.
+- `danger-retry-delete`: `data-kind` (`stalled`, `failed`) when enabled; `aria-disabled="true"`
+  when the delete is in progress.
+- `project-lifecycle-error`: `data-reason` (`delete_in_progress`, `race`).
 - `project-delete-removed` list items: `data-count` for `tasks`, `runs`, `agents`, `worktrees`,
   `branches`, `unmerged-branches`, `evidence`, `intake`.
 - `project-lifecycle-blocker`: `data-reason` (`active_run`, `live_lease`, `active_session`,
   `opencode_unreachable`, `race`).
 - `project-delete-replacement-option`: `data-project-id`, `data-archived` (`true`/`false`).
-- `project-lifecycle-status`: `data-state` (`active`, `archived`, `deleting`), `data-archived-at`.
+- `project-lifecycle-status`: `data-state` (`active`, `archived`, `deleting`),
+  `data-sub-state` (`in_progress`, `stalled`, `failed`; only while deleting), `data-archived-at`,
+  `data-delete-phase`.
 
 Tests assert the exact copy, disabled/enabled state, focus target, `aria-*` values and the
 persisted `LifecycleState`; a test that only checks "the handler ran" is not acceptance.
@@ -449,6 +585,15 @@ sentence case, punctuation and capitalisation exactly as written.
 | `COPY_STATUS_ACTIVE` | `Active` |
 | `COPY_STATUS_ARCHIVED` | `Archived` |
 | `COPY_STATUS_DELETING` | `Deletion did not finish` |
+| `COPY_STATUS_DELETING_PROGRESS` | `Deletion in progress` |
+| `COPY_MENU_VIEW_DELETE` | `View deletion status` |
+| `COPY_DELETE_PHASE_CLEANUP` | `Removing worktrees, branches, evidence and intake files` |
+| `COPY_DELETE_PHASE_ROWS` | `Removing database rows` |
+| `COPY_DELETE_PROGRESS_DETAIL` | `Step: {phase}. Delete started {startedAt}.` |
+| `COPY_DELETE_PROGRESS_COUNTS` | `{done} of {total} workspace artifacts removed.` |
+| `COPY_DELETE_PROGRESS_NOTE` | `A delete is already running for this project. This page refreshes every 5 seconds; the project disappears when the delete finishes.` |
+| `COPY_DELETE_STALLED_BODY` | `No delete progress for more than {stalledSeconds} seconds, so the delete stopped before it finished. No step failed and no project row was removed. Retry deletion to finish removing the project; completed steps are skipped.` |
+| `COPY_DELETE_ALREADY_RUNNING` | `A delete is already running for this project. Nothing was changed. Wait until it finishes or stops responding before retrying.` |
 | `COPY_DELETE_RETRY` | `Retry deletion` |
 | `COPY_DELETE_RETRY_ERROR` | `Deletion could not finish. {reason} The project remains in Deleting state; retry when the path is available.` |
 | `COPY_PATH_ERROR` | `Nothing was deleted. AgentAtrium refused a path that is not a recorded worktree of this project. The repository checkout is untouched.` |
@@ -506,7 +651,17 @@ sentence case, punctuation and capitalisation exactly as written.
 | `COPY_DELETE_SUCCESS` | `Project "{project}" deleted. The repository checkout at {repo} was kept.` |
 | `COPY_DELETE_FAILURE` | `Nothing was deleted. {reason} The project is unchanged.` |
 
-### 11.4 Restore
+### 11.4 Delete retry
+
+| ID | Exact copy |
+|---|---|
+| `COPY_DELETE_RETRY_TITLE` | `Finish deleting "{project}"?` |
+| `COPY_DELETE_RETRY_BODY` | `The delete of {project} stopped before it finished. Retrying continues from the recorded artifact list: worktrees, branches, evidence and intake files that are already gone are skipped, then the project rows are removed. The repository checkout at {repo} is kept.` |
+| `COPY_DELETE_RETRY_CONFIRM` | `Finish deleting project` |
+| `COPY_DELETE_RETRY_BUSY` | `Finishing deletion of {project}…` |
+| `COPY_DELETE_RETRY_FAILURE` | `The delete still did not finish. {reason} Nothing was lost; the project remains in Deleting state.` |
+
+### 11.5 Restore
 
 | ID | Exact copy |
 |---|---|
@@ -517,7 +672,7 @@ sentence case, punctuation and capitalisation exactly as written.
 | `COPY_RESTORE_BUSY` | `Restoring {project}…` |
 | `COPY_RESTORE_SUCCESS` | `Project "{project}" restored. Press Start when you want the loop to run.` |
 
-### 11.5 Blockers
+### 11.6 Blockers
 
 | ID | Exact copy |
 |---|---|
@@ -539,7 +694,13 @@ The implementation adds these fields to `Project`:
 
 - `LifecycleState` (`Active`, `Archived`, `Deleting`), stored by name, default `Active`.
 - `LifecycleChangedAt`, `LifecycleChangedBy` (`human`).
-- `DeleteRequestedAt`, `DeleteError`.
+- `DeleteRequestedAt`, `DeletePhase` (`Cleanup`, `Rows`), `DeleteHeartbeatAt`, `DeleteError`.
+
+`DeletePhase` and `DeleteHeartbeatAt` exist only to report a delete's sub-state (section 5.7). They
+are operational markers, not history: they are overwritten in place, are never shown as evidence,
+and disappear with the `Projects` row in Phase C. A `Deleting` row with a null `DeleteHeartbeatAt`
+is treated as `stalled` (it was written by a version or a transaction that never started the
+worker), never as `in_progress`.
 
 It adds one append-only table, `ProjectLifecycleEvents`:
 
@@ -548,15 +709,16 @@ It adds one append-only table, `ProjectLifecycleEvents`:
 | `Id` | UUIDv7. |
 | `ProjectId` | The deleted project's id, with **no foreign key** so the receipt survives the row removal. |
 | `ProjectName` | Snapshot of the name at action time. |
-| `Action` | `archived`, `restored`, `delete_requested`, `deleted`. |
+| `Action` | `archived`, `restored`, `delete_requested`, `delete_retried`, `deleted`. |
 | `Actor` | Always `human`; database check constraint. |
 | `OccurredAt` | UTC timestamp. |
 | `DetailJson` | Counts, replacement id/name, lifecycle state at action time, path scope and error. No task, run, prompt, diff or evidence content. |
 
-`project.archived`, `project.restored`, `project.delete_requested` and `project.deleted` are audit
-rows, not `RunEvents`; they are not tied to a run. The audit row is the explicit human actor
-evidence required by this lifecycle. Deleting the project removes all project-owned rows; the
-audit receipts are the only surviving records and contain no project content.
+`project.archived`, `project.restored`, `project.delete_requested`, `project.delete_retried` and
+`project.deleted` are audit rows, not `RunEvents`; they are not tied to a run. The audit row is the
+explicit human actor evidence required by this lifecycle. Deleting the project removes all
+project-owned rows; the audit receipts are the only surviving records and contain no project
+content.
 
 `LifecycleState = Archived` or `Deleting` is checked by the supervisor before every claim and by
 the dashboard snapshot when it resolves the switcher and board default. A project in either state
@@ -582,6 +744,14 @@ UI / component:
   together; `Check again` re-reads; race shows no optimistic state.
 - Archived view: banner, badge, hidden switcher/default, read-only controls, `/runs` still
   readable, restore dialog and restored state.
+- Deleting cards and settings: `in_progress` renders the progress copy with no retry and no menu;
+  `stalled` and `failed` render the exact copy, `data-kind`, `data-last-heartbeat-at` and an enabled
+  `Retry deletion`; the in-progress retry renders disabled with `aria-disabled="true"`, and no
+  request is sent when it is activated.
+- Retry dialog: exact copy, `Cancel` focused, no name field and no replacement picker, busy state
+  disables both buttons, success removes the project and redirects, failure keeps the dialog and
+  announces `COPY_DELETE_RETRY_FAILURE`; a retry against a fresh heartbeat shows
+  `COPY_DELETE_ALREADY_RUNNING` with `data-reason="delete_in_progress"` and changes nothing.
 - Human-only note and audit line render; a non-human service call is rejected with copy and no
   state change.
 
@@ -592,17 +762,27 @@ Integration (Postgres + a temporary git repository):
   supervisor selection.
 - Restore clears `Archived`, leaves the loop Stopped, changes no task/artifact, and makes the
   project eligible for the default again.
-- Delete removes the child rows in the documented order, removes only the recorded worktrees and
+- Delete removes the child rows in the documented order (`Approvals`, `RunEvents`, `Runs`,
+  `TaskItems`, `Agents`, `ProjectLoops`, `Projects`), removes only the recorded worktrees and
   branches, removes only the project's evidence/intake folders, keeps `RepoPath` and its `.git`
   intact, restores a chosen archived replacement, and leaves the `project.deleted` receipt.
 - Path escape/foreign worktree and a failure during cleanup leave the project `Deleting` with
   `DeleteError` and no row loss; a retry completes.
+- Delete heartbeat: Phase A writes `DeleteHeartbeatAt`; Phase B advances it after each artifact;
+  classification is `in_progress` at 59 s and `stalled` at 61 s with no error; a null heartbeat on a
+  `Deleting` row is `stalled`.
+- Simulated crash after Phase B (worker stopped, no `DeleteError`) is reported `stalled`, the
+  conditional retry update claims it, missing artifacts are skipped, Phase C completes, and the
+  `project.delete_retried` plus `project.deleted` receipts exist with actor `human`.
+- A retry while the heartbeat is fresh updates zero rows and changes no state; a retry of a project
+  that is not `Deleting` is refused.
 - A live lease, active run, active session and unreachable OpenCode each abort with no state
   change; an expired lease does not block.
 - The database constraint rejects a non-human audit actor.
 
 E2E (Playwright, planned with the existing browser test layer): one real keyboard pass through
-archive, restore and delete, including the name field and the last-active picker.
+archive, restore and delete, including the name field and the last-active picker, plus one stalled
+delete finished through `Retry deletion`.
 
 ## 14. Out of scope
 

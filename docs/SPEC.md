@@ -396,6 +396,8 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 
 `Down` reverses only the schema. It does not undo the repair (attempt renumbering, reconciled `Attempts`, superseded statuses/summaries or expired approvals), and the dropped columns lose their values; take a backup before downgrading a real installation.
 
+The M4 project lifecycle adds `LifecycleState` (`Active`, `Archived`, `Deleting`), `LifecycleChangedAt`, `LifecycleChangedBy`, `DeleteRequestedAt`, `DeletePhase`, `DeleteHeartbeatAt` and `DeleteError` to `Projects`, plus an append-only `ProjectLifecycleEvents` table (`Id`, `ProjectId`, `ProjectName`, `Action`, `Actor`, `OccurredAt`, `DetailJson`). Its `ProjectId` deliberately has no foreign key, so a content-free audit receipt survives the permanent delete. `Agents` is the table name; `AgentInstance` is the EF Core entity mapped to it.
+
 ## 11. UI
 
 ### Design system (UI polish)
@@ -469,6 +471,11 @@ clients cannot invoke them. Both are reachable from the `/projects` card menu an
   containment checks; no `rm -rf` of the repository, `git clean` or `git reset` is allowed.
 - Archive and delete are refused while an active run, a live lease or an active OpenCode session
   exists. The dialog lists every blocker with recovery copy and never applies a partial action.
+- A delete runs in three idempotent phases. It reports itself through a delete heartbeat, so a half
+  finished delete is either `Deletion in progress` or, once the worker is gone, `Deletion did not
+  finish` with a `Retry deletion` action that resumes from the recorded artifact list. A delete
+  never becomes a silent no-op or a vague "delete everything" step. Exact states, timings and copy
+  are in `docs/PROJECT_LIFECYCLE.md` §5.7.
 - Archived projects appear only under the `/projects` Archived filter and read-only routes; they
   are excluded from the switcher, the board/office default and supervisor selection. Their run
   history stays readable at `/runs`.
