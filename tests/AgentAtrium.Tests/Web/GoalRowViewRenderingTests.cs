@@ -81,16 +81,17 @@ public sealed class GoalRowViewRenderingTests
     }
 
     [Fact]
-    public async Task ExpandedGoal_WithEditableSteps_RendersControlsAndKeepsDoneStepsReadOnly()
+    public async Task ExpandedGoal_WithEditableSteps_KeepsTheTerminalGoalAndDoneStepReadOnly()
     {
         var html = WebUtility.HtmlDecode(await RenderAsync(
             expanded: true,
             withRunningChild: false,
             editable: true));
 
-        // The goal and the Ready step are editable; the Done step renders the plain badge.
-        Assert.Equal(2, Count(html, "data-testid=\"task-priority-control\""));
-        Assert.Equal(1, Count(html, "data-testid=\"priority-readonly\""));
+        // Only the Ready step is editable. The goal's own status is Done even though unfinished
+        // children keep it on the Active tab, and UpdatePriorityAsync rejects that status.
+        Assert.Equal(1, Count(html, "data-testid=\"task-priority-control\""));
+        Assert.Equal(2, Count(html, "data-testid=\"priority-readonly\""));
         Assert.Contains("data-testid=\"goal-toggle\"", html);
     }
 
@@ -173,7 +174,6 @@ public sealed class GoalRowViewRenderingTests
                 ["Expanded"] = expanded,
                 ["PriorityEditableFor"] = editable
                     ? (Func<TaskCard, bool>)(candidate =>
-                        candidate.ChildTaskCount > 0 && candidate.ChildTasksDone < candidate.ChildTaskCount ||
                         candidate.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled)
                     : (Func<TaskCard, bool>)(_ => false)
             });

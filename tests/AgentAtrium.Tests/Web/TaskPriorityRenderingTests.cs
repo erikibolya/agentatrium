@@ -193,6 +193,101 @@ public sealed class TaskPriorityRenderingTests
     }
 
     [Fact]
+    public async Task Home_SidebarChoosesAPriorityPersistsReordersAndKeepsTheSelection()
+    {
+        var dashboard = new MutableDashboardService(Snapshot(
+            Card(AlphaId, "Alpha", priority: 2, WorkItemStatus.Ready, Now.AddHours(-2)),
+            Card(BetaId, "Beta", priority: 3, WorkItemStatus.Ready, Now.AddHours(-1))));
+        var tasks = new RecordingTaskService(dashboard);
+        await using var host = await HomeHost.StartAsync(dashboard, tasks);
+
+        var alpha = dashboard.Current.Tasks.Single(task => task.Id == AlphaId);
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(alpha));
+
+        // The sidebar has its own control; it must be the one this test drives.
+        await host.ClickAsync("task-priority-button-sidebar");
+        await host.ClickAsync("priority-option-4-sidebar");
+
+        await BoundedWait.UntilAsync(
+            () => host.Html.Contains("data-testid=\"task-message\"", StringComparison.Ordinal),
+            "the sidebar priority status message");
+
+        var html = WebUtility.HtmlDecode(host.Html);
+        var call = Assert.Single(tasks.Calls);
+        Assert.Equal(ProjectId, call.ProjectId);
+        Assert.Equal(AlphaId, call.TaskId);
+        Assert.Equal(4, call.Priority);
+        Assert.True(dashboard.Calls >= 2, $"Expected a re-read, saw {dashboard.Calls}.");
+
+        Assert.True(
+            html.IndexOf("Beta", StringComparison.Ordinal) <
+            html.IndexOf("Alpha", StringComparison.Ordinal),
+            "Expected the P4 task to render below the P3 task.");
+        Assert.Contains("Priority set to P4", html);
+
+        // The selected task survived: the sidebar still describes Alpha at its new priority.
+        Assert.Contains("Selected task", html);
+        Assert.Contains("data-testid=\"sidebar-priority\"", html);
+        Assert.Contains("data-priority=\"4\"", TagFor(html, "task-priority-button-sidebar"));
+    }
+
+    [Fact]
+    public async Task Home_SidebarMoveUpPersistsTheAdjacentPriorityAndKeepsTheSelection()
+    {
+        var dashboard = new MutableDashboardService(Snapshot(
+            Card(AlphaId, "Alpha", priority: 2, WorkItemStatus.Ready, Now.AddHours(-2)),
+            Card(BetaId, "Beta", priority: 3, WorkItemStatus.Ready, Now.AddHours(-1))));
+        var tasks = new RecordingTaskService(dashboard);
+        await using var host = await HomeHost.StartAsync(dashboard, tasks);
+
+        var alpha = dashboard.Current.Tasks.Single(task => task.Id == AlphaId);
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(alpha));
+
+        await host.ClickAsync("task-priority-button-sidebar");
+        await host.ClickAsync("priority-move-up-sidebar");
+
+        await BoundedWait.UntilAsync(
+            () => tasks.Calls.Count == 1,
+            "the sidebar move-up request to persist");
+
+        var call = Assert.Single(tasks.Calls);
+        Assert.Equal(AlphaId, call.TaskId);
+        Assert.Equal(1, call.Priority);
+
+        await BoundedWait.UntilAsync(
+            () => host.Html.Contains("data-priority=\"1\"", StringComparison.Ordinal),
+            "the re-read sidebar to show P1");
+        Assert.Contains("Selected task", WebUtility.HtmlDecode(host.Html));
+    }
+
+    [Fact]
+    public async Task Home_IncompleteGoalWithATerminalStatusStaysReadOnly()
+    {
+        var delegated = Card(AlphaId, "Delegated goal", priority: 2, WorkItemStatus.Done, Now.AddHours(-2))
+            with
+            {
+                ChildTaskCount = 2,
+                ChildTasksDone = 1,
+                ChildTasksRunning = 1
+            };
+        var dashboard = new MutableDashboardService(Snapshot(delegated));
+        await using var host = await HomeHost.StartAsync(dashboard, new RecordingTaskService(dashboard));
+
+        // The goal is still on the Active tab as Delegated, but its own status is Done and
+        // UpdatePriorityAsync rejects that status, so the row must render a plain badge.
+        Assert.Contains("data-testid=\"board-tab-active\"", host.Html);
+        Assert.Contains("Delegated", host.Html);
+        Assert.Contains("data-testid=\"priority-readonly\"", host.Html);
+        Assert.DoesNotContain("data-testid=\"task-priority-control\"", host.Html);
+        Assert.DoesNotContain("data-testid=\"task-priority-button\"", host.Html);
+
+        await host.InvokeAsync(() => host.Page.SelectTaskAsync(delegated));
+        Assert.Contains("data-testid=\"sidebar-priority\"", host.Html);
+        Assert.Contains("data-testid=\"priority-readonly-sidebar\"", host.Html);
+        Assert.DoesNotContain("data-testid=\"task-priority-button-sidebar\"", host.Html);
+    }
+
+    [Fact]
     public async Task Home_DoneTabAndSidebarRenderTerminalTasksWithoutAControl()
     {
         var done = Card(DoneId, "Shipped", priority: 2, WorkItemStatus.Done, Now.AddHours(-5));

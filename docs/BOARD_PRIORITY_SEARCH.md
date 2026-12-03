@@ -154,10 +154,10 @@ The trigger is one native button. It replaces the read-only `P#` in all editable
   section 3.5.
 - Read-only surfaces (Done-tab rows, a detail sidebar whose selected task is not active, and
   terminal child steps) render a plain span instead:
-  `span[data-testid="priority-readonly"][data-priority]` with the old badge styling. The active
-  set is the authority, not the raw status: an incomplete goal that the Active tab shows as
-  Delegated is editable even if its own status is already Done. Never render a disabled chip
-  where there is no action.
+  `span[data-testid="priority-readonly"][data-priority]` with the old badge styling. A terminal
+  status wins: a goal whose own status is Done or Cancelled stays read-only even when unfinished
+  children keep it on the Active tab as Delegated, because `UpdatePriorityAsync` rejects exactly
+  that status. Never render a disabled chip where there is no action.
 - Only one priority panel is open at a time. Opening another closes the first without a change.
 - `aria-controls` on the trigger is present while the panel is open and omitted while it is
   closed; the panel id is `priority-popover-{taskId:N}`.

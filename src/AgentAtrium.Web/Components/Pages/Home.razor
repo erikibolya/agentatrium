@@ -293,6 +293,8 @@ else
                                     <TaskPriorityControl Task="selectedTask"
                                                          Editable="IsPriorityEditable(selectedTask)"
                                                          Busy="@(_priorityBusyTaskId == selectedTask.Id)"
+                                                         TestIdSuffix="-sidebar"
+                                                         AlignLeft="true"
                                                          OnRequested="ChangePriorityAsync" />
                                 </div>
                             </div>
@@ -961,19 +963,21 @@ else
                 request.Priority,
                 CancellationToken.None);
 
-            if (result.Succeeded)
-            {
-                _taskMessage = _refreshError is null
-                    ? $"Priority set to P{request.Priority}. The board was re-read."
-                    : $"Priority set to P{request.Priority}.";
-            }
-            else
+            if (!result.Succeeded)
             {
                 _priorityError = result.Error ?? "Priority wasn't saved. Try again.";
             }
 
-            // The persisted snapshot is authoritative, on success and on rejection alike.
+            // The persisted snapshot is authoritative, on success and on rejection alike. The
+            // message is written after the read so it never claims a re-read that failed.
             await RefreshAsync();
+
+            if (result.Succeeded)
+            {
+                _taskMessage = _refreshError is null
+                    ? $"Priority set to P{result.CurrentPriority ?? request.Priority}. The board was re-read."
+                    : $"Priority set to P{result.CurrentPriority ?? request.Priority}. The board could not be re-read.";
+            }
         }
         catch (Exception ex)
         {
@@ -988,11 +992,11 @@ else
     }
 
     /// <summary>
-    /// The active set decides editability: an incomplete goal stays editable even when its own
-    /// status is Done, while a terminal task on the Done tab is read-only.
+    /// Only a non-terminal task is editable, matching <see cref="ITaskService.UpdatePriorityAsync"/>.
+    /// An incomplete goal whose own status is already Done or Cancelled can stay on the Active tab
+    /// as Delegated, but its priority is read-only because the write would be rejected.
     /// </summary>
     private bool IsPriorityEditable(TaskCard task) =>
-        IsIncompleteGoal(task) ||
         task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled;
 
     /// <summary>
