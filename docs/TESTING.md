@@ -47,7 +47,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
 
 Migration tests that need a controlled history use `TemporaryDatabase`: it creates a throwaway database on the shared container, so a test can apply `Initial`, insert old-shaped rows with raw SQL, then apply M2 or run `Down` without disturbing the collection database. `SchemaCatalog` reads `information_schema` and `pg_indexes`, which is the only way to cover indexes that exist in the migration SQL but not in the EF model.
 
-Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) with a fake `IDashboardService` that returns snapshot A then B and counts reads. `HtmlRenderer` never calls `OnAfterRenderAsync`, so static page tests never start the refresh loop; the interaction tests do, and they wait on rendered state through the bounded `BoundedWait` helper (poll plus hard deadline) instead of fixed sleeps. The office interop contract is asserted with `FakeJSRuntime`/`FakeJSModule`, which records `import`, `init`, `update`, `destroy` and their payloads and can gate or fail a call, so the canvas does not need a browser or a manual smoke check.
+Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) with a fake `IDashboardService` that returns snapshot A then B and counts reads. The renderer expands child-component frames, so assertions see the rendered task rows, goal steps and office markup instead of only the page's own frames. `HtmlRenderer` never calls `OnAfterRenderAsync`, so static page tests never start the refresh loop; the interaction tests do, and they wait on rendered state through the bounded `BoundedWait` helper (poll plus hard deadline) instead of fixed sleeps. The office interop contract is asserted with `FakeJSRuntime`/`FakeJSModule`, which records `import`, `init`, `update`, `destroy` and their payloads and can gate or fail a call, so the canvas does not need a browser or a manual smoke check.
 
 ## 3. Current inventory
 
@@ -60,13 +60,16 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Concurrent lookups on a cold server return one initialized handle | `PostgresServerColdStartTests.ConcurrentLookups_ReturnOneFullyInitializedHandle` | ✅ |
 | Migrations are applied on fixture initialization | `PostgresHarnessTests.Fixture_AppliesInitialMigration` | ✅ |
 | M2 migration applies to an empty database and leaves no pending migrations | `QueueSchemaMigrationTests.MigrateAsync_OnAnEmptyDatabase_AppliesAllMigrationsWithoutPending` | ✅ |
+| Dependency/scope migration applies to an empty database, adds the jsonb and nullable scope columns and leaves no pending migrations | `QueueSchemaMigrationTests.MigrateAsync_OnAnEmptyDatabase_AppliesAllMigrationsWithoutPending` / `MigratedColumns_KeepTheirDatabaseDefaults` | ✅ |
+| Dependency/scope migration backfills existing tasks with an empty dependency array and a null scope | `QueueSchemaMigrationTests.Migration_BackfillsEmptyDependenciesAndNullWorkScopeOnExistingTasks` | ✅ |
 | M2 migration preserves Initial rows and backfills one project loop per project | `QueueSchemaMigrationTests.Migration_OnTheInitialSchemaWithRows_PreservesDataAndBackfillsOneLoopPerProject` | ✅ |
 | M2 migration renumbers attempts and reconciles `TaskItems.Attempts` | `QueueSchemaMigrationTests.Migration_RenumbersAttemptsWhenATaskAlreadyHasMultipleRuns` | ✅ |
 | M2 migration closes older active runs, expires their pending approvals and keeps events | `QueueSchemaMigrationTests.Migration_ClosesOlderActiveRunsBeforeCreatingTheUniqueIndex` | ✅ |
 | Equal active-run start times are tie-broken by run id | `QueueSchemaMigrationTests.Migration_UsesIdAsTheTieBreakerWhenActiveRunsStartAtTheSameTime` | ✅ |
 | M2 migration upgrades the real demo seed without losing rows | `QueueSchemaMigrationTests.Migration_OnTheRealDemoSeed_PreservesRowsAndCreatesOneLoopPerProject` | ✅ |
 | Migrated columns keep their database defaults | `QueueSchemaMigrationTests.MigratedColumns_KeepTheirDatabaseDefaults` | ✅ |
-| Down migration removes the M2 table, columns and raw indexes (schema only, not the data repair) | `QueueSchemaMigrationTests.DownMigration_RemovesTheAddedTableColumnsAndIndexes` | ✅ |
+| Existing projects get `ReviewMode=Human` and `ReviewerRoleName=Reviewer` on migration | `QueueSchemaMigrationTests.Migration_FromTheM2Schema_BackfillsReviewDefaultsOnExistingProjects` | ✅ |
+| Down migration removes the M2 table, columns, raw indexes and the dependency/scope columns (schema only, not the data repair) | `QueueSchemaMigrationTests.DownMigration_RemovesTheAddedTableColumnsAndIndexes` | ✅ |
 | Queue and run indexes exist with their partial predicates | `QueueIndexTests.QueueIndexes_ExistWithTheirPartialPredicates` | ✅ |
 | One active run per task is enforced | `QueueIndexTests.ActiveRunIndex_RejectsASecondActiveRunForTheSameTask` | ✅ |
 | Attempt numbers are unique per task and advance on retry | `QueueIndexTests.AttemptIndex_RejectsTwoAttemptsWithTheSameNumberAndAllowsTheNextOne` | ✅ |
@@ -75,6 +78,11 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | A row locked by another transaction is skipped without blocking | `TaskQueueTests.TryClaim_SkipsRowsLockedByAnotherTransactionWithoutBlocking` | ✅ |
 | A task whose `AvailableAt` is in the future is skipped | `TaskQueueTests.TryClaim_SkipsTasksWhoseAvailableAtIsInTheFuture` | ✅ |
 | Claims are scoped to the project | `TaskQueueTests.TryClaim_IsScopedToTheRequestedProject` | ✅ |
+| A dependent task waits while its dependency is Ready, Running, Review, Blocked or Cancelled and is claimed only after it is Done | `TaskQueueTests.TryClaim_DoesNotTakeATaskWhileItsDependencyIsNotDone` / `TryClaim_DoesNotTakeADependentTaskUntilItsReadyDependencyIsDone` | ✅ |
+| Every dependency must be Done and a missing dependency never satisfies a task | `TaskQueueTests.TryClaim_RequiresEveryDependencyToBeDone` / `TryClaim_DoesNotTakeATaskWhoseDependencyIsMissing` | ✅ |
+| Same-scope tasks claim oldest-first even when a newer task has higher priority, and never overlap while the earlier one is Running or Review | `TaskQueueTests.TryClaim_SameScopeClaimsOldestFirstEvenWhenTheNewerTaskHasHigherPriority` / `TryClaim_DoesNotTakeASameScopeTaskWhileAnEarlierOneIsRunningOrInReview` / `TryClaim_TwoConcurrentClaimersInOneScopeReceiveAtMostOneTask` | ✅ |
+| Done, Blocked and Cancelled release the next same-scope task | `TaskQueueTests.TryClaim_AfterAnEarlierSameScopeTaskIsReleased_ClaimsTheNextTask` / `TryClaim_AfterAnEarlierSameScopeTaskIsBlockedByTheQueue_ClaimsTheNextTask` | ✅ |
+| Tasks in different scopes remain claimable by two concurrent claimers | `TaskQueueTests.TryClaim_TasksInDifferentScopesAreClaimableByTwoConcurrentClaimers` | ✅ |
 | A task that exhausted its attempts is not claimed | `TaskQueueTests.TryClaim_DoesNotTakeATaskThatExhaustedItsAttempts` | ✅ |
 | Renewing a lease moves `LeaseUntil` for the current owner | `TaskQueueTests.Renew_ExtendsTheLeaseForTheCurrentOwner` | ✅ |
 | A stale owner cannot renew, release, requeue or block | `TaskQueueTests.StaleOwner_CannotRenewReleaseRequeueOrBlock` | ✅ |
@@ -89,12 +97,13 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | `GetNextReadyAtAsync` returns the earliest `AvailableAt` across the project's claimable Ready tasks | `TaskQueueTests.GetNextReadyAt_ReturnsTheEarliestAvailableAtOfTheProjectsReadyTasks` | ✅ |
 | `GetNextReadyAtAsync` ignores Running, Backlog, Review, Blocked, Done, Cancelled and exhausted Ready rows | `TaskQueueTests.GetNextReadyAt_IgnoresEveryOtherTaskStatusAndExhaustedReadyRows` | ✅ |
 | `GetNextReadyAtAsync` returns an already-due time instead of null | `TaskQueueTests.GetNextReadyAt_WithAReadyTaskInThePast_ReturnsThatTimeInsteadOfNull` | ✅ |
-| An expired lease is recovered, the orphan run fails, the task is requeued and the agent becomes Idle | `TaskQueueTests.RecoverExpired_ReclaimsTheTaskAndFailsTheOrphanRun` | ✅ |
+| An expired lease is recovered, the orphan run fails, the task is requeued on the infrastructure budget (agent attempt given back) and the agent becomes Idle | `TaskQueueTests.RecoverExpired_ReclaimsTheTaskAndFailsTheOrphanRun` | ✅ |
 | An expired task whose latest run is already Failed requeues and resets the agent to Idle | `TaskQueueTests.RecoverExpired_WhenTheLatestRunIsAlreadyFailed_RequeuesAndResetsTheAgent` | ✅ |
-| An expired task whose latest already-terminal run is at max attempts blocks and sets the agent Error | `TaskQueueTests.RecoverExpired_WhenTheLatestRunIsAlreadyFailedAtMaxAttempts_BlocksAndSetsAgentError` | ✅ |
+| An expired task at the agent budget is not blocked: recovery gives the attempt back and advances the infrastructure counter | `TaskQueueTests.RecoverExpired_WhenTheLatestRunIsAlreadyFailedAtTheAgentBudget_RequeuesOnTheInfrastructureBudget` | ✅ |
 | An expired task whose latest run is already Succeeded moves to Review and resets the agent to Idle | `TaskQueueTests.RecoverExpired_WhenTheLatestRunSucceeded_TransitionsToReviewAndNeverRequeues` | ✅ |
 | Recovery expires pending approvals on the failed run | `TaskQueueTests.RecoverExpired_ExpiresPendingApprovalsOnTheFailedRun` | ✅ |
-| An expired lease with no attempts left blocks the task and sets the agent Error | `TaskQueueTests.RecoverExpired_BlocksTheTaskWhenAttemptsAreExhausted` | ✅ |
+| Repeated lease expiry blocks with `InfrastructureFailed` and sets the agent Error | `TaskQueueTests.RecoverExpired_RepeatedLeaseExpiry_BlocksWithInfrastructureFailed` | ✅ |
+| Lease recovery uses the configured infrastructure budget | `TaskQueueTests.RecoverExpired_UsesTheConfiguredInfrastructureBudget` | ✅ |
 | Recovery leaves an agent that still has another active run untouched | `TaskQueueTests.RecoverExpired_DoesNotResetAnAgentWithAnotherActiveRun` | ✅ |
 | Demo Running rows without a lease are untouched by recovery | `TaskQueueTests.RecoverExpired_LeavesDemoRunningTasksWithoutALeaseUntouched` | ✅ |
 | Lease recovery is scoped to the project | `TaskQueueTests.RecoverExpired_IsScopedToTheRequestedProject` | ✅ |
@@ -165,6 +174,10 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | A worker tick records worker id, tick time and status, and clears the active task after the pipeline | `SupervisorWorkerTests.TickAsync_RunsThePipelineAndClearsTheActiveTaskAfterwards` | ✅ |
 | An idle worker tick clears the active task | `SupervisorWorkerTests.TickAsync_WhenTheLoopIsIdle_ClearsTheActiveTask` | ✅ |
 | The worker ticks on the poll interval and marks itself stopped on cancellation | `SupervisorWorkerTests.ExecuteAsync_TicksOnThePollIntervalAndMarksStoppedOnCancellation` | ✅ |
+| The supervisor schedules every Running project and skips a stopped one | `SupervisorWorkerTests.TickAsync_SchedulesEveryRunningProjectAndSkipsStoppedOnes` | ✅ |
+| A queue-empty loop restarts when work appears, but a human stop is respected | `SupervisorKeepAliveTests.RestartAsync_QueueEmptyWithReadyWork_StartsTheLoop` / `RestartAsync_HumanStopWithWork_IsRespected` / `RestartAsync_QueueEmptyWithoutWork_StaysStopped` / `RestartAsync_QueueEmptyWithAReviewTask_StartsSoTheGateCanAdvance` | ✅ |
+| A queue-empty loop restarts for a Ready task whose claim count is inflated by infrastructure retries but whose agent budget is not spent | `SupervisorKeepAliveTests.RestartAsync_QueueEmptyWithInfrastructureInflatedClaimCount_StartsTheLoop` | ✅ |
+| Recovery reclaims an expired lease in a stopped project too | `SupervisorRecoveryTests.RecoverAsync_RecoversAnExpiredLeaseInAStoppedProject` | ✅ |
 | After a `RanTask` tick the worker ticks again immediately until the queue is empty, without a clock advance | `SupervisorWorkerTests.ExecuteAsync_AfterARanTask_TicksAgainImmediatelyUntilTheQueueIsEmpty` | ✅ |
 | NoWork waits for the next poll instead of spinning | `SupervisorWorkerTests.ExecuteAsync_WhenNoWorkAndAnActiveRunRemains_DoesNotSpin` | ✅ |
 | A backoff NoWork tick keeps the loop Running and the poll timer and control signal still wake the worker | `SupervisorWorkerTests.ExecuteAsync_WhenATaskWaitsForRetryBackoff_KeepsRunningAndStillWakesOnPollAndSignal` | ✅ |
@@ -174,6 +187,17 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | A signal wait times out on the injected clock and honours cancellation | `SupervisorSignalTests.Wait_WithoutASignal_TimesOutWhenTheClockAdvances` / `Wait_IsCancelledByTheCaller` | ✅ |
 | A supervisor event reaches every subscriber even when one throws | `SupervisorEventsTests.NotifyChanged_InvokesEverySubscriberEvenWhenOneThrows` | ✅ |
 | A throwing tick records `error` and the worker keeps polling | `SupervisorWorkerTests.ExecuteAsync_WhenATickThrows_RecordsErrorAndKeepsPolling` | ✅ |
+| Limit 2 lets two distinct Ready tasks into the pipeline before either returns, with distinct claims and worktrees and both review gates executing | `SupervisorPoolTests.LimitTwo_StartsTwoDistinctTasksBeforeEitherReturns` / `LimitTwo_WithTwoReadyTasks_ClaimsEachOnceBeforeEitherReturns` | ✅ |
+| Limit 1 serialises two ready tasks; the second starts only after the first finishes | `SupervisorPoolTests.LimitOne_SerialisesTwoReadyTasks` | ✅ |
+| Three ready tasks never exceed limit 2, each task is claimed once and each review runs once | `SupervisorPoolTests.ThreeReadyTasks_NeverExceedTheLimit_AndEachRunsOnce` | ✅ |
+| No QueueEmpty stop is written while a supervisor pipeline is in flight | `SupervisorPoolTests.NoQueueEmptyStop_WhileAPipelineIsInFlight` | ✅ |
+| Pause/Stop lets an in-flight run finish with the same lease and without a second claim | `SupervisorPoolTests.PauseOrStop_LetsAnInFlightRunFinishWithoutASecondClaim` | ✅ |
+| The worker reads the new durable limit on its next pool pass without a restart | `SupervisorPoolTests.Worker_ReadsTheDurableLimitOnTheNextPoolPass` | ✅ |
+| The pool runs independent tasks concurrently, waits for dependencies and same-scope predecessors to be Done before claiming their successors, and leaves one active run per task | `SupervisorPoolQueueOrderingTests.IndependentRunTogether_DependentAndSameScopeWait_ThenRun_WithOneActiveRunPerTask` | ✅ |
+| The durable limit defaults, validates 0/-1/33 and both bounds, updates one row and survives a restarted store | `SupervisorSettingsStoreTests.Get_WithoutARow_UsesTheConfiguredDefault` / `Set_ValidValue_PersistsAndSurvivesARestartedServiceProvider` / `Set_InvalidValue_ReturnsAMessageAndWritesNothing` / `Set_AcceptsBothBounds` / `Set_UpdatesAnExistingRowInsteadOfCreatingASecondOne` | ✅ |
+| The settings API round-trips the limit through PostgreSQL and a restarted host, and rejects invalid values with 400 | `LoopApiTests.SupervisorSettings_RoundTripsThroughTheApiAndSurvivesARestartedHost` / `SupervisorSettings_InvalidValue_ReturnsBadRequestAndWritesNothing` | ✅ |
+| The loop panel renders the live active/limit count and the durable limit, saves a new value and reports an invalid one | `LoopPanelRenderingTests.RunningLoop_RendersTheActiveCountAgainstTheDurableLimit` / `SavingTheLimit_PersistsItAndRendersTheNewActiveLimit` / `SavingAnInvalidLimit_RendersTheMessageAndKeepsTheDurableSetting` | ✅ |
+| Supervisor DI binds and validates `MaxConcurrentRuns`, registers the coordinator and settings store, and keeps the loop and worker on the same coordinator | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerQueueSourceAndPipelineSeams` / `AddAtriumSupervisor_BindsEveryOptionFromConfiguration` / `AddAtriumSupervisor_RejectsInvalidOptions` | ✅ |
 | Supervisor DI binds every option and registers the loop, recovery, signal, events, worker, queue source, queue, executor and lifecycle | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_RegistersOptionsLoopWorkerQueueSourceAndPipelineSeams` / `AddAtriumSupervisor_BindsEveryOptionFromConfiguration` / `AddAtriumSupervisor_WithoutConfiguration_UsesTheDocumentedDefaults` | ✅ |
 | A pre-registered `IWorkSource`/`IRunExecutor` wins over the production registration | `SupervisorDependencyInjectionTests.AddAtriumSupervisor_WithPreRegisteredSeams_KeepsTheTestOverrides` | ✅ |
 | The M2 exit path drains five ready tasks with the real queue, worktree, OpenCode adapter, verify runner, executor and lifecycle | `SupervisorPipelineTests.ExecuteOnce_WithFiveReadyTasks_DrainsThemToDoneAndStopsQueueEmpty` | ✅ |
@@ -198,7 +222,49 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Home renders the loop panel for the persisted project and its persisted avatars | `RunPageRenderingTests.BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars` | ✅ |
 | Home without a project shows the empty board, never demo data | `RunPageRenderingTests.Home_WithoutAProject_ShowsAnEmptyBoardAndNoDemoData` | ✅ |
 | Home renders the loop panel with Start for a persisted Stopped project | `RunPageRenderingTests.Home_RendersTheLoopPanelForThePersistedProject` | ✅ |
-| Run pages declare the documented routes | `RunPageRenderingTests.RunPages_DeclareTheDocumentedRoutes` | ✅ |
+| Run pages declare the documented routes, including `/office` | `RunPageRenderingTests.RunPages_DeclareTheDocumentedRoutes` / `UiPolishContractTests.OfficeRoute_ExistsForTheSharedNavigation` | ✅ |
+| Runs header keeps Board, Office and Runs visible on `/runs` and `/runs/{id}` | `RunPageRenderingTests.RunsHeader_KeepsBoardOfficeAndRunsVisibleOnBothRunPages` | ✅ |
+| Board header uses the same Board/Office/Runs navigation | `RunPageRenderingTests.BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars` | ✅ |
+| The `/office` route renders Home with the office view on first render and highlights Office | `HomeLiveRenderingTests.Home_OfficeInitialView_RendersTheOfficeForTheSharedOfficeRoute` | ✅ |
+| Switching Board/Office replaces the address bar without resetting the live circuit | `HomeLiveRenderingTests.Home_ViewSwitch_ReplacesTheAddressableUrlWithoutANavigation` | ✅ |
+| UI polish palette, typography and card utility tokens stay documented and generated | `UiPolishContractTests.UiPolishDoc_RecordsThePaletteTypographyAndOfficeLayout` / `GeneratedCss_ContainsTheSharedPaletteAndCardUtilities` | ✅ |
+| Office sidebar uses the shared rounded-2xl card language and larger type | `OfficeSidebarRenderingTests.Sidebar_UsesTheSharedCardLanguageAndLargerReadableType` / `UiPolishContractTests.OfficeSidebar_UsesTheSharedCardLanguageAndReadableType` | ✅ |
+| Office layout stacks below xl and keeps the 360/380 px sidebar at xl/2xl | `PixelOfficeViewRenderingTests.OfficeChrome_StacksBelowXlAndUsesTheWideRoundedSidebarPanel` / `UiPolishContractTests.PixelOfficeView_ShowsTheWidePanelAtXlAndStacksBelowIt` | ✅ |
+| The canvas keeps the 1600x900 4 px grid and drops decorative clutter | `UiPolishContractTests.PixelCanvas_KeepsThe1600x900GridAndDropsTheDecorativeClutter` | ✅ |
+| The global project switcher lists persisted projects and preserves the page in the URL | `ProjectSwitcherTests.ProjectSwitcher_RendersPersistedProjectsAndNavigatesWithTheQuery` / `HomeLiveRenderingTests.Home_ProjectSwitcher_ListsEveryProjectAndLoadsTheSelectedBoard` | ✅ |
+| The chat intake persists one Orchestrator goal and stores its attachment | `TaskIntakeServiceTests.CreateAsync_PersistsAnOrchestratorGoalAndStoresTheAttachment` / `HomeLiveRenderingTests.Home_NewTask_ModalSendsTheMessageToAriaAndReloadsTheBoard` | ✅ |
+| The orchestrator plan parser accepts a valid plan and rejects unknown roles, blank fields and duplicates | `TaskDelegationParserTests.Parse_AcceptsAFencedPlanAndResolvesRolesCaseInsensitively` / `Parse_RejectsMalformedPlans` / `Parse_RejectsDuplicateTitles` | ✅ |
+| An orchestrator run produces a plan without a diff, verify or review and leaves the goal for the lifecycle | `RunExecutorTests.Execute_Orchestrator_ReturnsADelegationPlanWithoutAWorktreeOrVerify` | ✅ |
+| Delegation completes the goal, inserts Ready children and adds the run cost once | `RunLifecycleTests.Apply_Delegation_CompletesTheGoalInsertsChildrenAndAddsCostOnce` | ✅ |
+| A one-task plan reassigns the goal to the specialist without a child task | `RunLifecycleTests.Apply_OneTaskPlan_ReassignsTheGoalInsteadOfCreatingAChild` | ✅ |
+| The chat intake modal explains that Aria owns the request | `HomeLiveRenderingTests.Home_NewTask_ModalExplainsThatAriaOwnsTheIntake` | ✅ |
+| The intake composer shows the Ctrl+V hint, the 0/5 · max 10 MB counter, keeps the textarea binding and registers the paste bridge | `HomeLiveRenderingTests.Home_NewTask_ModalShowsThePasteHintAndTheAttachmentCounter` | ✅ |
+| A pasted image counts toward the 2/5 counter and renders the existing preview; a pasted file renders the FILE chip with its name | `HomeLiveRenderingTests.Home_NewTask_PasteAddsAnImagePreviewAndAFileChip` | ✅ |
+| Removing one attachment drops only that chip, falls back to 1/5, then 0/5 and clears the preview | `HomeLiveRenderingTests.Home_NewTask_RemoveAttachmentDropsItAndUpdatesTheCounter` | ✅ |
+| The paste path rejects a sixth attachment with the five-attachment error | `HomeLiveRenderingTests.Home_NewTask_PasteRejectsTheSixthAttachmentWithTheFiveAttachmentError` | ✅ |
+| The paste path rejects a file over 5 MB and a total over 10 MB | `HomeLiveRenderingTests.Home_NewTask_PasteRejectsAFileOverFiveMegabytes` / `Home_NewTask_PasteRejectsATotalOverTenMegabytes` | ✅ |
+| An empty or text-only paste adds no attachments and leaves the typed message untouched | `HomeLiveRenderingTests.Home_NewTask_EmptyOrTextOnlyPasteAddsNoAttachments` | ✅ |
+| Send forwards pasted attachments to `ITaskIntakeService` with their names, content types and bytes | `HomeLiveRenderingTests.Home_NewTask_SendForwardsPastedAttachments` / `TaskIntakeServiceTests.CreateAsync_PersistsAnOrchestratorGoalAndStoresTheAttachment` | ✅ |
+| Closing the intake modal destroys the paste bridge and releases its reference | `HomeLiveRenderingTests.Home_NewTask_ClosingTheModalDestroysThePasteBridge` | ✅ |
+| The board maps a goal's child count and a child's parent title from persisted rows | `DashboardServiceTests.GetSnapshot_MapsTheGoalChildCountAndTheParentTitle` | ✅ |
+| The board card shows the Goal and From goal badges | `TaskCardViewRenderingTests.GoalAndChildCards_RenderTheFeatureLink` | ✅ |
+| An incomplete goal stays Active as Delegated until its children finish | `TaskCardViewRenderingTests.RowView_ShowsTheStatusAndTheFeatureLink` | ✅ |
+| A goal row hides its steps until expanded and shows Delegated until they finish | `GoalRowViewRenderingTests.CollapsedGoal_HidesTheStepsAndShowsDelegatedProgress` / `ExpandedGoal_ShowsEveryStepWithItsOwnStatus` | ✅ |
+| The board counts only Running children of a goal, so the collapsed badge stays honest | `DashboardServiceTests.GetSnapshot_CountsOnlyRunningChildrenForTheCollapsedGoalBadge` | ✅ |
+| A collapsed goal with a Running child shows the pulsing `Working · N step` badge next to Goal x/y, and hides it otherwise | `GoalRowViewRenderingTests.CollapsedGoal_WithARunningChild_ShowsTheWorkingBadgeNextToTheGoalPill` / `CollapsedGoal_WithoutARunningChild_HidesTheWorkingBadge` | ✅ |
+| The board has Active/Done tabs with counts; only the selected tab's tasks render | `HomeLiveRenderingTests.Home_BoardTabs_DefaultToActiveAndRenderOnlyActiveTasksWithCounts` / `Home_BoardTabs_DoneShowsOnlyDoneTasksAndKeepsTheCounts` / `TaskCardViewRenderingTests.RowView_ShowsTheStatusAndTheFeatureLink` | ✅ |
+| Each board tab has its own empty state and keeps both counts visible | `HomeLiveRenderingTests.Home_BoardTabs_RenderTheEmptyStateOfTheSelectedList` | ✅ |
+| Goal rows expand and collapse their nested steps in both board tabs | `HomeLiveRenderingTests.Home_BoardTabs_GoalRowsExpandAndCollapseInBothTabs` | ✅ |
+| Switching board tabs keeps the selected run evidence, the row highlight and expanded goals | `HomeLiveRenderingTests.Home_BoardTabs_SwitchingKeepsTheSelectedRunEvidenceAndExpandedGoal` | ✅ |
+| New task and the live refresh keep working after a board tab switch | `HomeLiveRenderingTests.Home_BoardTabs_KeepTheNewTaskButtonAndTheLiveRefreshAfterASwitch` | ✅ |
+| Selecting a goal lists its feature children and a child links back to the goal | `HomeLiveRenderingTests.Home_SelectedGoal_ListsItsFeatureChildrenAndTheChildLinksBack` | ✅ |
+| The projects page creates a project, its default roster and opens its board | `ProjectServiceTests.CreateAsync_PersistsTheProjectAndTheMappedRoster` / `ProjectsPageTests.ProjectsPage_CreatesAProjectAndOpensItsBoard` | ✅ |
+| Settings agents and roles collapse to compact cards with an add-agent panel | `ProjectSettingsServiceTests.SettingsPage_RendersThePersistedProjectAndSavesThroughTheRealFormMethod` / `UiPolishContractTests.LightMode_HasAToggleAndAPaletteOverride` | ✅ |
+| Light mode has a persisted toggle and palette overrides | `UiPolishContractTests.LightMode_HasAToggleAndAPaletteOverride` | ✅ |
+| A top-row desk/plaque/bubble click never selects the second row; both pods are covered | `web/test/office-geometry.test.mjs` ("a top-row desk click…", "top-row name plaques…", "the right pod…") | ✅ |
+| Second-row characters start below the first-row plaque, and hit regions do not overlap | `web/test/office-geometry.test.mjs` ("desk hit regions never overlap…", "second-row characters…") | ✅ |
+| The 1024/1200/1280/1440 layouts keep canvas type at 12 px or more | `web/test/office-geometry.test.mjs` ("the 1024, 1200, 1280 and 1440 layouts…") | ✅ |
+| Translucent canvas fills use the PixiJS 8 style object and blend as pixels | `web/test/office-geometry.test.mjs` ("translucent fills are Pixi style objects…") | ✅ |
 | Board projects the newest run per task and leaves tasks without a run empty | `DashboardServiceTests.GetSnapshot_ProjectsTheNewestRunPerTaskAndLeavesTasksWithoutARunEmpty` | ✅ |
 | Board selects the newest run per task in SQL with a window function and breaks ties on id | `DashboardServiceTests.GetSnapshot_SelectsTheNewestRunPerTaskInSqlAndBreaksTiesOnId` | ✅ |
 | A database without a project reads as null instead of an invented board | `DashboardServiceTests.GetSnapshot_WithoutAProject_ReturnsNullInsteadOfAnInventedBoard` | ✅ |
@@ -229,6 +295,26 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Office sidebar selection highlights the row and invokes the shared selection callback | `OfficeSidebarRenderingTests.SelectedAgent_RendersTheHighlightOnItsRowAndTheCallbackFires` | ✅ |
 | A paused board never renders the sidebar as live; empty data has explicit states | `OfficeSidebarRenderingTests.PausedReadState_NeverRendersTheSidebarAsLive` / `EmptySnapshot_RendersExplicitEmptyStatesAndNoDemoFallback` | ✅ |
 | The office sidebar renders no invented meeting, leaderboard or chat sections | `OfficeSidebarRenderingTests.Sidebar_DoesNotRenderInventedMeetingLeaderboardOrChatSections` | ✅ |
+| A working agent opens the desk close-up; an idle agent only changes the selection; back restores the same office snapshot and selection | `HomeDeskNavigationTests.ClickingAWorkingAgent_OpensItsDeskAndBackReturnsToTheOfficeWithTheSameShell` / `ClickingAnIdleAgent_SelectsItWithoutOpeningTheDesk` | ✅ |
+| The desk service reads the newest active persisted run by agent, uses its stored session id, clamps the message window and projects reasoning, tools, messages and images | `DeskTranscriptServiceTests.Get_UsesTheNewestActiveRunOfTheAgentAndItsPersistedSession` / `Get_ClampsTheMessageWindowBeforeReadingTheSession` / `Get_ProjectsThinkingToolImagesAndUnavailableImageHonestly` | ✅ |
+| The desk shows honest no-run, no-session, unavailable and protocol-error states without inventing a session or content | `DeskTranscriptServiceTests.Get_WithoutAnActiveRun_ReturnsNoRunAndReadsNoSession` / `Get_WhenTheActiveRunHasNoSessionId_ReturnsNoSessionWithoutInventingOne` / `Get_WhenOpenCodeNoLongerKnowsTheSession_ReturnsNoSession` / `Get_WhenOpenCodeIsUnavailable_ReturnsTheUnavailableState` / `Get_WhenOpenCodeReturnsAProtocolError_ReturnsTheErrorState` | ✅ |
+| The OpenCode transcript adapter normalizes thinking, tool status, user/assistant messages and real image URLs/paths, caps the message window and maps 404/5xx/malformed responses | `DeskTranscriptClientTests.Transcript_NormalizesReasoningToolMessagesAndImages` / `Transcript_CapsTheNewestMessagesAndReportsTruncation` / `Transcript_ReadsPartsShapeAndKeepsARealImagePath` / `Transcript_UnknownSessionIsAnExplicitNoSessionFailure` / `Transcript_ServerErrorIsUnavailableAndMalformedJsonIsAProtocolError` | ✅ |
+| The desk monitor renders real transcript parts and images, explicit unavailable images and honest live/paused/offline/no-run/no-session/error states | `DeskViewRenderingTests.ReadyTranscript_RendersReasoningToolMessagesAndRealImages` / `OfflineOpenCode_ShowsOfflineAndReadsNoSession` / `PausedBoard_ShowsPausedAndKeepsTheLastTranscript` / `NoSession_ShowsAnExplicitNoSessionState` / `NoRun_ShowsAnExplicitNoRunState` / `SessionError_ShowsTheErrorState` / `ThrownServiceFailure_ShowsTheErrorStateWithoutFakeContent` | ✅ |
+| Desk polling is bounded and stops on back and dispose | `DeskViewRenderingTests.Polling_StopsWhenBackIsClicked` / `Polling_StopsWhenTheDeskIsDisposed` | ✅ |
+| The office payload has exactly one desk per agent for 0, 1, 8 and 12 agents, with a full name and role and no empty desk | `PixelOfficeViewRenderingTests.Payload_HasExactlyOneDeskPerAgentWithANameAndRoleAndNoEmptyDesk` | ✅ |
+| Desks are ordered by `DeskIndex` and wrap into more rows as the roster grows | `PixelOfficeViewRenderingTests.Desks_AreOrderedByDeskIndexAndWrapIntoMoreRows` | ✅ |
+| The accessible roster carries the full name and role for every desk | `PixelOfficeViewRenderingTests.Roster_RendersTheFullNameAndRoleForEveryDesk` | ✅ |
+| Idle schedules are deterministic for the same seeded agent and reset when the persisted state epoch changes | `PixelOfficeViewRenderingTests.IdlePlans_AreDeterministicForTheSameStableSeed` / `IdlePlans_ResetWhenThePersistedStateEpochChanges_AndDisappearWhenTheAgentWorks` | ✅ |
+| A lone idle agent gets solo activities and never table tennis; idle agents pair for table tennis only when a second idle agent exists | `PixelOfficeViewRenderingTests.SingleIdleAgent_GetsSoloActivitiesAndNeverTableTennis` / `IdleAgents_ArePairedForTableTennisOnlyWhenASecondIdleAgentExists` | ✅ |
+| Working, thinking, waiting, error and done agents stay at their desks and use the persisted state; idle plans add no task, run or meeting state | `PixelOfficeViewRenderingTests.NonIdleAgents_StayAtTheirDeskAndUseOnlyThePersistedState` / `IdleAgents_DoNotAddTaskRunOrMeetingStateToThePayload` | ✅ |
+| The meeting room is visibly and accessibly labelled as decoration | `PixelOfficeViewRenderingTests.MeetingRoom_IsExplicitlyLabelledAsDecoration` | ✅ |
+| Independent acceptance: desk count equals the roster for 0/1/6/8/12/24 agents, every desk has the agent name and role, and no empty/gap/duplicate desk is drawn | `OfficeV2DeskAcceptanceTests.DeskCount_EqualsTheRoster_AndEveryDeskHasNameAndRole` / `Floor_RendersNoEmptyDesk_ForEmptySingleFullAndOverflowRosters` / `Floor_NeverDrawsAGapOrDuplicateAsAnExtraDesk` | ✅ |
+| Independent acceptance: idle plans are seeded, stable over 100 evaluations, reset on the persisted state/epoch, cover the catalogue rooms and never invent a meeting | `OfficeV2IdleAcceptanceTests.IdlePlan_IsSeededAndStableAcrossOneHundredEvaluations` / `IdlePlan_ResetsOnStateEpochAndDisappearsWhenTheAgentLeavesIdle` / `IdleCatalogue_CoversTheRoomsAndNeverInventsAMeeting` | ✅ |
+| Independent acceptance: idle life is presentation-only (no fetch/interop/storage/database writes) and leaves the snapshot unchanged | `OfficeV2IdleAcceptanceTests.IdleLife_IsPresentationOnly_AndTheSnapshotIsNotMutated` | ✅ |
+| Independent acceptance: a working-agent click opens the live desk with the transcript; an idle-agent click only selects it | `OfficeV2LiveDeskAcceptanceTests.WorkingAgentClick_OpensTheLiveDesk_AndIdleAgentClickDoesNot` | ✅ |
+| Independent acceptance: the transcript reads the persisted `OpenCodeSessionId` and projects thinking, tool, message and image parts | `OfficeV2TranscriptAcceptanceTests.Transcript_UsesThePersistedSession_AndProjectsThinkingToolMessageAndImage` | ✅ |
+| Independent acceptance: no-session, offline and protocol-error transcripts keep exact honest states; the desk view renders every section and state without invented content | `OfficeV2TranscriptAcceptanceTests.Transcript_WithoutASession_ReadsNothingAndSaysNoSession` / `Transcript_OfflineAndProtocolFailures_AreDistinctHonestStates` / `DeskView_RendersThinkingToolMessageImageAndHonestyStates` | ✅ |
+| Independent acceptance: the MEETING room and legend are decoration, the payload carries no meeting state, and `docs/MEETING.md` makes no invented-meeting claim | `OfficeV2MeetingAcceptanceTests.MeetingRoom_IsLabelledDecoration_AndThePayloadCarriesNoMeetingState` / `MeetingDecision_DocumentHasNoInventedMeetingClaim` | ✅ |
 | `/office-preview` keeps the same persisted snapshot, run evidence, empty and read-failure contract | `OfficePreviewPageTests.Page_DeclaresThePreviewRoute` / `Page_RendersThePixelOfficeWithThePersistedSnapshotAndRunEvidence` / `Page_WithoutAProject_ShowsTheEmptyFloorInsteadOfADemo` / `Page_InitialReadFailure_ShowsThePausedErrorScreen` / `Page_LaterReadFailure_KeepsTheLastGoodSnapshotAndSendsPausedToTheCanvas` | ✅ |
 | Loop start/pause/resume/stop round-trips through the durable row and wakes the worker | `LoopControlServiceTests.StartPauseResumeStop_RoundTripsThroughTheDurableRowAndSignalsTheWorker` | ✅ |
 | An invalid loop action returns a typed error and persists nothing | `LoopControlServiceTests.InvalidAction_ReturnsATypedErrorAndDoesNotPersistOrSignal` | ✅ |
@@ -447,14 +533,75 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Event projection into agent state | — | ⏳ M1 |
 | Supervisor runs the project verify command in the worktree | `RunExecutorTests.Execute_HappyPath_PersistsEveryCheckpointAndRetainsTheWorktree` / `Execute_VerifyFailure_KeepsTheWorktreeAndRecordsStderr` | ✅ |
 | Post-exit child containment (background child outlives the shell) | `ProcessCommandRunnerTests.RunAsync_PostExitBackgroundChild_DefaultKillsIt` / `RunAsync_Cancellation_KillsBackgroundChildThatOutlivesTheShell` / `RunAsync_UnixShell_IsASessionAndProcessGroupLeader` | ✅ |
-| Review rejection returns to Ready | `ReviewDecisionServiceTests.Reject_ReturnsToReadyWithFeedbackKeepsTheWorktreeAndTheNextPromptCarriesIt` | ✅ |
+| Human reject of reviewer-approved work returns to Ready with feedback | `ReviewDecisionServiceTests.Reject_ReturnsToReadyWithFeedbackKeepsTheWorktreeAndTheNextPromptCarriesIt` | ✅ |
+| Reviewer reject auto-retries without a human decision | `ReviewDecisionServiceTests.ReviewerReject_IsAutoRetriedWithoutHumanFeedbackAndKeepsReviewerEvidence` / `ReviewGateTests.ExecuteOnce_WithPolicy_ReviewerReject_AutoRetriesTheTask` | ✅ |
+| Reviewer error auto-retries with the typed error in the next prompt | `ReviewDecisionServiceTests.ReviewerError_IsAutoRetriedWithTheTypedErrorInTheNextPrompt` / `ReviewGateTests.ExecuteOnce_WithPolicy_ReviewerError_AutoRetriesTheTask` | ✅ |
+| Reviewer-approved work is the only human-decidable state | `ReviewDecisionServiceTests.HumanDecision_CannotApproveOrRejectAReviewerRejectedRun` / `ReviewPanelRenderingTests.ReviewerReject_HidesTheHumanControlsAndExplainsTheAutomaticRetry` | ✅ |
+| Autonomous mode merges and prunes a reviewer-approved run | `ReviewGateTests.ExecuteOnce_WithAutonomousMode_ReviewerApproves_AutoMergesAndPrunes` / `ReviewDecisionServiceTests.AutonomousApprove_WithAMergeConflict_IntegratesAndLandsInTheDefaultBranch` | ✅ |
+| A conflicting reviewed run is integrated automatically | `ReviewDecisionServiceTests.AutonomousApprove_WithAMergeConflict_IntegratesAndLandsInTheDefaultBranch` / `Approve_WithAnUnresolvableConflict_IsTypedAndLeavesTheTaskInReviewAndTheCheckoutClean` | ✅ |
+| An unresolved conflict blocks only after the integration budget | `ReviewDecisionServiceTests.AutonomousApprove_WithAnUnresolvableConflict_BlocksOnlyAfterTheIntegrationBudget` | ✅ |
+| Review mode is a persisted project setting with an API and panel toggle | `LoopApiTests.ReviewMode_SwitchesBetweenHumanAndAutonomousAndRejectsUnknownModes` / `LoopPanelRenderingTests.ReviewMode_DefaultsToHumanAndTogglesFullAutonomyThroughThePanel` | ✅ |
+| Screenshot evidence is ignored, captured, listed and streamed | `ReviewEvidenceStoreTests.PrepareAsync_CreatesASelfIgnoringEvidenceFolder` / `CaptureAsync_CopiesImagesAndNormalizesTheManifestCaptions` / `OpenAsync_RejectsPathTraversalAndUnknownFiles` / `ReviewApiTests.Evidence_ListsAndStreamsTheCapturedScreenshot` / `ReviewPanelRenderingTests.Screenshots_RenderAGalleryWithTitlesCaptionsAndTheEvidenceUrl` | ✅ |
 | Reviewer verdict, human merge and prune | `ReviewGateTests.ExecuteOnce_Success_LeavesTheTaskInReviewAndPersistsTheReviewerVerdict` / `ReviewDecisionServiceTests.Approve_MergesIntoTheDefaultBranchTransitionsToDoneAndPrunes` / `ReviewApiTests.Approve_MergesPrunesAndASecondApproveIsIdempotent` | ✅ |
+| Project settings read/write, validation and the real settings page | `ProjectSettingsServiceTests.GetAsync_ReturnsTheProjectRolesAndAgents` / `UpdateProjectAsync_PersistsEveryEditableField` / `AddUpdateAndRemoveAgent_PersistsTheProjectRosterAndModelOverride` / `Validation_RejectsDuplicateDeskInvalidModelAndAnUnknownReviewerRole` / `UpdateRoleAsync_ChangesTheFallbackModelAndValidatesThePermissionsJson` / `RemoveAgentAsync_RefusesAnAgentWithRunHistory` / `SettingsPage_RendersThePersistedProjectAndSavesThroughTheRealFormMethod` | ✅ |
+| Worker registry hashes tokens, tracks presence and validates repositories | `WorkerRegistryServiceTests.CreateAsync_ReturnsTheTokenOnceAndStoresOnlyItsHash` / `HeartbeatAsync_UpdatesPresenceAndRepositoriesAndOnlineWindow` / `HeartbeatAsync_RejectsUnknownAndRevokedTokens` / `CreateAsync_RejectsADuplicateName` | ✅ |
+| Worker command queue enqueues, claims, completes, times out and rejects an offline worker | `WorkerCommandServiceTests.EnqueueAndNextAndComplete_RoundTripsThroughPostgres` / `EnqueueAndWait_TimesOutAndMarksTheCommandFailed` / `EnqueueAndWait_RejectsAnOfflineWorker` | ✅ |
+| OpenCode calls route to the assigned worker and local fallback remains available | `WorkerOpenCodeRouterTests.CreateSessionAndSetAgent_RouteThroughTheWorkerCommandQueue` / `WorkerCoreTests.WorkerOpenCodeExecutor_MapsTheSharedDirectoryAndRunsASession` | ✅ |
+| Worker path mappings use the longest prefix for prompts and session directories | `WorkerCoreTests.WorkerPathMapper_UsesTheLongestPrefixAndLeavesUnmappedPathsAlone` / `RunExecutorTests.Execute_WithAnAssignedWorker_StoresTheWorkerAndRendersTheMappedPromptPaths` | ✅ |
+| Project and agent worker assignments persist in settings | `ProjectSettingsServiceTests.WorkerAssignments_PersistOnTheProjectAndAgent` | ✅ |
+| Worker-owned git creates, commits, merges and deletes on the worker | `WorkerGitWorktreeServiceTests.EnsureCommitMergeAndDelete_RunOnTheWorker` | ✅ |
+| A typed worker worktree failure survives the worker boundary | `WorkerCoreTests.WorkerCommandErrors_PreserveTheTypedWorktreeReason` / `WorkerGitWorktreeServiceTests.EnsureCommitMergeAndDelete_RunOnTheWorker` | ✅ |
+| A hung worker command is isolated by lane, posted as timed out and leaves the worker Online | `WorkerRuntimeLivenessTests.WorkerRuntime_KeepsLanesIndependentWhenACommandHangs` | ✅ |
+| Shutdown abandons an executor that ignores cancellation instead of hanging | `WorkerRuntimeLivenessTests.WorkerRuntime_StopsEvenWhenAnExecutorIgnoresCancellation` | ✅ |
+| Server and worker share git, OpenCode, wait and command-run deadlines | `WorkerRuntimeLivenessTests.WorkerCommandTimeouts_MapKindsToTheSharedServerDeadlines` | ✅ |
+| Board project switcher loads a persisted project and lists every project | `DashboardProjectSelectionTests.GetSnapshot_WithAProjectId_ReadsThatProjectAndListsAllProjects` / `GetSnapshot_WithAnUnknownProjectId_ReturnsNull` / `HomeLiveRenderingTests.Home_ProjectSwitcher_ListsEveryProjectAndLoadsTheSelectedBoard` | ✅ |
+| Worker HTTP surface creates, heartbeats, lists and revokes | `WorkerApiTests.CreateHeartbeatListAndRevoke_RoundTripThroughTheApi` / `HeartbeatWithoutAValidToken_IsUnauthorized` | ✅ |
+| Tray core scans repos, persists config, authenticates and heartbeats | `WorkerCoreTests.RepoScanner_ReportsTheRootAndDirectChildRepositories` / `WorkerConfigStore_RoundTripsTheConfigAndFallsBackOnMalformedJson` / `WorkerApiClient_SendsTheBearerTokenAndParsesTheHeartbeat` / `WorkerApiClient_ThrowsATypedErrorForUnauthorized` / `WorkerRuntime_BeatsImmediatelyAndReportsOnline` / `WorkerRuntime_RejectsIncompleteConfigWithoutStarting` | ✅ |
+| `/workers` page renders the registry and creates/revokes a worker | `WorkersPageRenderingTests.Page_RendersRegisteredWorkersAndCreatesAndRevokesAWorker` | ✅ |
+| Per-project agent model override is used by the executor | `RunExecutorTests.Execute_UsesTheAgentModelOverrideForThisProject` | ✅ |
+| Per-project reviewer role is used by the review gate | `ReviewGateTests.ExecuteOnce_UsesTheProjectReviewerRoleInsteadOfTheSupervisorDefault` | ✅ |
 | Per-task budget caps and budget alerts | — | ⏳ M4 |
 | Office canvas mounts and destroys | — | ⏳ M1 |
 | OpenCode Basic auth sends the configured credentials | `OpenCodeBasicAuthTests.Configure_SendsTheBasicAuthorizationHeaderOnARealRequest` / `HealthAndRunApiClientsAuthenticateAgainstAServerThatRequiresBasicAuth` / `EventStreamClientAuthenticatesAgainstAServerThatRequiresBasicAuth` / `AllThreeHttpClientsUseTheSharedBasicAuthConfiguration` | ✅ |
 | OpenCode Basic auth rejects wrong or empty credentials | `OpenCodeBasicAuthTests.Health_IsOffline_WhenBasicAuthIsRejected` / `RunApi_FailsWithUnauthorized_WhenBasicAuthIsRejected` | ✅ |
 | Seed options/defaults/demo suppression | `AtriumSeederTests.SeedAsync_WithoutOptions_KeepsTheDocumentedDefaults` / `SeedAsync_AppliesConfiguredOverridesToTheProjectAndEveryRole` / `SeedAsync_WithoutDemoData_CreatesOnlyTheProjectTeamAndStoppedLoop` / `SeedAsync_LeavesExistingProjectsUntouchedOnARerun` / `SeedAsync_RejectsAnInvalidModelOverrideWithoutWritingAnything` / `SeedAsync_RejectsABlankAgentNameOverrideWithoutWritingAnything` / `DatabaseInitializer_RejectsAnInvalidModelBeforeTouchingTheDatabase` | ✅ |
 | Forwarded HTTPS uses the production port and trust boundary | `ForwardedHeadersTests.ProductionHttpsConfiguration_DirectHttpRedirectsTo443_AndForwardedHttpsPasses` | ✅ |
+
+### Worker tray manual path
+
+1. Open `/workers` on the server, create a worker such as `erik-pc`, copy the one-time token.
+2. Run `dotnet run --project src/AgentAtrium.Worker` on the PC. Set the server URL, token and the folder that contains your repositories; save and start.
+3. The tray shows `Online`; `/workers` shows the PC, OS/version, last heartbeat and the repository chips.
+4. Wait more than 180 seconds with the tray stopped; the registry shows `Offline`. Revoke the token; the tray reports a 401 on the next heartbeat and no longer appears online.
+5. This slice does not start OpenCode sessions. A remote run/review manual path is added with the claim slice.
+
+### Settings manual path
+
+1. Open `/settings` with a seeded project.
+2. Change the project name, review mode and reviewer role; save and reload.
+3. Add an agent with a model override, edit it, and reload; the persisted row and the effective
+   model must match. Try deleting an agent with run history; it must be refused.
+4. Edit a role's fallback model; an agent without an override must show the new effective model.
+5. Run a task through `/settings`-configured agents and confirm the run detail shows the selected
+   model and the project reviewer role produced the verdict.
+
+### Clipboard paste manual path (browser-only)
+
+The paste handler itself (`wwwroot/js/intake-paste.js`) and the native clipboard event are not
+reachable from the renderer tests. They call the public `OnPasteAttachmentsAsync` entry point with
+base64 payloads, which is what the script sends, and assert the rendered attachments, limits and
+the recorder passed to `ITaskIntakeService`. Use this path for the browser half:
+
+1. `dotnet run --project src/AgentAtrium.Web`, open the board and click **New request**.
+2. Screenshot a window, focus the composer textarea and press Ctrl+V. An image preview chip and
+   the `1/5 · max 10 MB` counter appear; the pasted bytes never touch the textarea.
+3. Copy a file in Explorer, paste it into the composer. A `FILE` chip with the file name appears.
+4. Type a sentence, copy plain text from another app and press Ctrl+V. The text lands at the caret
+   in the textarea, the message is otherwise unchanged, no attachment appears and the counter stays
+   unchanged. This is the JS text-paste fallthrough that no renderer test can exercise.
+5. Paste five files, then a sixth. The sixth is refused with `At most 5 attachments are allowed.`;
+   paste a file over 5 MB and a total over 10 MB and check the matching error text. Remove a chip
+   with × and watch the counter fall back.
 
 ### Runs view manual path (M2.15)
 
@@ -601,30 +748,43 @@ builder and reviewer sessions return different answers.
 - Success -> Review: after a verified builder run the task is `Review`, the run is `Succeeded` with
   its commit/diff/worktree, the lifecycle reports `ReviewPending`, the reviewer gate reports
   `Approved`, and one `Approval Kind="review"` row carries the typed verdict, findings, reviewer
-  role/agent/session, commit/branch/worktree, diff and verify evidence. The task is never `Done`
-  and no `task.transitioned` event exists. Two sessions are recorded: the builder and the reviewer.
-  The reviewer ran in the run worktree, selected the `reviewer` agent and its prompt contains the
-  read-only constraint, the commit and the verify evidence. A second gate pass is idempotent: one
-  approval and no second session.
+  role/agent/session, commit/branch/worktree, diff and verify evidence. In Human mode the task is
+  never `Done` and no `task.transitioned` event exists. Two sessions are recorded: the builder and
+  the reviewer. The reviewer ran in the run worktree, selected the `reviewer` agent and its prompt
+  contains the read-only constraint, the commit and the verify evidence. A second gate pass is
+  idempotent: one approval and no second session.
 - A `Review` task keeps the loop Running: the next tick returns `NoWork` with a review wait detail
   and the project loop row stays `Running` instead of stopping `QueueEmpty`.
 - A missing review approval (a crash during the reviewer session) is recovered by the next tick:
-  the gate runs again, writes the verdict and the loop returns the review wait; no second builder
-  run is created. A human decision on that task before the verdict exists is `ReviewPending`.
-- A reviewer reject verdict is persisted as `ApprovalStatus.Rejected` with its findings.
+  the gate runs again, writes the verdict and the policy advances the task; no second builder run
+  is created. A human decision on that task before the verdict exists is `ReviewPending`.
+- A reviewer reject or reviewer error with policy enabled returns the task to `Ready` with a
+  `review.decision` row whose actor is `supervisor`, no human feedback, and a `review.auto_retry`
+  event. The worktree is kept and the next prompt labels the evidence as reviewer evidence.
+- Autonomous mode merges a reviewer-approved run, moves it to `Done`, prunes and records
+  `review.merged`. A content conflict is integrated first: the default branch is merged into the
+  run branch, the reviewed side wins the first attempt, the verify command runs and the merge is
+  retried; the task lands in `Done` with `review.integration_succeeded` and the run attempt counter
+  unchanged. A modify/delete conflict the automatic resolver refuses blocks only after
+  `Supervisor:IntegrationAttempts` (`review.integration_attempt` x budget,
+  `review.integration_exhausted`) with `ReviewMergeFailed` and `AutoMergeFailed`, keeping the
+  worktree and branch. Human mode returns the same typed `MergeFailed` and stays in `Review`.
+- A human cannot approve or reject a reviewer-rejected/errored run; the API returns `InvalidState`
+  and the panel hides the controls.
 - A human decision while the reviewer session is still running is `ReviewPending` and writes
   neither a review nor a decision row; the gate is cancelled and interrupted after the assertion.
 - A hanging reviewer wait times out after `ReviewTimeoutSeconds`, interrupts the session and writes
-  a `ReviewTimeout` pending approval. Caller cancellation interrupts the session and rethrows
-  without writing an approval.
+  a `ReviewTimeout` error; the policy auto-retries it.
 - Malformed reviewer output: the gate records `ReviewGateOutcome.Error` / `MalformedVerdict`, an
   `ApprovalStatus.Pending` approval with `Verdict=Error` and the raw output, and a
-  `review.completed` event with the error; the task stays `Review` and the run stays `Succeeded`.
+  `review.completed` event with the error; the run stays `Succeeded` and the policy retries it.
 - Reviewer writes the worktree: a decorator writes a file when the reviewer prompt is sent; the
   post-session HEAD/dirty check fails with `ReviewerModifiedWorktree`, the verdict is discarded,
   no approval exists and the worktree is kept.
 - Missing reviewer role: typed `ReviewerRoleMissing`, a pending approval, one builder session and
-  the task stays in `Review`.
+  the policy retries it automatically.
+- The evidence store test runs against a real git repository: `.agentatrium/evidence` is ignored,
+  the manifest captions survive the durable copy, and path traversal is rejected.
 - Default options: `AutoCompleteReview=false`, `ReviewTimeoutSeconds=900`,
   `ReviewerRoleName="Reviewer"`.
 
@@ -664,9 +824,19 @@ change, a Succeeded run and a persisted reviewer verdict:
   `review_pending`); a stale run and a non-Review task are also typed conflicts.
 - Reject at the attempt budget: `Blocked` with `TaskStopReason.MaxAttempts`, the stop detail and
   the worktree retained.
-- Merge conflict: the default branch moves with a conflicting file; approve returns
-  `MergeFailed`, the task stays `Review`, no decision row exists, the worktree/branch stay, the
-  default branch HEAD is unchanged, the checkout is clean and `MERGE_HEAD` is absent.
+- Merge conflict recovery: the default branch moves with a conflicting file; approve merges the
+  default branch into the run branch, the reviewed side wins the content conflict, verify runs, the
+  retry lands in `Done` with a merge commit, the worktree/branch are pruned and
+  `review.integration_succeeded` is emitted. The task attempt counter is unchanged.
+- Unresolvable conflict: the reviewed commit deletes a file the default branch modifies
+  (modify/delete, which `-X ours|theirs` cannot resolve); approve returns `MergeFailed`, the task
+  stays `Review`, no decision row exists, the worktree/branch stay, the default branch HEAD is
+  unchanged, the checkout is clean, `MERGE_HEAD` is absent and exactly
+  `Supervisor:IntegrationAttempts` `review.integration_attempt` events plus
+  `review.integration_exhausted` are recorded.
+- Autonomous unresolved conflict: after the same budget the task is `Blocked` with
+  `ReviewMergeFailed`, `AutoMergeFailed`, the integration attempt count and the worktree/branch
+  intact; `TaskItem.Attempts` is unchanged.
 - Prune failure: a decorator dirties the worktree after the merge; the task is `Done` and merged,
   the decision payload has `worktreePruned=false` and `DirtyWorktree`, the branch is kept and
   `review.prune_failed` is emitted. A repeated approve deletes the blocker and completes the prune
@@ -681,7 +851,7 @@ and a second different decision is 409 `conflict`; POST approve returns the merg
 state and a second approve is 200 idempotent; an invalid decision is 400 `validation`; a blank
 human reject after a reviewer approve is 400 `validation`; a pending reviewer is 409
 `review_pending`; an unknown run is 404 `run_not_found`; a non-Review task is 409 `invalid_state`;
-a merge conflict is 409 `merge_failed` with no HEAD movement.
+an unresolvable modify/delete conflict is 409 `merge_failed` with no HEAD movement.
 
 `RunPageRenderingTests` renders the run detail with a reviewer reject and findings: the verdict
 chip, summary, `file:line`, severities, feedback, reviewer verify/diff evidence, `data-can-decide="true"`,
@@ -696,8 +866,8 @@ decision approvals from EF in SQL.
 
 `ReviewPanelRenderingTests` drives the real panel with `ComponentTestRenderer` and the real review
 service/PostgreSQL/git: Approve persists `Done` + merge/prune and a fresh render shows the decision
-with no controls; Reject persists `Ready` with feedback and renders the decision; a merge conflict
-shows the typed error and keeps the controls/Review state; a pending reviewer hides the controls
+with no controls; Reject persists `Ready` with feedback and renders the decision; an unresolvable
+merge conflict shows the typed error and keeps the controls/Review state; a pending reviewer hides the controls
 and shows the pending message; a prune failure renders the Retry prune action. The RunHistory badge
 test covers the history column.
 
@@ -766,9 +936,10 @@ dotnet test AgentAtrium.slnx --filter FullyQualifiedName~TaskStateMachineTests
 # Database tests only
 dotnet test AgentAtrium.slnx --filter FullyQualifiedName~AgentAtrium.Tests.Database
 
-# Build web assets
+# Build web assets and run the canvas geometry tests
 npm ci --prefix web
 npm run build --prefix web
+npm test --prefix web
 
 # Run the app against local Postgres
 docker compose up -d --wait db
@@ -786,7 +957,16 @@ The integration tests start their own `postgres:17` container through Testcontai
 3. `docker pull postgres:17` (warm the Testcontainers image)
 4. `dotnet test -c Release` (includes the Postgres integration tests; Docker is available on `ubuntu-latest`)
 5. `npm ci` + `npm run build` in `web/`
-6. asset existence check
+6. `npm test` in `web/` (Node's test runner on the shared canvas geometry)
+7. asset existence check
+8. `bash deploy/komodo/trigger-auto-update.sh --self-test` (checks the Komodo webhook HMAC
+   against a known vector before any dev merge can use it)
+
+A green push to `dev` then runs `publish-image`; after the image push succeeds, the
+`Trigger Komodo auto-update` step sends a signed webhook. It is best effort, so an unconfigured or
+unreachable Komodo warns instead of failing the publish, and the 15-minute Komodo schedule remains
+the fallback. `KomodoAutoUpdateWorkflowTests` keeps the step order, the secret references, the
+fail-open script and the rotation/disable runbook from drifting.
 
 The generated CSS and JS are committed so a clean checkout runs without Node. CI only verifies that the built files exist and are non-empty; it does not diff them against the committed files.
 
@@ -811,6 +991,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | OpenCode Basic auth | A real OpenCode server requires HTTP Basic | All three clients carry the configured header; empty password sends none; health and run API reject wrong/empty credentials with 401; the password never appears in `OpenCodeOptions.ToString` |
 | Seed configuration | Preview first start | `AgentAtrium:Seed` overrides project name/path/branch/setup/verify, the model and agent name for every role, and can suppress demo tasks/runs/events; defaults unchanged when absent; invalid model or blank agent name rejected clearly before any database call; a seeded project is untouched on rerun |
 | Preview deployment | Build and start `deploy/preview` on Holly | Manual runbook `deploy/preview/komodo.md`; image builds with the SDK and exact-200 healthcheck; dedicated isolated OpenCode badge is live over Basic auth; `/api/health` answers through Traefik; private-range IP allowlist; dedicated git identity; project `AgentAtrium Preview`; worktrees under the preview clone |
+| Dev image publish → Komodo auto-update | Merge a green change to `dev` | `publish-image` pushes `ghcr.io/erikibolya/agentatrium:dev` first, then the dev-only trigger sends a signed `X-Hub-Signature-256` request; an unset secret, timeout or non-2xx response only logs a warning and the publish stays green; the 15-minute Global Auto Update schedule remains the fallback; the GHCR URL/secret are Actions secrets; `deploy/komodo/auto-update.md` covers setup, rotation and disabling; `KomodoAutoUpdateWorkflowTests` and the CI signing self-test cover the contract |
 | Forwarded headers | Open the preview through Traefik | Direct HTTP redirects to `https://<host>:443`; `X-Forwarded-Proto: https` is honored and not redirected; only loopback and `ForwardedHeaders__KnownNetworks` (`172.28.0.0/16`) are trusted; the app publishes no host port |
 | Supervisor loop | Start a project loop | Paused or stopped loops stay idle without asking for work; the real queue work source claims one ready task and hands over the exact claim; a mismatched project or a claim-less item is ignored; a claim runs the executor and then the lifecycle and carries both results; an empty queue stops the loop with `QueueEmpty`, detail and the supervisor actor; the worker ticks on the poll interval, immediately bursts on `RanTask` until empty/NoWork/Stopped (bounded and yielding), reports worker id and the active task while the pipeline runs, records `error` on a failed tick and marks itself stopped on cancellation; expired leases are recovered on startup before the first claim and on the independent recovery interval even while the loop is Stopped, without claiming or stealing a live lease, and a failed recovery keeps the worker retrying |
 | Supervisor pipeline (M2 exit) | Start a loop with five ready tasks on a toy repo | Five tasks reach `Done`; five `Succeeded` runs carry verify evidence, commit, branch and retained worktree; five branches stay; the agent cost is added once per run; the agent ends `Idle` with `CurrentTask = null`; the loop stops `QueueEmpty`; a failed task retries and blocks through the same loop without stopping earlier |
@@ -828,6 +1009,9 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Run executor (retry) | A failed attempt is retried | Kept worktree is adopted; a branch-only state is recreated; a crash before path evidence is adopted; prompt carries previous feedback; events distinguish reused/recreated/created |
 | Run lifecycle (success) | Supervisor applies a successful run outcome | `Review -> Done` with `CompletedAt` under `AutoCompleteReview`; agent `Idle`/no current task/`StateChangedAt`/cost added once; `task.transitioned` from/to/actor; with the option false the task stays `Review`, the agent is updated and `review.pending` is emitted |
 | Run lifecycle (failure) | Supervisor applies a failed, timed-out, cancelled or run-less failure | Below the budget: `Ready` at `now + RetryBackoffSeconds`, lease cleared, agent `Idle`, cost added, event `Running -> Ready`; at the budget: `Blocked` with the mapped `TaskStopReason`/`StopDetail`, agent `Error`, event carries the stop reason; configuration failures block `HumanBlocked` without cost; `ActiveRunExists` requeues without touching an agent |
+| Run lifecycle (infrastructure) | A worker/OpenCode command times out or is unavailable, a worktree command times out, or the run/reviewer deadline expires | The agent attempt is given back (`AgentAttempts` decrements), `InfrastructureAttempts` advances, the task returns to `Ready` at `now + RetryBackoffSeconds` and the agent returns to `Idle`; the last normal attempt is not blocked; the requeued row is claimable through the real queue and the next run succeeds; at `Supervisor:MaxInfrastructureFailures` the task blocks with `InfrastructureFailed` and a detailed reason; the event carries `infrastructure=true`, the failure count and the limit |
+| Worker/OpenCode deadlines | A loaded worker creates a session or waits for a long run | `Supervisor:OpenCodeCommandTimeoutSeconds` (default 600) is sent in the command payload and used by the worker; the server waits one extra minute; the fixed 120-second create-session limit is gone; `Supervisor:RunTimeoutSeconds` and `ReviewTimeoutSeconds` bound the run and reviewer wait |
+| Reviewer infrastructure recovery | Reviewer create-session or wait times out | The completed run stays `Succeeded` in `Review` (never returned to the builder queue), the task stays `Review`, infrastructure failures are counted and a backoff is written; the next review pass starts a fresh reviewer session instead of replaying the typed error; repeated failures block with `ReviewTimeout`/`ReviewInfrastructureFailed` and `InfrastructureFailed` |
 | Run lifecycle (guards) | Recovery, a human or a new owner moved the task before the outcome was applied | The conditional task update or the queue lease/attempt guard fails first; the result is a typed `NoOp`, the agent is untouched, no cost is added and no event is fabricated |
 | Run lifecycle (concurrent agent runs) | An older run completes while a newer run for the same agent is active | The older run still adds its cost, but the agent keeps the newer run's `Working`/`CurrentTask`/`StateChangedAt`; an old terminal state never overwrites a newer run |
 | Run lifecycle (idempotency) | The same outcome is applied twice | One transition (or one `review.pending` marker), one cost addition; the second call is a no-op |
@@ -841,6 +1025,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Worktree merge/prune | Human approves a review | `--no-ff` merge into `dev`; idempotent `AlreadyMerged`; refuses `main`/`master`, stale commit, dirty checkout and wrong branch; conflict aborted with a clean checkout; worktree removed before `branch -d` and only after the merge |
 | Review decision (approve) | Approve on the board/run page/API | Task `Review -> Done` with `CompletedAt`; one `review.decision` approval with actor/time/merge commit; worktree pruned and branch deleted; second approve idempotent, different decision 409/no-op |
 | Review decision (reject) | Reject with feedback | Task `Review -> Ready` at `now + backoff` (or `Blocked` at the attempt budget); lease cleared; worktree/branch kept; decision payload snapshots reviewer findings and human feedback; next prompt contains it; second reject idempotent |
+| Review decision (infrastructure-inflated attempts) | Reviewer rejects after infrastructure retries advanced the claim counter | The block decision uses `AgentAttempts`, not the monotonic `Attempts`: a task with agent attempts left returns to `Ready`, and that requeued row is claimable and runs |
 | Review decision (pending) | A human decides before the reviewer verdict exists | 409 `review_pending`; task stays Review; no decision; GET reports `ReviewPending`; a later supervisor tick recovers the missing verdict |
 | Review decision (feedback rule) | Reject with blank feedback after reviewer approve/error vs reviewer reject | Approve/error requires explicit human feedback (400); reviewer reject may use reviewer evidence, stored separately and labelled `Reviewer feedback` in the next prompt, never `Human feedback` |
 | Review decision (conflict/stale) | Merge conflict, stale run, non-Review task, invalid decision | Typed `MergeFailed`/`Conflict`/`InvalidState`/`Validation`; 409/400 on HTTP; task and checkout unchanged; no decision row or merge |
@@ -859,7 +1044,9 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Unknown run id | Open `/runs/<unknown-guid>` | Prerender responds with a 302 to `/not-found`; the NotFound page renders for the redirected request (manual HTTP check) |
 | Project archive | Archive an active project | `ArchivedAt` is set; a Running loop becomes Stopped with `StoppedByHuman` and actor `human`; tasks, runs, agents, approvals, events, evidence and intake stay; `IProjectDirectory`, the board default and `SupervisorProjectSelector` skip the project; archiving the only non-archived project is a typed refusal |
 | Project restore | Restore an archived project | `ArchivedAt` is cleared; the loop stays Stopped; rows and files are unchanged; `IProjectDirectory` lists the project again |
-| Project delete | Type the exact name and delete | An active run, live lease or active OpenCode session is refused unless cleanup is explicitly selected; cleanup stops the loop and interrupts sessions; approvals, events, runs, tasks, agents, loop and project rows are removed child-first; recorded worktrees, `atrium/<taskId>` branches, evidence and intake folders are removed; the repository checkout, `.git` and README stay; the last non-archived project requires a replacement, which is restored in the same transaction |
+| Project delete | Type the exact name and delete | An active run, live lease or active OpenCode session is refused unless cleanup is explicitly selected; cleanup stops the loop, deletes the rows first and only then removes workspace artifacts and interrupts sessions; approvals, events, runs, tasks, agents, loop and project rows are removed child-first; pending worker commands that name the project's runs, sessions, tasks, worktrees or branches are failed; recorded worktrees, `atrium/<taskId>` branches, evidence and intake folders are removed; the repository checkout, `.git` and README stay; the last non-archived project requires a replacement, which is restored in the same transaction |
+| Delete replacement scope | Supply a replacement when another active project exists | Typed `ReplacementInvalid` refusal before any change; the target, the other project and its active state are unchanged |
+| Archived worker commands | Delete a project with a pending command for its session and one for another project | The matching command becomes `Failed` with the delete reason, `CompletedAt` set and no lease; the unrelated command stays `Pending` |
 | Archived queue guard | Claim from an archived project | `TryClaimAsync` returns `null`, `CountReadyAsync` is 0 and `GetNextReadyAtAsync` is `null`; the Ready row keeps no lease |
 | Human-only lifecycle | Call archive, restore or delete with a non-human actor | Typed `HumanOnly` refusal before any read or write; project, loop and rows are unchanged |
 | Project archive migration | Migrate a fresh database and the Initial schema with rows | `Projects.ArchivedAt` is a nullable `timestamp with time zone`, existing rows read `null`, the partial `ix_projects_archived_at` index exists, and the Down migration removes both |

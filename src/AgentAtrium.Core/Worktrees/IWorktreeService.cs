@@ -36,7 +36,8 @@ public interface IWorktreeService
     Task<WorktreeHandle> ResolveHandleAsync(
         Project project,
         TaskItem task,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null);
 
     /// <summary>
     /// Creates the <c>atrium/&lt;task-id&gt;</c> branch in a new worktree under the project's
@@ -60,7 +61,8 @@ public interface IWorktreeService
     Task<WorktreeHandle> EnsureAsync(
         Project project,
         TaskItem task,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null);
 
     /// <summary>
     /// Same as <see cref="EnsureAsync"/> but also reports whether the checkout was created,
@@ -71,7 +73,8 @@ public interface IWorktreeService
     Task<WorktreeEnsureResult> EnsureWithResultAsync(
         Project project,
         TaskItem task,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null);
 
     /// <summary>Returns <c>true</c> when <c>git status --porcelain</c> reports any change.</summary>
     /// <exception cref="WorktreeException">The worktree is missing or git failed.</exception>
@@ -149,6 +152,44 @@ public interface IWorktreeService
         string sourceBranch,
         string expectedCommitSha,
         string? message = null,
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null);
+
+    /// <summary>
+    /// Merges the project default branch into the run branch inside the run worktree, so a reviewed
+    /// branch that conflicts with the default branch can be integrated and verified before the
+    /// merge is retried. Content conflicts are resolved with
+    /// <paramref name="strategy"/>; conflict types the resolver refuses (for example modify/delete)
+    /// leave the attempt unresolved and the merge is aborted. The run worktree is left on
+    /// <paramref name="expectedCommitSha"/> when the attempt does not succeed.
+    /// </summary>
+    /// <exception cref="WorktreeException">
+    /// <see cref="WorktreeFailureReason.WorktreeNotFound"/>,
+    /// <see cref="WorktreeFailureReason.InvalidRepository"/>,
+    /// <see cref="WorktreeFailureReason.StaleCommit"/> or
+    /// <see cref="WorktreeFailureReason.Timeout"/>.
+    /// </exception>
+    Task<WorktreeIntegrationResult> IntegrateDefaultBranchAsync(
+        Project project,
+        WorktreeHandle handle,
+        string expectedCommitSha,
+        WorktreeIntegrationStrategy strategy,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Resets the run worktree and branch to <paramref name="commitSha"/> with
+    /// <c>git reset --hard</c>. The review coordinator uses it only to undo an integration commit
+    /// whose verify failed; it is never used to discard agent work.
+    /// </summary>
+    /// <exception cref="WorktreeException">
+    /// <see cref="WorktreeFailureReason.WorktreeNotFound"/>,
+    /// <see cref="WorktreeFailureReason.InvalidRepository"/>,
+    /// <see cref="WorktreeFailureReason.CommandFailed"/> or
+    /// <see cref="WorktreeFailureReason.Timeout"/>.
+    /// </exception>
+    Task ResetToCommitAsync(
+        WorktreeHandle handle,
+        string commitSha,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -167,5 +208,6 @@ public interface IWorktreeService
         Project project,
         string branch,
         bool force = false,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? workerId = null);
 }

@@ -12,8 +12,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace AgentAtrium.Infrastructure.Data.Migrations
 {
     [DbContext(typeof(AtriumDbContext))]
-    [Migration("20261203172451_AddProjectArchivedAt")]
-    partial class AddProjectArchivedAt
+    [Migration("20261203165058_SupervisorConcurrencySettings")]
+    partial class SupervisorConcurrencySettings
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -123,9 +123,6 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<DateTimeOffset?>("ArchivedAt")
-                        .HasColumnType("timestamp with time zone");
-
                     b.Property<decimal>("BudgetUsd")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
@@ -165,10 +162,6 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasColumnType("character varying(1024)");
 
                     b.HasKey("Id");
-
-                    b.HasIndex("ArchivedAt")
-                        .HasDatabaseName("ix_projects_archived_at")
-                        .HasFilter("\"ArchivedAt\" IS NULL");
 
                     b.HasIndex("Name")
                         .IsUnique();
@@ -383,6 +376,27 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasIndex("RunId", "CreatedAt");
 
                     b.ToTable("RunEvents");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.SupervisorSettings", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MaxConcurrentRuns")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("SupervisorSettings");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.TaskItem", b =>

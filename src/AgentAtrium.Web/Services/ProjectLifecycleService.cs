@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Worktrees;
@@ -16,8 +17,10 @@ namespace AgentAtrium.Web.Services;
 /// <para>
 /// Archive is reversible and keeps every task, run, agent, approval, worktree, branch, evidence
 /// and intake artifact. Delete is permanent: it stops the loop, interrupts recorded OpenCode
-/// sessions, removes the recorded workspace artifacts and then removes the project's rows
-/// child-first in one transaction. The repository checkout is never a delete target.
+/// sessions, fails pending worker commands for the project, and removes the project's rows
+/// child-first in one transaction. Only after that transaction commits does it remove the
+/// recorded workspace artifacts, so a failed transaction never leaves files deleted for a project
+/// that still exists. The repository checkout is never a delete target.
 /// </para>
 /// <para>
 /// Every method rejects an actor other than <see cref="ProjectLifecycleActors.Human"/> before it
@@ -138,19 +141,32 @@ public sealed class ProjectLifecycleService(
             return ProjectArchiveResult.Failure(outcome.Error, outcome.Message!);
         }
 
-        // The archived row is already durable and the selector excludes it, so a loop transition
-        // race cannot start new work. Stop the loop through the same store the board uses.
-        var stop = await loops.StopAsync(
-            projectId,
-            ProjectLifecycleActors.Human,
-            "Project archived by human.",
-            now,
-            cancellationToken);
-
-        if (stop.Outcome == ProjectLoopTransitionOutcome.Conflict)
+        // The archived row is durable and every selector excludes it, so no supervisor can start
+        // new work even before the loop transition lands. Stop the loop through the same store the
+        // board uses; a failure here must not turn the already-committed archive into a reported
+        // failure. The loop is reloaded/retried by the normal Start path, and the project stays
+        // hidden meanwhile.
+        try
         {
-            logger.LogWarning(
-                "Project {ProjectId} was archived but the loop changed concurrently; the supervisor selector now excludes it.",
+            var stop = await loops.StopAsync(
+                projectId,
+                ProjectLifecycleActors.Human,
+                "Project archived by human.",
+                now,
+                cancellationToken);
+
+            if (stop.Outcome == ProjectLoopTransitionOutcome.Conflict)
+            {
+                logger.LogWarning(
+                    "Project {ProjectId} was archived but the loop changed concurrently; the supervisor selector now excludes it.",
+                    projectId);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(
+                ex,
+                "Project {ProjectId} was archived but its loop could not be stopped through the loop store; it remains excluded from every supervisor selector.",
                 projectId);
         }
 
@@ -301,6 +317,15 @@ public sealed class ProjectLifecycleService(
                         "The replacement project must be a different project.");
                 }
 
+                if (!isLastActive)
+                {
+                    // A replacement is only meaningful when the target is the last non-archived
+                    // project. Accepting one here could silently unarchive an unrelated project.
+                    return ProjectDeleteResult.Failure(
+                        ProjectLifecycleError.ReplacementInvalid,
+                        "This is not the last non-archived project, so a replacement is not allowed. Nothing was deleted.");
+                }
+
                 replacement = await db.Projects
                     .AsNoTracking()
                     .SingleOrDefaultAsync(candidate => candidate.Id == replacementId, cancellationToken);
@@ -406,7 +431,8 @@ public sealed class ProjectLifecycleService(
                     run.Id,
                     run.WorktreePath,
                     run.BranchName,
-                    run.OpenCodeSessionId))
+                    run.OpenCodeSessionId,
+                    run.WorkerId))
                 .ToListAsync(cancellationToken);
 
             taskIds = await db.TaskItems
@@ -441,6 +467,9 @@ public sealed class ProjectLifecycleService(
                 "The project loop changed while the delete was being prepared. Nothing was deleted; reload and try again.");
         }
 
+        // Interrupt recorded sessions while their run rows still exist, so the OpenCode router can
+        // still resolve the worker that owns each session. Workspace files are cleaned up only
+        // after the row transaction commits.
         var sessionsToInterrupt = runs
             .Where(run => !string.IsNullOrWhiteSpace(run.OpenCodeSessionId))
             .Where(run => cleanup.CleanupActiveWork
@@ -464,23 +493,13 @@ public sealed class ProjectLifecycleService(
             }
         }
 
-        var cleanupErrors = await RemoveWorkspaceArtifactsAsync(project, runs, taskIds, cleanup, cancellationToken);
-        if (cleanupErrors.Count > 0)
-        {
-            logger.LogWarning(
-                "Project {ProjectId} was not deleted because workspace cleanup failed: {Errors}",
-                projectId,
-                string.Join("; ", cleanupErrors));
-
-            return ProjectDeleteResult.Failure(
-                ProjectLifecycleError.CleanupFailed,
-                "Nothing was deleted from the database. Workspace cleanup reported: " + string.Join("; ", cleanupErrors));
-        }
-
+        // Rows first, then workspace files. If the row transaction fails, no worktree, branch,
+        // evidence folder or intake folder has been touched, so the refusal is honest.
+        var deleteOutcome = new DeleteTransaction(ProjectLifecycleError.None, null, 0);
         await using (var db = await factory.CreateDbContextAsync(cancellationToken))
         {
             var replacementId = replacement?.Id;
-            var deleteError = await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            deleteOutcome = await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
             {
                 await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
@@ -493,7 +512,10 @@ public sealed class ProjectLifecycleService(
                     if (!exists)
                     {
                         await transaction.RollbackAsync(cancellationToken);
-                        return ProjectLifecycleError.ReplacementInvalid;
+                        return new DeleteTransaction(
+                            ProjectLifecycleError.ReplacementInvalid,
+                            "A replacement project disappeared before the delete committed. Nothing was deleted.",
+                            0);
                     }
 
                     // An archived replacement is chosen as the next active project; restore it in
@@ -507,6 +529,17 @@ public sealed class ProjectLifecycleService(
                         """,
                         cancellationToken);
                 }
+
+                // A queued worker command that names one of this project's runs, sessions or
+                // worktrees must never execute after the rows are gone. It is failed in the same
+                // transaction as the row delete, so a rollback restores it unchanged.
+                var expiredCommands = await ExpirePendingWorkerCommandsAsync(
+                    db,
+                    project,
+                    runs,
+                    taskIds,
+                    now,
+                    cancellationToken);
 
                 await db.Database.ExecuteSqlInterpolatedAsync(
                     $"""
@@ -558,30 +591,210 @@ public sealed class ProjectLifecycleService(
                     cancellationToken);
 
                 await transaction.CommitAsync(cancellationToken);
-                return ProjectLifecycleError.None;
+                return new DeleteTransaction(ProjectLifecycleError.None, null, expiredCommands);
             });
 
-            if (deleteError != ProjectLifecycleError.None)
+            if (deleteOutcome.Error != ProjectLifecycleError.None)
             {
-                return ProjectDeleteResult.Failure(
-                    deleteError,
-                    "A replacement project disappeared before the delete committed. Nothing was deleted.");
+                var message = deleteOutcome.Message!;
+                if (sessionsToInterrupt.Count > 0)
+                {
+                    message += " Recorded OpenCode sessions were already interrupted; no project row or workspace artifact was removed.";
+                }
+
+                return ProjectDeleteResult.Failure(deleteOutcome.Error, message);
             }
+        }
+
+        var cleanupErrors = await RemoveWorkspaceArtifactsAsync(project, runs, taskIds, cleanup, cancellationToken);
+        if (cleanupErrors.Count > 0)
+        {
+            logger.LogWarning(
+                "Project {ProjectId} rows were deleted but workspace cleanup is incomplete: {Errors}",
+                projectId,
+                string.Join("; ", cleanupErrors));
+
+            signal.Signal();
+            events.NotifyChanged();
+
+            return new ProjectDeleteResult(
+                ProjectLifecycleError.CleanupFailed,
+                "The project row and its dependent rows were deleted, but some workspace artifacts could not be removed: "
+                    + string.Join("; ", cleanupErrors)
+                    + ". The repository checkout was kept.",
+                counts,
+                replacement?.Id);
         }
 
         signal.Signal();
         events.NotifyChanged();
 
         logger.LogInformation(
-            "Project {ProjectId} deleted by {Actor}; {TaskCount} tasks, {RunCount} runs, {WorktreeCount} worktrees and {BranchCount} branches removed.",
+            "Project {ProjectId} deleted by {Actor}; {TaskCount} tasks, {RunCount} runs, {WorktreeCount} worktrees, {BranchCount} branches and {ExpiredCommandCount} pending worker commands removed.",
             projectId,
             actor,
             counts.Tasks,
             counts.Runs,
             counts.Worktrees,
-            counts.Branches);
+            counts.Branches,
+            deleteOutcome.ExpiredWorkerCommands);
 
         return ProjectDeleteResult.Success(counts, replacement?.Id);
+    }
+
+    /// <summary>
+    /// Fails every still-pending worker command whose JSON payload names one of this project's
+    /// run ids, session ids, task ids, worktree paths or branches. The command row is kept as a
+    /// failed receipt; it is never deleted or rewritten into another project's command.
+    /// </summary>
+    private static async Task<int> ExpirePendingWorkerCommandsAsync(
+        AtriumDbContext db,
+        Project project,
+        IReadOnlyList<RunArtifact> runs,
+        IReadOnlyList<Guid> taskIds,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var pending = await db.WorkerCommands
+            .Where(command => command.Status == WorkerCommandStatus.Pending)
+            .ToListAsync(cancellationToken);
+
+        if (pending.Count == 0)
+        {
+            return 0;
+        }
+
+        var needles = ProjectReferenceNeedles(project, runs, taskIds);
+        var expired = 0;
+
+        foreach (var command in pending)
+        {
+            if (!PayloadReferences(command.PayloadJson, needles))
+            {
+                continue;
+            }
+
+            command.Status = WorkerCommandStatus.Failed;
+            command.Error = "The project was deleted before this command ran.";
+            command.CompletedAt = now;
+            command.LeaseUntil = null;
+            expired++;
+        }
+
+        if (expired > 0)
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        return expired;
+    }
+
+    private static IReadOnlyList<string> ProjectReferenceNeedles(
+        Project project,
+        IReadOnlyList<RunArtifact> runs,
+        IReadOnlyList<Guid> taskIds)
+    {
+        var needles = new HashSet<string>(StringComparer.Ordinal)
+        {
+            project.Id.ToString(),
+            project.Id.ToString("N")
+        };
+
+        foreach (var taskId in taskIds)
+        {
+            needles.Add(taskId.ToString());
+            needles.Add(taskId.ToString("N"));
+        }
+
+        foreach (var run in runs)
+        {
+            needles.Add(run.Id.ToString());
+            needles.Add(run.Id.ToString("N"));
+
+            if (!string.IsNullOrWhiteSpace(run.OpenCodeSessionId))
+            {
+                needles.Add(run.OpenCodeSessionId);
+            }
+
+            if (!string.IsNullOrWhiteSpace(run.WorktreePath))
+            {
+                needles.Add(run.WorktreePath);
+            }
+
+            if (!string.IsNullOrWhiteSpace(run.BranchName))
+            {
+                needles.Add(run.BranchName);
+            }
+        }
+
+        return needles.ToList();
+    }
+
+    private static bool PayloadReferences(string payloadJson, IReadOnlyList<string> needles)
+    {
+        if (string.IsNullOrWhiteSpace(payloadJson) || needles.Count == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(payloadJson);
+            return JsonValueReferences(document.RootElement, needles);
+        }
+        catch (JsonException)
+        {
+            // A malformed payload cannot be attributed to this project; leave it untouched.
+            return false;
+        }
+    }
+
+    private static bool JsonValueReferences(JsonElement element, IReadOnlyList<string> needles)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.String:
+                var value = element.GetString();
+                if (value is null)
+                {
+                    return false;
+                }
+
+                foreach (var needle in needles)
+                {
+                    if (value.Contains(needle, StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (JsonValueReferences(property.Value, needles))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (JsonValueReferences(item, needles))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+
+            default:
+                return false;
+        }
     }
 
     private async Task<ProjectArtifactCounts> CountArtifactsAsync(
@@ -641,7 +854,14 @@ public sealed class ProjectLifecycleService(
         {
             foreach (var run in runs)
             {
-                if (string.IsNullOrWhiteSpace(run.WorktreePath) || !Directory.Exists(run.WorktreePath))
+                if (string.IsNullOrWhiteSpace(run.WorktreePath))
+                {
+                    continue;
+                }
+
+                // A local path that is already gone is clean. A worker-owned path lives on the
+                // worker, so the server cannot test it; the remote remove is the authority.
+                if (run.WorkerId is null && !Directory.Exists(run.WorktreePath))
                 {
                     // A missing path is already clean; never recreate or prune the checkout.
                     continue;
@@ -649,7 +869,11 @@ public sealed class ProjectLifecycleService(
 
                 try
                 {
-                    var handle = new WorktreeHandle(run.WorktreePath, run.BranchName ?? string.Empty, string.Empty);
+                    var handle = new WorktreeHandle(
+                        run.WorktreePath,
+                        run.BranchName ?? string.Empty,
+                        string.Empty,
+                        run.WorkerId);
                     await worktrees.RemoveAsync(handle, cleanup.ForceWorktreeRemoval, cancellationToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -670,6 +894,11 @@ public sealed class ProjectLifecycleService(
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
 
+            var branchWorkers = runs
+                .Where(run => !string.IsNullOrWhiteSpace(run.BranchName))
+                .GroupBy(run => run.BranchName!, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.First().WorkerId, StringComparer.Ordinal);
+
             foreach (var branch in branches)
             {
                 try
@@ -678,7 +907,8 @@ public sealed class ProjectLifecycleService(
                         project,
                         branch,
                         cleanup.ForceBranchDeletion,
-                        cancellationToken);
+                        cancellationToken,
+                        branchWorkers.GetValueOrDefault(branch));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -879,6 +1109,11 @@ public sealed class ProjectLifecycleService(
         ProjectArtifactCounts? Counts,
         DateTimeOffset? ArchivedAt);
 
+    private sealed record DeleteTransaction(
+        ProjectLifecycleError Error,
+        string? Message,
+        int ExpiredWorkerCommands);
+
     private sealed record ActiveRunArtifact(
         Guid Id,
         RunStatus Status,
@@ -889,5 +1124,6 @@ public sealed class ProjectLifecycleService(
         Guid Id,
         string? WorktreePath,
         string? BranchName,
-        string? OpenCodeSessionId);
+        string? OpenCodeSessionId,
+        Guid? WorkerId);
 }

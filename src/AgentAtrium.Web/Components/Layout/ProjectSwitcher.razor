@@ -1,0 +1,66 @@
+@using AgentAtrium.Web.Services
+@inject IProjectDirectory Directory
+@inject NavigationManager Navigation
+
+@if (Projects.Count > 1)
+{
+    <label class="flex min-w-0 items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-2 py-1.5">
+        <span class="hidden font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8] sm:inline">Project</span>
+        <select data-testid="project-switcher"
+                aria-label="Project"
+                class="min-w-0 max-w-[190px] cursor-pointer truncate border-0 bg-transparent text-[12px] font-medium text-[#e2e8f0] outline-none"
+                value="@ProjectId"
+                @onchange="SelectAsync">
+            @foreach (var project in Projects)
+            {
+                <option value="@project.Id" selected="@(project.Id == ProjectId)">@project.Name</option>
+            }
+        </select>
+    </label>
+}
+
+@code {
+    /// <summary>The project currently being viewed; null means the default oldest project.</summary>
+    [Parameter] public Guid? ProjectId { get; set; }
+
+    /// <summary>When set, the board switches in place instead of navigating and reloading.</summary>
+    [Parameter] public EventCallback<Guid> OnSelect { get; set; }
+
+    private IReadOnlyList<ProjectOption> Projects { get; set; } = [];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        try
+        {
+            Projects = await Directory.ListAsync();
+        }
+        catch (Exception)
+        {
+            // Navigation must not break the page when the directory read fails; the page itself
+            // reports the database failure.
+            Projects = [];
+        }
+    }
+
+    /// <summary>Test seam and the select handler; it preserves the current page.</summary>
+    public async Task SelectAsync(ChangeEventArgs args)
+    {
+        if (!Guid.TryParse(args.Value?.ToString(), out var projectId))
+        {
+            return;
+        }
+
+        if (OnSelect.HasDelegate)
+        {
+            await OnSelect.InvokeAsync(projectId);
+            return;
+        }
+
+        var path = new Uri(Navigation.Uri).AbsolutePath;
+        var target = path.StartsWith("/settings", StringComparison.OrdinalIgnoreCase)
+            ? $"/settings/{projectId}"
+            : $"{path}?project={projectId}";
+
+        Navigation.NavigateTo(target);
+    }
+}

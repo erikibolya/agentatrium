@@ -1,4 +1,5 @@
 using System.Text;
+using AgentAtrium.Core.Delegation;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
@@ -78,7 +79,9 @@ public sealed class RunLifecycle(
 
         if (outcome.Succeeded)
         {
-            return await ApplySuccessAsync(outcome, claim, cancellationToken);
+            return outcome.CompletesTask
+                ? await CompleteDelegationAsync(outcome, claim, cancellationToken)
+                : await ApplySuccessAsync(outcome, claim, cancellationToken);
         }
 
         if (outcome.Status is RunStatus.Failed or RunStatus.TimedOut or RunStatus.Cancelled)
@@ -277,6 +280,334 @@ public sealed class RunLifecycle(
     }
 
     /// <summary>
+    /// Completes an orchestrator goal: the goal moves Running -> Done, the validated child tasks
+    /// are inserted as Ready, and the orchestrator's run cost is added to its agent. All three
+    /// writes commit in one lease-guarded transaction, so a stale claim cannot create children.
+    /// </summary>
+    private async Task<RunLifecycleResult> CompleteDelegationAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var from = WorkItemStatus.Running;
+        var to = WorkItemStatus.Done;
+        var fromName = from.ToString();
+        var toName = to.ToString();
+        var specs = outcome.DelegatedTasks ?? [];
+        if (specs.Count == 1)
+        {
+            return await ReassignGoalAsync(outcome, claim, specs[0], cancellationToken);
+        }
+
+        var detail = $"Orchestrator run {outcome.RunId} delegated {specs.Count} task(s); the goal moved {fromName} -> {toName}.";
+
+        var completion = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {toName},
+                        "CompletedAt" = {now},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL
+                    WHERE "Id" = {claim.TaskId}
+                      AND "Status" = {fromName}
+                      AND "LeaseOwner" = {claim.LeaseOwner}
+                      AND "Attempts" = {claim.Attempt}
+                      AND "LeaseUntil" > {now}
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<DelegationCompletion>(
+                        false,
+                        new DelegationCompletion(false, null, [], 0));
+                }
+
+                var children = specs
+                    .Select(spec => new TaskItem
+                    {
+                        ProjectId = claim.ProjectId,
+                        ParentTaskId = claim.TaskId,
+                        RoleId = spec.RoleId,
+                        Title = spec.Title,
+                        Description = spec.Description,
+                        AcceptanceCriteria = spec.AcceptanceCriteria,
+                        Status = WorkItemStatus.Ready,
+                        Priority = spec.Priority,
+                        Attempts = 0,
+                        MaxAttempts = spec.MaxAttempts,
+                        CreatedAt = now,
+                        AvailableAt = now
+                    })
+                    .ToArray();
+
+                db.TaskItems.AddRange(children);
+                await db.SaveChangesAsync(ct);
+
+                var run = outcome.RunId is { } completedRunId
+                    ? await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == completedRunId, ct)
+                    : null;
+
+                var agentRows = 0;
+                if (run is not null)
+                {
+                    agentRows = await UpdateAgentAsync(
+                        db,
+                        run.Id,
+                        run.AgentInstanceId,
+                        AgentState.Idle,
+                        run.CostUsd,
+                        now,
+                        ct);
+                }
+
+                return new TransactionStep<DelegationCompletion>(
+                    true,
+                    new DelegationCompletion(
+                        true,
+                        run,
+                        children.Select(child => child.Id).ToArray(),
+                        agentRows));
+            },
+            cancellationToken);
+
+        if (!completion.Applied)
+        {
+            var current = await ReadTaskStatusAsync(claim.TaskId, CancellationToken.None);
+            logger.LogInformation(
+                "Task {TaskId} was {Status} instead of Running when orchestrator run {RunId} delegated; no child task was created.",
+                claim.TaskId,
+                current?.ToString() ?? "missing",
+                outcome.RunId);
+
+            return NoOp(
+                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"}, not Running; the delegation was already applied or the claim was lost.",
+                outcome.RunId);
+        }
+
+        var run = completion.Run;
+        var costAdded = run is not null && completion.AgentRows == 1 ? run.CostUsd : 0m;
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            "task.delegated",
+            new
+            {
+                taskId = claim.TaskId,
+                from = fromName,
+                to = toName,
+                actor = SupervisorActor,
+                reason = "Delegated",
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded,
+                summary = outcome.Summary,
+                delegatedTaskIds = completion.ChildTaskIds,
+                delegatedCount = completion.ChildTaskIds.Length
+            },
+            CancellationToken.None);
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            TransitionedEventType,
+            new
+            {
+                taskId = claim.TaskId,
+                from = fromName,
+                to = toName,
+                actor = SupervisorActor,
+                reason = "Delegated",
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                completedAt = now,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded,
+                delegatedTaskIds = completion.ChildTaskIds
+            },
+            CancellationToken.None);
+
+        logger.LogInformation(
+            "Orchestrator run {RunId} for goal {TaskId} completed with {Count} delegated task(s); agent cost added: {CostUsd}.",
+            outcome.RunId,
+            claim.TaskId,
+            completion.ChildTaskIds.Length,
+            costAdded);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.Delegated,
+            FromStatus = from,
+            ToStatus = to,
+            Detail = detail,
+            RunId = outcome.RunId,
+            AgentUpdated = completion.AgentRows == 1,
+            CostAddedUsd = costAdded
+        };
+    }
+
+    /// <summary>
+    /// A one-task plan means the goal is the task. Reassign the existing row to the specialist,
+    /// clear its lease and return it to Ready; the next run uses the same worktree and branch, so
+    /// no child task and no extra goal are created.
+    /// </summary>
+    private async Task<RunLifecycleResult> ReassignGoalAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        DelegatedTaskSpec spec,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var from = WorkItemStatus.Running;
+        var to = WorkItemStatus.Ready;
+        var fromName = from.ToString();
+        var toName = to.ToString();
+        var ready = toName;
+        var running = fromName;
+        var maxAttempts = claim.Attempt + spec.MaxAttempts;
+        var detail = $"Orchestrator run {outcome.RunId} assigned the goal to {spec.RoleName}; the goal moved {fromName} -> {toName} as the specialist task.";
+
+        var completion = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {ready},
+                        "RoleId" = {spec.RoleId},
+                        "Title" = {spec.Title},
+                        "Description" = {spec.Description},
+                        "AcceptanceCriteria" = {spec.AcceptanceCriteria},
+                        "Priority" = {spec.Priority},
+                        "MaxAttempts" = {maxAttempts},
+                        "Attempts" = {claim.Attempt},
+                        "AvailableAt" = {now},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StartedAt" = NULL,
+                        "CompletedAt" = NULL,
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL
+                    WHERE "Id" = {claim.TaskId}
+                      AND "Status" = {running}
+                      AND "LeaseOwner" = {claim.LeaseOwner}
+                      AND "Attempts" = {claim.Attempt}
+                      AND "LeaseUntil" > {now}
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<DelegationCompletion>(
+                        false,
+                        new DelegationCompletion(false, null, [], 0));
+                }
+
+                var run = outcome.RunId is { } completedRunId
+                    ? await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == completedRunId, ct)
+                    : null;
+
+                var agentRows = 0;
+                if (run is not null)
+                {
+                    agentRows = await UpdateAgentAsync(
+                        db,
+                        run.Id,
+                        run.AgentInstanceId,
+                        AgentState.Idle,
+                        run.CostUsd,
+                        now,
+                        ct);
+                }
+
+                return new TransactionStep<DelegationCompletion>(
+                    true,
+                    new DelegationCompletion(true, run, [], agentRows));
+            },
+            cancellationToken);
+
+        if (!completion.Applied)
+        {
+            var current = await ReadTaskStatusAsync(claim.TaskId, CancellationToken.None);
+            return NoOp(
+                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"}, not Running; the one-task assignment was already applied or the claim was lost.",
+                outcome.RunId);
+        }
+
+        var run = completion.Run;
+        var costAdded = run is not null && completion.AgentRows == 1 ? run.CostUsd : 0m;
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            "task.reassigned",
+            new
+            {
+                taskId = claim.TaskId,
+                from = fromName,
+                to = toName,
+                role = spec.RoleName,
+                title = spec.Title,
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded,
+                summary = outcome.Summary
+            },
+            CancellationToken.None);
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            TransitionedEventType,
+            new
+            {
+                taskId = claim.TaskId,
+                from = fromName,
+                to = toName,
+                actor = SupervisorActor,
+                reason = "Reassigned",
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                completedAt = now,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded
+            },
+            CancellationToken.None);
+
+        logger.LogInformation(
+            "Orchestrator run {RunId} reassigned goal {TaskId} to {Role}; one specialist task, no child created.",
+            outcome.RunId,
+            claim.TaskId,
+            spec.RoleName);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.Reassigned,
+            FromStatus = from,
+            ToStatus = to,
+            Detail = detail,
+            RunId = outcome.RunId,
+            AgentUpdated = completion.AgentRows == 1,
+            CostAddedUsd = costAdded
+        };
+    }
+
+    private sealed record DelegationCompletion(
+        bool Applied,
+        Run? Run,
+        Guid[] ChildTaskIds,
+        int AgentRows);
+
+    /// <summary>
     /// Leaves a successful task in Review for the M3 reviewer gate. The durable marker is the
     /// <c>review.pending</c> event for the run: a second application finds it and does not add the
     /// cost again. The advisory lock, marker check, agent update and marker insert run in one
@@ -465,10 +796,15 @@ public sealed class RunLifecycle(
         TaskClaim claim,
         CancellationToken cancellationToken)
     {
+        if (RunFailureClassifier.IsInfrastructure(outcome.FailureReason))
+        {
+            return await ApplyInfrastructureFailureAsync(outcome, claim, cancellationToken);
+        }
+
         var now = time.GetUtcNow();
         var run = await LoadRunAsync(outcome.RunId, cancellationToken);
         var configurationFailure = IsConfigurationFailure(outcome.FailureReason);
-        var exhausted = claim.Attempt >= claim.Task.MaxAttempts;
+        var exhausted = claim.Task.AgentAttempts >= claim.Task.MaxAttempts;
         var block = configurationFailure || exhausted;
         var detail = BuildFailureDetail(outcome, claim, configurationFailure, block);
 
@@ -581,10 +917,154 @@ public sealed class RunLifecycle(
     }
 
     /// <summary>
+    /// Applies an infrastructure failure (worker/OpenCode lane timeout or unavailability, or a run
+    /// deadline). The normal agent attempt is given back, the infrastructure counter advances, the
+    /// task is requeued with the retry backoff and the agent returns to Idle. Only when the
+    /// separate infrastructure budget is exhausted does the task block, with a clear
+    /// <see cref="TaskStopReason.InfrastructureFailed"/> detail.
+    /// </summary>
+    private async Task<RunLifecycleResult> ApplyInfrastructureFailureAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var run = await LoadRunAsync(outcome.RunId, cancellationToken);
+        var failures = claim.Task.InfrastructureAttempts + 1;
+        var maximum = Math.Max(1, options.Value.MaxInfrastructureFailures);
+        var reason = FailureReasonName(outcome);
+        var status = outcome.Status?.ToString() ?? "NotStarted";
+        var block = failures >= maximum;
+
+        var detail = CapText(
+            (block
+                ? $"The task is blocked after {failures} of {maximum} infrastructure failures ({status} / {reason}); the worker or OpenCode lane must be fixed before a retry. "
+                : $"Attempt {claim.Task.AgentAttempts} of {claim.Task.MaxAttempts} could not run because of an infrastructure failure ({status} / {reason}); the agent attempt was not spent and the task is returned to the queue. ")
+            + (string.IsNullOrWhiteSpace(outcome.Feedback) ? string.Empty : outcome.Feedback.Trim()),
+            StopDetailCapBytes);
+
+        if (block)
+        {
+            var from = WorkItemStatus.Running;
+            var to = PlanTransition(from, WorkItemStatus.Blocked);
+
+            var applied = await queue.BlockAsync(
+                claim,
+                TaskStopReason.InfrastructureFailed,
+                detail,
+                cancellationToken);
+            if (!applied)
+            {
+                return await GuardRejected(outcome, claim, "block");
+            }
+
+            var agent = await UpdateAgentForFailureAsync(run, AgentState.Error, now, CancellationToken.None);
+
+            await EmitSafeAsync(
+                outcome.RunId,
+                TransitionedEventType,
+                new
+                {
+                    taskId = claim.TaskId,
+                    from = from.ToString(),
+                    to = to.ToString(),
+                    actor = SupervisorActor,
+                    reason,
+                    stopReason = TaskStopReason.InfrastructureFailed.ToString(),
+                    detail,
+                    attempt = claim.Attempt,
+                    agentAttempt = claim.Task.AgentAttempts,
+                    infrastructureFailures = failures,
+                    maxInfrastructureFailures = maximum,
+                    infrastructure = true,
+                    runId = outcome.RunId,
+                    agentId = run?.AgentInstanceId,
+                    costUsd = agent.CostAddedUsd
+                },
+                CancellationToken.None);
+
+            logger.LogWarning(
+                "Task {TaskId} is blocked after {Failures} of {MaxFailures} infrastructure failures: {Detail}",
+                claim.TaskId,
+                failures,
+                maximum,
+                detail);
+
+            return new RunLifecycleResult
+            {
+                Action = RunLifecycleAction.Blocked,
+                FromStatus = from,
+                ToStatus = to,
+                StopReason = TaskStopReason.InfrastructureFailed,
+                Detail = detail,
+                RunId = outcome.RunId,
+                AgentUpdated = agent.Updated,
+                CostAddedUsd = agent.CostAddedUsd
+            };
+        }
+
+        var retryFrom = WorkItemStatus.Running;
+        var retryTo = PlanTransition(retryFrom, WorkItemStatus.Ready);
+        var availableAt = now + TimeSpan.FromSeconds(options.Value.RetryBackoffSeconds);
+
+        var requeued = await queue.RequeueInfrastructureAsync(claim, availableAt, cancellationToken);
+        if (!requeued)
+        {
+            return await GuardRejected(outcome, claim, "requeue");
+        }
+
+        var retryAgent = await UpdateAgentForFailureAsync(run, AgentState.Idle, now, CancellationToken.None);
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            TransitionedEventType,
+            new
+            {
+                taskId = claim.TaskId,
+                from = retryFrom.ToString(),
+                to = retryTo.ToString(),
+                actor = SupervisorActor,
+                reason,
+                stopReason = (string?)null,
+                detail,
+                attempt = claim.Attempt,
+                agentAttempt = claim.Task.AgentAttempts,
+                infrastructureFailures = failures,
+                maxInfrastructureFailures = maximum,
+                infrastructure = true,
+                availableAt,
+                runId = outcome.RunId,
+                agentId = run?.AgentInstanceId,
+                costUsd = retryAgent.CostAddedUsd
+            },
+            CancellationToken.None);
+
+        logger.LogWarning(
+            "Task {TaskId} hit infrastructure failure {Failures} of {MaxFailures} ({Reason}); requeued until {AvailableAt} without spending an agent attempt: {Detail}",
+            claim.TaskId,
+            failures,
+            maximum,
+            reason,
+            availableAt,
+            detail);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.Retried,
+            FromStatus = retryFrom,
+            ToStatus = retryTo,
+            Detail = detail,
+            RunId = outcome.RunId,
+            AgentUpdated = retryAgent.Updated,
+            CostAddedUsd = retryAgent.CostAddedUsd
+        };
+    }
+
+    /// <summary>
     /// <see cref="RunFailureReason.ActiveRunExists"/> is not a task failure: another run owns the
     /// task. Return it to the queue with a backoff and never touch an agent (there is no run and
-    /// no cost). An exhausted attempt budget is left for lease recovery to block as
-    /// <see cref="TaskStopReason.MaxAttempts"/>; this method never blocks.
+    /// no cost). An exhausted attempt budget is left for lease recovery, which applies the
+    /// infrastructure budget; this method never blocks.
     /// </summary>
     private async Task<RunLifecycleResult> ApplyActiveRunExistsAsync(
         TaskClaim claim,
@@ -592,7 +1072,7 @@ public sealed class RunLifecycle(
     {
         var now = time.GetUtcNow();
 
-        if (claim.Attempt >= claim.Task.MaxAttempts)
+        if (claim.Task.AgentAttempts >= claim.Task.MaxAttempts)
         {
             logger.LogWarning(
                 "Task {TaskId} attempt {Attempt} hit an active run and has no attempts left; leaving it to lease recovery instead of blocking it here.",
@@ -600,7 +1080,7 @@ public sealed class RunLifecycle(
                 claim.Attempt);
 
             return NoOp(
-                "ActiveRunExists with an exhausted attempt budget; the task is left for lease recovery, which blocks it as MaxAttempts.",
+                "ActiveRunExists with an exhausted attempt budget; the task is left for lease recovery, which applies the infrastructure budget.",
                 null);
         }
 
@@ -819,6 +1299,7 @@ public sealed class RunLifecycle(
         {
             RunFailureReason.VerifyFailed => TaskStopReason.VerifyFailed,
             RunFailureReason.Timeout => TaskStopReason.Timeout,
+            RunFailureReason.Infrastructure => TaskStopReason.InfrastructureFailed,
             RunFailureReason.WorktreeFailed => TaskStopReason.WorktreeFailed,
             RunFailureReason.OpenCodeFailed => TaskStopReason.OpenCodeFailed,
             RunFailureReason.EmptyDiff => TaskStopReason.EmptyDiff,

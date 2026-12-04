@@ -124,6 +124,86 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task GetSnapshot_MapsTheGoalChildCountAndTheParentTitle()
+    {
+        var graph = await SeedGraphAsync();
+        var parentId = graph.Task.Id;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var child = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = "Delegated child",
+                Description = "test",
+                AcceptanceCriteria = "test",
+                Status = WorkItemStatus.Done,
+                Priority = 3,
+                CreatedAt = DateTimeOffset.UtcNow,
+                AvailableAt = DateTimeOffset.UtcNow,
+                ParentTaskId = parentId
+            };
+            db.TaskItems.Add(child);
+            await db.SaveChangesAsync();
+        }
+
+        var snapshot = await CreateService().GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        var goal = snapshot.Tasks.Single(task => task.Id == parentId);
+        Assert.Equal(1, goal.ChildTaskCount);
+        Assert.Equal(1, goal.ChildTasksDone);
+        Assert.Null(goal.ParentTaskId);
+
+        var childCard = snapshot.Tasks.Single(task => task.Title == "Delegated child");
+        Assert.Equal(parentId, childCard.ParentTaskId);
+        Assert.Equal(graph.Task.Title, childCard.ParentTitle);
+        Assert.Equal(0, childCard.ChildTaskCount);
+    }
+
+    [Fact]
+    public async Task GetSnapshot_CountsOnlyRunningChildrenForTheCollapsedGoalBadge()
+    {
+        var graph = await SeedGraphAsync();
+        var parentId = graph.Task.Id;
+        var now = DateTimeOffset.UtcNow;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.TaskItems.AddRange(
+                NewChild(graph, parentId, "Running child", WorkItemStatus.Running, now),
+                NewChild(graph, parentId, "Done child", WorkItemStatus.Done, now),
+                NewChild(graph, parentId, "Cancelled child", WorkItemStatus.Cancelled, now),
+                new TaskItem
+                {
+                    ProjectId = graph.Project.Id,
+                    Title = "Other goal",
+                    Description = "test",
+                    AcceptanceCriteria = "test",
+                    Status = WorkItemStatus.Ready,
+                    Priority = 1,
+                    CreatedAt = now,
+                    AvailableAt = now
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var snapshot = await CreateService().GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        var goal = snapshot.Tasks.Single(task => task.Id == parentId);
+        Assert.Equal(1, goal.ChildTasksRunning);
+        Assert.Equal(2, goal.ChildTaskCount);
+        Assert.Equal(1, goal.ChildTasksDone);
+
+        // A goal without running children, and a goal without children, both stay at zero.
+        var otherGoal = snapshot.Tasks.Single(task => task.Title == "Other goal");
+        Assert.Equal(0, otherGoal.ChildTasksRunning);
+        Assert.Equal(0, otherGoal.ChildTaskCount);
+    }
+
+    [Fact]
     public async Task GetSnapshot_WithoutAProject_ReturnsNullInsteadOfAnInventedBoard()
     {
         var snapshot = await CreateService().GetSnapshotAsync();
@@ -246,9 +326,10 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Matches(new Regex("WHERE [a-z0-9]+\\.row <= 1"), runCommand);
         Assert.Contains("\"ProjectId\" = @project_Id", runCommand);
 
-        // Three reads per refresh: the project, its agents and its tasks with the newest run.
-        // No command returns more than one run row per task.
-        Assert.Equal(3, interceptor.Commands.Count);
+        // Five reads per refresh: the project list, the selected project, its agents, its tasks
+        // with the newest run, and the grouped child counts. No command returns more than one run
+        // row per task.
+        Assert.Equal(5, interceptor.Commands.Count);
         Assert.DoesNotContain("SELECT r.*", runCommand, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("SELECT r.*", runCommand, StringComparison.OrdinalIgnoreCase);
     }
@@ -338,6 +419,25 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Null(withoutRun.AgentColor);
     }
 
+    private static TaskItem NewChild(
+        TaskGraph graph,
+        Guid parentId,
+        string title,
+        WorkItemStatus status,
+        DateTimeOffset createdAt) => new()
+        {
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            Title = title,
+            Description = "test",
+            AcceptanceCriteria = "test",
+            Status = status,
+            Priority = 3,
+            CreatedAt = createdAt,
+            AvailableAt = createdAt,
+            ParentTaskId = parentId
+        };
+
     private DashboardService CreateService(IDbContextFactory<AtriumDbContext>? factory = null) => new(
         factory ?? Database.CreateFactory(),
         new OfflineOpenCodeClient(),
@@ -357,6 +457,12 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>([]);
+
+        public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
+            string sessionId,
+            int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
+            CancellationToken cancellationToken = default) =>
+            Task.FromException<OpenCodeSessionTranscript>(new OpenCodeSessionNotFoundException(sessionId));
     }
 
     private sealed class ThrowingDbContextFactory(Exception exception) : IDbContextFactory<AtriumDbContext>

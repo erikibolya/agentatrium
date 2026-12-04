@@ -4,9 +4,10 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#080b11" />
+    <meta name="theme-color" content="#0b1120" />
     <base href="/" />
     <ResourcePreloader />
+    <script>try { if (localStorage.getItem("atrium-theme") === "light") document.documentElement.classList.add("light"); } catch (e) { }</script>
     <link rel="stylesheet" href="@Assets["app.css"]" />
     <link rel="stylesheet" href="@Assets["AgentAtrium.Web.styles.css"]" />
     <ImportMap />
@@ -17,6 +18,7 @@
     <Routes @rendermode="InteractiveServer" />
     <ReconnectModal />
     <script src="@Assets["_framework/blazor.web.js"]"></script>
+    <script src="@Assets["js/theme.js"]"></script>
 </body>
 
 </html>

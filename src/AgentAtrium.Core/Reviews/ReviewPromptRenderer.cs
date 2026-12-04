@@ -13,6 +13,10 @@ public sealed record ReviewPromptInput
     public required string RepositoryPath { get; init; }
     public required string BaseBranch { get; init; }
     public required string WorktreePath { get; init; }
+
+    /// <summary>The optional in-worktree screenshot folder the builder was asked to fill.</summary>
+    public string? EvidencePath { get; init; }
+
     public required string TaskTitle { get; init; }
     public required string TaskDescription { get; init; }
     public required string AcceptanceCriteria { get; init; }
@@ -62,7 +66,7 @@ public static class ReviewPromptRenderer
             "# Review: " + OrPlaceholder(input.TaskTitle, "(untitled task)"),
             string.Empty,
             "You are the Reviewer. Read the task, the acceptance criteria and the run evidence below,",
-            "then decide whether the work may proceed to a human merge decision.",
+            "then decide whether the work may proceed to the final review decision.",
             string.Empty,
             "You are read-only. Do not edit, create or delete files. Do not commit, merge, rebase, tag,",
             "push or change repository settings. Do not run commands that write to the worktree.",
@@ -92,6 +96,14 @@ public static class ReviewPromptRenderer
             "### Agent summary",
             string.Empty,
             CapHead(input.RunSummary, SummaryLimit, "(not recorded)"),
+            string.Empty,
+            "### Visual evidence",
+            string.Empty,
+            "The builder may have captured screenshots and captions under:",
+            string.Empty,
+            OrPlaceholder(input.EvidencePath, "(no evidence path recorded)"),
+            string.Empty,
+            "Review them when present. For a visible UI change, missing screenshots or captions that do not describe the change are a finding.",
             string.Empty,
             "### Diff stat",
             string.Empty,

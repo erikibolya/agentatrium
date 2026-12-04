@@ -14,6 +14,9 @@ public sealed record TaskPromptInput
 
     public required string WorktreePath { get; init; }
 
+    /// <summary>The ignored folder where the builder writes screenshots and manifest.json.</summary>
+    public required string EvidencePath { get; init; }
+
     public required string TaskTitle { get; init; }
 
     public required string TaskDescription { get; init; }

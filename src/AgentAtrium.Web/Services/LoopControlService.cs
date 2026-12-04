@@ -20,7 +20,8 @@ public sealed class LoopControlService(
     SupervisorSignal signal,
     SupervisorEvents events,
     TimeProvider time,
-    ILogger<LoopControlService> logger)
+    ILogger<LoopControlService> logger,
+    SupervisorSettingsStore? settings = null)
 {
     private static readonly RunStatus[] ActiveRunStatuses =
     [
@@ -47,10 +48,12 @@ public sealed class LoopControlService(
         var loop = await loops.GetOrCreateAsync(projectId, cancellationToken);
         var readyCount = await queue.CountReadyAsync(projectId, cancellationToken);
         var activeTasks = await LoadActiveTasksAsync(projectId, cancellationToken);
+        var supervisorSettings = await GetSettingsAsync(cancellationToken);
 
         return LoopControlResult.Success(new LoopStatusView(
             project.Value.Id,
             project.Value.Name,
+            project.Value.ReviewMode,
             loop.Status,
             loop.StopReason,
             loop.StopDetail,
@@ -62,7 +65,93 @@ public sealed class LoopControlService(
             readyCount,
             activeTasks.Count,
             activeTasks.FirstOrDefault(),
+            supervisorSettings.MaxConcurrentRuns,
             supervisor.Snapshot()));
+    }
+
+    /// <summary>
+    /// Switches the project between human approval and full autonomy. Reviewer rejects and errors
+    /// always retry; this only changes what happens to reviewer-approved work.
+    /// </summary>
+    public async Task<LoopControlResult> SetReviewModeAsync(
+        Guid projectId,
+        ReviewMode mode,
+        string actor,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+
+        await using (var db = await factory.CreateDbContextAsync(cancellationToken))
+        {
+            var project = await db.Projects.SingleOrDefaultAsync(
+                candidate => candidate.Id == projectId,
+                cancellationToken);
+            if (project is null)
+            {
+                return ProjectNotFound(projectId);
+            }
+
+            if (project.ReviewMode != mode)
+            {
+                project.ReviewMode = mode;
+                await db.SaveChangesAsync(cancellationToken);
+                logger.LogInformation(
+                    "Project {ProjectId} review mode changed to {Mode} by {Actor}.",
+                    projectId,
+                    mode,
+                    actor);
+            }
+        }
+
+        // A mode switch can make an already approved Review task actionable; wake the worker.
+        signal.Signal();
+        events.NotifyChanged();
+
+        return await GetStatusAsync(projectId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Reads the durable supervisor settings. A service built without the store (a narrow test
+    /// host) reports the documented default instead of failing the whole loop status read.
+    /// </summary>
+    public async Task<SupervisorSettingsView> GetSettingsAsync(
+        CancellationToken cancellationToken = default) =>
+        settings is null
+            ? new SupervisorSettingsView(
+                AgentAtrium.Core.Domain.SupervisorConcurrencyLimits.Default,
+                null,
+                null)
+            : await settings.GetAsync(cancellationToken);
+
+    /// <summary>
+    /// Validates and persists the global concurrency limit, then wakes the worker so the new value
+    /// applies on its next pool pass. The worker re-reads the row itself; this method never mutates
+    /// process state optimistically.
+    /// </summary>
+    public async Task<SupervisorSettingsResult> SetMaxConcurrentRunsAsync(
+        int maxConcurrentRuns,
+        string actor,
+        CancellationToken cancellationToken = default)
+    {
+        if (settings is null)
+        {
+            return SupervisorSettingsResult.Failure(
+                "The durable supervisor settings store is not registered.");
+        }
+
+        var result = await settings.SetMaxConcurrentRunsAsync(
+            maxConcurrentRuns,
+            actor,
+            cancellationToken);
+
+        if (result.Succeeded)
+        {
+            // The value is durable before the worker is woken, so the next pool pass reads it.
+            signal.Signal();
+            events.NotifyChanged();
+        }
+
+        return result;
     }
 
     /// <summary>Starts a Stopped loop and re-reads the row.</summary>
@@ -166,7 +255,7 @@ public sealed class LoopControlService(
         return await GetStatusAsync(projectId, cancellationToken);
     }
 
-    private async Task<(Guid Id, string Name)?> FindProjectAsync(
+    private async Task<(Guid Id, string Name, ReviewMode ReviewMode)?> FindProjectAsync(
         Guid projectId,
         CancellationToken cancellationToken)
     {
@@ -174,10 +263,10 @@ public sealed class LoopControlService(
         var project = await db.Projects
             .AsNoTracking()
             .Where(candidate => candidate.Id == projectId)
-            .Select(candidate => new { candidate.Id, candidate.Name })
+            .Select(candidate => new { candidate.Id, candidate.Name, candidate.ReviewMode })
             .FirstOrDefaultAsync(cancellationToken);
 
-        return project is null ? null : (project.Id, project.Name);
+        return project is null ? null : (project.Id, project.Name, project.ReviewMode);
     }
 
     private async Task<IReadOnlyList<LoopActiveTask>> LoadActiveTasksAsync(

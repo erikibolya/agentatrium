@@ -20,8 +20,15 @@ namespace AgentAtrium.Infrastructure.Data.Queue;
 /// </remarks>
 public sealed class DapperTaskQueue(
     IDbContextFactory<AtriumDbContext> factory,
-    TimeProvider? time = null) : ITaskQueue
+    TimeProvider? time = null,
+    int maxInfrastructureFailures = 5) : ITaskQueue
 {
+    /// <summary>
+    /// Infrastructure failures (including an expired lease) allowed before recovery blocks a task.
+    /// Mirrors the supervisor default so the queue and the lifecycle apply the same budget.
+    /// </summary>
+    public const int DefaultMaxInfrastructureFailures = 5;
+
     /// <summary>
     /// Delay before a task whose lease expired becomes claimable again. A fixed delay keeps the
     /// retry deterministic; the run itself carries the failure evidence.
@@ -29,26 +36,72 @@ public sealed class DapperTaskQueue(
     public static readonly TimeSpan RecoveryBackoff = TimeSpan.FromSeconds(30);
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly int _maxInfrastructureFailures = Math.Max(1, maxInfrastructureFailures);
 
     private static readonly JsonSerializerOptions EventJsonOptions = new(JsonSerializerDefaults.Web);
 
     private const int MaxOwnerLength = 200;
 
-    private const string ClaimSql = """
+    /// <summary>
+    /// The predicate a <c>Ready</c> row must satisfy to be claimable. The claim, the count and the
+    /// next-ready read all embed this one fragment, so the supervisor can never observe a
+    /// different queue from the claimant.
+    /// </summary>
+    /// <remarks>
+    /// Dependencies: every id in the row's jsonb <c>DependsOnTaskIds</c> array must resolve to a
+    /// task whose status is <c>Done</c>. A missing id is never treated as satisfied, so a dangling
+    /// dependency can only hold a task back.
+    /// Work scope: a non-null scope is serialized oldest-first. The row is not claimable while an
+    /// earlier row of the same scope and project is <c>Ready</c>, <c>Running</c> or
+    /// <c>Review</c>. <c>Done</c>, <c>Blocked</c>, <c>Cancelled</c> and non-queue states release
+    /// the next row. Null scopes are independent and are never compared with each other.
+    /// </remarks>
+    private const string ClaimablePredicateSql = """
+        t."Status" = 'Ready'
+          AND t."AgentAttempts" < t."MaxAttempts"
+          AND NOT EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements_text(t."DependsOnTaskIds") AS dependency(id)
+              LEFT JOIN "TaskItems" AS dependency_task
+                     ON dependency_task."Id" = dependency.id::uuid
+              WHERE dependency_task."Id" IS NULL
+                 OR dependency_task."Status" <> 'Done'
+          )
+          AND (
+              t."WorkScope" IS NULL
+              OR NOT EXISTS (
+                  SELECT 1
+                  FROM "TaskItems" AS earlier
+                  WHERE earlier."ProjectId" = t."ProjectId"
+                    AND earlier."WorkScope" = t."WorkScope"
+                    AND earlier."Id" <> t."Id"
+                    AND (
+                        earlier."CreatedAt" < t."CreatedAt"
+                        OR (
+                            earlier."CreatedAt" = t."CreatedAt"
+                            AND earlier."Id" < t."Id"
+                        )
+                    )
+                    AND earlier."Status" IN ('Ready', 'Running', 'Review')
+              )
+          )
+        """;
+
+    private static readonly string ClaimSql = $"""
         UPDATE "TaskItems"
         SET "Status" = 'Running',
             "Attempts" = "Attempts" + 1,
+            "AgentAttempts" = "AgentAttempts" + 1,
             "LeaseOwner" = @owner,
             "LeaseUntil" = @leaseUntil,
             "StartedAt" = @now
         WHERE "Id" = (
-            SELECT "Id"
-            FROM "TaskItems"
-            WHERE "ProjectId" = @projectId
-              AND "Status" = 'Ready'
-              AND "AvailableAt" <= @now
-              AND "Attempts" < "MaxAttempts"
-            ORDER BY "Priority" ASC, "CreatedAt" ASC
+            SELECT t."Id"
+            FROM "TaskItems" AS t
+            WHERE t."ProjectId" = @projectId
+              AND t."AvailableAt" <= @now
+              AND {ClaimablePredicateSql}
+            ORDER BY t."Priority" ASC, t."CreatedAt" ASC, t."Id" ASC
             FOR UPDATE SKIP LOCKED
             LIMIT 1
         )
@@ -95,6 +148,21 @@ public sealed class DapperTaskQueue(
           AND "Status" = 'Running';
         """;
 
+    private const string RequeueInfrastructureSql = """
+        UPDATE "TaskItems"
+        SET "Status" = 'Ready',
+            "LeaseOwner" = NULL,
+            "LeaseUntil" = NULL,
+            "StartedAt" = NULL,
+            "AvailableAt" = @availableAt,
+            "AgentAttempts" = GREATEST("AgentAttempts" - 1, 0),
+            "InfrastructureAttempts" = "InfrastructureAttempts" + 1
+        WHERE "Id" = @taskId
+          AND "LeaseOwner" = @owner
+          AND "Attempts" = @attempt
+          AND "Status" = 'Running';
+        """;
+
     private const string BlockSql = """
         UPDATE "TaskItems"
         SET "Status" = 'Blocked',
@@ -108,37 +176,38 @@ public sealed class DapperTaskQueue(
           AND "Status" = 'Running';
         """;
 
-    private const string CountReadySql = """
-        SELECT COUNT(*)::int
-        FROM "TaskItems"
-        WHERE "ProjectId" = @projectId
-          AND "Status" = 'Ready'
-          AND "AvailableAt" <= @now
-          AND "Attempts" < "MaxAttempts"
-          AND EXISTS (
+    /// <summary>
+    /// The queue never hands out work for an archived project, even when its loop row still says
+    /// Running. The claim carries its own copy of this guard so it holds in one statement.
+    /// </summary>
+    private const string ActiveProjectPredicateSql = """
+        EXISTS (
               SELECT 1
-              FROM "Projects"
-              WHERE "Id" = @projectId
-                AND "ArchivedAt" IS NULL
-          );
+              FROM "Projects" AS p
+              WHERE p."Id" = @projectId
+                AND p."ArchivedAt" IS NULL
+          )
         """;
 
-    private const string NextReadyAtSql = """
-        SELECT MIN("AvailableAt")
-        FROM "TaskItems"
-        WHERE "ProjectId" = @projectId
-          AND "Status" = 'Ready'
-          AND "Attempts" < "MaxAttempts"
-          AND EXISTS (
-              SELECT 1
-              FROM "Projects"
-              WHERE "Id" = @projectId
-                AND "ArchivedAt" IS NULL
-          );
+    private static readonly string CountReadySql = $"""
+        SELECT COUNT(*)::int
+        FROM "TaskItems" AS t
+        WHERE t."ProjectId" = @projectId
+          AND t."AvailableAt" <= @now
+          AND {ClaimablePredicateSql}
+          AND {ActiveProjectPredicateSql};
+        """;
+
+    private static readonly string NextReadyAtSql = $"""
+        SELECT MIN(t."AvailableAt")
+        FROM "TaskItems" AS t
+        WHERE t."ProjectId" = @projectId
+          AND {ClaimablePredicateSql}
+          AND {ActiveProjectPredicateSql};
         """;
 
     private const string SelectExpiredSql = """
-        SELECT "Id", "Attempts", "MaxAttempts"
+        SELECT "Id", "Attempts", "InfrastructureAttempts"
         FROM "TaskItems"
         WHERE "ProjectId" = @projectId
           AND "Status" = 'Running'
@@ -209,13 +278,15 @@ public sealed class DapperTaskQueue(
         VALUES (@id, @runId, 'run.failed', CAST(@payload AS jsonb), @createdAt);
         """;
 
-    private const string RequeueExpiredSql = """
+    private const string RequeueExpiredInfrastructureSql = """
         UPDATE "TaskItems"
         SET "Status" = 'Ready',
             "LeaseOwner" = NULL,
             "LeaseUntil" = NULL,
             "StartedAt" = NULL,
-            "AvailableAt" = @availableAt
+            "AvailableAt" = @availableAt,
+            "AgentAttempts" = GREATEST("AgentAttempts" - 1, 0),
+            "InfrastructureAttempts" = "InfrastructureAttempts" + 1
         WHERE "Id" = @taskId
           AND "Status" = 'Running';
         """;
@@ -226,7 +297,8 @@ public sealed class DapperTaskQueue(
             "LeaseOwner" = NULL,
             "LeaseUntil" = NULL,
             "StopReason" = @reason,
-            "StopDetail" = @detail
+            "StopDetail" = @detail,
+            "InfrastructureAttempts" = @infrastructureFailures
         WHERE "Id" = @taskId
           AND "Status" = 'Running';
         """;
@@ -310,7 +382,7 @@ public sealed class DapperTaskQueue(
     {
         ArgumentNullException.ThrowIfNull(claim);
 
-        if (claim.Attempt >= claim.Task.MaxAttempts)
+        if (claim.Task.AgentAttempts >= claim.Task.MaxAttempts)
         {
             return await BlockAsync(
                 claim,
@@ -335,7 +407,7 @@ public sealed class DapperTaskQueue(
     {
         ArgumentNullException.ThrowIfNull(claim);
 
-        if (claim.Attempt >= claim.Task.MaxAttempts)
+        if (claim.Task.AgentAttempts >= claim.Task.MaxAttempts)
         {
             return await BlockAsync(
                 claim,
@@ -346,6 +418,28 @@ public sealed class DapperTaskQueue(
 
         var rows = await ExecuteAsync(
             RequeueSql,
+            new
+            {
+                taskId = claim.TaskId,
+                owner = claim.LeaseOwner,
+                attempt = claim.Attempt,
+                availableAt
+            },
+            cancellationToken);
+
+        return rows == 1;
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> RequeueInfrastructureAsync(
+        TaskClaim claim,
+        DateTimeOffset availableAt,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+
+        var rows = await ExecuteAsync(
+            RequeueInfrastructureSql,
             new
             {
                 taskId = claim.TaskId,
@@ -526,7 +620,15 @@ public sealed class DapperTaskQueue(
                         }
                     }
 
-                    if (task.Attempts >= task.MaxAttempts)
+                    // A lease expiry means the worker died or was unreachable while the run was
+                    // still Running: the same worker/OpenCode infrastructure class the executor
+                    // classifies as Infrastructure. Recovery therefore gives the agent attempt back
+                    // and spends the separate infrastructure budget. The run keeps its
+                    // LeaseExpired evidence; only repeated recovery failures block the task.
+                    var infrastructureFailures = task.InfrastructureAttempts + 1;
+                    var infrastructureExhausted = infrastructureFailures >= _maxInfrastructureFailures;
+
+                    if (infrastructureExhausted)
                     {
                         await connection.ExecuteAsync(
                             new CommandDefinition(
@@ -534,8 +636,9 @@ public sealed class DapperTaskQueue(
                                 new
                                 {
                                     taskId = task.Id,
-                                    reason = TaskStopReason.MaxAttempts.ToString(),
-                                    detail = $"The lease expired after {task.Attempts} of {task.MaxAttempts} attempts."
+                                    reason = TaskStopReason.InfrastructureFailed.ToString(),
+                                    infrastructureFailures,
+                                    detail = $"The task is blocked after {infrastructureFailures} of {_maxInfrastructureFailures} infrastructure failures: the worker lease expired while the task was running, so the worker or OpenCode lane must be fixed before a retry."
                                 },
                                 transaction,
                                 cancellationToken: cancellationToken));
@@ -544,7 +647,7 @@ public sealed class DapperTaskQueue(
                     {
                         await connection.ExecuteAsync(
                             new CommandDefinition(
-                                RequeueExpiredSql,
+                                RequeueExpiredInfrastructureSql,
                                 new { taskId = task.Id, availableAt = now + RecoveryBackoff },
                                 transaction,
                                 cancellationToken: cancellationToken));
@@ -558,7 +661,7 @@ public sealed class DapperTaskQueue(
                     // the matching terminal state: Idle for a retry, Error for a block. The
                     // NOT EXISTS guard leaves an agent that is still running another active run
                     // untouched.
-                    var recoveredState = task.Attempts >= task.MaxAttempts
+                    var recoveredState = infrastructureExhausted
                         ? AgentState.Error
                         : AgentState.Idle;
 
@@ -645,7 +748,7 @@ public sealed class DapperTaskQueue(
         value is { } present ? AsUtc(present) : null;
 
     private static string ExhaustedDetail(TaskClaim claim) =>
-        $"The attempt budget is exhausted after {claim.Attempt} of {claim.Task.MaxAttempts} attempts; the task was blocked instead of returned to the queue.";
+        $"The attempt budget is exhausted after {claim.Task.AgentAttempts} of {claim.Task.MaxAttempts} attempts; the task was blocked instead of returned to the queue.";
 
     /// <summary>
     /// The columns the queue needs from <c>RETURNING *</c>. Dapper ignores the rest. Timestamps
@@ -663,6 +766,8 @@ public sealed class DapperTaskQueue(
         public string Status { get; set; } = string.Empty;
         public int Priority { get; set; }
         public int Attempts { get; set; }
+        public int AgentAttempts { get; set; }
+        public int InfrastructureAttempts { get; set; }
         public int MaxAttempts { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime AvailableAt { get; set; }
@@ -672,6 +777,8 @@ public sealed class DapperTaskQueue(
         public DateTime LeaseUntil { get; set; }
         public string? StopReason { get; set; }
         public string? StopDetail { get; set; }
+        public string? WorkScope { get; set; }
+        public string DependsOnTaskIds { get; set; } = "[]";
 
         public TaskItem ToTaskItem() => new()
         {
@@ -684,6 +791,8 @@ public sealed class DapperTaskQueue(
             Status = Enum.Parse<WorkItemStatus>(Status),
             Priority = Priority,
             Attempts = Attempts,
+            AgentAttempts = AgentAttempts,
+            InfrastructureAttempts = InfrastructureAttempts,
             MaxAttempts = MaxAttempts,
             CreatedAt = AsUtc(CreatedAt),
             AvailableAt = AsUtc(AvailableAt),
@@ -692,7 +801,10 @@ public sealed class DapperTaskQueue(
             LeaseOwner = LeaseOwner,
             LeaseUntil = AsUtc(LeaseUntil),
             StopReason = StopReason is null ? null : Enum.Parse<TaskStopReason>(StopReason),
-            StopDetail = StopDetail
+            StopDetail = StopDetail,
+            WorkScope = WorkScope,
+            DependsOnTaskIds = JsonSerializer.Deserialize<List<Guid>>(DependsOnTaskIds, EventJsonOptions)
+                ?? new List<Guid>()
         };
     }
 
@@ -700,7 +812,7 @@ public sealed class DapperTaskQueue(
     {
         public Guid Id { get; set; }
         public int Attempts { get; set; }
-        public int MaxAttempts { get; set; }
+        public int InfrastructureAttempts { get; set; }
     }
 
     private sealed class OrphanRunRow

@@ -18,6 +18,8 @@ COPY src/AgentAtrium.Core/AgentAtrium.Core.csproj src/AgentAtrium.Core/
 COPY src/AgentAtrium.Infrastructure/AgentAtrium.Infrastructure.csproj src/AgentAtrium.Infrastructure/
 COPY src/AgentAtrium.Supervisor/AgentAtrium.Supervisor.csproj src/AgentAtrium.Supervisor/
 COPY src/AgentAtrium.Web/AgentAtrium.Web.csproj src/AgentAtrium.Web/
+COPY src/AgentAtrium.Worker.Core/AgentAtrium.Worker.Core.csproj src/AgentAtrium.Worker.Core/
+COPY src/AgentAtrium.Worker/AgentAtrium.Worker.csproj src/AgentAtrium.Worker/
 COPY tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj tests/AgentAtrium.Tests/
 RUN dotnet restore AgentAtrium.slnx
 

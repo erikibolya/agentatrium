@@ -1,6 +1,8 @@
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.JSInterop;
+using Microsoft.JSInterop.Infrastructure;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -79,7 +81,16 @@ internal sealed class FakeJSRuntime : IJSRuntime
         object?[]? args)
     {
         RuntimeCalls.Add(new JsCall(identifier, args));
+        if (typeof(TValue) == typeof(IJSVoidResult))
+        {
+            return ValueTask.FromResult((TValue)(object)new FakeJsVoidResult());
+        }
+
         return ValueTask.FromResult((TValue)(object)Module);
+    }
+
+    private sealed class FakeJsVoidResult : IJSVoidResult
+    {
     }
 }
 
@@ -171,4 +182,50 @@ internal sealed class StubReviewService : AgentAtrium.Web.Services.IReviewServic
         Task.FromResult(AgentAtrium.Web.Models.ReviewDecisionResult.Failure(
             AgentAtrium.Web.Models.ReviewDecisionError.InvalidState,
             "The review service is not exercised by this rendering test."));
+}
+
+/// <summary>An empty project directory for hosts that only render the board's project switcher.</summary>
+internal sealed class EmptyProjectDirectory : AgentAtrium.Web.Services.IProjectDirectory
+{
+    public Task<IReadOnlyList<AgentAtrium.Web.Services.ProjectOption>> ListAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<AgentAtrium.Web.Services.ProjectOption>>([]);
+}
+
+/// <summary>A task service that never touches Postgres; rendering tests that only read the board.</summary>
+internal sealed class StubTaskService : AgentAtrium.Web.Services.ITaskService
+{
+    public Task<AgentAtrium.Web.Services.TaskFormOptions> GetFormAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AgentAtrium.Web.Services.TaskFormOptions([]));
+
+    public Task<AgentAtrium.Web.Services.TaskCreateResult> CreateAsync(
+        Guid projectId,
+        AgentAtrium.Web.Services.TaskCreateInput input,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Services.TaskCreateResult.Failed(
+            "The task service is not exercised by this rendering test."));
+}
+
+/// <summary>A navigation manager that satisfies the project switcher without a browser.</summary>
+internal sealed class StubNavigationManager : NavigationManager
+{
+    public StubNavigationManager() => Initialize("http://localhost/", "http://localhost/");
+
+    public List<string> Navigations { get; } = [];
+
+    protected override void NavigateToCore(string uri, bool forceLoad) => Navigations.Add(uri);
+}
+
+/// <summary>An intake service that never persists; rendering tests that only open the modal.</summary>
+internal sealed class StubTaskIntakeService : AgentAtrium.Web.Services.ITaskIntakeService
+{
+    public Task<AgentAtrium.Web.Services.IntakeResult> CreateAsync(
+        Guid projectId,
+        string message,
+        IReadOnlyList<AgentAtrium.Web.Services.IntakeAttachment> attachments,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Services.IntakeResult.Failed(
+            "The intake service is not exercised by this rendering test."));
 }

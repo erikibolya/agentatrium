@@ -1,3 +1,4 @@
+using AgentAtrium.Core.Reviews;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -38,6 +39,9 @@ public static class DependencyInjection
                 options => options.VerifyTimeoutSeconds > 0,
                 "Supervisor:VerifyTimeoutSeconds must be positive.")
             .Validate(
+                options => options.IntegrationAttempts >= 0,
+                "Supervisor:IntegrationAttempts must not be negative.")
+            .Validate(
                 options => options.MaxLoopHours > 0,
                 "Supervisor:MaxLoopHours must be positive.")
             .Validate(
@@ -47,8 +51,17 @@ public static class DependencyInjection
                 options => options.MaxConsecutiveFailures > 0,
                 "Supervisor:MaxConsecutiveFailures must be positive.")
             .Validate(
+                options => AgentAtrium.Core.Domain.SupervisorConcurrencyLimits.IsValid(options.MaxConcurrentRuns),
+                "Supervisor:MaxConcurrentRuns must be between 1 and 32.")
+            .Validate(
                 options => options.ReviewTimeoutSeconds > 0,
                 "Supervisor:ReviewTimeoutSeconds must be positive.")
+            .Validate(
+                options => options.OpenCodeCommandTimeoutSeconds > 0,
+                "Supervisor:OpenCodeCommandTimeoutSeconds must be positive.")
+            .Validate(
+                options => options.MaxInfrastructureFailures > 0,
+                "Supervisor:MaxInfrastructureFailures must be positive.")
             .Validate(
                 options => !string.IsNullOrWhiteSpace(options.ReviewerRoleName),
                 "Supervisor:ReviewerRoleName must not be empty.")
@@ -58,11 +71,16 @@ public static class DependencyInjection
             .ValidateOnStart();
 
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<IReviewEvidenceStore, NullReviewEvidenceStore>();
+        services.TryAddSingleton<IWorkerPathMapper, WorkerPathMapper>();
         services.TryAddSingleton<IWorkSource, QueueWorkSource>();
         services.AddSingleton<SupervisorState>();
         services.AddSingleton<SupervisorSignal>();
         services.AddSingleton<SupervisorEvents>();
+        services.AddSingleton<SupervisorRunCoordinator>();
+        services.AddSingleton<SupervisorSettingsStore>();
         services.AddSingleton<SupervisorRecovery>();
+        services.AddSingleton<SupervisorKeepAlive>();
         services.AddSingleton<SupervisorLoop>();
 
         // The executor borrows every dependency per call and keeps no state between runs. The loop
@@ -74,7 +92,13 @@ public static class DependencyInjection
         services.AddTransient<RunLifecycle>();
         services.TryAddTransient<IRunLifecycle>(provider => provider.GetRequiredService<RunLifecycle>());
         services.AddTransient<ReviewGate>();
-        services.TryAddTransient<IReviewGate>(provider => provider.GetRequiredService<ReviewGate>());
+        services.AddTransient<ReviewPolicyGate>();
+        services.AddTransient<ReviewDecisionCoordinator>();
+        services.TryAddTransient<IReviewDecisionCoordinator>(
+            provider => provider.GetRequiredService<ReviewDecisionCoordinator>());
+
+        // The loop resolves the policy decorator; tests can still resolve the raw ReviewGate.
+        services.TryAddTransient<IReviewGate>(provider => provider.GetRequiredService<ReviewPolicyGate>());
 
         // Register the concrete worker once so tests can resolve it; the hosted-service
         // registration points at the same instance.

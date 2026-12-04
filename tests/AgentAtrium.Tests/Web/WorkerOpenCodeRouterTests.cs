@@ -1,0 +1,133 @@
+using System.Net;
+using System.Text.Json;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Workers;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.OpenCode;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using AgentAtrium.Web.Services;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>The server-side router sends OpenCode calls to the run's assigned worker.</summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    [Fact]
+    public async Task CreateSessionAndSetAgent_RouteThroughTheWorkerCommandQueue()
+    {
+        var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
+        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System);
+        var created = await registry.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
+
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Running,
+            Attempt = 1,
+            WorktreePath = "/server/worktree",
+            BranchName = "atrium/test",
+            WorkerId = created.Worker!.Id,
+            StartedAt = DateTimeOffset.UtcNow
+        };
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+
+        var router = new WorkerOpenCodeRouter(
+            Database.CreateFactory(),
+            commands,
+            new StubHttpClientFactory(),
+            NullLogger<OpenCodeRunApi>.Instance,
+            Options.Create(new SupervisorOptions { OpenCodeCommandTimeoutSeconds = 42 }));
+
+        var create = router.CreateSessionAsync("/server/worktree", "Milo · test");
+        var createCommand = await NextAsync(commands, created.Worker.Id);
+        Assert.Equal(WorkerCommandKinds.OpenCodeCreateSession, createCommand.Kind);
+        using (var payload = JsonDocument.Parse(createCommand.PayloadJson))
+        {
+            Assert.Equal("/server/worktree", payload.RootElement.GetProperty("directory").GetString());
+            Assert.Equal(
+                42000,
+                payload.RootElement.GetProperty("timeoutMilliseconds").GetInt32());
+        }
+
+        Assert.True(await commands.CompleteAsync(
+            created.Worker.Id,
+            createCommand.Id,
+            new WorkerCommandResultRequest(
+                true,
+                JsonSerializer.Serialize(
+                    new OpenCodeCreatedSession("ses_remote", @"Z:\mapped", "Milo · test"),
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                null)));
+
+        var session = await create;
+        Assert.Equal("ses_remote", session.Id);
+        Assert.Equal("/server/worktree", session.Directory);
+
+        var setAgent = router.SetAgentAsync("ses_remote", "build", null);
+        var agentCommand = await NextAsync(commands, created.Worker.Id);
+        Assert.Equal(WorkerCommandKinds.OpenCodeSetAgent, agentCommand.Kind);
+        Assert.True(await commands.CompleteAsync(
+            created.Worker.Id,
+            agentCommand.Id,
+            new WorkerCommandResultRequest(true, "null", null)));
+        await setAgent;
+    }
+
+    [Fact]
+    public async Task CreateSession_WithoutAWorker_FallsBackToTheLocalOpenCode()
+    {
+        await using var server = await AgentAtrium.Tests.Fixtures.FakeOpenCodeServer.StartAsync(
+            AgentAtrium.Tests.Fixtures.FakeOpenCodeMode.Succeed);
+        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System);
+        var router = new WorkerOpenCodeRouter(
+            Database.CreateFactory(),
+            commands,
+            new StubHttpClientFactory(server.BaseAddress),
+            NullLogger<OpenCodeRunApi>.Instance);
+
+        var session = await router.CreateSessionAsync("/server/local-worktree", "local session");
+
+        Assert.False(string.IsNullOrWhiteSpace(session.Id));
+        Assert.Single(server.Sessions);
+        Assert.False(string.IsNullOrWhiteSpace(server.Sessions[0].Id));
+    }
+
+    private static async Task<WorkerCommandView> NextAsync(
+        WorkerCommandService commands,
+        Guid workerId)
+    {
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            var command = await commands.NextAsync(workerId);
+            if (command is not null)
+            {
+                return command;
+            }
+
+            await Task.Delay(20);
+        }
+
+        throw new Xunit.Sdk.XunitException("The worker command was not claimable.");
+    }
+
+    private sealed class StubHttpClientFactory(Uri? baseAddress = null) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new()
+        {
+            BaseAddress = baseAddress ?? new Uri("http://127.0.0.1:4096/")
+        };
+    }
+}

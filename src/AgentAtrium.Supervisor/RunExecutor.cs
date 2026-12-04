@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Text;
 using System.Text.Json;
+using AgentAtrium.Core.Delegation;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
@@ -8,6 +9,7 @@ using AgentAtrium.Core.Prompts;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -57,6 +59,8 @@ public sealed class RunExecutor(
     IOpenCodeRunApi openCode,
     ICommandRunner commands,
     IRunEventSink events,
+    IReviewEvidenceStore reviewEvidence,
+    IWorkerPathMapper workerPaths,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<RunExecutor> logger) : IRunExecutor
@@ -90,11 +94,12 @@ public sealed class RunExecutor(
         var agent = resolution.Agent!;
         var role = resolution.Role!;
         var model = resolution.Model;
+        var workerId = resolution.WorkerId;
 
         Run? run;
         try
         {
-            run = await InsertRunAsync(claim, agent, cancellationToken);
+            run = await InsertRunAsync(claim, agent, workerId, cancellationToken);
         }
         catch (Exception ex) when (IsConstraintViolation(ex, "ux_runs_active_task"))
         {
@@ -170,6 +175,7 @@ public sealed class RunExecutor(
                 taskId = claim.TaskId,
                 attempt = claim.Attempt,
                 agentInstanceId = agent.Id,
+                workerId = run.WorkerId,
                 startedAt = run.StartedAt
             },
             cancellationToken);
@@ -178,7 +184,15 @@ public sealed class RunExecutor(
 
         try
         {
-            return await ExecuteRunAsync(claim, project, role.AgentName, model, run, execution, cancellationToken);
+            return await ExecuteRunAsync(
+                claim,
+                project,
+                role,
+                agent,
+                model,
+                run,
+                execution,
+                cancellationToken);
         }
         catch (Exception ex) when (!IsDatabaseUnavailable(ex))
         {
@@ -190,15 +204,33 @@ public sealed class RunExecutor(
     private async Task<RunOutcome> ExecuteRunAsync(
         TaskClaim claim,
         Project project,
-        string agentName,
+        Role role,
+        AgentInstance agent,
         OpenCodeModelRef? model,
         Run run,
         ExecutionState execution,
         CancellationToken cancellationToken)
     {
         var settings = options.Value;
+        var agentName = role.AgentName;
+        var agentDisplayName = agent.DisplayName;
         var previous = await LoadPreviousRunAsync(claim, cancellationToken);
         var previousReview = await LoadPreviousReviewFeedbackAsync(claim, cancellationToken);
+
+        // The Orchestrator does not edit code. It reads the goal and returns a JSON plan; the
+        // lifecycle creates the child tasks and completes the goal without a worktree or verify.
+        if (IsOrchestrator(role))
+        {
+            return await ExecuteOrchestrationAsync(
+                claim,
+                project,
+                role,
+                agent,
+                model,
+                run,
+                execution,
+                cancellationToken);
+        }
 
         var worktree = await EnsureWorktreeAsync(run, project, claim.Task, execution, cancellationToken);
         if (worktree.Outcome is not null)
@@ -217,7 +249,19 @@ public sealed class RunExecutor(
                 "The task lease could not be renewed before the OpenCode session started.");
         }
 
-        var prompt = RenderPrompt(project, claim.Task, handle, claim.Attempt, previous, previousReview);
+        var evidencePath = await reviewEvidence.PrepareAsync(handle.Path, cancellationToken);
+        var promptWorktree = await workerPaths.MapAsync(run.WorkerId, handle.Path, cancellationToken);
+        var promptRepository = await workerPaths.MapAsync(run.WorkerId, project.RepoPath, cancellationToken);
+        var promptEvidence = await workerPaths.MapAsync(run.WorkerId, evidencePath, cancellationToken);
+        var prompt = RenderPrompt(
+            project,
+            claim.Task,
+            promptWorktree,
+            promptRepository,
+            claim.Attempt,
+            previous,
+            previousReview,
+            promptEvidence);
         if (prompt.Error is not null)
         {
             return await FailAsync(execution,
@@ -251,7 +295,13 @@ public sealed class RunExecutor(
         SessionResult session;
         try
         {
-            session = await CreateSessionAsync(run, handle, claim.Task, execution, heartbeat.Token);
+            session = await CreateSessionAsync(
+                run,
+                handle,
+                claim.Task,
+                agentDisplayName,
+                execution,
+                heartbeat.Token);
         }
         catch (OperationCanceledException) when (heartbeat.LeaseLost)
         {
@@ -277,6 +327,12 @@ public sealed class RunExecutor(
             return await FailAsync(execution,
                 RunFailureReason.LeaseLost,
                 "The task lease was lost before the prompt was sent.");
+        }
+        catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
+        {
+            return await FailAsync(execution,
+                RunFailureReason.Infrastructure,
+                $"The worker or OpenCode lane could not start the run: {ex.Message}");
         }
         catch (OpenCodeException ex)
         {
@@ -348,6 +404,12 @@ public sealed class RunExecutor(
                 RunFailureReason.LeaseLost,
                 "The task lease was lost while collecting the OpenCode result.");
         }
+        catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
+        {
+            return await FailAsync(execution,
+                RunFailureReason.Infrastructure,
+                $"The worker or OpenCode lane could not collect the result: {ex.Message}");
+        }
         catch (OpenCodeException ex)
         {
             return await FailAsync(execution,
@@ -357,7 +419,7 @@ public sealed class RunExecutor(
         catch (WorktreeException ex)
         {
             return await FailAsync(execution,
-                RunFailureReason.WorktreeFailed,
+                ClassifyWorktreeFailure(ex),
                 $"The run diff could not be collected: {DescribeWorktreeFailure(ex)}");
         }
 
@@ -399,7 +461,7 @@ public sealed class RunExecutor(
             catch (WorktreeException ex)
             {
                 return await FailAsync(execution,
-                    RunFailureReason.WorktreeFailed,
+                    ClassifyWorktreeFailure(ex),
                     $"Committed-work evidence could not be collected: {DescribeWorktreeFailure(ex)}");
             }
 
@@ -458,7 +520,7 @@ public sealed class RunExecutor(
             catch (WorktreeException headFailure)
             {
                 return await FailAsync(execution,
-                    RunFailureReason.WorktreeFailed,
+                    ClassifyWorktreeFailure(headFailure),
                     $"The run commit could not be resolved: {DescribeWorktreeFailure(headFailure)}");
             }
         }
@@ -471,7 +533,7 @@ public sealed class RunExecutor(
         catch (WorktreeException ex)
         {
             return await FailAsync(execution,
-                RunFailureReason.WorktreeFailed,
+                ClassifyWorktreeFailure(ex),
                 $"The run could not be committed: {DescribeWorktreeFailure(ex)}");
         }
 
@@ -563,6 +625,387 @@ public sealed class RunExecutor(
         return RunOutcome.FromRun(terminal.Run);
     }
 
+    /// <summary>
+    /// The orchestrator path: no worktree, no diff, no verify and no reviewer. The agent reads the
+    /// goal in the project checkout and returns a JSON plan; the lifecycle persists the children
+    /// and completes the goal in one lease-guarded transaction.
+    /// </summary>
+    private async Task<RunOutcome> ExecuteOrchestrationAsync(
+        TaskClaim claim,
+        Project project,
+        Role role,
+        AgentInstance agent,
+        OpenCodeModelRef? model,
+        Run run,
+        ExecutionState execution,
+        CancellationToken cancellationToken)
+    {
+        var settings = options.Value;
+        var lease = TimeSpan.FromSeconds(settings.LeaseSeconds);
+
+        if (!await queue.RenewAsync(claim, time.GetUtcNow() + lease, cancellationToken))
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The task lease could not be renewed before the orchestrator session started.");
+        }
+
+        var assignable = await LoadAssignableRolesAsync(project.Id, cancellationToken);
+        if (assignable.Count == 0)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.AgentMissing,
+                "The project has no specialist agents to delegate to.");
+        }
+
+        var worktree = await EnsureWorktreeAsync(run, project, claim.Task, execution, cancellationToken);
+        if (worktree.Outcome is not null)
+        {
+            return worktree.Outcome;
+        }
+
+        var handle = worktree.Handle!;
+        var promptWorktree = await workerPaths.MapAsync(run.WorkerId, handle.Path, cancellationToken);
+        var promptRepository = await workerPaths.MapAsync(run.WorkerId, project.RepoPath, cancellationToken);
+
+        string prompt;
+        try
+        {
+            prompt = OrchestratorPromptRenderer.Render(new OrchestratorPromptInput
+            {
+                ProjectName = project.Name,
+                RepositoryPath = promptRepository,
+                WorktreePath = promptWorktree,
+                TaskTitle = claim.Task.Title,
+                TaskDescription = claim.Task.Description,
+                AcceptanceCriteria = claim.Task.AcceptanceCriteria,
+                Roles = assignable
+                    .Select(candidate => new OrchestratorRoleOption(candidate.Name, candidate.Purpose))
+                    .ToArray()
+            });
+        }
+        catch (ArgumentException ex)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.PromptFailed,
+                "The orchestrator prompt could not be rendered: " + ex.Message);
+        }
+
+        await UpdateRunAsync(run.Id, row => row.PromptText = prompt, cancellationToken);
+        await EmitSafeAsync(
+            run.Id,
+            "prompt.rendered",
+            new
+            {
+                attempt = claim.Attempt,
+                characters = prompt.Length,
+                mode = "orchestration",
+                roles = assignable.Select(candidate => candidate.Name).ToArray()
+            },
+            cancellationToken);
+
+        await using var heartbeat = new LeaseHeartbeat(
+            claim,
+            queue,
+            settings,
+            time,
+            logger,
+            cancellationToken);
+
+        SessionResult session;
+        try
+        {
+            session = await CreateSessionAsync(
+                run,
+                handle,
+                claim.Task,
+                agent.DisplayName,
+                execution,
+                heartbeat.Token);
+        }
+        catch (OperationCanceledException) when (heartbeat.LeaseLost)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The task lease was lost while OpenCode was creating the orchestrator session.");
+        }
+
+        if (session.Outcome is not null)
+        {
+            return session.Outcome;
+        }
+
+        var created = session.Session!;
+
+        try
+        {
+            await openCode.SetAgentAsync(created.Id, role.AgentName, model, heartbeat.Token);
+            await openCode.PromptAsync(created.Id, prompt, heartbeat.Token);
+        }
+        catch (OperationCanceledException) when (heartbeat.LeaseLost)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The task lease was lost before the orchestrator prompt was sent.");
+        }
+        catch (OpenCodeException ex)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.OpenCodeFailed,
+                $"OpenCode could not start the orchestrator: {ex.Message}");
+        }
+
+        if (heartbeat.Failure is not null || heartbeat.LeaseLost)
+        {
+            return await FailAsync(
+                execution,
+                heartbeat.LeaseLost ? RunFailureReason.LeaseLost : RunFailureReason.Unexpected,
+                heartbeat.LeaseLost
+                    ? "The task lease was lost before the orchestrator started waiting."
+                    : $"The lease heartbeat failed: {heartbeat.Failure!.Message}");
+        }
+
+        await EmitSafeAsync(
+            run.Id,
+            "prompt.sent",
+            new
+            {
+                sessionId = created.Id,
+                agent = role.AgentName,
+                model = model?.Id,
+                characters = prompt.Length,
+                mode = "orchestration"
+            },
+            cancellationToken);
+
+        if (!await TryTransitionToRunningAsync(run.Id, cancellationToken))
+        {
+            await InterruptOnceAsync(execution);
+            var stored = await LoadRunAsync(run.Id, CancellationToken.None);
+            return RunOutcome.FromRun(stored);
+        }
+
+        await MarkAgentWorkingAsync(run.Id, run.AgentInstanceId, claim.Task, CancellationToken.None);
+
+        var wait = await WaitForIdleAsync(execution, created.Id, handle, heartbeat, settings);
+        if (wait is not null)
+        {
+            return wait;
+        }
+
+        OpenCodeMessages messages;
+        OpenCodeStats stats;
+        try
+        {
+            messages = await openCode.GetMessagesAsync(created.Id, heartbeat.Token);
+            stats = await openCode.GetStatsAsync(created.Id, heartbeat.Token);
+        }
+        catch (OperationCanceledException) when (heartbeat.LeaseLost)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The task lease was lost while collecting the orchestrator result.");
+        }
+        catch (OpenCodeException ex)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.OpenCodeFailed,
+                $"The orchestrator result could not be collected: {ex.Message}");
+        }
+
+        var evidence = new OpenCodeEvidence(messages, stats, null, null);
+        evidence = await PersistEvidenceAsync(run.Id, evidence, cancellationToken);
+
+        if (heartbeat.Failure is not null)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.Unexpected,
+                $"The lease heartbeat failed: {heartbeat.Failure.Message}");
+        }
+
+        if (heartbeat.LeaseLost)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The task lease was lost after the orchestrator became idle.");
+        }
+
+        var openCodeFailure = DescribeOpenCodeFailure(evidence, requireDiff: false);
+        if (openCodeFailure is not null)
+        {
+            return await FailAsync(execution, RunFailureReason.OpenCodeFailed, openCodeFailure);
+        }
+
+        var rolesByName = assignable.ToDictionary(
+            candidate => candidate.Name,
+            candidate => candidate.Id,
+            StringComparer.OrdinalIgnoreCase);
+        var parsed = TaskDelegationParser.Parse(messages.Summary, rolesByName);
+        if (!parsed.Succeeded)
+        {
+            return await FailAsync(
+                execution,
+                RunFailureReason.DelegationPlanInvalid,
+                "The orchestrator plan was not accepted: " + parsed.Error);
+        }
+
+        var plan = parsed.Plan!;
+        var summary = string.IsNullOrWhiteSpace(plan.Summary)
+            ? $"Delegated {plan.Tasks.Count} task(s)."
+            : plan.Summary;
+
+        var succeeded = await TrySetDelegatedRunSucceededAsync(
+            execution,
+            summary,
+            handle.Path,
+            handle.Branch,
+            heartbeat.Token);
+        if (!succeeded)
+        {
+            var stored = await LoadRunAsync(run.Id, CancellationToken.None);
+            if (stored.Status == RunStatus.Succeeded)
+            {
+                return new RunOutcome
+                {
+                    RunId = stored.Id,
+                    Status = stored.Status,
+                    Summary = stored.Summary,
+                    WorktreePath = stored.WorktreePath,
+                    BranchName = stored.BranchName,
+                    CompletesTask = true,
+                    DelegatedTasks = plan.Tasks
+                };
+            }
+
+            return await FailAsync(
+                execution,
+                RunFailureReason.LeaseLost,
+                "The orchestrator run could not be marked succeeded under its lease.");
+        }
+
+        await EmitSafeAsync(
+            run.Id,
+            "run.succeeded",
+            new
+            {
+                mode = "orchestration",
+                delegated = plan.Tasks.Count,
+                summary,
+                costUsd = evidence.Stats?.Cost ?? 0m,
+                tokens = evidence.Stats?.Tokens ?? 0,
+                repository = handle.Path
+            },
+            CancellationToken.None);
+
+        logger.LogInformation(
+            "Orchestrator run {RunId} for goal {TaskId} delegated {Count} task(s).",
+            run.Id,
+            claim.TaskId,
+            plan.Tasks.Count);
+
+        return new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = summary,
+            WorktreePath = handle.Path,
+            BranchName = handle.Branch,
+            CompletesTask = true,
+            DelegatedTasks = plan.Tasks
+        };
+    }
+
+    private async Task<bool> TrySetDelegatedRunSucceededAsync(
+        ExecutionState execution,
+        string summary,
+        string repositoryPath,
+        string branch,
+        CancellationToken cancellationToken)
+    {
+        var succeeded = RunStateMachine.Transition(RunStatus.Running, RunStatus.Succeeded).ToString();
+        var endedAt = time.GetUtcNow();
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "Runs"
+            SET "Status" = {succeeded},
+                "EndedAt" = {endedAt},
+                "Summary" = {CapText(summary, 8000)},
+                "WorktreePath" = {repositoryPath},
+                "BranchName" = {branch},
+                "CommitSha" = NULL,
+                "DiffStat" = NULL,
+                "FailureReason" = NULL
+            WHERE "Id" = {execution.RunId}
+              AND "Status" = 'Running'
+            """,
+            cancellationToken);
+
+        return rows == 1;
+    }
+
+    private async Task<IReadOnlyList<AssignableRole>> LoadAssignableRolesAsync(
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var rows = await db.Agents
+            .AsNoTracking()
+            .Where(agent => agent.ProjectId == projectId)
+            .OrderBy(agent => agent.DeskIndex)
+            .ThenBy(agent => agent.Id)
+            .Select(agent => new
+            {
+                agent.RoleId,
+                agent.Role.Name,
+                agent.Role.SystemPrompt
+            })
+            .ToListAsync(cancellationToken);
+
+        return rows
+            .GroupBy(row => row.RoleId)
+            .Select(group => new AssignableRole(
+                group.Key,
+                group.First().Name,
+                PurposeOf(group.First().SystemPrompt)))
+            .Where(role => !IsOrchestratorName(role.Name) && !IsReviewerName(role.Name))
+            .OrderBy(role => role.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private static string PurposeOf(string? systemPrompt)
+    {
+        var cleaned = systemPrompt?.Trim() ?? string.Empty;
+        if (cleaned.Length == 0)
+        {
+            return "Specialist agent.";
+        }
+
+        return cleaned.Length <= 200 ? cleaned : cleaned[..200];
+    }
+
+    private static bool IsOrchestrator(Role role) => IsOrchestratorName(role.Name);
+
+    private static bool IsOrchestratorName(string? roleName) =>
+        string.Equals(roleName?.Trim(), "Orchestrator", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsReviewerName(string? roleName) =>
+        string.Equals(roleName?.Trim(), "Reviewer", StringComparison.OrdinalIgnoreCase);
+
+    private sealed record AssignableRole(Guid Id, string Name, string Purpose);
+
     private async Task<Resolution> ResolveAsync(TaskClaim claim, CancellationToken cancellationToken)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
@@ -577,14 +1020,6 @@ public sealed class RunExecutor(
                 RunOutcome.NotStarted(
                     RunFailureReason.ProjectMissing,
                     $"Project '{claim.ProjectId}' does not exist."));
-        }
-
-        if (string.IsNullOrWhiteSpace(project.VerifyCommand))
-        {
-            return Resolution.Failed(
-                RunOutcome.NotStarted(
-                    RunFailureReason.VerifyFailed,
-                    "Project.VerifyCommand is not configured; M2 requires a verify command before a run can start."));
         }
 
         if (string.IsNullOrWhiteSpace(claim.Task.Title))
@@ -654,20 +1089,54 @@ public sealed class RunExecutor(
                     "Role.AgentName is empty; OpenCode cannot select an agent."));
         }
 
-        if (!OpenCodeModelRefParser.TryParse(role.Model, out var model, out var modelError))
+        if (!IsOrchestrator(role) && string.IsNullOrWhiteSpace(project.VerifyCommand))
+        {
+            return Resolution.Failed(
+                RunOutcome.NotStarted(
+                    RunFailureReason.VerifyFailed,
+                    "Project.VerifyCommand is not configured; execution requires a verify command before a run can start."));
+        }
+
+        var configuredModel = string.IsNullOrWhiteSpace(agent.Model) ? role.Model : agent.Model;
+        if (!OpenCodeModelRefParser.TryParse(configuredModel, out var model, out var modelError))
         {
             return Resolution.Failed(
                 RunOutcome.NotStarted(
                     RunFailureReason.PromptFailed,
-                    $"Role.Model is not a valid model reference: {modelError}"));
+                    $"Agent.Model/Role.Model is not a valid model reference: {modelError}"));
         }
 
-        return new Resolution(project, role, agent, model, null);
+        var workerId = agent.WorkerId ?? project.DefaultWorkerId;
+        if (workerId is { } assignedWorkerId)
+        {
+            var worker = await db.Workers
+                .AsNoTracking()
+                .SingleOrDefaultAsync(row => row.Id == assignedWorkerId, cancellationToken);
+            if (worker is null || worker.RevokedAt is not null)
+            {
+                return Resolution.Failed(
+                    RunOutcome.NotStarted(
+                        RunFailureReason.OpenCodeFailed,
+                        "The assigned worker does not exist or is revoked."));
+            }
+
+            if (worker.LastSeenAt is not { } seen ||
+                time.GetUtcNow() - seen > TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))
+            {
+                return Resolution.Failed(
+                    RunOutcome.NotStarted(
+                        RunFailureReason.OpenCodeFailed,
+                        $"The assigned worker '{worker.Name}' is offline."));
+            }
+        }
+
+        return new Resolution(project, role, agent, model, null, workerId);
     }
 
     private async Task<Run?> InsertRunAsync(
         TaskClaim claim,
         AgentInstance agent,
+        Guid? workerId,
         CancellationToken cancellationToken)
     {
         var runId = Guid.CreateVersion7();
@@ -682,8 +1151,8 @@ public sealed class RunExecutor(
         // Starting run that could adopt the worktree.
         var inserted = await db.Database.ExecuteSqlInterpolatedAsync(
             $"""
-            INSERT INTO "Runs" ("Id", "TaskId", "AgentInstanceId", "Status", "Attempt", "StartedAt", "CostUsd", "Tokens")
-            SELECT {runId}, {claim.TaskId}, {agent.Id}, {starting}, {claim.Attempt}, {startedAt}, 0, 0
+            INSERT INTO "Runs" ("Id", "TaskId", "AgentInstanceId", "WorkerId", "Status", "Attempt", "StartedAt", "CostUsd", "Tokens")
+            SELECT {runId}, {claim.TaskId}, {agent.Id}, {workerId}, {starting}, {claim.Attempt}, {startedAt}, 0, 0
             FROM "TaskItems"
             WHERE "Id" = {claim.TaskId}
               AND "Status" = {running}
@@ -751,9 +1220,12 @@ public sealed class RunExecutor(
             return "The previous attempt was rejected at review. The rejection evidence could not be read.";
         }
 
+        var reviewerErrored = payload.ReviewerVerdict == ReviewVerdict.Error;
         var lines = new List<string>
         {
-            "The previous attempt was rejected at review and must be revised."
+            reviewerErrored
+                ? "The previous attempt passed the build, but the reviewer failed; the task was returned to the queue for another attempt."
+                : "The previous attempt was rejected at review and must be revised."
         };
 
         if (!string.IsNullOrWhiteSpace(payload.Feedback))
@@ -764,6 +1236,14 @@ public sealed class RunExecutor(
         if (payload.ReviewerVerdict is { } verdict)
         {
             lines.Add("Reviewer verdict: " + verdict);
+        }
+
+        if (!string.IsNullOrWhiteSpace(payload.ReviewerErrorCode) ||
+            !string.IsNullOrWhiteSpace(payload.ReviewerError))
+        {
+            lines.Add("Reviewer error: " +
+                (string.IsNullOrWhiteSpace(payload.ReviewerErrorCode) ? string.Empty : payload.ReviewerErrorCode + " — ") +
+                (payload.ReviewerError ?? string.Empty));
         }
 
         if (!string.IsNullOrWhiteSpace(payload.ReviewerSummary))
@@ -811,7 +1291,11 @@ public sealed class RunExecutor(
             // Resolve is deterministic and has no worktree side effect. Persist the handle with
             // CancellationToken.None before git runs; a crash after creation can then adopt or
             // recreate the worktree on the next attempt instead of wedging on DuplicateBranch.
-            handle = await worktrees.ResolveHandleAsync(project, task, cancellationToken);
+            handle = await worktrees.ResolveHandleAsync(
+                project,
+                task,
+                cancellationToken,
+                run.WorkerId);
         }
         catch (WorktreeException ex)
         {
@@ -819,7 +1303,7 @@ public sealed class RunExecutor(
                 null,
                 await FailAsync(
                     execution,
-                    RunFailureReason.WorktreeFailed,
+                    ClassifyWorktreeFailure(ex),
                     DescribeWorktreeFailure(ex)));
         }
 
@@ -835,7 +1319,11 @@ public sealed class RunExecutor(
         WorktreeEnsureResult ensured;
         try
         {
-            ensured = await worktrees.EnsureWithResultAsync(project, task, cancellationToken);
+            ensured = await worktrees.EnsureWithResultAsync(
+                project,
+                task,
+                cancellationToken,
+                run.WorkerId);
         }
         catch (WorktreeException ex)
         {
@@ -843,7 +1331,7 @@ public sealed class RunExecutor(
                 null,
                 await FailAsync(
                     execution,
-                    RunFailureReason.WorktreeFailed,
+                    ClassifyWorktreeFailure(ex),
                     DescribeWorktreeFailure(ex)));
         }
 
@@ -878,19 +1366,22 @@ public sealed class RunExecutor(
     private static PromptResult RenderPrompt(
         Project project,
         TaskItem task,
-        WorktreeHandle handle,
+        string worktreePath,
+        string repositoryPath,
         int attempt,
         Run? previous,
-        string? previousReviewFeedback)
+        string? previousReviewFeedback,
+        string evidencePath)
     {
         try
         {
             var text = TaskPromptRenderer.Render(new TaskPromptInput
             {
                 ProjectName = project.Name,
-                RepositoryPath = project.RepoPath,
+                RepositoryPath = repositoryPath,
                 BaseBranch = project.DefaultBranch,
-                WorktreePath = handle.Path,
+                WorktreePath = worktreePath,
+                EvidencePath = evidencePath,
                 TaskTitle = task.Title,
                 TaskDescription = task.Description,
                 AcceptanceCriteria = task.AcceptanceCriteria,
@@ -914,13 +1405,26 @@ public sealed class RunExecutor(
         Run run,
         WorktreeHandle handle,
         TaskItem task,
+        string agentDisplayName,
         ExecutionState execution,
         CancellationToken cancellationToken)
     {
         OpenCodeCreatedSession created;
         try
         {
-            created = await openCode.CreateSessionAsync(handle.Path, task.Title, cancellationToken);
+            created = await openCode.CreateSessionAsync(
+                handle.Path,
+                $"{agentDisplayName} · {task.Title}",
+                cancellationToken);
+        }
+        catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
+        {
+            return new SessionResult(
+                null,
+                await FailAsync(
+                    execution,
+                    RunFailureReason.Infrastructure,
+                    $"The worker or OpenCode lane did not create the session: {ex.Message}"));
         }
         catch (OpenCodeException ex)
         {
@@ -1052,9 +1556,13 @@ public sealed class RunExecutor(
             await InterruptOnceAsync(execution);
             await CollectPartialEvidenceAsync(execution.RunId, sessionId, handle);
 
-            return await FailAsync(execution,
-                RunFailureReason.OpenCodeFailed,
-                $"OpenCode stopped responding while the run was active: {failure.Message}");
+            return IsInfrastructureFailure(failure)
+                ? await FailAsync(execution,
+                    RunFailureReason.Infrastructure,
+                    $"The worker or OpenCode lane stopped responding while the run was active: {failure.Message}")
+                : await FailAsync(execution,
+                    RunFailureReason.OpenCodeFailed,
+                    $"OpenCode stopped responding while the run was active: {failure.Message}");
         }
 
         if (timedOut)
@@ -1156,6 +1664,28 @@ public sealed class RunExecutor(
 
         if (!result.Succeeded)
         {
+            if (result.InfrastructureFailure)
+            {
+                await EmitSafeAsync(
+                    runId,
+                    "verify.failed",
+                    new
+                    {
+                        command = commandLine,
+                        failure = "Infrastructure",
+                        exitCode = result.ExitCode,
+                        durationMs,
+                        timedOut = result.TimedOut,
+                        stderr = CapText(result.Stderr, FeedbackCapBytes)
+                    },
+                    CancellationToken.None);
+
+                return await FailAsync(
+                    execution,
+                    RunFailureReason.Infrastructure,
+                    $"The verify command could not run through the worker lane: {result.Stderr}");
+            }
+
             var detail = result.TimedOut
                 ? $"The verify command timed out after {timeout.TotalSeconds:0} seconds."
                 : $"The verify command exited with code {result.ExitCode}.";
@@ -1315,7 +1845,7 @@ public sealed class RunExecutor(
         return evidence;
     }
 
-    private static string? DescribeOpenCodeFailure(OpenCodeEvidence evidence)
+    private static string? DescribeOpenCodeFailure(OpenCodeEvidence evidence, bool requireDiff = true)
     {
         if (evidence.Messages is null)
         {
@@ -1352,13 +1882,25 @@ public sealed class RunExecutor(
             return "OpenCode stats were not collected.";
         }
 
-        if (evidence.Diff is null)
+        if (requireDiff && evidence.Diff is null)
         {
             return "OpenCode diff was not collected.";
         }
 
         return null;
     }
+
+    private static bool IsInfrastructureFailure(OpenCodeException exception) =>
+        exception is OpenCodeUnavailableException or OpenCodeTimeoutException;
+
+    /// <summary>
+    /// A worktree command that timed out in the worker lane never reached the agent, so it is an
+    /// infrastructure failure. Every other typed worktree failure stays a normal run failure.
+    /// </summary>
+    private static RunFailureReason ClassifyWorktreeFailure(WorktreeException exception) =>
+        exception.Reason is WorktreeFailureReason.Timeout or WorktreeFailureReason.WorkerUnavailable
+            ? RunFailureReason.Infrastructure
+            : RunFailureReason.WorktreeFailed;
 
     private async Task<RunOutcome> FailAsync(
         ExecutionState execution,
@@ -1875,7 +2417,8 @@ public sealed class RunExecutor(
         Role? Role,
         AgentInstance? Agent,
         OpenCodeModelRef? Model,
-        RunOutcome? Failure)
+        RunOutcome? Failure,
+        Guid? WorkerId = null)
     {
         public static Resolution Failed(RunOutcome failure) =>
             new(null, null, null, null, failure);

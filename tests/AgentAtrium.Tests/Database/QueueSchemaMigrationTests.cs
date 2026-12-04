@@ -35,6 +35,8 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
         ("Runs", "Feedback"),
         ("Projects", "WorktreeRoot"),
         ("Projects", "DailyBudgetUsd"),
+        ("TaskItems", "DependsOnTaskIds"),
+        ("TaskItems", "WorkScope"),
         ("Projects", "ArchivedAt")
     ];
 
@@ -51,9 +53,21 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
             var applied = await db.Database.GetAppliedMigrationsAsync();
             Assert.Contains(applied, migration => migration.EndsWith("_Initial", StringComparison.Ordinal));
             Assert.Contains(applied, migration => migration.EndsWith("_M2QueueAndRuns", StringComparison.Ordinal));
+            Assert.Contains(
+                applied,
+                migration => migration.EndsWith("_AddTaskDependenciesAndWorkScope", StringComparison.Ordinal));
         }
 
         Assert.True(await SchemaCatalog.TableExistsAsync(temp.ConnectionString, "ProjectLoops"));
+        Assert.True(
+            await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "TaskItems", "DependsOnTaskIds"));
+        Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "TaskItems", "WorkScope"));
+        Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "TaskItems", "AgentAttempts"));
+        Assert.True(
+            await SchemaCatalog.ColumnExistsAsync(
+                temp.ConnectionString,
+                "TaskItems",
+                "InfrastructureAttempts"));
         Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "Projects", "ArchivedAt"));
 
         var projectIndexes = await SchemaCatalog.IndexesAsync(temp.ConnectionString, "Projects");
@@ -70,6 +84,119 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
         Assert.Equal(
             "1",
             await SchemaCatalog.ColumnDefaultAsync(Fixture.ConnectionString, "Runs", "Attempt"));
+        Assert.Contains(
+            "[]",
+            await SchemaCatalog.ColumnDefaultAsync(
+                Fixture.ConnectionString,
+                "TaskItems",
+                "DependsOnTaskIds"));
+        Assert.Equal(
+            "0",
+            await SchemaCatalog.ColumnDefaultAsync(
+                Fixture.ConnectionString,
+                "TaskItems",
+                "AgentAttempts"));
+        Assert.Equal(
+            "0",
+            await SchemaCatalog.ColumnDefaultAsync(
+                Fixture.ConnectionString,
+                "TaskItems",
+                "InfrastructureAttempts"));
+    }
+
+    [Fact]
+    public async Task Migration_BackfillsEmptyDependenciesAndNullWorkScopeOnExistingTasks()
+    {
+        await using var temp = await TemporaryDatabase.CreateAsync(Fixture.ConnectionString);
+
+        var projectId = Guid.NewGuid();
+        var roleId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var taskId = Guid.NewGuid();
+        var runId = Guid.NewGuid();
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await MigrateToInitialAsync(db);
+        }
+
+        await SeedInitialSchemaTaskAsync(
+            temp.ConnectionString,
+            projectId,
+            roleId,
+            agentId,
+            taskId,
+            [(runId, "Succeeded", DateTimeOffset.UtcNow.AddHours(-2))]);
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await db.Database.MigrateAsync();
+            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+        }
+
+        await using var verify = temp.CreateDbContext();
+        var task = await verify.TaskItems.SingleAsync(item => item.Id == taskId);
+        Assert.Equal(WorkItemStatus.Running, task.Status);
+        Assert.Empty(task.DependsOnTaskIds);
+        Assert.Null(task.WorkScope);
+
+        Assert.Equal(
+            "jsonb",
+            await SchemaCatalog.ColumnDataTypeAsync(
+                temp.ConnectionString,
+                "TaskItems",
+                "DependsOnTaskIds"));
+        Assert.False(
+            await SchemaCatalog.ColumnIsNullableAsync(
+                temp.ConnectionString,
+                "TaskItems",
+                "DependsOnTaskIds"));
+        Assert.Equal(
+            "character varying",
+            await SchemaCatalog.ColumnDataTypeAsync(temp.ConnectionString, "TaskItems", "WorkScope"));
+        Assert.True(
+            await SchemaCatalog.ColumnIsNullableAsync(
+                temp.ConnectionString,
+                "TaskItems",
+                "WorkScope"));
+    }
+
+    [Fact]
+    public async Task Migration_FromTheM2Schema_BackfillsReviewDefaultsOnExistingProjects()
+    {
+        await using var temp = await TemporaryDatabase.CreateAsync(Fixture.ConnectionString);
+        var projectId = Guid.NewGuid();
+
+        await using (var db = temp.CreateDbContext())
+        {
+            var m2 = db.Database.GetMigrations()
+                .Single(migration => migration.EndsWith("_M2QueueAndRuns", StringComparison.Ordinal));
+            await db.GetService<IMigrator>().MigrateAsync(m2);
+
+            await using var connection = new NpgsqlConnection(temp.ConnectionString);
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand(
+                """
+                INSERT INTO "Projects" ("Id", "Name", "RepoPath", "DefaultBranch", "BudgetUsd", "CreatedAt")
+                VALUES (@id, @name, @repo, @branch, 25, now())
+                """,
+                connection);
+            command.Parameters.AddWithValue("id", projectId);
+            command.Parameters.AddWithValue("name", "pre-settings-project");
+            command.Parameters.AddWithValue("repo", "/tmp/pre-settings");
+            command.Parameters.AddWithValue("branch", "dev");
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await db.Database.MigrateAsync();
+        }
+
+        await using var verify = temp.CreateDbContext();
+        var project = await verify.Projects.AsNoTracking().SingleAsync(row => row.Id == projectId);
+        Assert.Equal(ReviewMode.Human, project.ReviewMode);
+        Assert.Equal("Reviewer", project.ReviewerRoleName);
     }
 
     [Fact]

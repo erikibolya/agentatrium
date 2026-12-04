@@ -20,11 +20,18 @@ public enum ReviewFindingSeverity
     Nit
 }
 
-/// <summary>The human's final decision on a reviewed run.</summary>
+/// <summary>The final decision on a reviewed run.</summary>
 public enum ReviewDecisionKind
 {
     Approve,
     Reject
+}
+
+/// <summary>The actors that can write a review decision.</summary>
+public static class ReviewActors
+{
+    public const string Human = "human";
+    public const string Supervisor = "supervisor";
 }
 
 /// <summary>One file/line finding from the reviewer.</summary>
@@ -179,6 +186,8 @@ public sealed record ReviewDecisionPayload
     public string? ReviewerSummary { get; init; }
     public string? ReviewerFeedback { get; init; }
     public IReadOnlyList<ReviewFinding> ReviewerFindings { get; init; } = [];
+    public string? ReviewerErrorCode { get; init; }
+    public string? ReviewerError { get; init; }
     public Guid? ReviewerApprovalId { get; init; }
     public string? CommitSha { get; init; }
     public string? BranchName { get; init; }
@@ -197,6 +206,19 @@ public sealed record ReviewDecisionPayload
     public bool BranchDeleted { get; init; }
 
     public string? PruneError { get; init; }
+
+    /// <summary>How many automatic default-branch integration attempts ran before the decision.</summary>
+    public int IntegrationAttempts { get; init; }
+
+    /// <summary>True when an automatic integration recovered a conflicting merge.</summary>
+    public bool IntegrationRecovered { get; init; }
+
+    /// <summary>The run branch tip after the successful integration, including the integrated default branch.</summary>
+    public string? IntegrationCommitSha { get; init; }
+
+    /// <summary>A bounded summary of the automatic integration attempts.</summary>
+    public string? IntegrationDetail { get; init; }
+
     public string? ErrorCode { get; init; }
     public string? Error { get; init; }
     public DateTimeOffset DecidedAt { get; init; }

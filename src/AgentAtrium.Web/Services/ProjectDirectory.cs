@@ -3,12 +3,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AgentAtrium.Web.Services;
 
-/// <summary>A minimal project entry for the project switcher and board default.</summary>
+/// <summary>A minimal project entry for the global project switcher.</summary>
 public sealed record ProjectOption(Guid Id, string Name);
 
 /// <summary>
-/// Reads the active project list without loading a full board snapshot. The switcher is present
-/// on every page, so this stays a cheap two-column query.
+/// Reads the project list for the navigation without loading a full board snapshot. The switcher
+/// is present on every page, so this must stay a cheap two-column query.
 /// </summary>
 /// <remarks>
 /// An archived project is read-only history and is invisible here: it is not offered as a

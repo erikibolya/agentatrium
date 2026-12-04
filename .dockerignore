@@ -37,3 +37,4 @@ Thumbs.db
 # Not needed to build or run the image
 docs/
 deploy/
+artifacts/

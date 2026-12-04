@@ -35,6 +35,8 @@ public sealed class ReviewGate(
     IOpenCodeRunApi openCode,
     IWorktreeService worktrees,
     IRunEventSink events,
+    IReviewEvidenceStore evidence,
+    IWorkerPathMapper workerPaths,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<ReviewGate> logger) : IReviewGate
@@ -85,7 +87,16 @@ public sealed class ReviewGate(
 
         if (context.ExistingApproval is { } existing)
         {
-            return MapExisting(existing);
+            if (!ShouldRetryInfrastructureFailure(context, existing))
+            {
+                return MapExisting(existing);
+            }
+
+            logger.LogInformation(
+                "Retrying the reviewer for run {RunId} after {Failures} of {MaxFailures} infrastructure failures.",
+                context.Run.Id,
+                context.Task.InfrastructureAttempts,
+                options.Value.MaxInfrastructureFailures);
         }
 
         var failure = ValidateContext(context);
@@ -121,7 +132,8 @@ public sealed class ReviewGate(
         var handle = new WorktreeHandle(
             context.Run.WorktreePath!,
             context.Run.BranchName!,
-            context.Project.DefaultBranch);
+            context.Project.DefaultBranch,
+            context.Run.WorkerId);
 
         string headBefore;
         try
@@ -170,13 +182,37 @@ public sealed class ReviewGate(
                 cancellationToken);
         }
 
-        var prompt = RenderPrompt(context);
+        // Copy the builder's ignored visual evidence before the reviewer session. A capture failure
+        // is never allowed to invalidate an otherwise valid review.
+        try
+        {
+            await evidence.CaptureAsync(context.Run, context.Project, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Visual evidence for run {RunId} could not be captured.", context.Run.Id);
+        }
+
+        var prompt = await RenderPromptAsync(context, cancellationToken);
         var title = "Review: " + context.Task.Title;
 
         OpenCodeCreatedSession created;
         try
         {
             created = await openCode.CreateSessionAsync(handle.Path, title, cancellationToken);
+        }
+        catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
+        {
+            return await RecordErrorAsync(
+                context,
+                ReviewErrorCodes.InfrastructureFailed,
+                "The worker or OpenCode lane could not create the reviewer session: " + ex.Message,
+                sessionId: null,
+                directory: null,
+                cost: 0m,
+                tokens: 0,
+                rawOutput: null,
+                cancellationToken);
         }
         catch (OpenCodeException ex)
         {
@@ -211,6 +247,20 @@ public sealed class ReviewGate(
         {
             await openCode.SetAgentAsync(created.Id, reviewerRole.AgentName, model, cancellationToken);
             await openCode.PromptAsync(created.Id, prompt, cancellationToken);
+        }
+        catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
+        {
+            await InterruptQuietlyAsync(created.Id);
+            return await RecordErrorAsync(
+                context,
+                ReviewErrorCodes.InfrastructureFailed,
+                "The worker or OpenCode lane could not start the reviewer prompt: " + ex.Message,
+                sessionId: created.Id,
+                directory: created.Directory,
+                cost: 0m,
+                tokens: 0,
+                rawOutput: null,
+                cancellationToken);
         }
         catch (OpenCodeException ex)
         {
@@ -267,7 +317,7 @@ public sealed class ReviewGate(
             await InterruptQuietlyAsync(created.Id);
             return await RecordErrorAsync(
                 context,
-                timedOut ? "ReviewTimeout" : "ReviewOpenCodeFailed",
+                timedOut ? ReviewErrorCodes.Timeout : ReviewErrorCodes.OpenCodeFailed,
                 timedOut
                     ? $"The reviewer did not become idle within {options.Value.ReviewTimeoutSeconds} seconds."
                     : "OpenCode stopped responding while the reviewer was running: " + waitFailure!.Message,
@@ -290,7 +340,7 @@ public sealed class ReviewGate(
         {
             return await RecordErrorAsync(
                 context,
-                "ReviewEvidenceFailed",
+                ReviewErrorCodes.EvidenceFailed,
                 "The reviewer result could not be collected: " + ex.Message,
                 sessionId: created.Id,
                 directory: created.Directory,
@@ -475,12 +525,34 @@ public sealed class ReviewGate(
             .ThenByDescending(row => row.Id)
             .FirstOrDefaultAsync(cancellationToken);
 
+        var hasDecision = await db.Approvals
+            .AsNoTracking()
+            .AnyAsync(
+                row => row.RunId == runId && row.Kind == ReviewSchema.DecisionKind,
+                cancellationToken);
+
         var roles = await db.Roles
             .AsNoTracking()
             .ToListAsync(cancellationToken);
-        var reviewerName = options.Value.ReviewerRoleName;
+        var reviewerName = string.IsNullOrWhiteSpace(project.ReviewerRoleName)
+            ? options.Value.ReviewerRoleName
+            : project.ReviewerRoleName.Trim();
         var reviewerRole = roles.FirstOrDefault(role =>
             string.Equals(role.Name, reviewerName, StringComparison.OrdinalIgnoreCase));
+
+        // A project row from before the settings migration has the default name "Reviewer".
+        // Deployments and tests may have renamed the role through Supervisor:ReviewerRoleName;
+        // fall back to that configured name when the project-specific one does not exist.
+        if (reviewerRole is null &&
+            !string.Equals(reviewerName, options.Value.ReviewerRoleName, StringComparison.OrdinalIgnoreCase))
+        {
+            reviewerRole = roles.FirstOrDefault(role =>
+                string.Equals(role.Name, options.Value.ReviewerRoleName, StringComparison.OrdinalIgnoreCase));
+            if (reviewerRole is not null)
+            {
+                reviewerName = reviewerRole.Name;
+            }
+        }
 
         return new GateContext(
             run,
@@ -488,7 +560,8 @@ public sealed class ReviewGate(
             project,
             reviewerRole,
             existing,
-            reviewerName);
+            reviewerName,
+            hasDecision);
     }
 
     private static (string Code, string Message)? ValidateContext(GateContext context)
@@ -524,6 +597,27 @@ public sealed class ReviewGate(
 
         return null;
     }
+
+    private bool ShouldRetryInfrastructureFailure(GateContext context, Approval existing)
+    {
+        if (context.HasDecision || context.Task.Status != WorkItemStatus.Review)
+        {
+            return false;
+        }
+
+        var maximum = Math.Max(1, options.Value.MaxInfrastructureFailures);
+        if (context.Task.InfrastructureAttempts >= maximum)
+        {
+            return false;
+        }
+
+        var payload = ReviewJson.Deserialize<ReviewApprovalPayload>(existing.PayloadJson);
+        return payload is { Verdict: ReviewVerdict.Error } &&
+               ReviewErrorCodes.IsInfrastructure(payload.ErrorCode);
+    }
+
+    private static bool IsInfrastructureFailure(OpenCodeException exception) =>
+        exception is OpenCodeUnavailableException or OpenCodeTimeoutException;
 
     private ReviewGateResult MapExisting(Approval existing)
     {
@@ -698,13 +792,26 @@ public sealed class ReviewGate(
         }
     }
 
-    private static string RenderPrompt(GateContext context) =>
-        ReviewPromptRenderer.Render(new ReviewPromptInput
+    private async Task<string> RenderPromptAsync(
+        GateContext context,
+        CancellationToken cancellationToken)
+    {
+        var worktree = context.Run.WorktreePath!;
+        var evidence = Path.Combine(worktree, ".agentatrium", "evidence");
+        var promptWorktree = await workerPaths.MapAsync(context.Run.WorkerId, worktree, cancellationToken);
+        var promptRepository = await workerPaths.MapAsync(
+            context.Run.WorkerId,
+            context.Project.RepoPath,
+            cancellationToken);
+        var promptEvidence = await workerPaths.MapAsync(context.Run.WorkerId, evidence, cancellationToken);
+
+        return ReviewPromptRenderer.Render(new ReviewPromptInput
         {
             ProjectName = context.Project.Name,
-            RepositoryPath = context.Project.RepoPath,
+            RepositoryPath = promptRepository,
             BaseBranch = context.Project.DefaultBranch,
-            WorktreePath = context.Run.WorktreePath!,
+            WorktreePath = promptWorktree,
+            EvidencePath = promptEvidence,
             TaskTitle = context.Task.Title,
             TaskDescription = context.Task.Description,
             AcceptanceCriteria = context.Task.AcceptanceCriteria,
@@ -719,6 +826,7 @@ public sealed class ReviewGate(
             VerifyStdout = context.Run.VerifyStdout,
             VerifyStderr = context.Run.VerifyStderr
         });
+    }
 
     private static string? DescribeOpenCodeFailure(OpenCodeMessages? messages, OpenCodeStats? stats)
     {
@@ -794,5 +902,6 @@ public sealed class ReviewGate(
         Project Project,
         Role? ReviewerRole,
         Approval? ExistingApproval,
-        string ReviewerRoleName);
+        string ReviewerRoleName,
+        bool HasDecision = false);
 }

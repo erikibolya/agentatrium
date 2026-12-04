@@ -33,6 +33,7 @@ public enum LoopControlError
 public sealed record LoopStatusView(
     Guid ProjectId,
     string ProjectName,
+    ReviewMode ReviewMode,
     LoopStatus Status,
     LoopStopReason? StopReason,
     string? StopDetail,
@@ -44,6 +45,7 @@ public sealed record LoopStatusView(
     int ReadyCount,
     int ActiveRunCount,
     LoopActiveTask? ActiveTask,
+    int MaxConcurrentRuns,
     SupervisorSnapshot Worker);
 
 public sealed record LoopActiveTask(

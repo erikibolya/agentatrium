@@ -18,6 +18,15 @@ public interface ITaskQueue
     /// priority (lowest number) that is <see cref="WorkItemStatus.Ready"/> and whose
     /// <see cref="TaskItem.AvailableAt"/> has passed, oldest first on a tie.
     /// </summary>
+    /// <remarks>
+    /// A task is eligible only when every id in <see cref="TaskItem.DependsOnTaskIds"/> resolves
+    /// to a task in <see cref="WorkItemStatus.Done"/>; a dangling id is never eligible. A non-null
+    /// <see cref="TaskItem.WorkScope"/> is claimed strictly oldest-first within the project: the
+    /// task is not eligible while any earlier same-scope task is <see cref="WorkItemStatus.Ready"/>,
+    /// <see cref="WorkItemStatus.Running"/> or <see cref="WorkItemStatus.Review"/>.
+    /// <see cref="WorkItemStatus.Done"/>, <see cref="WorkItemStatus.Blocked"/> and
+    /// <see cref="WorkItemStatus.Cancelled"/> release the next task. Null scopes are independent.
+    /// </remarks>
     /// <returns>The claim, or <c>null</c> when no task is eligible.</returns>
     Task<TaskClaim?> TryClaimAsync(
         Guid projectId,
@@ -55,6 +64,18 @@ public interface ITaskQueue
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Returns a claimed task to <see cref="WorkItemStatus.Ready"/> after an infrastructure
+    /// failure. The normal <see cref="TaskItem.AgentAttempts"/> budget is not spent: the claim's
+    /// agent attempt is given back and <see cref="TaskItem.InfrastructureAttempts"/> is incremented
+    /// by one. The task is held back until <paramref name="availableAt"/>.
+    /// </summary>
+    /// <returns><c>false</c> when the owner or claim no longer matches.</returns>
+    Task<bool> RequeueInfrastructureAsync(
+        TaskClaim claim,
+        DateTimeOffset availableAt,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Moves a claimed task to <see cref="WorkItemStatus.Blocked"/>, clears the lease and records
     /// why it left the queue.
     /// </summary>
@@ -65,7 +86,11 @@ public interface ITaskQueue
         string detail,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Counts the tasks in the project that can be claimed right now.</summary>
+    /// <summary>
+    /// Counts the tasks in the project that can be claimed right now. The predicate is the claim
+    /// predicate: Ready, due, attempts left, dependencies done and no earlier same-scope task in
+    /// Ready, Running or Review.
+    /// </summary>
     Task<int> CountReadyAsync(
         Guid projectId,
         CancellationToken cancellationToken = default);
@@ -78,9 +103,9 @@ public interface ITaskQueue
     /// The supervisor uses this to tell an empty queue from a queue whose only task is held back by
     /// a retry backoff. A returned time in the future means "wait"; a past time means another
     /// claimant or a race took the task between the claim and this read. The predicate mirrors the
-    /// claim: only Ready rows with <c>Attempts &lt; MaxAttempts</c> count, so a legacy exhausted
-    /// row cannot keep the loop waiting forever. Running, Review, Blocked, Done and Cancelled are
-    /// not queued work.
+    /// claim: only Ready rows with <c>AgentAttempts &lt; MaxAttempts</c>, finished dependencies and no
+    /// earlier same-scope task in Ready, Running or Review count, so a legacy exhausted row or a
+    /// task waiting on work cannot keep the loop waiting forever.
     /// </remarks>
     Task<DateTimeOffset?> GetNextReadyAtAsync(
         Guid projectId,
@@ -91,9 +116,12 @@ public interface ITaskQueue
     /// <see cref="WorkItemStatus.Running"/> and hold a lease are considered, so rows that never had
     /// one (for example demo seed data) are untouched. The orphaned active run is marked
     /// <see cref="RunStatus.Failed"/> with a <c>run.failed</c> event, its pending approvals are
-    /// expired, and the task is requeued with a backoff, or blocked with
-    /// <see cref="TaskStopReason.MaxAttempts"/> when it has no attempts left. When the latest run
-    /// for the task is already <see cref="RunStatus.Succeeded"/>, the task is moved
+    /// expired, and the task is requeued with a backoff on the infrastructure budget: the claim's
+    /// <see cref="TaskItem.AgentAttempts"/> is given back and
+    /// <see cref="TaskItem.InfrastructureAttempts"/> advances, because a dead worker is the same
+    /// infrastructure class as an unavailable worker. Only after the queue's maximum infrastructure
+    /// failures is the task blocked with <see cref="TaskStopReason.InfrastructureFailed"/>. When the
+    /// latest run for the task is already <see cref="RunStatus.Succeeded"/>, the task is moved
     /// <see cref="WorkItemStatus.Running"/> -> <see cref="WorkItemStatus.Review"/> and is never
     /// requeued: a successful run is the stronger fact.
     /// </summary>

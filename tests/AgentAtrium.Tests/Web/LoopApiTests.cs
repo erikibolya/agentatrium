@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -85,6 +86,46 @@ public sealed class LoopApiTests(PostgresFixture fixture) : DatabaseTestBase(fix
     }
 
     [Fact]
+    public async Task ReviewMode_SwitchesBetweenHumanAndAutonomousAndRejectsUnknownModes()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Stopped);
+        await using var host = await LoopApiHost.StartAsync(Database);
+
+        var initial = await host.Client.GetFromJsonAsync<LoopStatusResponse>(
+            $"/api/loop/{graph.Project.Id}");
+        Assert.NotNull(initial);
+        Assert.Equal("Human", initial.ReviewMode);
+
+        var autonomous = await host.Client.PostAsJsonAsync(
+            $"/api/loop/{graph.Project.Id}/review-mode",
+            new ReviewModeRequest("autonomous"));
+        Assert.Equal(HttpStatusCode.OK, autonomous.StatusCode);
+        var autonomousBody = await autonomous.Content.ReadFromJsonAsync<LoopStatusResponse>();
+        Assert.NotNull(autonomousBody);
+        Assert.Equal("Autonomous", autonomousBody.ReviewMode);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                ReviewMode.Autonomous,
+                (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
+        }
+
+        var human = await host.Client.PostAsJsonAsync(
+            $"/api/loop/{graph.Project.Id}/review-mode",
+            new ReviewModeRequest("human"));
+        Assert.Equal(HttpStatusCode.OK, human.StatusCode);
+        var humanBody = await human.Content.ReadFromJsonAsync<LoopStatusResponse>();
+        Assert.NotNull(humanBody);
+        Assert.Equal("Human", humanBody.ReviewMode);
+
+        var invalid = await host.Client.PostAsJsonAsync(
+            $"/api/loop/{graph.Project.Id}/review-mode",
+            new ReviewModeRequest("whatever"));
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+    }
+
+    [Fact]
     public async Task UnknownProject_ReturnsNotFoundForReadsAndActions()
     {
         await using var host = await LoopApiHost.StartAsync(Database);
@@ -99,6 +140,65 @@ public sealed class LoopApiTests(PostgresFixture fixture) : DatabaseTestBase(fix
         var error = await action.Content.ReadFromJsonAsync<LoopErrorResponse>();
         Assert.NotNull(error);
         Assert.Equal("project_not_found", error.Error);
+    }
+
+    [Fact]
+    public async Task SupervisorSettings_RoundTripsThroughTheApiAndSurvivesARestartedHost()
+    {
+        await using (var first = await LoopApiHost.StartAsync(Database))
+        {
+            var initial = await first.Client.GetFromJsonAsync<SupervisorSettingsResponse>("/api/loop/settings");
+            Assert.NotNull(initial);
+            Assert.Equal(SupervisorConcurrencyLimits.Default, initial.MaxConcurrentRuns);
+
+            var response = await first.Client.PutAsJsonAsync(
+                "/api/loop/settings",
+                new SupervisorSettingsRequest(5));
+            response.EnsureSuccessStatusCode();
+
+            var saved = await response.Content.ReadFromJsonAsync<SupervisorSettingsResponse>();
+            Assert.NotNull(saved);
+            Assert.Equal(5, saved.MaxConcurrentRuns);
+            Assert.Equal(ProjectLoopActors.Human, saved.UpdatedBy);
+
+            var readBack = await first.Client.GetFromJsonAsync<SupervisorSettingsResponse>("/api/loop/settings");
+            Assert.Equal(5, readBack!.MaxConcurrentRuns);
+        }
+
+        // A new host/provider stands in for a process restart: the value comes from PostgreSQL.
+        await using (var restarted = await LoopApiHost.StartAsync(Database))
+        {
+            var persisted = await restarted.Client.GetFromJsonAsync<SupervisorSettingsResponse>(
+                "/api/loop/settings");
+            Assert.NotNull(persisted);
+            Assert.Equal(5, persisted.MaxConcurrentRuns);
+        }
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.SupervisorSettings.AsNoTracking().SingleAsync();
+        Assert.Equal(5, row.MaxConcurrentRuns);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(33)]
+    public async Task SupervisorSettings_InvalidValue_ReturnsBadRequestAndWritesNothing(int value)
+    {
+        await using var host = await LoopApiHost.StartAsync(Database);
+
+        var response = await host.Client.PutAsJsonAsync(
+            "/api/loop/settings",
+            new SupervisorSettingsRequest(value));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<LoopErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal("invalid_limit", error.Error);
+        Assert.Contains("between 1 and 32", error.Message);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Empty(await db.SupervisorSettings.AsNoTracking().ToListAsync());
     }
 
     private static async Task<LoopStatusResponse> PostAsync(
@@ -179,6 +279,11 @@ public sealed class LoopApiTests(PostgresFixture fixture) : DatabaseTestBase(fix
             builder.Services.AddSingleton(new SupervisorState(time));
             builder.Services.AddSingleton(new SupervisorSignal(time));
             builder.Services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+            builder.Services.AddSingleton(new SupervisorSettingsStore(
+                factory,
+                time,
+                Options.Create(new SupervisorOptions { WorkerId = "api-test" }),
+                NullLogger<SupervisorSettingsStore>.Instance));
             builder.Services.AddScoped<LoopControlService>();
 
             var app = builder.Build();

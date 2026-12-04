@@ -95,6 +95,32 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task Archive_WhenTheProjectHasNoLoopRow_CreatesAStoppedLoopWithTheHumanActor()
+    {
+        var now = new DateTimeOffset(2026, 12, 3, 10, 30, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(now);
+        SeededProject target;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            target = await SeedProjectAsync(db, "archive-no-loop-target", now.AddDays(-2));
+            await SeedProjectAsync(db, "archive-no-loop-other", now.AddDays(-1));
+        }
+
+        var result = await CreateService(clock).ArchiveAsync(target.Project.Id, "human");
+
+        Assert.True(result.Succeeded);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(
+            now,
+            (await verify.Projects.AsNoTracking().SingleAsync(project => project.Id == target.Project.Id)).ArchivedAt);
+
+        var loop = await verify.ProjectLoops.AsNoTracking().SingleAsync(row => row.ProjectId == target.Project.Id);
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+    }
+
+    [Fact]
     public async Task Archive_WhenItIsTheOnlyNonArchivedProject_IsRefusedWithoutChangingTheLoop()
     {
         var now = new DateTimeOffset(2026, 12, 3, 11, 0, 0, TimeSpan.Zero);
@@ -447,6 +473,99 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task Delete_WithAReplacementButAnotherActiveProject_IsRefusedAndChangesNothing()
+    {
+        var now = new DateTimeOffset(2026, 12, 3, 15, 30, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(now);
+        SeededProject target;
+        SeededProject other;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            target = await SeedProjectAsync(db, "delete-extra-replacement-target", now.AddDays(-2));
+            other = await SeedProjectAsync(db, "delete-extra-replacement-other", now.AddDays(-1));
+        }
+
+        var result = await CreateService(clock).DeleteAsync(
+            target.Project.Id,
+            "human",
+            target.Project.Name,
+            replacementProjectId: other.Project.Id);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ProjectLifecycleError.ReplacementInvalid, result.Error);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.True(await verify.Projects.AnyAsync(project => project.Id == target.Project.Id));
+        Assert.True(await verify.Projects.AnyAsync(project => project.Id == other.Project.Id));
+        var replacement = await verify.Projects.AsNoTracking().SingleAsync(project => project.Id == other.Project.Id);
+        Assert.Null(replacement.ArchivedAt);
+        Assert.True(await verify.TaskItems.AnyAsync(task => task.Id == target.Task.Id));
+    }
+
+    [Fact]
+    public async Task Delete_ExpiresOnlyPendingWorkerCommandsThatReferenceTheDeletedProject()
+    {
+        var now = new DateTimeOffset(2026, 12, 3, 15, 45, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(now);
+        SeededProject target;
+        SeededProject other;
+        WorkerCommand matching;
+        WorkerCommand unrelated;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            target = await SeedProjectAsync(db, "delete-command-target", now.AddDays(-2));
+            other = await SeedProjectAsync(db, "delete-command-other", now.AddDays(-1));
+
+            var worker = new WorkerNode
+            {
+                Name = "worker-" + Guid.NewGuid().ToString("N"),
+                TokenHash = Guid.NewGuid().ToString("N"),
+                CreatedAt = now.AddDays(-1)
+            };
+            db.Workers.Add(worker);
+
+            matching = new WorkerCommand
+            {
+                WorkerId = worker.Id,
+                Kind = "opencode.prompt",
+                PayloadJson = $$"""{"sessionId":"{{target.Run!.OpenCodeSessionId}}","text":"continue"}""",
+                Status = WorkerCommandStatus.Pending,
+                CreatedAt = now.AddMinutes(-1)
+            };
+            unrelated = new WorkerCommand
+            {
+                WorkerId = worker.Id,
+                Kind = "opencode.prompt",
+                PayloadJson = """{"sessionId":"ses-unrelated-project","text":"continue"}""",
+                Status = WorkerCommandStatus.Pending,
+                CreatedAt = now.AddMinutes(-1)
+            };
+            db.WorkerCommands.AddRange(matching, unrelated);
+            await db.SaveChangesAsync();
+        }
+
+        var result = await CreateService(clock).DeleteAsync(
+            target.Project.Id,
+            "human",
+            target.Project.Name);
+
+        Assert.True(result.Succeeded);
+
+        await using var verify = Database.CreateDbContext();
+        var expired = await verify.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == matching.Id);
+        Assert.Equal(WorkerCommandStatus.Failed, expired.Status);
+        Assert.Contains("project was deleted", expired.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(now, expired.CompletedAt);
+        Assert.Null(expired.LeaseUntil);
+
+        var untouched = await verify.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == unrelated.Id);
+        Assert.Equal(WorkerCommandStatus.Pending, untouched.Status);
+        Assert.Null(untouched.CompletedAt);
+    }
+
+    [Fact]
     public async Task TryClaim_ForAnArchivedProject_ReturnsNoTaskAndNoReadyCount()
     {
         var now = DateTimeOffset.UtcNow;
@@ -648,6 +767,12 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
         public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>([]);
+
+        public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
+            string sessionId,
+            int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
     }
 
     private sealed class FixedActiveSessionsClient(params OpenCodeSessionInfo[] sessions) : IOpenCodeClient
@@ -658,6 +783,12 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
         public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>(sessions);
+
+        public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
+            string sessionId,
+            int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
     }
 
     private sealed class RecordingOpenCodeRunApi : IOpenCodeRunApi

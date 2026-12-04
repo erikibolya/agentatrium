@@ -40,11 +40,49 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.Contains("Queue empty", host.Html);
         Assert.Contains("No ready task and no active run (worker 'worker-1').", host.Html);
         Assert.Contains("2 ready", host.Html);
-        Assert.Contains("data-loop-action=\"start\"", host.Html);
+        Assert.Contains("data-testid=\"loop-auto-wait\"", host.Html);
+        Assert.Contains("restarts automatically", host.Html);
+        Assert.DoesNotContain("data-loop-action=\"start\"", host.Html);
         Assert.DoesNotContain("data-loop-action=\"pause\"", host.Html);
         Assert.DoesNotContain("data-loop-action=\"resume\"", host.Html);
         Assert.DoesNotContain("data-loop-action=\"stop\"", host.Html);
         Assert.Contains("Supervisor worker is not running", host.Html);
+    }
+
+    [Fact]
+    public async Task ReviewMode_DefaultsToHumanAndTogglesFullAutonomyThroughThePanel()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Stopped, LoopStopReason.QueueEmpty, "No work.");
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
+
+        Assert.Contains("data-testid=\"loop-review-mode\"", host.Html);
+        Assert.Contains("data-review-mode=\"Human\"", host.Html);
+        Assert.Contains("Human approval", host.Html);
+        Assert.Contains("data-loop-action=\"toggle-review-mode\"", host.Html);
+        Assert.Contains("Enable full autonomy", host.Html);
+
+        await host.InvokeAsync(host.Panel.Component.ToggleReviewModeAsync);
+
+        Assert.Contains("data-review-mode=\"Autonomous\"", host.Html);
+        Assert.Contains("Full autonomy", host.Html);
+        Assert.Contains("Switch to human approval", host.Html);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                ReviewMode.Autonomous,
+                (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
+        }
+
+        await host.InvokeAsync(host.Panel.Component.ToggleReviewModeAsync);
+
+        Assert.Contains("data-review-mode=\"Human\"", host.Html);
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                ReviewMode.Human,
+                (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
+        }
     }
 
     [Theory]
@@ -159,7 +197,7 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     [Fact]
     public async Task StartAction_PersistsAndRendersTheReReadRunningState()
     {
-        var graph = await SeedLoopAsync(LoopStatus.Stopped, LoopStopReason.QueueEmpty, "drained");
+        var graph = await SeedLoopAsync(LoopStatus.Stopped, LoopStopReason.StoppedByHuman, "Stopped by human.");
         await using var host = await LoopPanelHost.StartAsync(
             Database,
             graph.Project.Id,
@@ -182,7 +220,7 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     [Fact]
     public async Task InvalidAction_RendersTheTypedMessageAndKeepsTheCurrentState()
     {
-        var graph = await SeedLoopAsync(LoopStatus.Stopped, LoopStopReason.QueueEmpty, "drained");
+        var graph = await SeedLoopAsync(LoopStatus.Stopped, LoopStopReason.StoppedByHuman, "Stopped by human.");
         await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
 
         await host.InvokeAsync(host.Panel.Component.PauseLoopAsync);
@@ -196,7 +234,7 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         await using var db = Database.CreateDbContext();
         var row = await db.ProjectLoops.SingleAsync();
         Assert.Equal(LoopStatus.Stopped, row.Status);
-        Assert.Equal(LoopStopReason.QueueEmpty, row.StopReason);
+        Assert.Equal(LoopStopReason.StoppedByHuman, row.StopReason);
     }
 
     [Fact]
@@ -233,6 +271,83 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.Equal(LoopStatus.Paused, persisted.Status);
         Assert.Equal("another-actor", persisted.UpdatedBy);
         Assert.Equal("Paused by another actor.", persisted.StopDetail);
+    }
+
+    [Fact]
+    public async Task RunningLoop_RendersTheActiveCountAgainstTheDurableLimit()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        state.MarkAlive("worker-1");
+        state.AddActiveTask(Guid.NewGuid());
+        state.AddActiveTask(Guid.NewGuid());
+
+        var store = new SupervisorSettingsStore(
+            Database.CreateFactory(),
+            time,
+            Microsoft.Extensions.Options.Options.Create(new SupervisorOptions { WorkerId = "panel-test" }),
+            NullLogger<SupervisorSettingsStore>.Instance);
+        Assert.True((await store.SetMaxConcurrentRunsAsync(3, ProjectLoopActors.Human)).Succeeded);
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id, state, time);
+
+        Assert.Contains("2 / 3 active", host.Html);
+        Assert.Contains("data-testid=\"loop-concurrency\"", host.Html);
+        Assert.Contains("data-testid=\"loop-limit-input\"", host.Html);
+        Assert.Contains("value=\"3\"", host.Html);
+        Assert.Contains("data-loop-action=\"save-limit\"", host.Html);
+    }
+
+    [Fact]
+    public async Task SavingTheLimit_PersistsItAndRendersTheNewActiveLimit()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running);
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: new ManualTimeProvider(Now));
+
+        await host.InvokeAsync(() => host.Panel.Component.SaveLimitAsync(4));
+
+        Assert.Contains("0 / 4 active", host.Html);
+        Assert.Contains("value=\"4\"", host.Html);
+        Assert.DoesNotContain("role=\"alert\"", host.Html);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.SupervisorSettings.AsNoTracking().SingleAsync();
+            Assert.Equal(4, row.MaxConcurrentRuns);
+            Assert.Equal(ProjectLoopActors.Human, row.UpdatedBy);
+        }
+
+        // A fresh host reads the persisted value through the same UI path.
+        await using var restarted = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: new ManualTimeProvider(Now));
+        Assert.Contains("0 / 4 active", restarted.Html);
+        Assert.Contains("value=\"4\"", restarted.Html);
+    }
+
+    [Fact]
+    public async Task SavingAnInvalidLimit_RendersTheMessageAndKeepsTheDurableSetting()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running);
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: new ManualTimeProvider(Now));
+
+        await host.InvokeAsync(() => host.Panel.Component.SaveLimitAsync(0));
+
+        Assert.Contains("role=\"alert\"", host.Html);
+        Assert.Contains("between 1 and 32", host.Html);
+        Assert.Contains("0 / 2 active", host.Html);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Empty(await db.SupervisorSettings.AsNoTracking().ToListAsync());
     }
 
     [Fact]
@@ -357,6 +472,11 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
             services.AddSingleton(state);
             services.AddSingleton(new SupervisorSignal(time));
             services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+            services.AddSingleton(new SupervisorSettingsStore(
+                factory,
+                time,
+                Microsoft.Extensions.Options.Options.Create(new SupervisorOptions { WorkerId = "panel-test" }),
+                NullLogger<SupervisorSettingsStore>.Instance));
             services.AddSingleton<LoopControlService>();
 
             var provider = services.BuildServiceProvider();

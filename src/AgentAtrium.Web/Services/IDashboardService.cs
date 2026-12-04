@@ -14,4 +14,13 @@ namespace AgentAtrium.Web.Services;
 public interface IDashboardService
 {
     Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads one selected project. The default keeps simple test doubles on the single-project
+    /// behavior; the real implementation selects by id.
+    /// </summary>
+    Task<DashboardSnapshot?> GetSnapshotAsync(
+        Guid? projectId,
+        CancellationToken cancellationToken = default) =>
+        GetSnapshotAsync(cancellationToken);
 }

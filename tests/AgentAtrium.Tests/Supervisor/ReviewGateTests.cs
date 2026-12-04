@@ -6,6 +6,7 @@ using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Infrastructure.Processes;
@@ -43,6 +44,17 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
         }
         """;
 
+    private const string RejectJson = """
+        {
+          "verdict": "reject",
+          "summary": "The change is missing a regression test.",
+          "findings": [
+            { "file": "verified.marker", "line": 1, "severity": "major", "message": "Add the regression test." }
+          ],
+          "feedback": "Add a test and re-run verify."
+        }
+        """;
+
     [Fact]
     public async Task ExecuteOnce_Success_LeavesTheTaskInReviewAndPersistsTheReviewerVerdict()
     {
@@ -57,7 +69,7 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
 
         var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-m3-approve");
         await StartLoopAsync(seeded.Project.Id);
-        var loop = CreateLoop(server, seeded, out var state);
+        var loop = CreateLoop(server, seeded, out var state, applyReviewPolicy: true);
 
         using var timeout = new CancellationTokenSource(TestTimeout);
         var outcome = await loop.ExecuteOnceAsync(timeout.Token);
@@ -190,6 +202,180 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     [Fact]
+    public async Task ExecuteOnce_UsesTheProjectReviewerRoleInsteadOfTheSupervisorDefault()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+
+        var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-default");
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == seeded.Project.Id);
+            project.ReviewerRoleName = "Reviewer-project";
+            db.Roles.Add(new Role
+            {
+                Name = "Reviewer-project",
+                AgentName = "reviewer-project",
+                Model = "fake/fake-model",
+                SystemPrompt = "Review read only.",
+                PermissionsJson = """{"edit":"deny","shell":"deny","subagent":"deny"}"""
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await StartLoopAsync(seeded.Project.Id);
+        var loop = CreateLoop(server, seeded, out _, applyReviewPolicy: true);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await loop.ExecuteOnceAsync(timeout.Token);
+
+        Assert.Equal(ReviewGateOutcome.Approved, outcome.Review!.Outcome);
+        var reviewerSession = Assert.Single(server.Sessions, session =>
+            session.Title.StartsWith("Review:", StringComparison.Ordinal));
+        Assert.Equal("reviewer-project", reviewerSession.Agent);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithPolicy_ReviewerReject_AutoRetriesTheTask()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? RejectJson
+                : "Fake builder completed the task.";
+
+        var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-policy-reject");
+        await StartLoopAsync(seeded.Project.Id);
+        var loop = CreateLoop(server, seeded, out _, applyReviewPolicy: true);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await loop.ExecuteOnceAsync(timeout.Token);
+
+        Assert.Equal(ReviewGateOutcome.Rejected, outcome.Review!.Outcome);
+
+        await using var db = Database.CreateDbContext();
+        var run = await db.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.True(Directory.Exists(run.WorktreePath), "The automatic retry keeps the worktree.");
+
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == run.Id && row.Kind == ReviewSchema.DecisionKind);
+        Assert.Equal(ApprovalStatus.Rejected, decision.Status);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+        Assert.Equal(ReviewActors.Supervisor, payload.Actor);
+        Assert.Equal(ReviewVerdict.Reject, payload.ReviewerVerdict);
+        Assert.Null(payload.Feedback);
+        Assert.Contains(
+            await db.RunEvents.AsNoTracking()
+                .Where(row => row.RunId == run.Id)
+                .Select(row => row.Type)
+                .ToListAsync(),
+            type => type == "review.auto_retry");
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithPolicy_ReviewerError_AutoRetriesTheTask()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+
+        var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-policy-missing");
+        await using (var deleteDb = Database.CreateDbContext())
+        {
+            var reviewerRole = await deleteDb.Roles.SingleAsync(row => row.Id == seeded.ReviewerRole.Id);
+            deleteDb.Roles.Remove(reviewerRole);
+            await deleteDb.SaveChangesAsync();
+        }
+
+        await StartLoopAsync(seeded.Project.Id);
+        var loop = CreateLoop(server, seeded, out _, applyReviewPolicy: true);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await loop.ExecuteOnceAsync(timeout.Token);
+
+        Assert.Equal(ReviewGateOutcome.Error, outcome.Review!.Outcome);
+        Assert.Equal("ReviewerRoleMissing", outcome.Review.ErrorCode);
+
+        await using var db = Database.CreateDbContext();
+        var run = await db.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == run.Id && row.Kind == ReviewSchema.DecisionKind);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+        Assert.Equal(ReviewActors.Supervisor, payload.Actor);
+        Assert.Equal(ReviewVerdict.Error, payload.ReviewerVerdict);
+        Assert.Equal("ReviewerRoleMissing", payload.ReviewerErrorCode);
+        Assert.Contains(
+            await db.RunEvents.AsNoTracking()
+                .Where(row => row.RunId == run.Id)
+                .Select(row => row.Type)
+                .ToListAsync(),
+            type => type == "review.auto_retry");
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithAutonomousMode_ReviewerApproves_AutoMergesAndPrunes()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+
+        var seeded = await SeedAsync(
+            repo,
+            reviewerRoleName: "Reviewer-policy-autonomous",
+            reviewMode: ReviewMode.Autonomous);
+        await StartLoopAsync(seeded.Project.Id);
+        var loop = CreateLoop(server, seeded, out _, applyReviewPolicy: true);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await loop.ExecuteOnceAsync(timeout.Token);
+
+        Assert.Equal(ReviewGateOutcome.Approved, outcome.Review!.Outcome);
+
+        await using var db = Database.CreateDbContext();
+        var run = await db.Runs.AsNoTracking().SingleAsync(row => row.TaskId == seeded.Task.Id);
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, task.Status);
+        Assert.True(File.Exists(Path.Combine(repo.Path, "verified.marker")));
+        Assert.False(Directory.Exists(run.WorktreePath));
+        Assert.False(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{run.BranchName}").Succeeded);
+
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == run.Id && row.Kind == ReviewSchema.DecisionKind);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+        Assert.Equal(ReviewActors.Supervisor, payload.Actor);
+        Assert.True(payload.Merged);
+        Assert.True(payload.WorktreePruned);
+        Assert.True(payload.BranchDeleted);
+        Assert.Contains(
+            await db.RunEvents.AsNoTracking()
+                .Where(row => row.RunId == run.Id)
+                .Select(row => row.Type)
+                .ToListAsync(),
+            type => type == "review.merged");
+    }
+
+    [Fact]
     public async Task ExecuteOnce_WhenTheReviewVerdictIsMissing_RecoversItWithoutANewBuilderRun()
     {
         using var repo = new ToyRepoFixture();
@@ -220,7 +406,7 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
         var recovered = await loop.ExecuteOnceAsync(timeout.Token);
 
         Assert.Equal(LoopOutcomeKind.NoWork, recovered.Kind);
-        Assert.Contains("recovered", recovered.NoWorkDetail, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("review gate advanced", recovered.NoWorkDetail, StringComparison.OrdinalIgnoreCase);
 
         await using (var db = Database.CreateDbContext())
         {
@@ -538,12 +724,265 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     [Fact]
+    public async Task ReviewerCreateSessionTimeout_KeepsCompletedWorkInReviewAndRetries()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await DeleteReviewApprovalAsync(scenario.Run.Id);
+
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+        var healthy = new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance);
+        var flaky = new ReviewerCreateFailsOnceOpenCode(healthy);
+        var policy = CreatePolicyGate(flaky, scenario);
+
+        var first = await policy.ReviewAsync(
+            RunOutcome.FromRun(scenario.Run),
+            scenario.Task.Id);
+
+        Assert.Equal(ReviewGateOutcome.Error, first.Outcome);
+        Assert.Equal(ReviewErrorCodes.InfrastructureFailed, first.ErrorCode);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Review, task.Status);
+            Assert.Equal(1, task.AgentAttempts);
+            Assert.Equal(1, task.InfrastructureAttempts);
+
+            // The completed run stays Reviewable; it is never returned to the builder queue and no
+            // human decision is invented.
+            Assert.Equal(RunStatus.Succeeded,
+                (await db.Runs.AsNoTracking().SingleAsync(row => row.Id == scenario.Run.Id)).Status);
+            Assert.Equal(
+                0,
+                await db.Approvals.CountAsync(row =>
+                    row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+        }
+
+        // The next pass retries the reviewer session instead of reporting the existing error.
+        var second = await policy.ReviewAsync(
+            RunOutcome.FromRun(scenario.Run),
+            scenario.Task.Id);
+
+        Assert.Equal(ReviewGateOutcome.Approved, second.Outcome);
+        Assert.NotEqual(first.ApprovalId, second.ApprovalId);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Review, task.Status);
+            Assert.Equal(1, task.AgentAttempts);
+            Assert.Equal(1, task.InfrastructureAttempts);
+
+            var approvals = await db.Approvals.AsNoTracking()
+                .Where(row => row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.ReviewKind)
+                .OrderBy(row => row.CreatedAt)
+                .ThenBy(row => row.Id)
+                .ToListAsync();
+            Assert.Equal(2, approvals.Count);
+            Assert.Equal(ReviewVerdict.Approve,
+                ReviewJson.Deserialize<ReviewApprovalPayload>(approvals[^1].PayloadJson)!.Verdict);
+        }
+    }
+
+    [Fact]
+    public async Task ReviewerWaitTimeout_KeepsCompletedWorkInReviewAndRecoversOnTheNextPass()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await DeleteReviewApprovalAsync(scenario.Run.Id);
+
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+        var healthy = new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance);
+        var policy = CreatePolicyGate(
+            new ReviewerWaitHangOpenCode(healthy),
+            scenario,
+            reviewTimeoutSeconds: 1);
+
+        var timedOut = await policy.ReviewAsync(
+            RunOutcome.FromRun(scenario.Run),
+            scenario.Task.Id);
+
+        Assert.Equal(ReviewGateOutcome.Error, timedOut.Outcome);
+        Assert.Equal(ReviewErrorCodes.Timeout, timedOut.ErrorCode);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Review, task.Status);
+            Assert.Equal(1, task.AgentAttempts);
+            Assert.Equal(1, task.InfrastructureAttempts);
+            Assert.Equal(
+                0,
+                await db.Approvals.CountAsync(row =>
+                    row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+        }
+
+        var recovered = await CreatePolicyGate(healthy, scenario).ReviewAsync(
+            RunOutcome.FromRun(scenario.Run),
+            scenario.Task.Id);
+
+        Assert.Equal(ReviewGateOutcome.Approved, recovered.Outcome);
+    }
+
+    [Fact]
+    public async Task RepeatedReviewerInfrastructureFailure_BlocksWithAClearReason()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await DeleteReviewApprovalAsync(scenario.Run.Id);
+
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+        var healthy = new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance);
+        var policy = CreatePolicyGate(
+            new ReviewerWaitHangOpenCode(healthy),
+            scenario,
+            maxInfrastructureFailures: 1,
+            reviewTimeoutSeconds: 1);
+
+        var result = await policy.ReviewAsync(
+            RunOutcome.FromRun(scenario.Run),
+            scenario.Task.Id);
+
+        Assert.Equal(ReviewGateOutcome.Error, result.Outcome);
+        Assert.Equal(ReviewErrorCodes.Timeout, result.ErrorCode);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.InfrastructureFailed, task.StopReason);
+        Assert.Contains("1 of 1", task.StopDetail, StringComparison.Ordinal);
+        Assert.Contains("ReviewTimeout", task.StopDetail, StringComparison.Ordinal);
+
+        // The completed run is kept as evidence; only the task is blocked.
+        Assert.Equal(RunStatus.Succeeded,
+            (await db.Runs.AsNoTracking().SingleAsync(row => row.Id == scenario.Run.Id)).Status);
+    }
+
+    [Fact]
     public async Task DefaultOptions_UseTheReviewGateInsteadOfAutoComplete()
     {
         var options = new SupervisorOptions();
         Assert.False(options.AutoCompleteReview);
         Assert.Equal(900, options.ReviewTimeoutSeconds);
         Assert.Equal("Reviewer", options.ReviewerRoleName);
+    }
+
+    private IReviewGate CreatePolicyGate(
+        IOpenCodeRunApi api,
+        ReviewScenario scenario,
+        int maxInfrastructureFailures = 5,
+        int reviewTimeoutSeconds = 60)
+    {
+        var factory = Database.CreateFactory();
+        var time = TimeProvider.System;
+        var options = Options.Create(new SupervisorOptions
+        {
+            RetryBackoffSeconds = 0,
+            MaxInfrastructureFailures = maxInfrastructureFailures,
+            ReviewTimeoutSeconds = reviewTimeoutSeconds,
+            ReviewerRoleName = scenario.Reviewer.Name
+        });
+
+        var worktrees = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var events = new RunEventStore(factory, time);
+        var gate = new ReviewGate(
+            factory,
+            api,
+            worktrees,
+            events,
+            new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(factory),
+            options,
+            time,
+            NullLogger<ReviewGate>.Instance);
+        var coordinator = new ReviewDecisionCoordinator(
+            factory,
+            worktrees,
+            new ProcessCommandRunner(),
+            events,
+            options,
+            new SupervisorSignal(time),
+            new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+            time,
+            NullLogger<ReviewDecisionCoordinator>.Instance);
+
+        return new ReviewPolicyGate(gate, coordinator, NullLogger<ReviewPolicyGate>.Instance);
+    }
+
+    /// <summary>Fails the first reviewer session creation with the worker command timeout message.</summary>
+    private sealed class ReviewerCreateFailsOnceOpenCode(IOpenCodeRunApi inner) : IOpenCodeRunApi
+    {
+        private int _failures;
+
+        public Task<OpenCodeCreatedSession> CreateSessionAsync(
+            string directory,
+            string title,
+            CancellationToken cancellationToken = default) =>
+            Interlocked.Increment(ref _failures) == 1
+                ? throw new OpenCodeUnavailableException(
+                    "The worker did not finish 'opencode.createSession' in 120 seconds.")
+                : inner.CreateSessionAsync(directory, title, cancellationToken);
+
+        public Task SetAgentAsync(
+            string sessionId,
+            string agent,
+            OpenCodeModelRef? model,
+            CancellationToken cancellationToken = default) =>
+            inner.SetAgentAsync(sessionId, agent, model, cancellationToken);
+
+        public Task PromptAsync(
+            string sessionId,
+            string text,
+            CancellationToken cancellationToken = default) =>
+            inner.PromptAsync(sessionId, text, cancellationToken);
+
+        public Task WaitAsync(
+            string sessionId,
+            DateTimeOffset deadline,
+            CancellationToken cancellationToken = default) =>
+            inner.WaitAsync(sessionId, deadline, cancellationToken);
+
+        public Task<OpenCodeMessages> GetMessagesAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetMessagesAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeStats> GetStatsAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetStatsAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeDiff> GetDiffAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetDiffAsync(sessionId, cancellationToken);
+
+        public Task InterruptAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.InterruptAsync(sessionId, cancellationToken);
     }
 
     private ReviewGate CreateStandaloneGate(
@@ -564,6 +1003,8 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
             api,
             new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
             new RunEventStore(factory, time),
+            new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(factory),
             options,
             time,
             NullLogger<ReviewGate>.Instance);
@@ -708,7 +1149,8 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
         FakeOpenCodeServer server,
         SeededReview seeded,
         out SupervisorState state,
-        IOpenCodeRunApi? openCode = null)
+        IOpenCodeRunApi? openCode = null,
+        bool applyReviewPolicy = false)
     {
         var factory = Database.CreateFactory();
         var time = TimeProvider.System;
@@ -731,6 +1173,7 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
 
         var events = new RunEventStore(factory, time);
         var worktrees = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var evidence = new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance);
         var api = openCode ?? new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance);
         var executor = new RunExecutor(
             factory,
@@ -739,6 +1182,8 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
             api,
             new ProcessCommandRunner(),
             events,
+            evidence,
+            new WorkerPathMapper(factory),
             options,
             time,
             NullLogger<RunExecutor>.Instance);
@@ -754,9 +1199,27 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
             api,
             worktrees,
             events,
+            evidence,
+            new WorkerPathMapper(factory),
             options,
             time,
             NullLogger<ReviewGate>.Instance);
+
+        IReviewGate reviewGate = gate;
+        if (applyReviewPolicy)
+        {
+            var coordinator = new ReviewDecisionCoordinator(
+                factory,
+                worktrees,
+                new ProcessCommandRunner(),
+                events,
+                options,
+                new SupervisorSignal(time),
+                new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+                time,
+                NullLogger<ReviewDecisionCoordinator>.Instance);
+            reviewGate = new ReviewPolicyGate(gate, coordinator, NullLogger<ReviewPolicyGate>.Instance);
+        }
 
         state = new SupervisorState(time);
 
@@ -767,7 +1230,7 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
             new QueueWorkSource(queue, options),
             executor,
             lifecycle,
-            gate,
+            reviewGate,
             state,
             options,
             time,
@@ -790,6 +1253,8 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
             new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance),
             new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
             new RunEventStore(factory, time),
+            new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            new WorkerPathMapper(factory),
             options,
             time,
             NullLogger<ReviewGate>.Instance);
@@ -798,7 +1263,8 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
     private async Task<SeededReview> SeedAsync(
         ToyRepoFixture repo,
         string reviewerRoleName,
-        int maxAttempts = 3)
+        int maxAttempts = 3,
+        ReviewMode reviewMode = ReviewMode.Human)
     {
         var suffix = Guid.NewGuid().ToString("N");
         var now = DateTimeOffset.UtcNow;
@@ -809,6 +1275,7 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
             RepoPath = repo.Path,
             DefaultBranch = ToyRepoFixture.BaseBranch,
             VerifyCommand = repo.WorktreeVerifyCommandLine,
+            ReviewMode = reviewMode,
             CreatedAt = now
         };
 

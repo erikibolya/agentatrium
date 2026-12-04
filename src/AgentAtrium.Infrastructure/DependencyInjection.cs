@@ -1,10 +1,12 @@
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Infrastructure.Processes;
@@ -43,14 +45,21 @@ public static class DependencyInjection
         var maxLoopHours = configuration.GetValue<int?>("Supervisor:MaxLoopHours")
             ?? (int)ProjectLoopStore.DefaultMaxLoopDuration.TotalHours;
 
+        var maxInfrastructureFailures = configuration.GetValue<int?>("Supervisor:MaxInfrastructureFailures")
+            ?? DapperTaskQueue.DefaultMaxInfrastructureFailures;
+
         // Stateless: the store, queue and worktree service only borrow the singleton context factory per call.
         services.AddSingleton(provider => new ProjectLoopStore(
             provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
             provider.GetRequiredService<TimeProvider>(),
             TimeSpan.FromHours(maxLoopHours > 0 ? maxLoopHours : ProjectLoopStore.DefaultMaxLoopDuration.TotalHours)));
-        services.AddSingleton<ITaskQueue, DapperTaskQueue>();
+        services.AddSingleton<ITaskQueue>(provider => new DapperTaskQueue(
+            provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
+            provider.GetRequiredService<TimeProvider>(),
+            maxInfrastructureFailures));
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
         services.AddSingleton<IRunEventSink, RunEventStore>();
+        services.AddSingleton<IReviewEvidenceStore, ReviewEvidenceStore>();
 
         services.Configure<OpenCodeOptions>(configuration.GetSection("OpenCode"));
         services.AddHttpClient<IOpenCodeClient, OpenCodeClient>((sp, client) =>

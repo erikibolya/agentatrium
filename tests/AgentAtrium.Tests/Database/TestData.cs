@@ -22,7 +22,9 @@ internal static class TestData
         DateTimeOffset? availableAt = null,
         WorkItemStatus status = WorkItemStatus.Ready,
         int attempts = 0,
-        int maxAttempts = 3)
+        int maxAttempts = 3,
+        IEnumerable<Guid>? dependsOn = null,
+        string? workScope = null)
     {
         var now = DateTimeOffset.UtcNow;
         return new TaskItem
@@ -34,9 +36,12 @@ internal static class TestData
             Status = status,
             Priority = priority,
             Attempts = attempts,
+            AgentAttempts = attempts,
             MaxAttempts = maxAttempts,
             CreatedAt = createdAt ?? now,
-            AvailableAt = availableAt ?? now.AddMinutes(-1)
+            AvailableAt = availableAt ?? now.AddMinutes(-1),
+            DependsOnTaskIds = dependsOn?.ToList() ?? [],
+            WorkScope = workScope
         };
     }
 

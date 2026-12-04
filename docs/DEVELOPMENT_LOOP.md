@@ -81,21 +81,38 @@ Rules:
 AgentAtrium's own loop mirrors this process:
 
 - A verified run stays in `Review`; the supervisor starts a read-only reviewer session in the run
-  worktree. The reviewer verdict is evidence, not the task decision.
-- A human approves or rejects on the board or run page. Approve merges the run branch into the
-  project default branch and prunes the worktree/branch only after a successful merge. AgentAtrium
-  never auto-merges `main`/`master`, and it refuses a dirty or wrong-branch checkout.
-- A merge conflict is typed, aborted and visible; the task stays in `Review` and the worktree is
-  kept. A prune failure after a merge is visible and retried by a repeated approve; it does not
-  undo the merge.
-- Reject returns the task to `Ready` with feedback, or blocks it at the attempt budget. The
-  worktree is kept and the next prompt carries the reviewer findings and human feedback. A human
-  reject after a reviewer approve/error needs explicit human feedback; only a reviewer reject may
-  reuse the reviewer's evidence, which stays labelled as reviewer feedback.
+  worktree. The reviewer verdict is evidence; the project's **review mode** decides what happens
+  next.
+- **Reviewer reject or reviewer error is never a human decision.** The supervisor returns the task
+  to `Ready` automatically with the reviewer feedback or typed error and a backoff, or blocks it at
+  the attempt budget. The worktree and branch are kept, and the next prompt carries the evidence.
+- **Reviewer approve** is the only path a human sees:
+  - `Human` mode (default): the task stays in `Review` for an explicit human approve/reject.
+  - `Autonomous` mode: the supervisor merges the verified commit into the project default branch,
+    moves the task to `Done`, prunes the worktree/branch and records an `auto-approved` decision.
+    A merge conflict is first integrated automatically: the default branch is merged into the run
+    branch, content conflicts are resolved, the project verify command runs and the merge is
+    retried up to `Supervisor:IntegrationAttempts` times. These integration attempts are not agent
+    attempts. Only an unresolved conflict blocks the task with `ReviewMergeFailed`; it never
+    silently waits.
+- A human rejects only reviewer-approved work and must give feedback. Approve merges the run branch
+  into the project default branch and prunes only after a successful merge. AgentAtrium never
+  auto-merges `main`/`master`, and it refuses a dirty or wrong-branch checkout.
+- A merge conflict is automatically integrated and retried before it is reported. If every
+  integration attempt fails, Human mode returns a typed, aborted, visible failure and the task
+  stays in `Review`; the worktree and branch are kept. A prune failure after a merge is visible and
+  retried by a repeated approve; it does not undo the merge.
 - A second approve/reject is idempotent; a pending reviewer, stale run or conflicting decision is
   a 409/no-op. A successful prune retry emits `review.pruned` and never re-merges.
+- **Visual evidence.** The builder writes screenshots and a small `manifest.json` with titles and
+  captions into the ignored `.agentatrium/evidence` folder. The review gate copies them into the
+  project's `.atrium/evidence/<run>` store. The run page renders a gallery; images are served by
+  `/api/runs/{runId}/evidence/...`. Missing evidence for a visible UI change is reviewer feedback.
 - The review and loop HTTP endpoints are unauthenticated local/LAN surfaces until the M5 auth
   boundary. Do not expose them publicly.
+- `/settings` is the in-app project configuration surface: project fields, review mode, reviewer
+  role, the agent roster, per-agent model overrides and the shared role library. No agent name,
+  model or reviewer choice should be hardcoded in the UI or deployment; edit it there.
 
 ## 5. Task card
 
@@ -190,9 +207,10 @@ The reviewer JSON stored on the `Approvals` row (`Kind="review"`, `schema="revie
 }
 ```
 
-A malformed verdict is a typed reviewer error, not an approval. The task stays in Review and a
-human still decides. The human decision is stored as `Kind="review.decision"` with the actor,
-time, feedback, reviewer evidence snapshot and merge/prune outcome.
+A malformed verdict is a typed reviewer error, not an approval. The supervisor returns the task to
+`Ready` automatically (or blocks it at the attempt budget); no human approval is offered for a
+failed review. A decision is stored as `Kind="review.decision"` with the actor, time, feedback,
+reviewer evidence snapshot and merge/prune outcome.
 
 The CI Watcher reports only:
 

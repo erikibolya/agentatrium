@@ -69,6 +69,45 @@ internal static class SchemaCatalog
         return result is DBNull or null ? null : (string)result;
     }
 
+    public static async Task<string?> ColumnDataTypeAsync(
+        string connectionString,
+        string table,
+        string column,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT data_type FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = @table AND column_name = @column
+            """;
+
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddWithValue("table", table);
+        command.Parameters.AddWithValue("column", column);
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+        return result is DBNull or null ? null : (string)result;
+    }
+
+    public static async Task<bool> ColumnIsNullableAsync(
+        string connectionString,
+        string table,
+        string column,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT is_nullable = 'YES' FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = @table AND column_name = @column
+            """;
+
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddWithValue("table", table);
+        command.Parameters.AddWithValue("column", column);
+        return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
     public static async Task<IReadOnlyDictionary<string, string>> IndexesAsync(
         string connectionString,
         string table,

@@ -57,6 +57,63 @@ internal sealed class ComponentTestRenderer : Renderer, IAsyncDisposable
         return html.ToString();
     }
 
+    /// <summary>
+    /// Returns the live child component instances of <paramref name="componentId"/>. The HTML
+    /// serializer deliberately skips child component frames, so an interaction test that must
+    /// click a child's handler (for example the desk's back button) reaches the instance here.
+    /// </summary>
+    public IReadOnlyList<T> FindComponents<T>(int componentId)
+        where T : IComponent
+    {
+        var frames = GetCurrentRenderTreeFrames(componentId);
+        var found = new List<T>();
+        FindComponents(frames.Array, 0, frames.Count, found);
+        return found;
+    }
+
+    private static void FindComponents<T>(
+        RenderTreeFrame[] frames,
+        int start,
+        int end,
+        List<T> found)
+        where T : IComponent
+    {
+        var index = start;
+        while (index < end)
+        {
+            ref readonly var frame = ref frames[index];
+            switch (frame.FrameType)
+            {
+                case RenderTreeFrameType.Element:
+                case RenderTreeFrameType.Region:
+                    var subtreeLength = frame.FrameType == RenderTreeFrameType.Element
+                        ? frame.ElementSubtreeLength
+                        : frame.RegionSubtreeLength;
+                    var subtreeEnd = index + subtreeLength;
+
+                    // Element attributes sit between the element and its child frames; walking
+                    // them is harmless because an attribute frame is skipped by the default arm.
+                    FindComponents(frames, index + 1, subtreeEnd, found);
+                    index = subtreeEnd;
+                    break;
+
+                case RenderTreeFrameType.Component:
+                    if (frame.Component is T component)
+                    {
+                        found.Add(component);
+                    }
+
+                    FindComponents(frames, index + 1, index + frame.ComponentSubtreeLength, found);
+                    index += frame.ComponentSubtreeLength;
+                    break;
+
+                default:
+                    index++;
+                    break;
+            }
+        }
+    }
+
     protected override void HandleException(Exception exception) => throw exception;
 
     protected override Task UpdateDisplayAsync(in RenderBatch renderBatch)
@@ -71,7 +128,7 @@ internal sealed class ComponentTestRenderer : Renderer, IAsyncDisposable
         return Task.CompletedTask;
     }
 
-    private static void RenderFrames(
+    private void RenderFrames(
         StringBuilder html,
         RenderTreeFrame[] frames,
         int start,
@@ -104,8 +161,10 @@ internal sealed class ComponentTestRenderer : Renderer, IAsyncDisposable
                     break;
 
                 case RenderTreeFrameType.Component:
-                    // The panel has no child components; a future child component's own frames live
-                    // in its tree and would need a separate lookup.
+                    // Child components keep their frames in their own tree; render that subtree so
+                    // assertions see the same rows the browser would (goal rows, task rows, office).
+                    var childFrames = GetCurrentRenderTreeFrames(frame.ComponentId);
+                    RenderFrames(html, childFrames.Array, 0, childFrames.Count);
                     index += frame.ComponentSubtreeLength;
                     break;
 
@@ -116,7 +175,7 @@ internal sealed class ComponentTestRenderer : Renderer, IAsyncDisposable
         }
     }
 
-    private static void RenderElement(
+    private void RenderElement(
         StringBuilder html,
         RenderTreeFrame[] frames,
         int index,

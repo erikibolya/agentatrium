@@ -3,6 +3,7 @@ name: ci
 on:
   push:
     branches: [dev, main]
+    tags: ['v*']
   pull_request:
     branches: [dev, main]
 
@@ -20,6 +21,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      # The deploy trigger signs its own request; run the known-vector check on
+      # every PR so a broken signature is caught before a dev merge reaches Komodo.
+      - name: Test Komodo webhook signing
+        run: bash deploy/komodo/trigger-auto-update.sh --self-test
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
@@ -51,9 +57,80 @@ jobs:
       - name: Build web assets
         run: npm ci --prefix web && npm run build --prefix web
 
+      - name: Test office canvas geometry
+        run: npm test --prefix web
+
       # Tailwind's oklab() output can differ by host at the last digit, so we
       # build the assets as a smoke test instead of diffing them across platforms.
       - name: Verify web assets exist
         run: |
           test -s src/AgentAtrium.Web/wwwroot/app.css
           test -s src/AgentAtrium.Web/wwwroot/js/office-pixel.js
+
+  # Publish only after the build-test job is green. A merge to dev publishes the dev image;
+  # a release tag publishes the version image and refreshes stable. The Komodo stack watches
+  # the dev tag. After the push succeeds, the trigger step below wakes Komodo's Global Auto
+  # Update procedure immediately; the procedure's 15-minute schedule remains the fallback.
+  publish-image:
+    needs: build-test
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/dev' ||
+       github.ref == 'refs/heads/main' ||
+       startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=sha,prefix=sha-
+            type=raw,value=stable,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Best-effort and dev-only: the image is already in GHCR, so a slow or
+      # unavailable Komodo must never fail the publish. The script logs a
+      # warning and exits 0; continue-on-error is a second guard around it.
+      # Komodo's 15-minute schedule still catches a missed or rejected call.
+      # See deploy/komodo/auto-update.md for setup, rotation and disabling.
+      - name: Trigger Komodo auto-update
+        if: github.ref == 'refs/heads/dev'
+        continue-on-error: true
+        shell: bash
+        env:
+          KOMODO_AUTO_UPDATE_WEBHOOK_URL: ${{ secrets.KOMODO_AUTO_UPDATE_WEBHOOK_URL }}
+          KOMODO_AUTO_UPDATE_WEBHOOK_SECRET: ${{ secrets.KOMODO_AUTO_UPDATE_WEBHOOK_SECRET }}
+          KOMODO_AUTO_UPDATE_ENABLED: ${{ vars.KOMODO_AUTO_UPDATE_ENABLED }}
+          KOMODO_WEBHOOK_BODY: >-
+            {"ref":"${{ github.ref }}","repository":"${{ github.repository }}","after":"${{ github.sha }}","source":"github-actions"}
+        run: bash deploy/komodo/trigger-auto-update.sh

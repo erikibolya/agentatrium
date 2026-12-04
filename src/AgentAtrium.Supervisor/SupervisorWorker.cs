@@ -1,3 +1,5 @@
+using AgentAtrium.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -5,18 +7,24 @@ using Microsoft.Extensions.Options;
 namespace AgentAtrium.Supervisor;
 
 /// <summary>
-/// Hosts the supervisor loop: it ticks <see cref="SupervisorLoop.ExecuteOnceAsync"/> when the
-/// poll interval elapses or when <see cref="SupervisorSignal"/> is raised by a loop control action,
-/// and projects each outcome into <see cref="SupervisorState"/>. There is no heartbeat-only path;
-/// a tick is a real loop decision.
+/// Hosts the bounded supervisor pool: it ticks the loop when the poll interval elapses or when
+/// <see cref="SupervisorSignal"/> is raised by a loop control action, and projects each outcome
+/// into <see cref="SupervisorState"/>. There is no heartbeat-only path; a tick is a real loop
+/// decision.
 /// </summary>
 /// <remarks>
 /// <para>
-/// A tick that ran a task is followed immediately by another tick, so a queue with several ready
-/// tasks drains without waiting a poll interval per task. The burst is bounded by
-/// <see cref="MaxTicksPerWake"/> and yields between ticks: the queue claim is finite, but a broken
-/// or fake work source that keeps reporting work must not spin the host. The periodic timer and
-/// the control signal stay armed across the burst, so their normal behaviour resumes afterwards.
+/// A wake starts up to <c>Supervisor:MaxConcurrentRuns</c> <see cref="SupervisorLoop.ExecuteOnceAsync"/>
+/// pipelines. Each one remains the single-claim unit: it claims exactly one task through
+/// <see cref="IWorkSource"/> and executes it. The worker fills freed slots after a pipeline that
+/// ran a task and lets every other in-flight pipeline finish before it returns. The claim gate in
+/// <see cref="SupervisorRunCoordinator"/> ensures a QueueEmpty stop is never written while one of
+/// those pipelines is in flight.
+/// </para>
+/// <para>
+/// The effective limit is read from the durable <c>SupervisorSettings</c> row on every wake. A
+/// value saved from the board signals the worker and applies on the next wake without a process
+/// restart. The options value is only the fallback before the first durable write.
 /// </para>
 /// <para>
 /// Lease recovery is independent of the loop. It runs once before the first claim and then on the
@@ -29,16 +37,19 @@ namespace AgentAtrium.Supervisor;
 public sealed class SupervisorWorker(
     SupervisorLoop loop,
     SupervisorRecovery recovery,
+    SupervisorKeepAlive keepAlive,
     SupervisorState state,
     SupervisorSignal signal,
     SupervisorEvents events,
+    IDbContextFactory<AtriumDbContext> factory,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
-    ILogger<SupervisorWorker> logger) : BackgroundService
+    ILogger<SupervisorWorker> logger,
+    SupervisorSettingsStore? settings = null) : BackgroundService
 {
     /// <summary>
-    /// Maximum consecutive ticks after one poll or signal. Each tick claims at most one finite
-    /// queue item; the bound is a safety net against a work source that never reports empty.
+    /// Maximum number of pipelines one poll or signal may start. The queue claim is finite, but
+    /// the bound keeps a broken work source from spinning the host.
     /// </summary>
     public const int MaxTicksPerWake = 32;
 
@@ -47,9 +58,10 @@ public sealed class SupervisorWorker(
         var workerId = options.Value.WorkerId;
         state.MarkAlive(workerId);
         logger.LogInformation(
-            "Supervisor {WorkerId} started; polling every {PollIntervalSeconds}s, recovering leases every {RecoveryIntervalSeconds}s and waking on control signals.",
+            "Supervisor {WorkerId} started; polling every {PollIntervalSeconds}s, running up to {MaxConcurrentRuns} pipelines, recovering leases every {RecoveryIntervalSeconds}s and waking on control signals.",
             workerId,
             options.Value.PollIntervalSeconds,
+            options.Value.MaxConcurrentRuns,
             options.Value.RecoveryIntervalSeconds);
 
         // Validation rejects a non-positive value, but a direct Options.Create (tests, host-only
@@ -86,7 +98,7 @@ public sealed class SupervisorWorker(
                     await SupervisorSignal.ObserveCancellationAsync(wakeTask);
                     await pollTask;
                     pollTask = timer.WaitForNextTickAsync(stoppingToken).AsTask();
-                    await RunTickBurstAsync(stoppingToken);
+                    await RunPoolAsync(stoppingToken);
                 }
                 else if (completed == recoveryTask)
                 {
@@ -103,7 +115,7 @@ public sealed class SupervisorWorker(
                 {
                     // A control action woke us; both timers remain armed for the next interval.
                     await wakeTask;
-                    await RunTickBurstAsync(stoppingToken);
+                    await RunPoolAsync(stoppingToken);
                 }
             }
         }
@@ -120,45 +132,77 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
-    /// Ticks until the loop stops producing <see cref="LoopOutcomeKind.RanTask"/> ticks, with the
-    /// burst bound. The first tick always runs; only a RanTask result queues another one.
+    /// Runs one bounded pool pass: fill the free slots, wait for a pipeline to finish, refill after
+    /// real work and let the remaining pipelines finish. A QueueEmpty stop ends the pass without
+    /// cancelling the pipelines that are already in flight.
     /// </summary>
-    private async Task TickBurstAsync(CancellationToken stoppingToken)
+    /// <remarks>
+    /// Only a <see cref="LoopOutcomeKind.RanTask"/> refills slots. A no-work or idle result is
+    /// not a reason to probe the queue again in the same wake; the next poll or control signal
+    /// does that, so an empty queue cannot spin the worker.
+    /// </remarks>
+    public async Task RunPoolOnceAsync(CancellationToken cancellationToken = default)
     {
-        var outcome = await TickAsync(stoppingToken);
+        state.MarkAlive(options.Value.WorkerId);
+        await RefreshConcurrencyLimitAsync(cancellationToken);
 
-        for (var tick = 1; tick < MaxTicksPerWake; tick++)
+        var coordinator = loop.Coordinator;
+        var inFlight = new List<Task<LoopOutcome>>();
+        var starts = 0;
+        var mayStart = true;
+
+        while (true)
         {
-            if (outcome.Kind != LoopOutcomeKind.RanTask || stoppingToken.IsCancellationRequested)
+            if (mayStart)
+            {
+                while (inFlight.Count < coordinator.MaxConcurrentRuns && starts < MaxTicksPerWake)
+                {
+                    starts++;
+                    inFlight.Add(RunPipelineAsync(cancellationToken));
+                }
+            }
+
+            if (inFlight.Count == 0)
             {
                 return;
             }
 
-            // Yield so a long burst cannot monopolize the thread and control signals still get a
-            // chance to be observed by the host.
-            await Task.Yield();
-            outcome = await TickAsync(stoppingToken);
-        }
+            var completed = await Task.WhenAny(inFlight);
+            inFlight.Remove(completed);
+            var outcome = await completed;
 
-        if (outcome.Kind == LoopOutcomeKind.RanTask)
-        {
-            logger.LogInformation(
-                "Supervisor {WorkerId} ran {MaxTicksPerWake} consecutive tasks; waiting for the next poll or signal before claiming again.",
-                options.Value.WorkerId,
-                MaxTicksPerWake);
+            if (outcome.Kind == LoopOutcomeKind.Stopped)
+            {
+                // The loop stopped itself. A human Pause/Stop is not a cancellation: let every
+                // pipeline that was already running finish before the wake returns.
+                while (inFlight.Count > 0)
+                {
+                    var remaining = await Task.WhenAny(inFlight);
+                    inFlight.Remove(remaining);
+                    await remaining;
+                }
+
+                // A finishing pipeline may have projected "running" while it drained. The stop is
+                // the authoritative result of this pass, so make the final status match it.
+                state.SetStatus(StatusFor(outcome));
+                events.NotifyChanged();
+                return;
+            }
+
+            mayStart = outcome.Kind == LoopOutcomeKind.RanTask;
         }
     }
 
     /// <summary>
-    /// Runs one tick burst and converts a transient failure into an error report. Cancellation is
+    /// Runs one pool pass and converts a transient failure into an error report. Cancellation is
     /// the shutdown path and ends <see cref="ExecuteAsync"/>; any other exception is logged and
     /// retried on the next poll or signal so a database outage cannot kill the host.
     /// </summary>
-    private async Task RunTickBurstAsync(CancellationToken stoppingToken)
+    private async Task RunPoolAsync(CancellationToken stoppingToken)
     {
         try
         {
-            await TickBurstAsync(stoppingToken);
+            await RunPoolOnceAsync(stoppingToken);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -166,9 +210,13 @@ public sealed class SupervisorWorker(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Supervisor tick failed; retrying on the next poll or signal.");
+            logger.LogError(ex, "Supervisor pool tick failed; retrying on the next poll or signal.");
             state.Tick();
-            state.SetStatus("error");
+            if (!loop.Coordinator.HasInFlight)
+            {
+                state.SetStatus("error");
+            }
+
             events.NotifyChanged();
         }
     }
@@ -196,21 +244,123 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
-    /// Runs exactly one loop tick and updates <see cref="SupervisorState"/>. Public so tests can
-    /// drive a tick without sleeping and a future admin action can request one.
+    /// Runs exactly one loop pipeline (the single-claim unit) and updates
+    /// <see cref="SupervisorState"/>. Public so tests can drive one tick without sleeping.
     /// </summary>
     public async Task<LoopOutcome> TickAsync(CancellationToken cancellationToken = default)
     {
         state.MarkAlive(options.Value.WorkerId);
         state.Tick();
 
-        var outcome = await loop.ExecuteOnceAsync(cancellationToken);
+        // A loop that stopped only because its queue was empty is restarted as soon as work
+        // appears. Human stops and budget/deadline/failure gates are never overridden.
+        var restarted = await keepAlive.RestartAsync(cancellationToken);
+        if (restarted > 0)
+        {
+            logger.LogInformation(
+                "Supervisor {WorkerId} restarted {Count} stopped loop(s) because work appeared.",
+                options.Value.WorkerId,
+                restarted);
+        }
 
-        // The loop clears the active task when the pipeline returns. A tick that ran a task is
-        // reported as running, but no task is executing between ticks.
-        state.SetStatus(StatusFor(outcome));
+        // Every project whose loop is Running is scheduled, oldest project first.
+        var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
+            factory,
+            cancellationToken);
+        var outcome = LoopOutcome.Idle;
+
+        foreach (var projectId in projectIds)
+        {
+            var next = await loop.ExecuteOnceAsync(projectId, cancellationToken);
+            outcome = Prefer(outcome, next);
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+        }
+
+        // The state keeps every concurrent pipeline. Only the last one to finish may project the
+        // outcome's status; projecting it earlier would clear another pipeline's active task.
+        if (!loop.Coordinator.HasInFlight)
+        {
+            state.SetStatus(StatusFor(outcome));
+        }
+
         events.NotifyChanged();
         return outcome;
+    }
+
+    /// <summary>
+    /// Keeps the most informative outcome of a multi-project tick. A task that ran wins; otherwise
+    /// a project that is waiting is a better global hint than one that just stopped its empty loop.
+    /// </summary>
+    private static LoopOutcome Prefer(LoopOutcome current, LoopOutcome next) =>
+        Rank(next) > Rank(current) ? next : current;
+
+    private static int Rank(LoopOutcome outcome) => outcome.Kind switch
+    {
+        LoopOutcomeKind.RanTask => 3,
+        LoopOutcomeKind.NoWork => 2,
+        LoopOutcomeKind.Stopped => 1,
+        _ => 0
+    };
+
+    /// <summary>
+    /// Reads the durable concurrency setting and applies it to the shared coordinator. A read
+    /// failure keeps the configured fallback; it never stops the worker or invents a higher limit.
+    /// </summary>
+    private async Task RefreshConcurrencyLimitAsync(CancellationToken cancellationToken)
+    {
+        var fallback = options.Value.MaxConcurrentRuns;
+        var limit = fallback;
+
+        if (settings is not null)
+        {
+            try
+            {
+                limit = await settings.GetMaxConcurrentRunsAsync(cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(
+                    ex,
+                    "Could not read the durable supervisor concurrency limit; using the configured value {Limit}.",
+                    fallback);
+            }
+        }
+
+        loop.Coordinator.SetLimit(limit);
+    }
+
+    private async Task<LoopOutcome> RunPipelineAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await TickAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(
+                ex,
+                "A supervisor pipeline failed; the pool keeps the other pipelines and retries on the next poll or signal.");
+            state.Tick();
+            if (!loop.Coordinator.HasInFlight)
+            {
+                state.SetStatus("error");
+            }
+
+            events.NotifyChanged();
+            return LoopOutcome.Idle;
+        }
     }
 
     private static string StatusFor(LoopOutcome outcome) => outcome.Kind switch

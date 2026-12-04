@@ -14,6 +14,29 @@ public static class LoopApi
     {
         var group = app.MapGroup("/api/loop");
 
+        group.MapGet("/settings", async (
+            LoopControlService loops,
+            CancellationToken cancellationToken) =>
+        {
+            var settings = await loops.GetSettingsAsync(cancellationToken);
+            return Results.Ok(SupervisorSettingsResponse.From(settings));
+        });
+
+        group.MapPut("/settings", async (
+            SupervisorSettingsRequest request,
+            LoopControlService loops,
+            CancellationToken cancellationToken) =>
+        {
+            var result = await loops.SetMaxConcurrentRunsAsync(
+                request.MaxConcurrentRuns,
+                ProjectLoopActors.Human,
+                cancellationToken);
+
+            return result.Succeeded
+                ? Results.Ok(SupervisorSettingsResponse.From(result))
+                : Results.BadRequest(new LoopErrorResponse("invalid_limit", result.Message));
+        });
+
         group.MapGet("/{projectId:guid}", async (
             Guid projectId,
             LoopControlService loops,
@@ -49,6 +72,26 @@ public static class LoopApi
             CancellationToken cancellationToken) =>
             ExecuteAsync(loops.StopAsync(projectId, ProjectLoopActors.Human, cancellationToken)));
 
+        group.MapPost("/{projectId:guid}/review-mode", (
+            Guid projectId,
+            ReviewModeRequest request,
+            LoopControlService loops,
+            CancellationToken cancellationToken) =>
+        {
+            if (!TryParseReviewMode(request.Mode, out var mode))
+            {
+                return Task.FromResult<IResult>(Results.BadRequest(new LoopErrorResponse(
+                    "validation",
+                    "mode must be 'human' or 'autonomous'.")));
+            }
+
+            return ExecuteAsync(loops.SetReviewModeAsync(
+                projectId,
+                mode,
+                ProjectLoopActors.Human,
+                cancellationToken));
+        });
+
         return app;
     }
 
@@ -58,6 +101,30 @@ public static class LoopApi
         return result.Succeeded
             ? Results.Ok(LoopStatusResponse.From(result.Status!))
             : ToError(result);
+    }
+
+    private static bool TryParseReviewMode(string? value, out ReviewMode mode)
+    {
+        mode = ReviewMode.Human;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        switch (value.Trim().ToLowerInvariant())
+        {
+            case "human":
+            case "human-approval":
+                mode = ReviewMode.Human;
+                return true;
+            case "autonomous":
+            case "full":
+            case "auto":
+                mode = ReviewMode.Autonomous;
+                return true;
+            default:
+                return false;
+        }
     }
 
     private static IResult ToError(LoopControlResult result) => result.Error switch

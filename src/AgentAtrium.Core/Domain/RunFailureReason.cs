@@ -28,6 +28,13 @@ public enum RunFailureReason
     /// <summary>The session did not become idle within <c>Supervisor:RunTimeoutSeconds</c>.</summary>
     Timeout,
 
+    /// <summary>
+    /// The run could not execute because the worker command lane or OpenCode was unavailable,
+    /// timed out or failed to transport a command. This is an infrastructure failure: it is
+    /// retried on the separate infrastructure budget and never spends the task's agent attempt.
+    /// </summary>
+    Infrastructure,
+
     /// <summary>The run produced no diff and <c>Supervisor:RequireNonEmptyDiff</c> is enabled.</summary>
     EmptyDiff,
 
@@ -39,7 +46,9 @@ public enum RunFailureReason
 
     /// <summary>
     /// The queue recovered an expired lease and marked the orphaned run failed. This reason is
-    /// written by <c>ITaskQueue.RecoverExpiredAsync</c> rather than by the run executor.
+    /// written by <c>ITaskQueue.RecoverExpiredAsync</c> rather than by the run executor. Recovery
+    /// classifies the expired lease as an infrastructure failure at the task level: it gives the
+    /// agent attempt back and spends the separate infrastructure budget.
     /// </summary>
     LeaseExpired,
 
@@ -60,6 +69,9 @@ public enum RunFailureReason
 
     /// <summary>The task or role prompt fields are missing, blank or invalid.</summary>
     PromptFailed,
+
+    /// <summary>The orchestrator returned a plan that could not be parsed or validated; retryable.</summary>
+    DelegationPlanInvalid,
 
     /// <summary>An unexpected error stopped the run; the worktree was kept for inspection.</summary>
     Unexpected

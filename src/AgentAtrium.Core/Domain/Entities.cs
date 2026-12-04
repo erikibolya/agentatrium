@@ -18,6 +18,10 @@ public sealed class Project
     /// </summary>
     public string? VerifyCommand { get; set; }
     public string? WorktreeRoot { get; set; }
+
+    /// <summary>Optional default worker for this project; null keeps runs on the local OpenCode.</summary>
+    public Guid? DefaultWorkerId { get; set; }
+    public WorkerNode? DefaultWorker { get; set; }
     /// <summary>
     /// Hard project budget in USD. Zero allows no spend and is exhausted immediately; a negative
     /// value is invalid and is treated as an exhausted budget stop with an explicit detail.
@@ -29,6 +33,16 @@ public sealed class Project
     /// a negative value is invalid and is treated as an exhausted budget stop.
     /// </summary>
     public decimal? DailyBudgetUsd { get; set; }
+
+    /// <summary>
+    /// Human (default) waits for a human on reviewer-approved work. Autonomous lets the supervisor
+    /// merge reviewer-approved work; reviewer rejects and reviewer errors always retry automatically.
+    /// </summary>
+    public ReviewMode ReviewMode { get; set; } = ReviewMode.Human;
+
+    /// <summary>The role used for read-only reviews in this project. Empty falls back to Supervisor options.</summary>
+    public string ReviewerRoleName { get; set; } = "Reviewer";
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     /// <summary>
@@ -98,6 +112,14 @@ public sealed class AgentInstance
     public Project Project { get; set; } = null!;
     public Guid RoleId { get; set; }
     public Role Role { get; set; } = null!;
+
+    /// <summary>Optional per-project model override. Null uses the role model.</summary>
+    public string? Model { get; set; }
+
+    /// <summary>Optional worker override for this agent; falls back to the project default.</summary>
+    public Guid? WorkerId { get; set; }
+    public WorkerNode? Worker { get; set; }
+
     public string DisplayName { get; set; } = string.Empty;
     public string Initials { get; set; } = string.Empty;
     public string Color { get; set; } = "#b8f36b";
@@ -121,7 +143,27 @@ public sealed class TaskItem
     public string AcceptanceCriteria { get; set; } = string.Empty;
     public WorkItemStatus Status { get; set; } = WorkItemStatus.Backlog;
     public int Priority { get; set; } = 3;
+
+    /// <summary>
+    /// Monotonic claim sequence and the run's <see cref="Run.Attempt"/>. It grows with every claim
+    /// (including an infrastructure retry) so the run history and the lease guard stay unique.
+    /// User-visible agent attempts are counted by <see cref="AgentAttempts"/>.
+    /// </summary>
     public int Attempts { get; set; }
+
+    /// <summary>
+    /// Normal agent attempts. A claim increments it, and a requeue after an infrastructure failure
+    /// gives the attempt back, so a worker/OpenCode outage does not spend the task's agent budget.
+    /// </summary>
+    public int AgentAttempts { get; set; }
+
+    /// <summary>
+    /// Consecutive infrastructure failures (worker, OpenCode, command lane or run/review timeout).
+    /// The supervisor blocks the task only after <c>Supervisor:MaxInfrastructureFailures</c>, with
+    /// a separate budget from <see cref="AgentAttempts"/>.
+    /// </summary>
+    public int InfrastructureAttempts { get; set; }
+
     public int MaxAttempts { get; set; } = 3;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset AvailableAt { get; set; } = DateTimeOffset.UtcNow;
@@ -131,6 +173,29 @@ public sealed class TaskItem
     public DateTimeOffset? LeaseUntil { get; set; }
     public TaskStopReason? StopReason { get; set; }
     public string? StopDetail { get; set; }
+
+    /// <summary>The goal task that delegated this task, when it came from an orchestrator plan.</summary>
+    public Guid? ParentTaskId { get; set; }
+    public TaskItem? ParentTask { get; set; }
+
+    /// <summary>
+    /// Tasks that must be <see cref="WorkItemStatus.Done"/> before this task may be claimed.
+    /// Stored as a jsonb array of task ids; an empty list means the task has no dependencies.
+    /// A dependency that does not exist is treated like an unfinished one, so a dangling id can
+    /// never make a task claimable.
+    /// </summary>
+    public List<Guid> DependsOnTaskIds { get; set; } = [];
+
+    /// <summary>
+    /// Optional work-scope key. Ready tasks that share a scope are claimed strictly oldest-first
+    /// and never concurrently: a task is not claimable while an earlier task in the same scope is
+    /// <see cref="WorkItemStatus.Ready"/>, <see cref="WorkItemStatus.Running"/> or
+    /// <see cref="WorkItemStatus.Review"/>. <see cref="WorkItemStatus.Done"/>,
+    /// <see cref="WorkItemStatus.Blocked"/> and <see cref="WorkItemStatus.Cancelled"/> release the
+    /// next task. A null scope means the task is independent of every scope.
+    /// </summary>
+    public string? WorkScope { get; set; }
+
     public List<Run> Runs { get; set; } = [];
 }
 
@@ -146,6 +211,11 @@ public sealed class Run
     public int Attempt { get; set; } = 1;
     public string? WorktreePath { get; set; }
     public string? BranchName { get; set; }
+
+    /// <summary>The worker whose OpenCode runs this session; null means the server-local OpenCode.</summary>
+    public Guid? WorkerId { get; set; }
+    public WorkerNode? Worker { get; set; }
+
     public string? CommitSha { get; set; }
     public string? PromptText { get; set; }
     public string? UsageJson { get; set; }
@@ -175,6 +245,44 @@ public sealed class RunEvent
     public string Type { get; set; } = string.Empty;
     public string PayloadJson { get; set; } = "{}";
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+/// <summary>
+/// One machine that can execute project work. The token is shown once at creation and stored only
+/// as a hash; the worker reports its repositories on every heartbeat. Execution claims are added
+/// in the next worker-fabric slice.
+/// </summary>
+public sealed class WorkerNode
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Name { get; set; } = string.Empty;
+    public string TokenHash { get; set; } = string.Empty;
+    public string? MachineName { get; set; }
+    public string? OperatingSystem { get; set; }
+    public string? AppVersion { get; set; }
+    public string RepositoriesJson { get; set; } = "[]";
+    public string CapabilitiesJson { get; set; } = "[]";
+    public string PathMappingsJson { get; set; } = "[]";
+    public DateTimeOffset? LastSeenAt { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? RevokedAt { get; set; }
+}
+
+/// <summary>A command queued for one worker; the worker polls, runs it and posts the result.</summary>
+public sealed class WorkerCommand
+{
+    public Guid Id { get; set; } = Guid.CreateVersion7();
+    public Guid WorkerId { get; set; }
+    public WorkerNode Worker { get; set; } = null!;
+    public string Kind { get; set; } = string.Empty;
+    public string PayloadJson { get; set; } = "{}";
+    public WorkerCommandStatus Status { get; set; } = WorkerCommandStatus.Pending;
+    public string? ResultJson { get; set; }
+    public string? Error { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? StartedAt { get; set; }
+    public DateTimeOffset? CompletedAt { get; set; }
+    public DateTimeOffset? LeaseUntil { get; set; }
 }
 
 public sealed class Approval

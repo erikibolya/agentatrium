@@ -2,6 +2,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
@@ -92,8 +93,8 @@ public sealed class ReviewPanelRenderingTests(PostgresFixture fixture) : Databas
         var scenario = await ReviewScenarioFactory.SeedAsync(
             Database,
             repo,
-            reviewerVerdict: ReviewVerdict.Reject,
-            reviewerFeedback: "The regression test is missing.");
+            reviewerVerdict: ReviewVerdict.Approve,
+            reviewerFeedback: "Ship it.");
         var service = ReviewScenarioFactory.CreateService(Database, TimeProvider.System);
         await using var renderer = CreateRenderer(service);
         var runQuery = new RunQueryService(Database.CreateFactory());
@@ -137,8 +138,8 @@ public sealed class ReviewPanelRenderingTests(PostgresFixture fixture) : Databas
             Database,
             repo,
             reviewerVerdict: ReviewVerdict.Approve,
-            includeConflictFile: true);
-        repo.WriteFile(ReviewScenarioFactory.ConflictFile, "the main branch version\n");
+            deleteFileOnRun: "README.md");
+        repo.WriteFile("README.md", "# the main branch version\n");
         var commit = repo.Commit("test: conflicting main change");
         Assert.True(commit.Succeeded, commit.ToString());
 
@@ -194,6 +195,77 @@ public sealed class ReviewPanelRenderingTests(PostgresFixture fixture) : Databas
         await InvokeAsync(renderer, component, Parameters(detailB, EventCallback.Empty), component.Component.RejectAsync);
 
         Assert.Equal(string.Empty, service.LastFeedback);
+    }
+
+    [Fact]
+    public async Task Screenshots_RenderAGalleryWithTitlesCaptionsAndTheEvidenceUrl()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var evidence = new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance);
+        var source = await evidence.PrepareAsync(scenario.Handle.Path);
+        await File.WriteAllBytesAsync(Path.Combine(source, "office-1440.png"), [1, 2, 3, 4]);
+        await File.WriteAllTextAsync(
+            Path.Combine(source, ReviewEvidenceStore.ManifestFileName),
+            """
+            {"items":[{"file":"office-1440.png","title":"Office at 1440 px","caption":"Larger sidebar and readable names."}]}
+            """);
+        await evidence.CaptureAsync(scenario.Run, scenario.Project);
+
+        var runQuery = new RunQueryService(Database.CreateFactory(), evidence);
+        var detail = await runQuery.GetAsync(scenario.Run.Id);
+        Assert.NotNull(detail);
+        Assert.Single(detail!.Screenshots!);
+        var screenshot = detail.Screenshots![0];
+        Assert.Equal("Office at 1440 px", screenshot.Title);
+        Assert.Equal("Larger sidebar and readable names.", screenshot.Caption);
+
+        var service = ReviewScenarioFactory.CreateService(Database, TimeProvider.System);
+        await using var renderer = CreateRenderer(service);
+        var component = await renderer.RenderAsync<ReviewPanel>(Parameters(detail, EventCallback.Empty));
+        var html = renderer.GetHtml(component.ComponentId);
+
+        Assert.Contains("data-testid=\"review-screenshots\"", html);
+        Assert.Contains("data-testid=\"review-screenshot\"", html);
+        Assert.Contains("data-testid=\"review-screenshot-count\"", html);
+        Assert.Contains("Office at 1440 px", html);
+        Assert.Contains("Larger sidebar and readable names.", html);
+        Assert.Contains($"/api/runs/{scenario.Run.Id}/evidence/", html);
+        Assert.Contains(screenshot.FileName, html);
+    }
+
+    [Fact]
+    public async Task ReviewerReject_HidesTheHumanControlsAndExplainsTheAutomaticRetry()
+    {
+        var review = new ReviewEvidence(
+            Guid.NewGuid(),
+            ReviewVerdict.Reject,
+            "The regression test is missing.",
+            [new ReviewFinding("src/App.cs", 12, ReviewFindingSeverity.Major, "Add the regression test.")],
+            "Add the regression test.",
+            null,
+            null,
+            "reviewer",
+            "Reviewer",
+            "ses_review",
+            "abcdef0123456789abcdef0123456789abcdef01",
+            "src/App.cs | 1 +",
+            OfficeTestSupport.Now);
+        var detail = BuildDetail(review, decision: null);
+        var service = new RecordingReviewService();
+        await using var renderer = CreateRenderer(service);
+        var component = await renderer.RenderAsync<ReviewPanel>(Parameters(detail, EventCallback.Empty));
+        var html = renderer.GetHtml(component.ComponentId);
+
+        Assert.Contains("data-can-decide=\"false\"", html);
+        Assert.Contains("data-testid=\"review-auto-retry\"", html);
+        Assert.Contains("automatically", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("data-testid=\"review-approve\"", html);
+        Assert.DoesNotContain("data-testid=\"review-reject\"", html);
+        Assert.DoesNotContain("data-testid=\"review-feedback\"", html);
     }
 
     [Fact]

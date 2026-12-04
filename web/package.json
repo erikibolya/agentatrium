@@ -12,7 +12,9 @@
     "build:js": "esbuild src/office-pixel.ts --bundle --format=esm --outfile=../src/AgentAtrium.Web/wwwroot/js/office-pixel.js --minify",
     "watch:js": "esbuild src/office-pixel.ts --bundle --format=esm --outfile=../src/AgentAtrium.Web/wwwroot/js/office-pixel.js --watch",
     "build": "npm run build:css && npm run build:js",
-    "dev": "concurrently \"npm:watch:css\" \"npm:watch:js\""
+    "dev": "concurrently \"npm:watch:css\" \"npm:watch:js\"",
+    "build:geometry-test": "esbuild src/office-geometry.ts --bundle --format=esm --outfile=test-dist/office-geometry.mjs",
+    "test": "npm run build:geometry-test && node --test test/office-geometry.test.mjs"
   },
   "devDependencies": {
     "@tailwindcss/cli": "^4.1.0",
