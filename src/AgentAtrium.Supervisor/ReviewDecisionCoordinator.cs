@@ -88,6 +88,7 @@ public sealed class ReviewDecisionCoordinator(
 {
     private const int FeedbackCapBytes = 4 * 1024;
     private const int StopDetailCapBytes = 4 * 1024;
+    private const int ErrorCapBytes = 2000;
 
     public const string TransitionedEventType = "task.transitioned";
 
@@ -216,6 +217,12 @@ public sealed class ReviewDecisionCoordinator(
             return ReviewDecisionOutcome.Success("A review decision is already persisted for this run.");
         }
 
+        if (review.Outcome == ReviewGateOutcome.Error &&
+            ReviewErrorCodes.IsInfrastructure(review.ErrorCode))
+        {
+            return await ApplyReviewInfrastructureFailureAsync(context, review, cancellationToken);
+        }
+
         if (approvals.Review is null)
         {
             return ReviewDecisionOutcome.Failed(
@@ -255,6 +262,162 @@ public sealed class ReviewDecisionCoordinator(
             feedback: null,
             automatic: true,
             cancellationToken);
+    }
+
+    /// <summary>
+    /// Handles a reviewer session that could not run because the worker/OpenCode lane timed out or
+    /// was unavailable. The completed run is never returned to the queue: the task stays in Review
+    /// with a backoff and the reviewer is retried on the separate infrastructure budget. Only after
+    /// <c>Supervisor:MaxInfrastructureFailures</c> is the task blocked, with a clear reason.
+    /// </summary>
+    private async Task<ReviewDecisionOutcome> ApplyReviewInfrastructureFailureAsync(
+        ReviewContext context,
+        ReviewGateResult review,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var failures = context.Task.InfrastructureAttempts + 1;
+        var maximum = Math.Max(1, options.Value.MaxInfrastructureFailures);
+        var reason = review.ErrorCode ?? ReviewErrorCodes.InfrastructureFailed;
+        var message = string.IsNullOrWhiteSpace(review.Error)
+            ? "The reviewer did not run."
+            : review.Error.Trim();
+
+        if (failures >= maximum)
+        {
+            var detail = Cap(
+                $"The task is blocked after {failures} of {maximum} reviewer infrastructure failures; the completed run was kept but the reviewer could not run. {reason}: {message}",
+                StopDetailCapBytes);
+
+            var applied = await ExecuteInTransactionAsync(
+                async (db, ct) =>
+                {
+                    var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                        $"""
+                        UPDATE "TaskItems"
+                        SET "Status" = {"Blocked"},
+                            "AvailableAt" = {now},
+                            "LeaseOwner" = NULL,
+                            "LeaseUntil" = NULL,
+                            "StartedAt" = NULL,
+                            "CompletedAt" = NULL,
+                            "StopReason" = {TaskStopReason.InfrastructureFailed.ToString()},
+                            "StopDetail" = {detail},
+                            "InfrastructureAttempts" = {failures}
+                        WHERE "Id" = {context.Task.Id}
+                          AND "Status" = {"Review"}
+                        """,
+                        ct);
+
+                    return new TransactionStep<bool>(taskRows == 1, taskRows == 1);
+                },
+                cancellationToken);
+
+            if (!applied)
+            {
+                return ReviewDecisionOutcome.Failed(
+                    ReviewDecisionFailure.Conflict,
+                    "The task changed while the reviewer infrastructure failure was being blocked.");
+            }
+
+            await EmitSafeAsync(
+                context.Run.Id,
+                TransitionedEventType,
+                new
+                {
+                    taskId = context.Task.Id,
+                    from = "Review",
+                    to = "Blocked",
+                    actor = ReviewActors.Supervisor,
+                    reason = "review.infrastructure_failed",
+                    automatic = true,
+                    detail,
+                    stopReason = TaskStopReason.InfrastructureFailed.ToString(),
+                    infrastructureFailures = failures,
+                    maxInfrastructureFailures = maximum,
+                    infrastructure = true,
+                    errorCode = reason,
+                    error = Cap(message, ErrorCapBytes),
+                    runId = context.Run.Id
+                },
+                CancellationToken.None);
+
+            await EmitSafeAsync(
+                context.Run.Id,
+                "review.infrastructure_failure",
+                new
+                {
+                    taskId = context.Task.Id,
+                    blocked = true,
+                    infrastructureFailures = failures,
+                    maxInfrastructureFailures = maximum,
+                    errorCode = reason,
+                    error = Cap(message, ErrorCapBytes)
+                },
+                CancellationToken.None);
+
+            signal.Signal();
+            supervisorEvents.NotifyChanged();
+
+            logger.LogError(
+                "Reviewer infrastructure failed {Failures} of {MaxFailures} times for run {RunId}; the task is blocked: {Error}",
+                failures,
+                maximum,
+                context.Run.Id,
+                message);
+
+            return ReviewDecisionOutcome.Success(detail, applied: true);
+        }
+
+        var availableAt = now + TimeSpan.FromSeconds(options.Value.RetryBackoffSeconds);
+        var retryDetail = Cap(
+            $"The reviewer hit infrastructure failure {failures} of {maximum} ({reason}); the completed run stays in Review and the reviewer will retry after {availableAt:O}. {message}",
+            StopDetailCapBytes);
+
+        await using (var db = await factory.CreateDbContextAsync(cancellationToken))
+        {
+            var rows = await db.Database.ExecuteSqlInterpolatedAsync(
+                $"""
+                UPDATE "TaskItems"
+                SET "InfrastructureAttempts" = {failures},
+                    "AvailableAt" = {availableAt}
+                WHERE "Id" = {context.Task.Id}
+                  AND "Status" = {"Review"}
+                """,
+                cancellationToken);
+
+            if (rows != 1)
+            {
+                return ReviewDecisionOutcome.Failed(
+                    ReviewDecisionFailure.Conflict,
+                    "The task changed while the reviewer infrastructure failure was being recorded.");
+            }
+        }
+
+        await EmitSafeAsync(
+            context.Run.Id,
+            "review.infrastructure_failure",
+            new
+            {
+                taskId = context.Task.Id,
+                blocked = false,
+                infrastructureFailures = failures,
+                maxInfrastructureFailures = maximum,
+                errorCode = reason,
+                error = Cap(message, ErrorCapBytes),
+                availableAt
+            },
+            CancellationToken.None);
+
+        logger.LogWarning(
+            "Reviewer infrastructure failed {Failures} of {MaxFailures} times for run {RunId}; the completed run stays in Review and the reviewer retries after {AvailableAt}: {Error}",
+            failures,
+            maximum,
+            context.Run.Id,
+            availableAt,
+            message);
+
+        return ReviewDecisionOutcome.Success(retryDetail, applied: true);
     }
 
     private async Task<ReviewDecisionOutcome> ApproveCoreAsync(
@@ -667,7 +830,11 @@ public sealed class ReviewDecisionCoordinator(
             ? reviewerVerdict == ReviewVerdict.Error ? "Reviewer error: " : "Reviewer feedback: "
             : "Human feedback: ";
         var now = time.GetUtcNow();
-        var block = task.Attempts >= task.MaxAttempts;
+
+        // The review budget is the normal agent budget, never the monotonic claim counter: an
+        // infrastructure retry gives AgentAttempts back but still advances Attempts, so comparing
+        // Attempts here would block a task that still has agent attempts left.
+        var block = task.AgentAttempts >= task.MaxAttempts;
         var target = block ? WorkItemStatus.Blocked : WorkItemStatus.Ready;
         var availableAt = block
             ? now
@@ -677,8 +844,8 @@ public sealed class ReviewDecisionCoordinator(
         var detail = Cap(
             block
                 ? automatic
-                    ? $"Review did not pass at attempt {task.Attempts} of {task.MaxAttempts}; the task is blocked and needs a human. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
-                    : $"Review rejected at attempt {task.Attempts} of {task.MaxAttempts}; the task is blocked and needs a human. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
+                    ? $"Review did not pass at attempt {task.AgentAttempts} of {task.MaxAttempts}; the task is blocked and needs a human. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
+                    : $"Review rejected at attempt {task.AgentAttempts} of {task.MaxAttempts}; the task is blocked and needs a human. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
                 : automatic
                     ? $"The reviewer did not approve; the task returns to Ready for another attempt. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
                     : $"Review rejected; the task returns to Ready for another attempt. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}",

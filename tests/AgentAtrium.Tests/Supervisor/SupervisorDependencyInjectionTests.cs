@@ -113,6 +113,8 @@ public sealed class SupervisorDependencyInjectionTests
             ["Supervisor:RequireNonEmptyDiff"] = "false",
             ["Supervisor:AutoCompleteReview"] = "false",
             ["Supervisor:ReviewTimeoutSeconds"] = "31",
+            ["Supervisor:OpenCodeCommandTimeoutSeconds"] = "37",
+            ["Supervisor:MaxInfrastructureFailures"] = "41",
             ["Supervisor:ReviewerRoleName"] = "Gate Reviewer"
         });
 
@@ -132,6 +134,8 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.False(options.RequireNonEmptyDiff);
         Assert.False(options.AutoCompleteReview);
         Assert.Equal(31, options.ReviewTimeoutSeconds);
+        Assert.Equal(37, options.OpenCodeCommandTimeoutSeconds);
+        Assert.Equal(41, options.MaxInfrastructureFailures);
         Assert.Equal("Gate Reviewer", options.ReviewerRoleName);
     }
 
@@ -155,6 +159,8 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.True(options.RequireNonEmptyDiff);
         Assert.False(options.AutoCompleteReview);
         Assert.Equal(900, options.ReviewTimeoutSeconds);
+        Assert.Equal(600, options.OpenCodeCommandTimeoutSeconds);
+        Assert.Equal(5, options.MaxInfrastructureFailures);
         Assert.Equal("Reviewer", options.ReviewerRoleName);
     }
 
@@ -175,6 +181,9 @@ public sealed class SupervisorDependencyInjectionTests
     [InlineData("Supervisor:MaxConcurrentRuns", "-1")]
     [InlineData("Supervisor:MaxConcurrentRuns", "33")]
     [InlineData("Supervisor:ReviewTimeoutSeconds", "0")]
+    [InlineData("Supervisor:OpenCodeCommandTimeoutSeconds", "0")]
+    [InlineData("Supervisor:OpenCodeCommandTimeoutSeconds", "-1")]
+    [InlineData("Supervisor:MaxInfrastructureFailures", "0")]
     [InlineData("Supervisor:ReviewerRoleName", "")]
     [InlineData("Supervisor:ReviewerRoleName", "   ")]
     public void AddAtriumSupervisor_RejectsInvalidOptions(string key, string value)

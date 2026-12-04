@@ -429,6 +429,15 @@ public sealed class SupervisorLoop(
             .Where(run => run.Task.ProjectId == projectId
                 && TerminalRunStatuses.Contains(run.Status));
 
+        // Infrastructure failures are retried on their own task budget and must not stop the
+        // project loop as a repeated agent failure. A genuine agent/verify/worktree failure still
+        // counts; the task itself blocks after Supervisor:MaxInfrastructureFailures.
+        var infrastructureReason = RunFailureReason.Infrastructure.ToString();
+        var timeoutReason = RunFailureReason.Timeout.ToString();
+        recentRuns = recentRuns.Where(run =>
+            run.FailureReason != infrastructureReason &&
+            run.FailureReason != timeoutReason);
+
         if (loop.StartedAt is { } startedAt)
         {
             recentRuns = recentRuns.Where(run => run.StartedAt >= startedAt);
@@ -631,11 +640,13 @@ public sealed class SupervisorLoop(
             .SingleOrDefaultAsync(cancellationToken);
 
         var candidates = await LoadReviewCandidatesAsync(projectId, cancellationToken);
+        var now = time.GetUtcNow();
         var candidate = candidates.FirstOrDefault(row =>
         {
             if (row.LatestRunStatus != RunStatus.Succeeded ||
                 row.LatestRunId is null ||
-                row.HasDecision)
+                row.HasDecision ||
+                row.AvailableAt > now)
             {
                 return false;
             }
@@ -683,6 +694,7 @@ public sealed class SupervisorLoop(
             .Select(task => new
             {
                 task.Id,
+                task.AvailableAt,
                 LatestRun = task.Runs
                     .OrderByDescending(run => run.Attempt)
                     .ThenByDescending(run => run.StartedAt)
@@ -712,6 +724,7 @@ public sealed class SupervisorLoop(
                 var review = ReviewJson.Deserialize<ReviewApprovalPayload>(row.LatestRun?.ReviewPayloadJson);
                 return new ReviewCandidate(
                     row.Id,
+                    row.AvailableAt,
                     row.LatestRun?.Id,
                     row.LatestRun?.Status,
                     row.LatestRun?.HasReview ?? false,
@@ -723,6 +736,7 @@ public sealed class SupervisorLoop(
 
     private sealed record ReviewCandidate(
         Guid TaskId,
+        DateTimeOffset AvailableAt,
         Guid? LatestRunId,
         RunStatus? LatestRunStatus,
         bool HasReview,

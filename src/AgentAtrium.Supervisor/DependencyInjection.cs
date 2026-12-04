@@ -54,6 +54,12 @@ public static class DependencyInjection
                 options => options.ReviewTimeoutSeconds > 0,
                 "Supervisor:ReviewTimeoutSeconds must be positive.")
             .Validate(
+                options => options.OpenCodeCommandTimeoutSeconds > 0,
+                "Supervisor:OpenCodeCommandTimeoutSeconds must be positive.")
+            .Validate(
+                options => options.MaxInfrastructureFailures > 0,
+                "Supervisor:MaxInfrastructureFailures must be positive.")
+            .Validate(
                 options => !string.IsNullOrWhiteSpace(options.ReviewerRoleName),
                 "Supervisor:ReviewerRoleName must not be empty.")
             // Supervisor:AutoCompleteReview is a legacy emergency boolean with no invalid value.

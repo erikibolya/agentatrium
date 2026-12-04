@@ -709,6 +709,12 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
         CancellationToken cancellationToken = default) =>
         inner.RequeueAsync(claim, availableAt, cancellationToken);
 
+    public Task<bool> RequeueInfrastructureAsync(
+        TaskClaim claim,
+        DateTimeOffset availableAt,
+        CancellationToken cancellationToken = default) =>
+        inner.RequeueInfrastructureAsync(claim, availableAt, cancellationToken);
+
     public Task<bool> BlockAsync(
         TaskClaim claim,
         TaskStopReason reason,

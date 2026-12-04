@@ -126,7 +126,27 @@ public sealed class TaskItem
     public string AcceptanceCriteria { get; set; } = string.Empty;
     public WorkItemStatus Status { get; set; } = WorkItemStatus.Backlog;
     public int Priority { get; set; } = 3;
+
+    /// <summary>
+    /// Monotonic claim sequence and the run's <see cref="Run.Attempt"/>. It grows with every claim
+    /// (including an infrastructure retry) so the run history and the lease guard stay unique.
+    /// User-visible agent attempts are counted by <see cref="AgentAttempts"/>.
+    /// </summary>
     public int Attempts { get; set; }
+
+    /// <summary>
+    /// Normal agent attempts. A claim increments it, and a requeue after an infrastructure failure
+    /// gives the attempt back, so a worker/OpenCode outage does not spend the task's agent budget.
+    /// </summary>
+    public int AgentAttempts { get; set; }
+
+    /// <summary>
+    /// Consecutive infrastructure failures (worker, OpenCode, command lane or run/review timeout).
+    /// The supervisor blocks the task only after <c>Supervisor:MaxInfrastructureFailures</c>, with
+    /// a separate budget from <see cref="AgentAttempts"/>.
+    /// </summary>
+    public int InfrastructureAttempts { get; set; }
+
     public int MaxAttempts { get; set; } = 3;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset AvailableAt { get; set; } = DateTimeOffset.UtcNow;
