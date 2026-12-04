@@ -68,6 +68,20 @@ public sealed class SupervisorOptions
     public int ReviewTimeoutSeconds { get; set; } = 900;
 
     /// <summary>
+    /// Deadline for one OpenCode command sent to a worker (create session, set agent, prompt,
+    /// messages, stats, diff, interrupt). Default 600 seconds; the previous fixed two minutes was
+    /// too short for a loaded worker to create a session.
+    /// </summary>
+    public int OpenCodeCommandTimeoutSeconds { get; set; } = 600;
+
+    /// <summary>
+    /// Consecutive infrastructure failures (worker/OpenCode lane timeout or unavailability, or a
+    /// run/reviewer deadline) allowed before a task is blocked. Default 5. Infrastructure failures
+    /// never spend the task's normal <see cref="AgentAtrium.Core.Domain.TaskItem.MaxAttempts"/>.
+    /// </summary>
+    public int MaxInfrastructureFailures { get; set; } = 5;
+
+    /// <summary>
     /// The role name used for the read-only reviewer session. The seed ships a role named
     /// <c>Reviewer</c>; a deployment can rename it here. A missing role is a typed review error,
     /// never a fabricated approval.

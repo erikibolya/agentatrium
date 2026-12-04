@@ -75,6 +75,9 @@ public enum TaskStopReason
     EmptyDiff,
     SessionDirectory,
 
+    /// <summary>The run or reviewer could not execute because the worker/OpenCode lane failed repeatedly.</summary>
+    InfrastructureFailed,
+
     /// <summary>Autonomous review could not merge the approved run; a human must resolve the branch.</summary>
     ReviewMergeFailed
 }

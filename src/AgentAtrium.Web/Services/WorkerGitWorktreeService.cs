@@ -240,7 +240,7 @@ public sealed class WorkerGitWorktreeService(
         }
         catch (WorkerUnavailableException ex)
         {
-            throw new WorktreeException(WorktreeFailureReason.CommandFailed, ex.Message);
+            throw new WorktreeException(WorktreeFailureReason.WorkerUnavailable, ex.Message);
         }
         catch (WorkerCommandFailedException ex)
         {
@@ -272,7 +272,7 @@ public sealed class WorkerGitWorktreeService(
         }
         catch (WorkerUnavailableException ex)
         {
-            throw new WorktreeException(WorktreeFailureReason.CommandFailed, ex.Message);
+            throw new WorktreeException(WorktreeFailureReason.WorkerUnavailable, ex.Message);
         }
         catch (WorkerCommandFailedException ex)
         {

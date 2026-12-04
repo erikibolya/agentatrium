@@ -489,6 +489,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         {
             var task = await db.TaskItems.SingleAsync(row => row.Id == scenario.Task.Id);
             task.Attempts = 2;
+            task.AgentAttempts = 2;
             db.Runs.Add(new Run
             {
                 TaskId = task.Id,
@@ -607,8 +608,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             repo,
             reviewerVerdict: ReviewVerdict.Error,
             reviewerFeedback: string.Empty,
-            reviewerErrorCode: "ReviewTimeout",
-            reviewerError: "The reviewer did not become idle.");
+            reviewerErrorCode: "MalformedVerdict",
+            reviewerError: "The reviewer output was not a valid verdict.");
         var clock = new ManualTimeProvider(ClockNow);
         var options = new SupervisorOptions
         {
@@ -620,8 +621,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             ReviewGateOutcome.Error,
             scenario.ReviewApproval.Id,
             null,
-            "ReviewTimeout",
-            "The reviewer did not become idle.",
+            "MalformedVerdict",
+            "The reviewer output was not a valid verdict.",
             null);
 
         var result = await coordinator.ApplyGateResultAsync(
@@ -639,8 +640,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
         var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
         Assert.Equal(ReviewActors.Supervisor, payload.Actor);
-        Assert.Equal("ReviewTimeout", payload.ReviewerErrorCode);
-        Assert.Equal("The reviewer did not become idle.", payload.ReviewerError);
+        Assert.Equal("MalformedVerdict", payload.ReviewerErrorCode);
+        Assert.Equal("The reviewer output was not a valid verdict.", payload.ReviewerError);
 
         var factory = Database.CreateFactory();
         var queue = new DapperTaskQueue(factory, clock);
@@ -676,7 +677,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         var retryRun = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == retry.RunId!.Value);
         Assert.Contains("the reviewer failed", retryRun.PromptText, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Reviewer verdict: Error", retryRun.PromptText);
-        Assert.Contains("Reviewer error: ReviewTimeout — The reviewer did not become idle.", retryRun.PromptText);
+        Assert.Contains("Reviewer error: MalformedVerdict — The reviewer output was not a valid verdict.", retryRun.PromptText);
     }
 
     [Fact]

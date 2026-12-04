@@ -64,6 +64,18 @@ public interface ITaskQueue
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Returns a claimed task to <see cref="WorkItemStatus.Ready"/> after an infrastructure
+    /// failure. The normal <see cref="TaskItem.AgentAttempts"/> budget is not spent: the claim's
+    /// agent attempt is given back and <see cref="TaskItem.InfrastructureAttempts"/> is incremented
+    /// by one. The task is held back until <paramref name="availableAt"/>.
+    /// </summary>
+    /// <returns><c>false</c> when the owner or claim no longer matches.</returns>
+    Task<bool> RequeueInfrastructureAsync(
+        TaskClaim claim,
+        DateTimeOffset availableAt,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Moves a claimed task to <see cref="WorkItemStatus.Blocked"/>, clears the lease and records
     /// why it left the queue.
     /// </summary>

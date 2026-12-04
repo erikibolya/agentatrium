@@ -796,10 +796,15 @@ public sealed class RunLifecycle(
         TaskClaim claim,
         CancellationToken cancellationToken)
     {
+        if (RunFailureClassifier.IsInfrastructure(outcome.FailureReason))
+        {
+            return await ApplyInfrastructureFailureAsync(outcome, claim, cancellationToken);
+        }
+
         var now = time.GetUtcNow();
         var run = await LoadRunAsync(outcome.RunId, cancellationToken);
         var configurationFailure = IsConfigurationFailure(outcome.FailureReason);
-        var exhausted = claim.Attempt >= claim.Task.MaxAttempts;
+        var exhausted = claim.Task.AgentAttempts >= claim.Task.MaxAttempts;
         var block = configurationFailure || exhausted;
         var detail = BuildFailureDetail(outcome, claim, configurationFailure, block);
 
@@ -912,6 +917,150 @@ public sealed class RunLifecycle(
     }
 
     /// <summary>
+    /// Applies an infrastructure failure (worker/OpenCode lane timeout or unavailability, or a run
+    /// deadline). The normal agent attempt is given back, the infrastructure counter advances, the
+    /// task is requeued with the retry backoff and the agent returns to Idle. Only when the
+    /// separate infrastructure budget is exhausted does the task block, with a clear
+    /// <see cref="TaskStopReason.InfrastructureFailed"/> detail.
+    /// </summary>
+    private async Task<RunLifecycleResult> ApplyInfrastructureFailureAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var run = await LoadRunAsync(outcome.RunId, cancellationToken);
+        var failures = claim.Task.InfrastructureAttempts + 1;
+        var maximum = Math.Max(1, options.Value.MaxInfrastructureFailures);
+        var reason = FailureReasonName(outcome);
+        var status = outcome.Status?.ToString() ?? "NotStarted";
+        var block = failures >= maximum;
+
+        var detail = CapText(
+            (block
+                ? $"The task is blocked after {failures} of {maximum} infrastructure failures ({status} / {reason}); the worker or OpenCode lane must be fixed before a retry. "
+                : $"Attempt {claim.Task.AgentAttempts} of {claim.Task.MaxAttempts} could not run because of an infrastructure failure ({status} / {reason}); the agent attempt was not spent and the task is returned to the queue. ")
+            + (string.IsNullOrWhiteSpace(outcome.Feedback) ? string.Empty : outcome.Feedback.Trim()),
+            StopDetailCapBytes);
+
+        if (block)
+        {
+            var from = WorkItemStatus.Running;
+            var to = PlanTransition(from, WorkItemStatus.Blocked);
+
+            var applied = await queue.BlockAsync(
+                claim,
+                TaskStopReason.InfrastructureFailed,
+                detail,
+                cancellationToken);
+            if (!applied)
+            {
+                return await GuardRejected(outcome, claim, "block");
+            }
+
+            var agent = await UpdateAgentForFailureAsync(run, AgentState.Error, now, CancellationToken.None);
+
+            await EmitSafeAsync(
+                outcome.RunId,
+                TransitionedEventType,
+                new
+                {
+                    taskId = claim.TaskId,
+                    from = from.ToString(),
+                    to = to.ToString(),
+                    actor = SupervisorActor,
+                    reason,
+                    stopReason = TaskStopReason.InfrastructureFailed.ToString(),
+                    detail,
+                    attempt = claim.Attempt,
+                    agentAttempt = claim.Task.AgentAttempts,
+                    infrastructureFailures = failures,
+                    maxInfrastructureFailures = maximum,
+                    infrastructure = true,
+                    runId = outcome.RunId,
+                    agentId = run?.AgentInstanceId,
+                    costUsd = agent.CostAddedUsd
+                },
+                CancellationToken.None);
+
+            logger.LogWarning(
+                "Task {TaskId} is blocked after {Failures} of {MaxFailures} infrastructure failures: {Detail}",
+                claim.TaskId,
+                failures,
+                maximum,
+                detail);
+
+            return new RunLifecycleResult
+            {
+                Action = RunLifecycleAction.Blocked,
+                FromStatus = from,
+                ToStatus = to,
+                StopReason = TaskStopReason.InfrastructureFailed,
+                Detail = detail,
+                RunId = outcome.RunId,
+                AgentUpdated = agent.Updated,
+                CostAddedUsd = agent.CostAddedUsd
+            };
+        }
+
+        var retryFrom = WorkItemStatus.Running;
+        var retryTo = PlanTransition(retryFrom, WorkItemStatus.Ready);
+        var availableAt = now + TimeSpan.FromSeconds(options.Value.RetryBackoffSeconds);
+
+        var requeued = await queue.RequeueInfrastructureAsync(claim, availableAt, cancellationToken);
+        if (!requeued)
+        {
+            return await GuardRejected(outcome, claim, "requeue");
+        }
+
+        var retryAgent = await UpdateAgentForFailureAsync(run, AgentState.Idle, now, CancellationToken.None);
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            TransitionedEventType,
+            new
+            {
+                taskId = claim.TaskId,
+                from = retryFrom.ToString(),
+                to = retryTo.ToString(),
+                actor = SupervisorActor,
+                reason,
+                stopReason = (string?)null,
+                detail,
+                attempt = claim.Attempt,
+                agentAttempt = claim.Task.AgentAttempts,
+                infrastructureFailures = failures,
+                maxInfrastructureFailures = maximum,
+                infrastructure = true,
+                availableAt,
+                runId = outcome.RunId,
+                agentId = run?.AgentInstanceId,
+                costUsd = retryAgent.CostAddedUsd
+            },
+            CancellationToken.None);
+
+        logger.LogWarning(
+            "Task {TaskId} hit infrastructure failure {Failures} of {MaxFailures} ({Reason}); requeued until {AvailableAt} without spending an agent attempt: {Detail}",
+            claim.TaskId,
+            failures,
+            maximum,
+            reason,
+            availableAt,
+            detail);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.Retried,
+            FromStatus = retryFrom,
+            ToStatus = retryTo,
+            Detail = detail,
+            RunId = outcome.RunId,
+            AgentUpdated = retryAgent.Updated,
+            CostAddedUsd = retryAgent.CostAddedUsd
+        };
+    }
+
+    /// <summary>
     /// <see cref="RunFailureReason.ActiveRunExists"/> is not a task failure: another run owns the
     /// task. Return it to the queue with a backoff and never touch an agent (there is no run and
     /// no cost). An exhausted attempt budget is left for lease recovery to block as
@@ -923,7 +1072,7 @@ public sealed class RunLifecycle(
     {
         var now = time.GetUtcNow();
 
-        if (claim.Attempt >= claim.Task.MaxAttempts)
+        if (claim.Task.AgentAttempts >= claim.Task.MaxAttempts)
         {
             logger.LogWarning(
                 "Task {TaskId} attempt {Attempt} hit an active run and has no attempts left; leaving it to lease recovery instead of blocking it here.",
@@ -1150,6 +1299,7 @@ public sealed class RunLifecycle(
         {
             RunFailureReason.VerifyFailed => TaskStopReason.VerifyFailed,
             RunFailureReason.Timeout => TaskStopReason.Timeout,
+            RunFailureReason.Infrastructure => TaskStopReason.InfrastructureFailed,
             RunFailureReason.WorktreeFailed => TaskStopReason.WorktreeFailed,
             RunFailureReason.OpenCodeFailed => TaskStopReason.OpenCodeFailed,
             RunFailureReason.EmptyDiff => TaskStopReason.EmptyDiff,

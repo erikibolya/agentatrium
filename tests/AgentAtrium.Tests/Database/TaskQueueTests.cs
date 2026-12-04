@@ -1078,6 +1078,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
         graph.Task.Attempts = attempts;
+        graph.Task.AgentAttempts = attempts;
         graph.Task.MaxAttempts = maxAttempts;
         await db.SaveChangesAsync();
         return graph;

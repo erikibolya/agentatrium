@@ -86,6 +86,7 @@ internal static class ReviewScenarioFactory
             Status = taskStatus,
             Priority = 1,
             Attempts = attempts,
+            AgentAttempts = attempts,
             MaxAttempts = maxAttempts,
             CreatedAt = now,
             AvailableAt = now.AddMinutes(-1),

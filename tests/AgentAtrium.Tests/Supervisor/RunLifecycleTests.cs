@@ -503,6 +503,89 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
+    public async Task Apply_TimeoutAtTheLastAgentAttempt_RequeuesWithoutSpendingTheAttempt()
+    {
+        // Attempt 3 of 3 is claimed; the run hits the run deadline. The old lifecycle treated the
+        // TimedOut run as a normal failure and blocked at the exhausted attempt budget.
+        var graph = await SeedGraphAsync(maxAttempts: 3, attempts: 2);
+        var claim = await ClaimAsync(graph);
+        Assert.Equal(3, claim.Attempt);
+        Assert.Equal(3, claim.Task.AgentAttempts);
+
+        var run = await PersistFailedRunAsync(
+            graph,
+            claim,
+            RunStatus.TimedOut,
+            RunFailureReason.Timeout,
+            cost: 0.2m,
+            feedback: "The run did not become idle within 1800 seconds.");
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.Retried, result.Action);
+        Assert.Equal(WorkItemStatus.Ready, result.ToStatus);
+        Assert.Null(result.StopReason);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(3, task.Attempts);
+        Assert.Equal(2, task.AgentAttempts);
+        Assert.Equal(1, task.InfrastructureAttempts);
+        Assert.Equal(Clock.AddSeconds(BackoffSeconds), task.AvailableAt);
+        Assert.Null(task.StopReason);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+
+        var transition = Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == RunLifecycle.TransitionedEventType);
+        using var payload = JsonDocument.Parse(transition.PayloadJson);
+        Assert.Equal("Timeout", payload.RootElement.GetProperty("reason").GetString());
+        Assert.True(payload.RootElement.GetProperty("infrastructure").GetBoolean());
+        Assert.Equal(1, payload.RootElement.GetProperty("infrastructureFailures").GetInt32());
+        Assert.Equal("Ready", payload.RootElement.GetProperty("to").GetString());
+    }
+
+    [Fact]
+    public async Task Apply_RepeatedInfrastructureFailure_BlocksWithAClearInfrastructureReason()
+    {
+        var graph = await SeedGraphAsync(maxAttempts: 3, attempts: 1);
+        graph.Task.InfrastructureAttempts = 4;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.TaskItems.Update(graph.Task);
+            await db.SaveChangesAsync();
+        }
+
+        var claim = await ClaimAsync(graph);
+        var run = await PersistFailedRunAsync(
+            graph,
+            claim,
+            RunStatus.Failed,
+            RunFailureReason.Infrastructure,
+            cost: 0.1m,
+            feedback: "The worker did not finish 'opencode.createSession' in 600 seconds.");
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.Blocked, result.Action);
+        Assert.Equal(TaskStopReason.InfrastructureFailed, result.StopReason);
+        Assert.Contains("infrastructure failures", result.Detail, StringComparison.OrdinalIgnoreCase);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.InfrastructureFailed, task.StopReason);
+        Assert.Contains("5 of 5", task.StopDetail, StringComparison.Ordinal);
+        Assert.Contains("opencode.createSession", task.StopDetail, StringComparison.Ordinal);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Error, agent.State);
+    }
+
+    [Fact]
     public async Task Apply_ActiveRunExists_RequeuesWithoutTouchingTheAgent()
     {
         var graph = await SeedGraphAsync();
@@ -817,6 +900,7 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
 
         graph.Task.MaxAttempts = maxAttempts;
         graph.Task.Attempts = attempts;
+        graph.Task.AgentAttempts = attempts;
 
         // The pre-run state the lifecycle must replace: normally the agent is visibly working
         // and already carries some of today's cost. A configuration failure that never starts a

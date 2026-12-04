@@ -28,6 +28,13 @@ public enum RunFailureReason
     /// <summary>The session did not become idle within <c>Supervisor:RunTimeoutSeconds</c>.</summary>
     Timeout,
 
+    /// <summary>
+    /// The run could not execute because the worker command lane or OpenCode was unavailable,
+    /// timed out or failed to transport a command. This is an infrastructure failure: it is
+    /// retried on the separate infrastructure budget and never spends the task's agent attempt.
+    /// </summary>
+    Infrastructure,
+
     /// <summary>The run produced no diff and <c>Supervisor:RequireNonEmptyDiff</c> is enabled.</summary>
     EmptyDiff,
 
