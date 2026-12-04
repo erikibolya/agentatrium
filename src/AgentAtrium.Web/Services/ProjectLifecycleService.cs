@@ -33,7 +33,7 @@ public sealed class ProjectLifecycleService(
     SupervisorSignal signal,
     SupervisorEvents events,
     TimeProvider time,
-    ILogger<ProjectLifecycleService> logger)
+    ILogger<ProjectLifecycleService> logger) : IProjectLifecycleService
 {
     private static readonly RunStatus[] ActiveRunStatuses =
     [

@@ -1,13 +1,16 @@
 @page "/settings"
 @page "/settings/{ProjectId:guid}"
 @using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Components.Projects
 @using AgentAtrium.Web.Models
 @inject ProjectSettingsService Settings
+@inject IProjectDirectory Directory
+@inject NavigationManager Navigation
 @inject ILogger<ProjectSettings> Logger
 
 <PageTitle>AgentAtrium — Settings</PageTitle>
 
-<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased">
+<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased" data-testid="project-settings-page">
     <header class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 backdrop-blur lg:px-6">
         <a href="/" class="flex items-center gap-3">
             <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
@@ -20,12 +23,12 @@
             <AppNavigation Current="settings" />
         </div>
         <div class="flex items-center gap-2">
-            <ProjectSwitcher ProjectId="@_settings?.ProjectId" />
+            <ProjectSwitcher ProjectId="@_settings?.ProjectId" RefreshToken="@_directoryVersion" />
             <a href="/" class="hidden rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">Back to board</a>
         </div>
     </header>
 
-    <main class="mx-auto max-w-6xl p-4 lg:p-6">
+    <main class="mx-auto max-w-6xl p-4 lg:p-6" inert="@(_dialogOpen ? "true" : null)">
         @if (_settings is null)
         {
             <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-6">
@@ -43,6 +46,21 @@
                 <p data-testid="settings-error" role="alert" class="mb-4 rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_error</p>
             }
 
+            @if (_settings.IsArchived)
+            {
+                <section data-testid="project-archived-banner"
+                         class="mb-4 rounded-3xl border border-amber-300/25 bg-amber-300/[0.06] p-4 lg:p-5">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-200/80">Archived project</p>
+                    <p class="mt-1 text-sm text-amber-100">
+                        Archived project. This is read-only history. Restore the project to run work again.
+                    </p>
+                    <p data-testid="project-readonly-history" class="mt-2 text-[11px] text-amber-200/80">
+                        The loop is stopped and all controls are read-only while this project is archived.
+                    </p>
+                </section>
+            }
+
+            <div data-testid="project-readonly" inert="@(_settings.IsArchived ? "true" : null)">
             <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -303,8 +321,75 @@
                     }
                 </div>
             </section>
+            </div>
+
+            <section data-testid="project-danger-zone"
+                     aria-describedby="project-danger-description"
+                     class="mt-4 rounded-3xl border border-red-300/20 bg-red-950/[0.18] p-5 lg:p-6">
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-red-300/80">Lifecycle</p>
+                <h2 class="mt-1 text-xl font-semibold text-white">Danger zone</h2>
+                <p id="project-danger-description" class="mt-2 max-w-3xl text-[11px] leading-5 text-red-100/80">
+                    Archive is reversible. Delete is permanent. Both actions are recorded with the human actor.
+                    Archive keeps every task, run, worktree and file as read-only history; delete removes the project
+                    row and the recorded workspace artifacts but never the repository checkout.
+                </p>
+
+                <div data-testid="project-lifecycle-status"
+                     data-state="@(_settings.IsArchived ? "archived" : "active")"
+                     data-archived-at="@_settings.ArchivedAt?.ToUniversalTime().ToString("O")"
+                     class="mt-4 flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-black/20 px-3 py-2">
+                    <span class="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[9px] uppercase tracking-[0.14em] text-slate-200">
+                        @(_settings.IsArchived ? "Archived" : "Active")
+                    </span>
+                    @if (_settings.ArchivedAt is { } archivedAt)
+                    {
+                        <span class="text-[11px] text-amber-100">@($"Archived {archivedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")}")</span>
+                    }
+                    <span data-testid="project-lifecycle-audit" class="text-[10px] text-slate-400">
+                        @(_settings.ArchivedAt is { } stamp
+                            ? $"Last lifecycle action: archived by human on {stamp.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")}."
+                            : "Last lifecycle action: none recorded.")
+                    </span>
+                </div>
+
+                <p data-testid="danger-human-only" class="mt-3 text-[10px] leading-5 text-red-200/70">
+                    Only a human can archive or delete a project. Agents, the supervisor and API clients cannot.
+                </p>
+
+                <div class="mt-4 flex flex-wrap gap-2">
+                    @if (_settings.IsArchived)
+                    {
+                        <button type="button"
+                                data-testid="danger-restore-project"
+                                aria-label="@($"Restore project {_settings.Name}")"
+                                class="@DangerButtonClass"
+                                @onclick="OpenRestoreAsync">Restore project</button>
+                    }
+                    else
+                    {
+                        <button type="button"
+                                data-testid="danger-archive-project"
+                                aria-label="@($"Archive project {_settings.Name}")"
+                                class="@DangerButtonClass"
+                                @onclick="OpenArchiveAsync">Archive project</button>
+                        <button type="button"
+                                data-testid="danger-delete-project"
+                                aria-label="@($"Delete project {_settings.Name} permanently")"
+                                class="@DangerButtonClass"
+                                @onclick="OpenDeleteAsync">Delete project permanently</button>
+                    }
+                </div>
+            </section>
         }
     </main>
+
+    <ProjectLifecycleDialog Open="@_dialogOpen"
+                            Action="@_dialogAction"
+                            Project="@(_dialogProject ?? new ProjectOption(Guid.Empty, string.Empty))"
+                            ReplacementOptions="@_replacementOptions"
+                            RequiresReplacement="@_requiresReplacement"
+                            OnClose="CloseDialog"
+                            OnCompleted="CompleteDialogAsync" />
 </div>
 
 @code {
@@ -330,13 +415,23 @@
     private string? _message;
     private string? _error;
     private bool _busy;
+    private ProjectOption? _dialogProject;
+    private ProjectLifecycleDialogAction _dialogAction;
+    private IReadOnlyList<ProjectOption> _replacementOptions = [];
+    private bool _requiresReplacement;
+    private bool _dialogOpen;
+    private int _directoryVersion;
+
+    /// <summary>The rendered settings view, exposed for interaction tests.</summary>
+    public ProjectSettingsView? CurrentSettings => _settings;
 
     protected override async Task OnParametersSetAsync()
     {
         await LoadAsync();
     }
 
-    private async Task LoadAsync()
+    /// <summary>Reload the persisted project after a lifecycle action.</summary>
+    public async Task LoadAsync()
     {
         try
         {
@@ -355,6 +450,9 @@
             _error = "Project settings could not be read from the database.";
         }
     }
+
+    /// <summary>Test seam: re-render after a method was called outside a Blazor event handler.</summary>
+    public Task RefreshUiAsync() => InvokeAsync(StateHasChanged);
 
     private void Apply(ProjectSettingsView settings)
     {
@@ -396,6 +494,101 @@
             Color = "#b8f36b",
             WorkerId = null
         };
+    }
+
+    /// <summary>Open the archive confirmation for the active project.</summary>
+    public async Task OpenArchiveAsync()
+    {
+        if (_settings is null)
+        {
+            return;
+        }
+
+        await OpenDialogAsync(ProjectLifecycleDialogAction.Archive);
+    }
+
+    /// <summary>Open the delete confirmation for the active project.</summary>
+    public async Task OpenDeleteAsync()
+    {
+        if (_settings is null)
+        {
+            return;
+        }
+
+        await OpenDialogAsync(ProjectLifecycleDialogAction.Delete);
+    }
+
+    /// <summary>Open the restore confirmation for the archived project.</summary>
+    public async Task OpenRestoreAsync()
+    {
+        if (_settings is null)
+        {
+            return;
+        }
+
+        await OpenDialogAsync(ProjectLifecycleDialogAction.Restore);
+    }
+
+    private async Task OpenDialogAsync(ProjectLifecycleDialogAction action)
+    {
+        if (_settings is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var active = await Directory.ListAsync();
+            var archived = await Directory.ListArchivedAsync();
+            var all = active.Concat(archived).ToArray();
+            var project = all.FirstOrDefault(candidate => candidate.Id == _settings.ProjectId) ??
+                          new ProjectOption(
+                              _settings.ProjectId,
+                              _settings.Name,
+                              _settings.RepoPath,
+                              _settings.DefaultBranch,
+                              _settings.WorktreeRoot,
+                              _settings.BudgetUsd,
+                              _settings.ArchivedAt);
+
+            _dialogProject = project;
+            _dialogAction = action;
+            _replacementOptions = all.Where(candidate => candidate.Id != project.Id).ToArray();
+            _requiresReplacement = action == ProjectLifecycleDialogAction.Delete &&
+                                   !project.IsArchived &&
+                                   !active.Any(candidate => candidate.Id != project.Id);
+            _dialogOpen = true;
+            _message = null;
+            _error = null;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Project lifecycle options could not be read.");
+            _error = "The project lifecycle options could not be read from the database.";
+        }
+    }
+
+    private void CloseDialog()
+    {
+        _dialogOpen = false;
+        _directoryVersion++;
+    }
+
+    /// <summary>Apply the outcome of a confirmed dialog after the dialog has called the service.</summary>
+    public async Task CompleteDialogAsync(ProjectLifecycleDialogOutcome outcome)
+    {
+        _message = outcome.Message;
+        _dialogOpen = false;
+        await LoadAsync();
+        _directoryVersion++;
+
+        if (outcome.Action == ProjectLifecycleDialogAction.Delete)
+        {
+            var target = outcome.ReplacementProjectId is { } replacement && replacement != Guid.Empty
+                ? $"/?project={replacement}"
+                : "/projects";
+            Navigation.NavigateTo(target);
+        }
     }
 
     public async Task SaveProjectAsync()
