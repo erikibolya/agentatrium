@@ -5,9 +5,11 @@ using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.OpenCode;
+using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Web.Services;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -46,7 +48,8 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
             Database.CreateFactory(),
             commands,
             new StubHttpClientFactory(),
-            NullLogger<OpenCodeRunApi>.Instance);
+            NullLogger<OpenCodeRunApi>.Instance,
+            Options.Create(new SupervisorOptions { OpenCodeCommandTimeoutSeconds = 42 }));
 
         var create = router.CreateSessionAsync("/server/worktree", "Milo · test");
         var createCommand = await NextAsync(commands, created.Worker.Id);
@@ -54,6 +57,9 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
         using (var payload = JsonDocument.Parse(createCommand.PayloadJson))
         {
             Assert.Equal("/server/worktree", payload.RootElement.GetProperty("directory").GetString());
+            Assert.Equal(
+                42000,
+                payload.RootElement.GetProperty("timeoutMilliseconds").GetInt32());
         }
 
         Assert.True(await commands.CompleteAsync(

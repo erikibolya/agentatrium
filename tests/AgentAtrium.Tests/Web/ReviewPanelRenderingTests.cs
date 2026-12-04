@@ -138,8 +138,8 @@ public sealed class ReviewPanelRenderingTests(PostgresFixture fixture) : Databas
             Database,
             repo,
             reviewerVerdict: ReviewVerdict.Approve,
-            includeConflictFile: true);
-        repo.WriteFile(ReviewScenarioFactory.ConflictFile, "the main branch version\n");
+            deleteFileOnRun: "README.md");
+        repo.WriteFile("README.md", "# the main branch version\n");
         var commit = repo.Commit("test: conflicting main change");
         Assert.True(commit.Succeeded, commit.ToString());
 

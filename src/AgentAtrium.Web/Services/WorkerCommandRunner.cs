@@ -60,15 +60,15 @@ public sealed class WorkerCommandRunner(
         }
         catch (WorkerUnavailableException ex)
         {
-            return new CommandResult(-1, string.Empty, ex.Message, TimeSpan.Zero, false, false);
+            return new CommandResult(-1, string.Empty, ex.Message, TimeSpan.Zero, false, false, true);
         }
         catch (WorkerCommandFailedException ex)
         {
-            return new CommandResult(-1, string.Empty, ex.Message, TimeSpan.Zero, false, false);
+            return new CommandResult(-1, string.Empty, ex.Message, TimeSpan.Zero, false, false, true);
         }
         catch (WorkerCommandTimeoutException ex)
         {
-            return new CommandResult(-1, string.Empty, ex.Message, TimeSpan.Zero, true, false);
+            return new CommandResult(-1, string.Empty, ex.Message, TimeSpan.Zero, true, false, true);
         }
     }
 }

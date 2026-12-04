@@ -7,7 +7,8 @@ namespace AgentAtrium.Supervisor;
 /// <remarks>
 /// The queue claim uses <see cref="LeaseSeconds"/>; the executor uses the run and verify timeouts
 /// and <see cref="RequireNonEmptyDiff"/>; the lifecycle uses <see cref="RetryBackoffSeconds"/> and
-/// <see cref="AutoCompleteReview"/>. The supervisor loop uses <see cref="MaxLoopHours"/> through
+/// <see cref="AutoCompleteReview"/>; the review coordinator uses
+/// <see cref="IntegrationAttempts"/> before it blocks a conflicting merge. The supervisor loop uses <see cref="MaxLoopHours"/> through
 /// the durable deadline set by Start and <see cref="MaxConsecutiveFailures"/> for its repeated
 /// failure gate. The worker uses <see cref="PollIntervalSeconds"/> for its loop tick and
 /// <see cref="RecoveryIntervalSeconds"/> for expired-lease recovery.
@@ -36,6 +37,13 @@ public sealed class SupervisorOptions
 
     /// <summary>Upper bound for the project verify command. Default 900 seconds.</summary>
     public int VerifyTimeoutSeconds { get; set; } = 900;
+
+    /// <summary>
+    /// How many automatic integration attempts may merge the project default branch into a reviewed
+    /// run branch after a merge conflict, before the task blocks for a human. Zero disables the
+    /// recovery path. These attempts never increment the task's agent attempt budget. Default 2.
+    /// </summary>
+    public int IntegrationAttempts { get; set; } = 2;
 
     /// <summary>Wall-clock limit for one project loop. Default 8 hours.</summary>
     public int MaxLoopHours { get; set; } = 8;
@@ -66,6 +74,20 @@ public sealed class SupervisorOptions
 
     /// <summary>Upper bound for one reviewer OpenCode session. Default 900 seconds.</summary>
     public int ReviewTimeoutSeconds { get; set; } = 900;
+
+    /// <summary>
+    /// Deadline for one OpenCode command sent to a worker (create session, set agent, prompt,
+    /// messages, stats, diff, interrupt). Default 600 seconds; the previous fixed two minutes was
+    /// too short for a loaded worker to create a session.
+    /// </summary>
+    public int OpenCodeCommandTimeoutSeconds { get; set; } = 600;
+
+    /// <summary>
+    /// Consecutive infrastructure failures (worker/OpenCode lane timeout or unavailability, or a
+    /// run/reviewer deadline) allowed before a task is blocked. Default 5. Infrastructure failures
+    /// never spend the task's normal <see cref="AgentAtrium.Core.Domain.TaskItem.MaxAttempts"/>.
+    /// </summary>
+    public int MaxInfrastructureFailures { get; set; } = 5;
 
     /// <summary>
     /// The role name used for the read-only reviewer session. The seed ships a role named

@@ -61,6 +61,12 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
         Assert.True(
             await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "TaskItems", "DependsOnTaskIds"));
         Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "TaskItems", "WorkScope"));
+        Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "TaskItems", "AgentAttempts"));
+        Assert.True(
+            await SchemaCatalog.ColumnExistsAsync(
+                temp.ConnectionString,
+                "TaskItems",
+                "InfrastructureAttempts"));
     }
 
     [Fact]
@@ -78,6 +84,18 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
                 Fixture.ConnectionString,
                 "TaskItems",
                 "DependsOnTaskIds"));
+        Assert.Equal(
+            "0",
+            await SchemaCatalog.ColumnDefaultAsync(
+                Fixture.ConnectionString,
+                "TaskItems",
+                "AgentAttempts"));
+        Assert.Equal(
+            "0",
+            await SchemaCatalog.ColumnDefaultAsync(
+                Fixture.ConnectionString,
+                "TaskItems",
+                "InfrastructureAttempts"));
     }
 
     [Fact]

@@ -1120,6 +1120,7 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         var graph = await TestData.SeedTaskGraphAsync(db);
         graph.Task.Status = taskStatus;
         graph.Task.Attempts = attempts;
+        graph.Task.AgentAttempts = attempts;
         graph.Task.MaxAttempts = maxAttempts;
         if (availableAt is { } available)
         {

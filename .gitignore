@@ -33,6 +33,7 @@ artifacts/
 
 # AgentAtrium worktrees
 .atrium/
+.agentatrium/
 
 # OS
 .DS_Store

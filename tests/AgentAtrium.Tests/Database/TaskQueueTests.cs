@@ -724,6 +724,11 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Null(stored.StopReason);
         Assert.Null(stored.StartedAt);
 
+        // A dead worker is an infrastructure failure: the claim's agent attempt is given back and
+        // only the infrastructure counter advances.
+        Assert.Equal(0, stored.AgentAttempts);
+        Assert.Equal(1, stored.InfrastructureAttempts);
+
         var run = await ReadRunAsync(graph.Task.Id);
         Assert.Equal(RunStatus.Failed, run.Status);
         Assert.Equal("LeaseExpired", run.FailureReason);
@@ -741,6 +746,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         var reclaimed = await Queue.TryClaimAsync(graph.Project.Id, "worker-2", TimeSpan.FromMinutes(10));
         Assert.NotNull(reclaimed);
         Assert.Equal(2, reclaimed.Attempt);
+        Assert.Equal(1, reclaimed.Task.AgentAttempts);
     }
 
     [Fact]
@@ -814,11 +820,12 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
-    public async Task RecoverExpired_WhenTheLatestRunIsAlreadyFailedAtMaxAttempts_BlocksAndSetsAgentError()
+    public async Task RecoverExpired_WhenTheLatestRunIsAlreadyFailedAtTheAgentBudget_RequeuesOnTheInfrastructureBudget()
     {
         var graph = await SeedGraphAsync(maxAttempts: 3, attempts: 2);
         var claim = await ClaimAsync(graph);
         Assert.Equal(3, claim.Attempt);
+        Assert.Equal(3, claim.Task.AgentAttempts);
         await ExpireLeaseAsync(graph.Task.Id);
         await AddTerminalRunAsync(
             graph,
@@ -832,8 +839,10 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
 
         Assert.Equal(1, recovered);
         var task = await ReadTaskAsync(graph.Task.Id);
-        Assert.Equal(WorkItemStatus.Blocked, task.Status);
-        Assert.Equal(TaskStopReason.MaxAttempts, task.StopReason);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Null(task.StopReason);
+        Assert.Equal(2, task.AgentAttempts);
+        Assert.Equal(1, task.InfrastructureAttempts);
         Assert.Null(task.LeaseOwner);
 
         var run = await ReadRunAsync(graph.Task.Id);
@@ -841,9 +850,27 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal("VerifyFailed", run.FailureReason);
 
         var agent = await ReadAgentAsync(graph.Agent.Id);
-        Assert.Equal(AgentState.Error, agent.State);
+        Assert.Equal(AgentState.Idle, agent.State);
         Assert.Null(agent.CurrentTask);
         Assert.Equal(now, agent.StateChangedAt!.Value, TimeSpan.FromMilliseconds(1));
+    }
+
+    [Fact]
+    public async Task RecoverExpired_UsesTheConfiguredInfrastructureBudget()
+    {
+        var graph = await SeedGraphAsync(infrastructureAttempts: 1);
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+        await AddActiveRunAsync(graph, claim.Attempt);
+
+        var queue = new DapperTaskQueue(Database.CreateFactory(), maxInfrastructureFailures: 2);
+        var recovered = await queue.RecoverExpiredAsync(graph.Project.Id, DateTimeOffset.UtcNow);
+
+        Assert.Equal(1, recovered);
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, stored.Status);
+        Assert.Equal(TaskStopReason.InfrastructureFailed, stored.StopReason);
+        Assert.Contains("2 of 2", stored.StopDetail, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -895,11 +922,10 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
-    public async Task RecoverExpired_BlocksTheTaskWhenAttemptsAreExhausted()
+    public async Task RecoverExpired_RepeatedLeaseExpiry_BlocksWithInfrastructureFailed()
     {
-        var graph = await SeedGraphAsync(maxAttempts: 3, attempts: 2);
+        var graph = await SeedGraphAsync(infrastructureAttempts: 4);
         var claim = await ClaimAsync(graph);
-        Assert.Equal(3, claim.Attempt);
         await ExpireLeaseAsync(graph.Task.Id);
         await AddActiveRunAsync(graph, claim.Attempt);
         await SetAgentWorkingAsync(graph.Agent.Id, graph.Task.Title);
@@ -909,10 +935,12 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal(1, recovered);
         var stored = await ReadTaskAsync(graph.Task.Id);
         Assert.Equal(WorkItemStatus.Blocked, stored.Status);
-        Assert.Equal(TaskStopReason.MaxAttempts, stored.StopReason);
-        Assert.Contains("3 of 3", stored.StopDetail, StringComparison.Ordinal);
+        Assert.Equal(TaskStopReason.InfrastructureFailed, stored.StopReason);
+        Assert.Contains("5 of 5", stored.StopDetail, StringComparison.Ordinal);
+        Assert.Contains("lease expired", stored.StopDetail, StringComparison.OrdinalIgnoreCase);
         Assert.Null(stored.LeaseOwner);
         Assert.Null(stored.LeaseUntil);
+        Assert.Equal(5, stored.InfrastructureAttempts);
 
         var run = await ReadRunAsync(graph.Task.Id);
         Assert.Equal(RunStatus.Failed, run.Status);
@@ -1073,12 +1101,17 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal(newer.Id, stored.Single(task => task.Status == WorkItemStatus.Ready).Id);
     }
 
-    private async Task<TaskGraph> SeedGraphAsync(int attempts = 0, int maxAttempts = 3)
+    private async Task<TaskGraph> SeedGraphAsync(
+        int attempts = 0,
+        int maxAttempts = 3,
+        int infrastructureAttempts = 0)
     {
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
         graph.Task.Attempts = attempts;
+        graph.Task.AgentAttempts = attempts;
         graph.Task.MaxAttempts = maxAttempts;
+        graph.Task.InfrastructureAttempts = infrastructureAttempts;
         await db.SaveChangesAsync();
         return graph;
     }

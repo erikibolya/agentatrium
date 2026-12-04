@@ -39,6 +39,9 @@ public static class DependencyInjection
                 options => options.VerifyTimeoutSeconds > 0,
                 "Supervisor:VerifyTimeoutSeconds must be positive.")
             .Validate(
+                options => options.IntegrationAttempts >= 0,
+                "Supervisor:IntegrationAttempts must not be negative.")
+            .Validate(
                 options => options.MaxLoopHours > 0,
                 "Supervisor:MaxLoopHours must be positive.")
             .Validate(
@@ -53,6 +56,12 @@ public static class DependencyInjection
             .Validate(
                 options => options.ReviewTimeoutSeconds > 0,
                 "Supervisor:ReviewTimeoutSeconds must be positive.")
+            .Validate(
+                options => options.OpenCodeCommandTimeoutSeconds > 0,
+                "Supervisor:OpenCodeCommandTimeoutSeconds must be positive.")
+            .Validate(
+                options => options.MaxInfrastructureFailures > 0,
+                "Supervisor:MaxInfrastructureFailures must be positive.")
             .Validate(
                 options => !string.IsNullOrWhiteSpace(options.ReviewerRoleName),
                 "Supervisor:ReviewerRoleName must not be empty.")

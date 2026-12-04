@@ -1,9 +1,64 @@
-{"items":[
-{"file":"board-active-tab-1440.png","title":"Board Active tab at 1440 px","caption":"The old Active heading and stacked list are replaced by two counted tabs; Active is selected by default and the panel shows only active tasks."},
-{"file":"board-done-tab-1440.png","title":"Board Done tab at 1440 px","caption":"Selecting Done swaps the panel to shipped tasks while both tab counts and the New task button stay in place."},
-{"file":"board-active-goal-working-1440.png","title":"Board Active tab at 1440 px — collapsed goal with a running step","caption":"The collapsed goal row 'Refresh the board chips' shows the new pulsing Working · 1 step chip right after the existing Goal 2/3 pill, so a person can see that one of its subtasks is running without expanding the steps. The goal keeps its Delegated status."},
-{"file":"board-done-goal-no-working-badge-1440.png","title":"Board Done tab at 1440 px — finished goal without the working chip","caption":"A goal whose children are all done shows only Goal 2/2; the Working chip is absent because no child is running."},
-{"file":"board-1440.png","title":"Board at 1440 px with the bounded supervisor pool settings","caption":"The supervisor card now shows the live active/limit concurrency count and a validated 1..32 number input with Save. The limit is durable and defaults to 3."},
-{"file":"loop-panel-1440.png","title":"Loop panel detail","caption":"Close crop of the changed loop panel: concurrency sits next to the queue, active task and lease recovery rows and keeps the existing Start/Pause/Resume/Stop controls."},
-{"file":"supervisor-pool-1440.png","title":"Merged supervisor panel at 1440 px","caption":"The integrated supervisor card on the current dev board: the live 0 / 3 active concurrency count and durable limit input sit above the stop reason and the review-gate toggle, so the bounded pool and the existing review controls render together."}
-]}
+{
+ "items": [
+  {
+   "file": "board-active-tab-1440.png",
+   "title": "Board Active tab at 1440 px",
+   "caption": "The old Active heading and stacked list are replaced by two counted tabs; Active is selected by default and the panel shows only active tasks."
+  },
+  {
+   "file": "board-done-tab-1440.png",
+   "title": "Board Done tab at 1440 px",
+   "caption": "Selecting Done swaps the panel to shipped tasks while both tab counts and the New task button stay in place."
+  },
+  {
+   "file": "board-active-goal-working-1440.png",
+   "title": "Board Active tab at 1440 px — collapsed goal with a running step",
+   "caption": "The collapsed goal row 'Refresh the board chips' shows the new pulsing Working · 1 step chip right after the existing Goal 2/3 pill, so a person can see that one of its subtasks is running without expanding the steps. The goal keeps its Delegated status."
+  },
+  {
+   "file": "board-done-goal-no-working-badge-1440.png",
+   "title": "Board Done tab at 1440 px — finished goal without the working chip",
+   "caption": "A goal whose children are all done shows only Goal 2/2; the Working chip is absent because no child is running."
+  },
+  {
+   "file": "board-1440.png",
+   "title": "Board at 1440 px with the bounded supervisor pool settings",
+   "caption": "The supervisor card now shows the live active/limit concurrency count and a validated 1..32 number input with Save. The limit is durable and defaults to 3."
+  },
+  {
+   "file": "loop-panel-1440.png",
+   "title": "Loop panel detail",
+   "caption": "Close crop of the changed loop panel: concurrency sits next to the queue, active task and lease recovery rows and keeps the existing Start/Pause/Resume/Stop controls."
+  },
+  {
+   "file": "supervisor-pool-1440.png",
+   "title": "Merged supervisor panel at 1440 px",
+   "caption": "The integrated supervisor card on the current dev board: the live 0 / 3 active concurrency count and durable limit input sit above the stop reason and the review-gate toggle, so the bounded pool and the existing review controls render together."
+  },
+  {
+   "file": "office-v2-overview-1440.png",
+   "title": "Office v2 overview at 1440 px",
+   "caption": "Six desks for six persisted agents, each with a name, role and state chip; no empty desks and no OPEN DESK row. The decoration legend is visible above the floor."
+  },
+  {
+   "file": "office-v2-idle-action-1440.png",
+   "title": "Office v2 idle actions at 1440 px",
+   "caption": "Seeded, presentation-only idle life: Iris reads in the lounge while Sol and Lina are paired at the table-tennis table; the roster still reports Idle for all three."
+  },
+  {
+   "file": "office-v2-working-desk-1440.png",
+   "title": "Office v2 live desk for a working agent at 1440 px",
+   "caption": "A Working-agent click opens the live desk with the same project context. OpenCode was offline in this environment, so the desk shows the honest offline state instead of a fabricated transcript."
+  },
+  {
+   "file": "office-v2-meeting-label-1440.png",
+   "title": "MEETING room label at 1440 px",
+   "caption": "The MEETING room and the MEETING ROOM · DECORATION legend, cropped from the real 1440 px office viewport."
+  },
+  {
+   "file": "office-v2-merged-1440.png",
+   "title": "Merged office v2 on current dev at 1440 px",
+   "caption": "The integrated office after merging dev into the office v2 branch: the asset-based floor and one desk per agent render next to the dev supervisor panel (live 0 / 3 active concurrency with the durable limit input). Both changes coexist on the running app."
+  }
+ ]
+}
