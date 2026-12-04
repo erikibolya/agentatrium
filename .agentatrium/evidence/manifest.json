@@ -53,7 +53,7 @@
   {
    "file": "delete-dialog-1440.png",
    "title": "Delete confirmation at 1440 px with the exact name typed",
-   "caption": "The shared dialog lists what will be removed and kept, separates each live count on the line it describes (including the unmerged-branch count against the default branch), and enables Delete project permanently only after the exact, case-sensitive project name is typed."
+   "caption": "The shared dialog lists what will be removed and kept, separates each live count on the line it describes, and enables Delete project permanently only after the exact, case-sensitive project name is typed."
   },
   {
    "file": "delete-replacement-1440.png",
