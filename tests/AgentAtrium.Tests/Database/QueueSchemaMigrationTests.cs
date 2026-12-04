@@ -36,7 +36,8 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
         ("Projects", "WorktreeRoot"),
         ("Projects", "DailyBudgetUsd"),
         ("TaskItems", "DependsOnTaskIds"),
-        ("TaskItems", "WorkScope")
+        ("TaskItems", "WorkScope"),
+        ("Projects", "ArchivedAt")
     ];
 
     [Fact]
@@ -67,6 +68,11 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
                 temp.ConnectionString,
                 "TaskItems",
                 "InfrastructureAttempts"));
+        Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "Projects", "ArchivedAt"));
+
+        var projectIndexes = await SchemaCatalog.IndexesAsync(temp.ConnectionString, "Projects");
+        Assert.Contains("ix_projects_archived_at", projectIndexes.Keys);
+        Assert.Contains("IS NULL", projectIndexes["ix_projects_archived_at"], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -255,7 +261,10 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
         {
             Assert.Null(project.WorktreeRoot);
             Assert.Null(project.DailyBudgetUsd);
+            Assert.Null(project.ArchivedAt);
         });
+
+        Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "Projects", "ArchivedAt"));
         Assert.Equal(25m, projects.Single(project => project.Id == projectIds[0]).BudgetUsd);
         Assert.Equal(10m, projects.Single(project => project.Id == projectIds[1]).BudgetUsd);
 
@@ -593,6 +602,9 @@ public sealed class QueueSchemaMigrationTests(PostgresFixture fixture) : Databas
         var taskIndexes = await SchemaCatalog.IndexesAsync(connectionString, "TaskItems");
         Assert.DoesNotContain("ix_tasks_claim", taskIndexes.Keys);
         Assert.DoesNotContain("ix_tasks_lease", taskIndexes.Keys);
+
+        var projectIndexes = await SchemaCatalog.IndexesAsync(connectionString, "Projects");
+        Assert.DoesNotContain("ix_projects_archived_at", projectIndexes.Keys);
 
         var runIndexes = await SchemaCatalog.IndexesAsync(connectionString, "Runs");
         Assert.DoesNotContain("ux_runs_active_task", runIndexes.Keys);

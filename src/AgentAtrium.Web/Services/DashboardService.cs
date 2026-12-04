@@ -50,12 +50,16 @@ public sealed class DashboardService(
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
+        // The board default is always an active project. An archived project may still be the
+        // oldest row, but it is read-only history and must not become the visible board. An
+        // explicit selection may still open an archived project as read-only history.
         var project = projectId is { } selectedProjectId
             ? await db.Projects.AsNoTracking().SingleOrDefaultAsync(
                 p => p.Id == selectedProjectId,
                 cancellationToken)
             : await db.Projects
                 .AsNoTracking()
+                .Where(p => p.ArchivedAt == null)
                 .OrderBy(p => p.CreatedAt)
                 .ThenBy(p => p.Id)
                 .FirstOrDefaultAsync(cancellationToken);
