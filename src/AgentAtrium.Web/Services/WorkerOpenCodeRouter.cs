@@ -5,7 +5,9 @@ using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.OpenCode;
+using AgentAtrium.Supervisor;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Web.Services;
 
@@ -20,20 +22,30 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
     private readonly IDbContextFactory<AtriumDbContext> _factory;
     private readonly WorkerCommandService _commands;
     private readonly IOpenCodeRunApi _local;
+    private readonly TimeSpan _commandTimeout;
+    private readonly TimeSpan _serverTimeout;
     private readonly ConcurrentDictionary<string, Guid> _sessionWorkers = new(StringComparer.Ordinal);
 
     public WorkerOpenCodeRouter(
         IDbContextFactory<AtriumDbContext> factory,
         WorkerCommandService commands,
         IHttpClientFactory httpClientFactory,
-        ILogger<OpenCodeRunApi> localLogger)
+        ILogger<OpenCodeRunApi> localLogger,
+        IOptions<SupervisorOptions>? options = null)
     {
         _factory = factory;
         _commands = commands;
+        var configuredSeconds = options?.Value.OpenCodeCommandTimeoutSeconds
+            ?? new SupervisorOptions().OpenCodeCommandTimeoutSeconds;
+        _commandTimeout = TimeSpan.FromSeconds(Math.Max(1, configuredSeconds));
+        _serverTimeout = _commandTimeout + WorkerCommandTimeouts.OpenCodeCommandGrace;
         _local = new OpenCodeRunApi(
-            httpClientFactory.CreateClient(DependencyInjection.RunApiHttpClientName),
+            httpClientFactory.CreateClient(AgentAtrium.Infrastructure.DependencyInjection.RunApiHttpClientName),
             localLogger);
     }
+
+    private int CommandTimeoutMilliseconds =>
+        (int)Math.Clamp(_commandTimeout.TotalMilliseconds, 1, int.MaxValue);
 
     public async Task<OpenCodeCreatedSession> CreateSessionAsync(
         string directory,
@@ -49,8 +61,8 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         var result = await SendAsync<OpenCodeCreatedSession>(
             workerId.Value,
             WorkerCommandKinds.OpenCodeCreateSession,
-            new { directory, title },
-            WorkerCommandTimeouts.OpenCode,
+            new { directory, title, timeoutMilliseconds = CommandTimeoutMilliseconds },
+            _serverTimeout,
             cancellationToken);
         _sessionWorkers[result.Id] = workerId.Value;
 
@@ -67,8 +79,8 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         SendVoidAsync(
             sessionId,
             WorkerCommandKinds.OpenCodeSetAgent,
-            new { sessionId, agent, model },
-            WorkerCommandTimeouts.OpenCode,
+            new { sessionId, agent, model, timeoutMilliseconds = CommandTimeoutMilliseconds },
+            _serverTimeout,
             cancellationToken);
 
     public Task PromptAsync(
@@ -78,8 +90,8 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         SendVoidAsync(
             sessionId,
             WorkerCommandKinds.OpenCodePrompt,
-            new { sessionId, text },
-            WorkerCommandTimeouts.OpenCodePrompt,
+            new { sessionId, text, timeoutMilliseconds = CommandTimeoutMilliseconds },
+            _serverTimeout,
             cancellationToken);
 
     public async Task WaitAsync(
@@ -119,8 +131,8 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         SendAsync<OpenCodeMessages>(
             sessionId,
             WorkerCommandKinds.OpenCodeMessages,
-            new { sessionId },
-            WorkerCommandTimeouts.OpenCode,
+            new { sessionId, timeoutMilliseconds = CommandTimeoutMilliseconds },
+            _serverTimeout,
             cancellationToken);
 
     public Task<OpenCodeStats> GetStatsAsync(
@@ -129,8 +141,8 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         SendAsync<OpenCodeStats>(
             sessionId,
             WorkerCommandKinds.OpenCodeStats,
-            new { sessionId },
-            WorkerCommandTimeouts.OpenCode,
+            new { sessionId, timeoutMilliseconds = CommandTimeoutMilliseconds },
+            _serverTimeout,
             cancellationToken);
 
     public Task<OpenCodeDiff> GetDiffAsync(
@@ -139,8 +151,8 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         SendAsync<OpenCodeDiff>(
             sessionId,
             WorkerCommandKinds.OpenCodeDiff,
-            new { sessionId },
-            WorkerCommandTimeouts.OpenCode,
+            new { sessionId, timeoutMilliseconds = CommandTimeoutMilliseconds },
+            _serverTimeout,
             cancellationToken);
 
     public Task InterruptAsync(
@@ -149,8 +161,8 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
         SendVoidAsync(
             sessionId,
             WorkerCommandKinds.OpenCodeInterrupt,
-            new { sessionId },
-            WorkerCommandTimeouts.OpenCode,
+            new { sessionId, timeoutMilliseconds = CommandTimeoutMilliseconds },
+            _serverTimeout,
             cancellationToken);
 
     private async Task SendVoidAsync(

@@ -72,6 +72,32 @@ public sealed class SupervisorKeepAliveTests(PostgresFixture fixture) : Database
         Assert.Equal(1, await CreateService().RestartAsync());
     }
 
+    [Fact]
+    public async Task RestartAsync_QueueEmptyWithInfrastructureInflatedClaimCount_StartsTheLoop()
+    {
+        // Infrastructure retries advance Attempts without spending the agent budget. A Ready task
+        // with Attempts >= MaxAttempts but AgentAttempts < MaxAttempts is claimable, so the loop
+        // must restart instead of staying QueueEmpty forever.
+        var graph = await SeedAsync(LoopStatus.Stopped, LoopStopReason.QueueEmpty);
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(row => row.Id == graph.Task.Id);
+            task.Status = WorkItemStatus.Ready;
+            task.Attempts = 5;
+            task.AgentAttempts = 2;
+            task.MaxAttempts = 3;
+            task.AvailableAt = Now.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal(1, await CreateService().RestartAsync());
+
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.AsNoTracking()
+            .SingleAsync(row => row.ProjectId == graph.Project.Id);
+        Assert.Equal(LoopStatus.Running, loop.Status);
+    }
+
     private SupervisorKeepAlive CreateService()
     {
         var factory = Database.CreateFactory();

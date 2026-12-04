@@ -90,6 +90,8 @@ The review endpoints are `GET /api/runs/{runId}/review` and `POST /api/runs/{run
 
 `deploy/preview/` contains a LAN/VPN-only preview compose template for Holly and an exact runbook. It runs a dedicated, isolated OpenCode service (never the shared container), and it has **no application authentication**: do not publish it publicly before the M5 auth boundary. The real deployment is a Komodo stack.
 
+A green `dev` merge publishes `ghcr.io/erikibolya/agentatrium:dev` and then triggers Komodo's Global Auto Update immediately through a signed, best-effort webhook; Komodo's 15-minute schedule remains the fallback. See [`deploy/komodo/auto-update.md`](deploy/komodo/auto-update.md) for the GitHub Actions secrets, rotation and how to disable the trigger.
+
 ## Project layout
 
 ```

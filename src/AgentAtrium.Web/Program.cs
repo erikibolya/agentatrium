@@ -23,6 +23,8 @@ builder.Services.AddScoped<DashboardService>();
 builder.Services.AddScoped<IDashboardService>(services => services.GetRequiredService<DashboardService>());
 builder.Services.AddScoped<RunQueryService>();
 builder.Services.AddScoped<IRunQueryService>(services => services.GetRequiredService<RunQueryService>());
+builder.Services.AddScoped<DeskTranscriptService>();
+builder.Services.AddScoped<IDeskTranscriptService>(services => services.GetRequiredService<DeskTranscriptService>());
 builder.Services.AddScoped<LoopControlService>();
 builder.Services.AddScoped<ReviewService>();
 builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());

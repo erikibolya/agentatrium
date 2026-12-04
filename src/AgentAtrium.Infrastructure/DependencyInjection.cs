@@ -45,12 +45,18 @@ public static class DependencyInjection
         var maxLoopHours = configuration.GetValue<int?>("Supervisor:MaxLoopHours")
             ?? (int)ProjectLoopStore.DefaultMaxLoopDuration.TotalHours;
 
+        var maxInfrastructureFailures = configuration.GetValue<int?>("Supervisor:MaxInfrastructureFailures")
+            ?? DapperTaskQueue.DefaultMaxInfrastructureFailures;
+
         // Stateless: the store, queue and worktree service only borrow the singleton context factory per call.
         services.AddSingleton(provider => new ProjectLoopStore(
             provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
             provider.GetRequiredService<TimeProvider>(),
             TimeSpan.FromHours(maxLoopHours > 0 ? maxLoopHours : ProjectLoopStore.DefaultMaxLoopDuration.TotalHours)));
-        services.AddSingleton<ITaskQueue, DapperTaskQueue>();
+        services.AddSingleton<ITaskQueue>(provider => new DapperTaskQueue(
+            provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
+            provider.GetRequiredService<TimeProvider>(),
+            maxInfrastructureFailures));
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
         services.AddSingleton<IRunEventSink, RunEventStore>();
         services.Configure<ReviewEvidenceOptions>(configuration.GetSection(ReviewEvidenceOptions.SectionName));

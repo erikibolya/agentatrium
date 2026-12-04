@@ -14,13 +14,19 @@ namespace AgentAtrium.Core.Processes;
 /// fallback without OS containment cannot reach it.
 /// </param>
 /// <param name="Truncated">True when either stream exceeded the output cap.</param>
+/// <param name="InfrastructureFailure">
+/// True when the command could not be executed or its result could not be collected because the
+/// worker command lane was unavailable or timed out. The supervisor retries this on the
+/// infrastructure budget instead of spending an agent attempt.
+/// </param>
 public sealed record CommandResult(
     int ExitCode,
     string Stdout,
     string Stderr,
     TimeSpan Duration,
     bool TimedOut,
-    bool Truncated)
+    bool Truncated,
+    bool InfrastructureFailure = false)
 {
     /// <summary>Appended once to each stream that exceeded the output cap.</summary>
     public const string TruncationMarker = "\n…[truncated]";
