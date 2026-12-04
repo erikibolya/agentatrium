@@ -80,7 +80,28 @@ public sealed class GoalRowViewRenderingTests
         Assert.DoesNotContain("Working ·", html);
     }
 
-    private static async Task<string> RenderAsync(bool expanded, bool withRunningChild = true)
+    [Fact]
+    public async Task ExpandedGoal_WithEditableSteps_KeepsTheTerminalGoalAndDoneStepReadOnly()
+    {
+        var html = WebUtility.HtmlDecode(await RenderAsync(
+            expanded: true,
+            withRunningChild: false,
+            editable: true));
+
+        // Only the Ready step is editable. The goal's own status is Done even though unfinished
+        // children keep it on the Active tab, and UpdatePriorityAsync rejects that status.
+        Assert.Equal(1, Count(html, "data-testid=\"task-priority-control\""));
+        Assert.Equal(2, Count(html, "data-testid=\"priority-readonly\""));
+        Assert.Contains("data-testid=\"goal-toggle\"", html);
+    }
+
+    private static int Count(string html, string value) =>
+        html.Split(value, StringSplitOptions.None).Length - 1;
+
+    private static async Task<string> RenderAsync(
+        bool expanded,
+        bool withRunningChild = true,
+        bool editable = false)
     {
         var childStatuses = withRunningChild
             ? new[] { WorkItemStatus.Running, WorkItemStatus.Ready }
@@ -150,7 +171,11 @@ public sealed class GoalRowViewRenderingTests
             {
                 ["Goal"] = goal,
                 ["Children"] = children,
-                ["Expanded"] = expanded
+                ["Expanded"] = expanded,
+                ["PriorityEditableFor"] = editable
+                    ? (Func<TaskCard, bool>)(candidate =>
+                        candidate.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled)
+                    : (Func<TaskCard, bool>)(_ => false)
             });
             var output = await renderer.RenderComponentAsync<GoalRowView>(parameters);
             return output.ToHtmlString();

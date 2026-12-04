@@ -3,6 +3,7 @@
 @using AgentAtrium.Web.Models
 @inject IDashboardService Dashboard
 @inject IRunQueryService RunQuery
+@inject ITaskService Tasks
 @inject ITaskIntakeService Intake
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
@@ -182,6 +183,11 @@ else
                         <p data-testid="task-message" role="status" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_taskMessage</p>
                     }
 
+                    @if (_priorityError is not null)
+                    {
+                        <p data-testid="priority-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_priorityError</p>
+                    }
+
                     <section class="mt-4 space-y-2" data-testid="board">
                         <div class="flex flex-wrap items-end justify-between gap-3 px-1">
                             <div role="tablist" aria-label="Board tasks" class="inline-flex items-center gap-1 rounded-xl border border-[#334155] bg-[#172033] p-1">
@@ -229,18 +235,28 @@ else
                             {
                                 @if (task.ChildTaskCount > 0)
                                 {
-                                    <GoalRowView Goal="task"
+                                    <GoalRowView @key="task.Id"
+                                                 Goal="task"
                                                  Children="ChildTasksOf(task)"
                                                  Expanded="@_expandedGoalIds.Contains(task.Id)"
                                                  Selected="IsTaskSelected(task)"
                                                  SelectedTaskId="_selectedTaskId"
+                                                 PriorityEditableFor="IsPriorityEditable"
+                                                 PriorityBusyTaskId="_priorityBusyTaskId"
                                                  OnToggle="ToggleGoal"
                                                  OnSelect="SelectTaskAsync"
-                                                 OnSelectChild="SelectTaskAsync" />
+                                                 OnSelectChild="SelectTaskAsync"
+                                                 OnPriorityRequested="ChangePriorityAsync" />
                                 }
                                 else
                                 {
-                                    <TaskRowView Task="task" Selected="IsTaskSelected(task)" OnSelect="SelectTaskAsync" />
+                                    <TaskRowView @key="task.Id"
+                                                 Task="task"
+                                                 Selected="IsTaskSelected(task)"
+                                                 PriorityEditable="IsPriorityEditable(task)"
+                                                 PriorityBusy="@(_priorityBusyTaskId == task.Id)"
+                                                 OnSelect="SelectTaskAsync"
+                                                 OnPriorityRequested="ChangePriorityAsync" />
                                 }
                             }
                         </div>
@@ -283,7 +299,16 @@ else
                             <div class="min-w-0">
                                 <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Selected task</p>
                                 <h2 class="mt-1.5 truncate text-[15px] font-semibold text-white" title="@selectedTask.Title">@selectedTask.Title</h2>
-                                <p class="mt-1 truncate text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@selectedTask.Role · P@(selectedTask.Priority) · @DisplayStatus(selectedTask)</p>
+                                <p class="mt-1 truncate text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@selectedTask.Role · @DisplayStatus(selectedTask)</p>
+                                <div data-testid="sidebar-priority" class="mt-2 flex items-center gap-2">
+                                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">Priority</span>
+                                    <TaskPriorityControl Task="selectedTask"
+                                                         Editable="IsPriorityEditable(selectedTask)"
+                                                         Busy="@(_priorityBusyTaskId == selectedTask.Id)"
+                                                         TestIdSuffix="-sidebar"
+                                                         AlignLeft="true"
+                                                         OnRequested="ChangePriorityAsync" />
+                                </div>
                             </div>
                             @if (selectedTask.AgentInitials is not null)
                             {
@@ -575,6 +600,8 @@ else
     private bool _intakeBusy;
     private string? _taskError;
     private string? _taskMessage;
+    private string? _priorityError;
+    private Guid? _priorityBusyTaskId;
     private string _intakeText = string.Empty;
     private readonly List<IntakeAttachment> _intakeAttachments = [];
     private readonly HashSet<Guid> _expandedGoalIds = [];
@@ -952,6 +979,69 @@ else
         _loadedRunId = null;
         _runDetailError = null;
     }
+
+    /// <summary>
+    /// Persists a priority change from a row, a goal step or the sidebar, then re-reads the
+    /// snapshot so the selected task keeps its place and the row moves to the new priority band.
+    /// The busy id disables that task's controls while the write is in flight.
+    /// </summary>
+    public async Task ChangePriorityAsync(TaskPriorityRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (Snapshot.ProjectId is not { } projectId)
+        {
+            _priorityError = "Priority cannot be saved because the board has no project.";
+            return;
+        }
+
+        _priorityError = null;
+        _taskMessage = null;
+        _priorityBusyTaskId = request.TaskId;
+
+        try
+        {
+            var result = await Tasks.UpdatePriorityAsync(
+                projectId,
+                request.TaskId,
+                request.Priority,
+                CancellationToken.None);
+
+            if (!result.Succeeded)
+            {
+                _priorityError = result.Error ?? "Priority wasn't saved. Try again.";
+            }
+
+            // The persisted snapshot is authoritative, on success and on rejection alike. The
+            // message is written after the read so it never claims a re-read that failed.
+            await RefreshAsync();
+
+            if (result.Succeeded)
+            {
+                _taskMessage = _refreshError is null
+                    ? $"Priority set to P{result.CurrentPriority ?? request.Priority}. The board was re-read."
+                    : $"Priority set to P{result.CurrentPriority ?? request.Priority}. The board could not be re-read.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _priorityError = $"Priority wasn't saved: {Describe(ex)}";
+        }
+        finally
+        {
+            _priorityBusyTaskId = null;
+        }
+
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// Only a non-terminal task is editable, matching <see cref="ITaskService.UpdatePriorityAsync"/>.
+    /// An incomplete goal whose own status is already Done or Cancelled can stay on the Active tab
+    /// as Delegated, but its priority is read-only because the write would be rejected.
+    /// </summary>
+    private bool IsPriorityEditable(TaskCard task) =>
+        task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled;
 
     /// <summary>
     /// Re-reads the board and the selected run after a review decision. The run id does not change

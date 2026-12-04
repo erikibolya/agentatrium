@@ -1,10 +1,16 @@
 @using AgentAtrium.Web.Models
 
-@* A goal is one board item; its steps are visible only after expanding the row. *@
+@* A goal is one board item; its steps are visible only after expanding the row. The row and every
+   step host the same priority control as a sibling of their selection button. *@
 <div data-testid="goal-row" data-goal-id="@Goal.Id">
     <div class="flex items-stretch gap-1">
         <div class="min-w-0 flex-1">
-            <TaskRowView Task="Goal" Selected="Selected" OnSelect="OnSelect" />
+            <TaskRowView Task="Goal"
+                         Selected="Selected"
+                         OnSelect="OnSelect"
+                         PriorityEditable="@PriorityEditableFor(Goal)"
+                         PriorityBusy="@(Goal.Id == PriorityBusyTaskId)"
+                         OnPriorityRequested="OnPriorityRequested" />
         </div>
         <button type="button"
                 data-testid="goal-toggle"
@@ -21,10 +27,14 @@
         <div data-testid="goal-steps" class="mt-1 space-y-1.5 border-l border-[#334155] pl-4">
             @foreach (var child in Children)
             {
-                <TaskRowView Task="child"
+                <TaskRowView @key="child.Id"
+                             Task="child"
                              Selected="@(child.Id == SelectedTaskId)"
                              OnSelect="OnSelectChild"
-                             ShowParentBadge="false" />
+                             ShowParentBadge="false"
+                             PriorityEditable="@PriorityEditableFor(child)"
+                             PriorityBusy="@(child.Id == PriorityBusyTaskId)"
+                             OnPriorityRequested="OnPriorityRequested" />
             }
         </div>
     }
@@ -36,7 +46,15 @@
     [Parameter] public bool Expanded { get; set; }
     [Parameter] public bool Selected { get; set; }
     [Parameter] public Guid? SelectedTaskId { get; set; }
+
+    /// <summary>The page's editability rule; a finished goal stays read-only while its steps may differ.</summary>
+    [Parameter] public Func<TaskCard, bool> PriorityEditableFor { get; set; } = _ => false;
+
+    /// <summary>The task whose priority change is currently being persisted, if any.</summary>
+    [Parameter] public Guid? PriorityBusyTaskId { get; set; }
+
     [Parameter] public EventCallback<TaskCard> OnToggle { get; set; }
     [Parameter] public EventCallback<TaskCard> OnSelect { get; set; }
     [Parameter] public EventCallback<TaskCard> OnSelectChild { get; set; }
+    [Parameter] public EventCallback<TaskPriorityRequest> OnPriorityRequested { get; set; }
 }
