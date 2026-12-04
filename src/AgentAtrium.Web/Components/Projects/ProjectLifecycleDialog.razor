@@ -95,12 +95,12 @@
                                     class="mt-2 w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[12px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60"
                                     @bind="ReplacementInput">
                                 <option value="">Choose a replacement project</option>
-                                @foreach (var option in ReplacementOptions)
+                                @foreach (var option in ArchivedReplacementOptions)
                                 {
                                     <option value="@option.Id"
                                             data-testid="project-delete-replacement-option"
                                             data-project-id="@option.Id"
-                                            data-archived="@(option.IsArchived ? "true" : "false")">@ReplacementLabel(option)</option>
+                                            data-archived="true">@ReplacementLabel(option)</option>
                                 }
                                 <option value="@EmptyReplacementValue" data-testid="project-delete-replacement-empty">Leave the atrium empty</option>
                             </select>
@@ -121,7 +121,8 @@
                                aria-invalid="@(ShowNameError ? "true" : null)"
                                aria-describedby="@NameDescribedBy"
                                @bind="NameInput"
-                               @bind:event="oninput" />
+                               @bind:event="oninput"
+                               @onkeydown="HandleNameKeyDownAsync" />
                         @if (ShowNameError)
                         {
                             <p id="@NameErrorId" data-testid="project-delete-name-error" role="alert" class="mt-1 text-[10px] leading-5 text-[#fca5a5]">
@@ -145,11 +146,14 @@
                         disabled="@Busy"
                         class="rounded-xl border border-[#334155] px-3.5 py-2 text-[11px] font-semibold text-[#cbd5e1] transition hover:border-[#475569] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
                         @onclick="CloseAsync">@CancelText</button>
-                <button type="button"
-                        data-testid="@ConfirmTestId"
-                        disabled="@(!CanConfirm)"
-                        class="rounded-xl border border-[#f87171]/40 bg-[#f87171]/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/70 disabled:cursor-not-allowed disabled:opacity-30"
-                        @onclick="ConfirmAsync">@ConfirmText</button>
+                @if (!IsBlocker)
+                {
+                    <button type="button"
+                            data-testid="@ConfirmTestId"
+                            disabled="@(!CanConfirm)"
+                            class="@(Action == ProjectLifecycleDialogAction.Delete ? ConfirmDangerClass : ConfirmNeutralClass)"
+                            @onclick="ConfirmAsync">@ConfirmText</button>
+                }
             </div>
         </section>
     </div>
@@ -157,6 +161,12 @@
 
 @code {
     private const string EmptyReplacementValue = "__empty__";
+
+    private const string ConfirmDangerClass =
+        "rounded-xl border border-[#f87171]/40 bg-[#f87171]/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/70 disabled:cursor-not-allowed disabled:opacity-30";
+
+    private const string ConfirmNeutralClass =
+        "rounded-xl border border-[#334155] bg-white/[0.02] px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#cbd5e1] transition hover:border-[#475569] hover:text-white disabled:cursor-not-allowed disabled:opacity-30";
 
     [Parameter] public bool Open { get; set; }
     [Parameter] public ProjectLifecycleDialogAction Action { get; set; }
@@ -239,12 +249,14 @@
             $"Restoring makes {Project.Name} active again and puts it back in the project switcher. The loop stays stopped, so no work starts until you press Start. Tasks, runs, agents, evidence, intake files, worktrees and branches are unchanged."
     };
 
-    private string CancelText => Action switch
-    {
-        ProjectLifecycleDialogAction.Archive => "Keep project active",
-        ProjectLifecycleDialogAction.Delete => "Cancel",
-        _ => "Keep project archived"
-    };
+    private string CancelText => IsBlocker
+        ? "Close"
+        : Action switch
+        {
+            ProjectLifecycleDialogAction.Archive => "Keep project active",
+            ProjectLifecycleDialogAction.Delete => "Cancel",
+            _ => "Keep project archived"
+        };
 
     private string ConfirmText => Busy
         ? Action switch
@@ -269,6 +281,14 @@
         !RequiresReplacement ||
         (!string.IsNullOrWhiteSpace(ReplacementInput) &&
          (ReplacementInput == EmptyReplacementValue || Guid.TryParse(ReplacementInput, out _)));
+
+    /// <summary>
+    /// The replacement picker is shown only when this is the last active project, so every real
+    /// choice is an archived project that the delete restores. An active option is a contract
+    /// violation; it is filtered out rather than offered as a second board default.
+    /// </summary>
+    private IEnumerable<ProjectOption> ArchivedReplacementOptions =>
+        ReplacementOptions.Where(option => option.IsArchived);
 
     public string NameInput
     {
@@ -407,8 +427,8 @@
 
         if (Action == ProjectLifecycleDialogAction.Delete && !NameMatches)
         {
-            _errorReason = ReasonFor(ProjectLifecycleError.NameMismatch);
-            _error = FallbackFor(ProjectLifecycleError.NameMismatch);
+            // A click or Enter with a wrong name shows the documented inline error next to the
+            // field and sends nothing; there is no request-level error for a locally caught typo.
             await InvokeAsync(StateHasChanged);
             return;
         }
@@ -541,8 +561,10 @@
         }
     }
 
+    /// <summary>Enter in the name field approves only when the name and replacement pass.</summary>
+    public Task HandleNameKeyDownAsync(KeyboardEventArgs args) =>
+        string.Equals(args.Key, "Enter", StringComparison.Ordinal) ? ConfirmAsync() : Task.CompletedTask;
+
     private static string ReplacementLabel(ProjectOption option) =>
-        option.IsArchived
-            ? $"{option.Name} (archived — will be restored)"
-            : $"{option.Name} (active)";
+        $"{option.Name} (archived — will be restored)";
 }

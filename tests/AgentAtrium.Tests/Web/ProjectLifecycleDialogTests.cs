@@ -3,6 +3,7 @@ using AgentAtrium.Web.Components.Projects;
 using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace AgentAtrium.Tests.Web;
@@ -50,8 +51,10 @@ public sealed class ProjectLifecycleDialogTests
             Assert.Contains("The project name is case-sensitive.", html);
             Assert.Contains("data-testid=\"project-delete-replacement\"", html);
             Assert.Contains("data-testid=\"project-delete-replacement-option\"", html);
-            Assert.Contains("Beta (active)", html);
+            Assert.Contains("Beta (archived — will be restored)", html);
             Assert.Contains("Gamma (archived — will be restored)", html);
+            Assert.Contains("data-archived=\"true\"", html);
+            Assert.DoesNotContain("(active)", html);
             Assert.Contains("data-testid=\"project-delete-replacement-empty\"", html);
             Assert.Contains("Leave the atrium empty", html);
             Assert.Contains("data-testid=\"project-delete-replacement-required\"", html);
@@ -145,8 +148,34 @@ public sealed class ProjectLifecycleDialogTests
             Assert.Contains("data-reason=\"active_run\"", html);
             Assert.Contains("Delete is blocked", html);
             Assert.Contains(detail, html);
+            Assert.Contains(">Close<", html);
+            Assert.DoesNotContain("data-testid=\"project-delete-confirm\"", html);
             Assert.Empty(completed);
-            Assert.True(component.Component.CanConfirm);
+        }
+    }
+
+    [Fact]
+    public async Task DeleteDialog_EnterInTheNameFieldSendsOnlyWhenTheNameMatches()
+    {
+        var service = new RecordingLifecycleService
+        {
+            DeleteResult = ProjectDeleteResult.Success(Counts(), null)
+        };
+        var (provider, renderer) = CreateRenderer(service);
+
+        await using (provider)
+        await using (renderer)
+        {
+            var component = await RenderDeleteAsync(renderer, [], requiresReplacement: false);
+
+            await component.Component.SetNameAsync("alpha");
+            await component.Component.HandleNameKeyDownAsync(new KeyboardEventArgs { Key = "Enter" });
+            Assert.Empty(service.DeleteCalls);
+            Assert.Contains("data-testid=\"project-delete-name-error\"", renderer.GetHtml(component.ComponentId));
+
+            await component.Component.SetNameAsync("Alpha");
+            await component.Component.HandleNameKeyDownAsync(new KeyboardEventArgs { Key = "Enter" });
+            Assert.Single(service.DeleteCalls);
         }
     }
 
@@ -250,7 +279,8 @@ public sealed class ProjectLifecycleDialogTests
     {
         var replacementOptions = new[]
         {
-            new ProjectOption(ReplacementId, "Beta", "D:/repos/Beta", "dev", "D:/worktrees/Beta"),
+            new ProjectOption(ReplacementId, "Beta", "D:/repos/Beta", "dev", "D:/worktrees/Beta",
+                ArchivedAt: DateTimeOffset.UtcNow.AddDays(-2)),
             new ProjectOption(ArchivedId, "Gamma", "D:/repos/Gamma", "dev", "D:/worktrees/Gamma",
                 ArchivedAt: DateTimeOffset.UtcNow.AddDays(-1))
         };

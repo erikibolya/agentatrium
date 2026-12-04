@@ -28,25 +28,28 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
     [Fact]
     public async Task ProjectsPage_ArchiveMovesTheCardToArchivedAndRemovesItFromTheSwitcher()
     {
-        var alpha = await SeedProjectAsync("Alpha", DateTimeOffset.UtcNow.AddDays(-2));
-        var beta = await SeedProjectAsync("Beta", DateTimeOffset.UtcNow.AddDays(-1));
+        var alpha = await SeedProjectAsync("Alpha", DateTimeOffset.UtcNow.AddDays(-3));
+        var beta = await SeedProjectAsync("Beta", DateTimeOffset.UtcNow.AddDays(-2));
+        var gamma = await SeedProjectAsync("Gamma", DateTimeOffset.UtcNow.AddDays(-1));
         var navigation = new StubNavigationManager();
         await using var provider = CreateProvider(navigation);
         await using var renderer = new ComponentTestRenderer(provider);
 
         var page = await renderer.RenderAsync<Projects>(ParameterView.Empty);
-        await WaitForActiveAsync(page.Component, 2);
+        await WaitForActiveAsync(page.Component, 3);
         await page.Component.RefreshUiAsync();
 
         var html = renderer.GetHtml(page.ComponentId);
         Assert.Contains("data-testid=\"projects-page\"", html);
         Assert.Contains($"data-project-id=\"{alpha.Id}\"", html);
         Assert.Contains($"data-project-id=\"{beta.Id}\"", html);
+        Assert.Contains($"data-project-id=\"{gamma.Id}\"", html);
         Assert.Contains("data-testid=\"project-card-menu\"", html);
         Assert.Contains("data-testid=\"project-card-archive\"", html);
         Assert.Contains("data-testid=\"project-card-delete\"", html);
         Assert.Contains(">Alpha</option>", html);
         Assert.Contains(">Beta</option>", html);
+        Assert.Contains(">Gamma</option>", html);
 
         var service = provider.GetRequiredService<ProjectLifecycleService>();
         var archived = await service.ArchiveAsync(alpha.Id, ProjectLifecycleActors.Human);
@@ -69,7 +72,10 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         html = renderer.GetHtml(page.ComponentId);
         Assert.DoesNotContain($"data-project-id=\"{alpha.Id}\"", html);
         Assert.Contains($"data-project-id=\"{beta.Id}\"", html);
+        Assert.Contains($"data-project-id=\"{gamma.Id}\"", html);
         Assert.DoesNotContain(">Alpha</option>", html);
+        Assert.Contains(">Beta</option>", html);
+        Assert.Contains(">Gamma</option>", html);
 
         await using (var db = Database.CreateDbContext())
         {
