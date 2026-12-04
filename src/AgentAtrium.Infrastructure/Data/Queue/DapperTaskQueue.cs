@@ -20,8 +20,15 @@ namespace AgentAtrium.Infrastructure.Data.Queue;
 /// </remarks>
 public sealed class DapperTaskQueue(
     IDbContextFactory<AtriumDbContext> factory,
-    TimeProvider? time = null) : ITaskQueue
+    TimeProvider? time = null,
+    int maxInfrastructureFailures = 5) : ITaskQueue
 {
+    /// <summary>
+    /// Infrastructure failures (including an expired lease) allowed before recovery blocks a task.
+    /// Mirrors the supervisor default so the queue and the lifecycle apply the same budget.
+    /// </summary>
+    public const int DefaultMaxInfrastructureFailures = 5;
+
     /// <summary>
     /// Delay before a task whose lease expired becomes claimable again. A fixed delay keeps the
     /// retry deterministic; the run itself carries the failure evidence.
@@ -29,6 +36,7 @@ public sealed class DapperTaskQueue(
     public static readonly TimeSpan RecoveryBackoff = TimeSpan.FromSeconds(30);
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly int _maxInfrastructureFailures = Math.Max(1, maxInfrastructureFailures);
 
     private static readonly JsonSerializerOptions EventJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -178,7 +186,7 @@ public sealed class DapperTaskQueue(
         """;
 
     private const string SelectExpiredSql = """
-        SELECT "Id", "Attempts", "AgentAttempts", "MaxAttempts"
+        SELECT "Id", "Attempts", "InfrastructureAttempts"
         FROM "TaskItems"
         WHERE "ProjectId" = @projectId
           AND "Status" = 'Running'
@@ -249,13 +257,15 @@ public sealed class DapperTaskQueue(
         VALUES (@id, @runId, 'run.failed', CAST(@payload AS jsonb), @createdAt);
         """;
 
-    private const string RequeueExpiredSql = """
+    private const string RequeueExpiredInfrastructureSql = """
         UPDATE "TaskItems"
         SET "Status" = 'Ready',
             "LeaseOwner" = NULL,
             "LeaseUntil" = NULL,
             "StartedAt" = NULL,
-            "AvailableAt" = @availableAt
+            "AvailableAt" = @availableAt,
+            "AgentAttempts" = GREATEST("AgentAttempts" - 1, 0),
+            "InfrastructureAttempts" = "InfrastructureAttempts" + 1
         WHERE "Id" = @taskId
           AND "Status" = 'Running';
         """;
@@ -266,7 +276,8 @@ public sealed class DapperTaskQueue(
             "LeaseOwner" = NULL,
             "LeaseUntil" = NULL,
             "StopReason" = @reason,
-            "StopDetail" = @detail
+            "StopDetail" = @detail,
+            "InfrastructureAttempts" = @infrastructureFailures
         WHERE "Id" = @taskId
           AND "Status" = 'Running';
         """;
@@ -588,7 +599,15 @@ public sealed class DapperTaskQueue(
                         }
                     }
 
-                    if (task.AgentAttempts >= task.MaxAttempts)
+                    // A lease expiry means the worker died or was unreachable while the run was
+                    // still Running: the same worker/OpenCode infrastructure class the executor
+                    // classifies as Infrastructure. Recovery therefore gives the agent attempt back
+                    // and spends the separate infrastructure budget. The run keeps its
+                    // LeaseExpired evidence; only repeated recovery failures block the task.
+                    var infrastructureFailures = task.InfrastructureAttempts + 1;
+                    var infrastructureExhausted = infrastructureFailures >= _maxInfrastructureFailures;
+
+                    if (infrastructureExhausted)
                     {
                         await connection.ExecuteAsync(
                             new CommandDefinition(
@@ -596,8 +615,9 @@ public sealed class DapperTaskQueue(
                                 new
                                 {
                                     taskId = task.Id,
-                                    reason = TaskStopReason.MaxAttempts.ToString(),
-                                    detail = $"The lease expired after {task.AgentAttempts} of {task.MaxAttempts} attempts."
+                                    reason = TaskStopReason.InfrastructureFailed.ToString(),
+                                    infrastructureFailures,
+                                    detail = $"The task is blocked after {infrastructureFailures} of {_maxInfrastructureFailures} infrastructure failures: the worker lease expired while the task was running, so the worker or OpenCode lane must be fixed before a retry."
                                 },
                                 transaction,
                                 cancellationToken: cancellationToken));
@@ -606,7 +626,7 @@ public sealed class DapperTaskQueue(
                     {
                         await connection.ExecuteAsync(
                             new CommandDefinition(
-                                RequeueExpiredSql,
+                                RequeueExpiredInfrastructureSql,
                                 new { taskId = task.Id, availableAt = now + RecoveryBackoff },
                                 transaction,
                                 cancellationToken: cancellationToken));
@@ -620,7 +640,7 @@ public sealed class DapperTaskQueue(
                     // the matching terminal state: Idle for a retry, Error for a block. The
                     // NOT EXISTS guard leaves an agent that is still running another active run
                     // untouched.
-                    var recoveredState = task.AgentAttempts >= task.MaxAttempts
+                    var recoveredState = infrastructureExhausted
                         ? AgentState.Error
                         : AgentState.Idle;
 
@@ -771,8 +791,7 @@ public sealed class DapperTaskQueue(
     {
         public Guid Id { get; set; }
         public int Attempts { get; set; }
-        public int AgentAttempts { get; set; }
-        public int MaxAttempts { get; set; }
+        public int InfrastructureAttempts { get; set; }
     }
 
     private sealed class OrphanRunRow

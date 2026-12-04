@@ -852,7 +852,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     public async Task Execute_CreateSessionWorkerTimeout_IsInfrastructureAndDoesNotBlockTheLastAttempt()
     {
         using var repo = new ToyRepoFixture();
-        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
         var seeded = await SeedAsync(repo, attempt: 3);
 
         using var client = CreateClient(server);
@@ -885,6 +886,27 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
 
         var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
         Assert.Equal(AgentState.Idle, agent.State);
+
+        // The task was actually requeued on the normal queue, not just flipped in the row: the next
+        // claim succeeds and the next run executes to completion.
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var retryClaim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "retry-worker",
+            TimeSpan.FromMinutes(5));
+        Assert.NotNull(retryClaim);
+        Assert.Equal(4, retryClaim!.Attempt);
+        Assert.Equal(3, retryClaim.Task.AgentAttempts);
+
+        var retryExecutor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue);
+        using var retryTimeout = new CancellationTokenSource(TestTimeout);
+        var retryOutcome = await retryExecutor.ExecuteAsync(retryClaim, retryTimeout.Token);
+
+        Assert.True(
+            retryOutcome.Succeeded,
+            $"{retryOutcome.Status} {retryOutcome.FailureReason} {retryOutcome.Feedback}");
     }
 
     [Fact]

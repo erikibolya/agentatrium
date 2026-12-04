@@ -1063,8 +1063,8 @@ public sealed class RunLifecycle(
     /// <summary>
     /// <see cref="RunFailureReason.ActiveRunExists"/> is not a task failure: another run owns the
     /// task. Return it to the queue with a backoff and never touch an agent (there is no run and
-    /// no cost). An exhausted attempt budget is left for lease recovery to block as
-    /// <see cref="TaskStopReason.MaxAttempts"/>; this method never blocks.
+    /// no cost). An exhausted attempt budget is left for lease recovery, which applies the
+    /// infrastructure budget; this method never blocks.
     /// </summary>
     private async Task<RunLifecycleResult> ApplyActiveRunExistsAsync(
         TaskClaim claim,
@@ -1080,7 +1080,7 @@ public sealed class RunLifecycle(
                 claim.Attempt);
 
             return NoOp(
-                "ActiveRunExists with an exhausted attempt budget; the task is left for lease recovery, which blocks it as MaxAttempts.",
+                "ActiveRunExists with an exhausted attempt budget; the task is left for lease recovery, which applies the infrastructure budget.",
                 null);
         }
 

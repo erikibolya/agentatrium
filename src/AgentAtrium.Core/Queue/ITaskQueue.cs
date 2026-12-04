@@ -103,7 +103,7 @@ public interface ITaskQueue
     /// The supervisor uses this to tell an empty queue from a queue whose only task is held back by
     /// a retry backoff. A returned time in the future means "wait"; a past time means another
     /// claimant or a race took the task between the claim and this read. The predicate mirrors the
-    /// claim: only Ready rows with <c>Attempts &lt; MaxAttempts</c>, finished dependencies and no
+    /// claim: only Ready rows with <c>AgentAttempts &lt; MaxAttempts</c>, finished dependencies and no
     /// earlier same-scope task in Ready, Running or Review count, so a legacy exhausted row or a
     /// task waiting on work cannot keep the loop waiting forever.
     /// </remarks>
@@ -116,9 +116,12 @@ public interface ITaskQueue
     /// <see cref="WorkItemStatus.Running"/> and hold a lease are considered, so rows that never had
     /// one (for example demo seed data) are untouched. The orphaned active run is marked
     /// <see cref="RunStatus.Failed"/> with a <c>run.failed</c> event, its pending approvals are
-    /// expired, and the task is requeued with a backoff, or blocked with
-    /// <see cref="TaskStopReason.MaxAttempts"/> when it has no attempts left. When the latest run
-    /// for the task is already <see cref="RunStatus.Succeeded"/>, the task is moved
+    /// expired, and the task is requeued with a backoff on the infrastructure budget: the claim's
+    /// <see cref="TaskItem.AgentAttempts"/> is given back and
+    /// <see cref="TaskItem.InfrastructureAttempts"/> advances, because a dead worker is the same
+    /// infrastructure class as an unavailable worker. Only after the queue's maximum infrastructure
+    /// failures is the task blocked with <see cref="TaskStopReason.InfrastructureFailed"/>. When the
+    /// latest run for the task is already <see cref="RunStatus.Succeeded"/>, the task is moved
     /// <see cref="WorkItemStatus.Running"/> -> <see cref="WorkItemStatus.Review"/> and is never
     /// requeued: a successful run is the stronger fact.
     /// </summary>

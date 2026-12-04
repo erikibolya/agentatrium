@@ -26,7 +26,7 @@ public sealed class SupervisorKeepAlive(
             .AsNoTracking()
             .Where(project => db.TaskItems.Any(task =>
                 task.ProjectId == project.Id &&
-                ((task.Status == WorkItemStatus.Ready && task.Attempts < task.MaxAttempts) ||
+                ((task.Status == WorkItemStatus.Ready && task.AgentAttempts < task.MaxAttempts) ||
                  task.Status == WorkItemStatus.Review)))
             .OrderBy(project => project.CreatedAt)
             .ThenBy(project => project.Id)

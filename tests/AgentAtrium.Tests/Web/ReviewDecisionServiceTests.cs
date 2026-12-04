@@ -823,6 +823,71 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task ReviewerReject_AfterInfrastructureRetries_RequeuesInsteadOfBlockingAtTheInflatedClaimCount()
+    {
+        // Infrastructure retries advance the monotonic claim counter (Attempts) but give the normal
+        // agent attempt back. The reviewer rejection must compare the agent budget, not Attempts,
+        // or a task with attempts left is blocked after a couple of infrastructure failures.
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            attempts: 5,
+            agentAttempts: 2,
+            maxAttempts: 3,
+            reviewerVerdict: ReviewVerdict.Reject,
+            reviewerFeedback: "The regression test is missing.");
+        var clock = new ManualTimeProvider(ClockNow);
+        var options = new SupervisorOptions
+        {
+            RetryBackoffSeconds = 0,
+            ReviewerRoleName = "Reviewer"
+        };
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
+        var review = new ReviewGateResult(
+            ReviewGateOutcome.Rejected,
+            scenario.ReviewApproval.Id,
+            new ReviewVerdictResult(
+                ReviewVerdict.Reject,
+                "The change needs another test.",
+                [new ReviewFinding("reviewed-change.txt", 1, ReviewFindingSeverity.Major, "The regression test is missing.")],
+                "The regression test is missing."),
+            null,
+            null,
+            null);
+
+        var result = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            review);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.True(result.Applied);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Null(task.StopReason);
+        Assert.Equal(5, task.Attempts);
+        Assert.Equal(2, task.AgentAttempts);
+        Assert.Equal(clock.GetUtcNow(), task.AvailableAt);
+
+        Assert.Contains(
+            await db.RunEvents.AsNoTracking()
+                .Where(row => row.RunId == scenario.Run.Id)
+                .Select(row => row.Type)
+                .ToListAsync(),
+            type => type == "review.auto_retry");
+
+        // The requeued task is claimable on the agent budget even though Attempts is far above it.
+        var queue = new DapperTaskQueue(Database.CreateFactory(), clock);
+        var claim = await queue.TryClaimAsync(scenario.Project.Id, "retry-worker", TimeSpan.FromMinutes(1));
+        Assert.NotNull(claim);
+        Assert.Equal(6, claim!.Attempt);
+        Assert.Equal(3, claim.Task.AgentAttempts);
+    }
+
+    [Fact]
     public async Task Decide_WhenTheTaskIsNotInReview_IsTypedAndChangesNothing()
     {
         using var repo = new ToyRepoFixture();

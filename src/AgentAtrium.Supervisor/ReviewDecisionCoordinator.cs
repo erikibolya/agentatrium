@@ -830,7 +830,11 @@ public sealed class ReviewDecisionCoordinator(
             ? reviewerVerdict == ReviewVerdict.Error ? "Reviewer error: " : "Reviewer feedback: "
             : "Human feedback: ";
         var now = time.GetUtcNow();
-        var block = task.Attempts >= task.MaxAttempts;
+
+        // The review budget is the normal agent budget, never the monotonic claim counter: an
+        // infrastructure retry gives AgentAttempts back but still advances Attempts, so comparing
+        // Attempts here would block a task that still has agent attempts left.
+        var block = task.AgentAttempts >= task.MaxAttempts;
         var target = block ? WorkItemStatus.Blocked : WorkItemStatus.Ready;
         var availableAt = block
             ? now
@@ -840,8 +844,8 @@ public sealed class ReviewDecisionCoordinator(
         var detail = Cap(
             block
                 ? automatic
-                    ? $"Review did not pass at attempt {task.Attempts} of {task.MaxAttempts}; the task is blocked and needs a human. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
-                    : $"Review rejected at attempt {task.Attempts} of {task.MaxAttempts}; the task is blocked and needs a human. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
+                    ? $"Review did not pass at attempt {task.AgentAttempts} of {task.MaxAttempts}; the task is blocked and needs a human. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
+                    : $"Review rejected at attempt {task.AgentAttempts} of {task.MaxAttempts}; the task is blocked and needs a human. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
                 : automatic
                     ? $"The reviewer did not approve; the task returns to Ready for another attempt. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}"
                     : $"Review rejected; the task returns to Ready for another attempt. {feedbackLabel}{Cap(detailFeedback, FeedbackCapBytes)}",

@@ -46,7 +46,9 @@ public enum RunFailureReason
 
     /// <summary>
     /// The queue recovered an expired lease and marked the orphaned run failed. This reason is
-    /// written by <c>ITaskQueue.RecoverExpiredAsync</c> rather than by the run executor.
+    /// written by <c>ITaskQueue.RecoverExpiredAsync</c> rather than by the run executor. Recovery
+    /// classifies the expired lease as an infrastructure failure at the task level: it gives the
+    /// agent attempt back and spends the separate infrastructure budget.
     /// </summary>
     LeaseExpired,
 
