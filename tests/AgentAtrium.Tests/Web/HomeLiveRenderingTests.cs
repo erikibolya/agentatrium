@@ -268,6 +268,258 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_Search_OpensFromTheButtonWithTheEmptyQueryHintAndRegistersTheShortcut()
+    {
+        var task = SearchTask(Guid.NewGuid(), "Menu header");
+        var dashboard = new SequenceDashboardService(BuildSearchSnapshot(task));
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        Assert.Contains("data-testid=\"search-button\"", host.Html);
+        Assert.Contains(
+            host.Js.RuntimeCalls,
+            call => call.Identifier == "import" && call.Args?[0]?.ToString() == "./js/task-search.js");
+        Assert.Contains(
+            host.Js.Module.Calls,
+            call => call.Identifier == "registerShortcut" && call.Args is { Length: 1 });
+
+        await host.InvokeAsync(() => host.Page.OpenSearchAsync());
+
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"search-dialog\""),
+            "the search dialog");
+        var rendered = WebUtility.HtmlDecode(host.Html);
+        Assert.Contains("data-testid=\"search-input\"", host.Html);
+        Assert.Contains("Search the active board…", rendered);
+        Assert.Contains("data-testid=\"search-hint\"", host.Html);
+        Assert.True(host.Page.SearchOpen);
+        Assert.NotNull(host.Page.SearchDialog);
+
+        await host.InvokeAsync(() => host.Page.CloseSearchAsync());
+        Assert.False(host.Page.SearchOpen);
+        Assert.DoesNotContain("data-testid=\"search-dialog\"", host.Html);
+
+        // Ctrl/Cmd+K reaches the same open path through the JSInvokable bridge.
+        await host.InvokeAsync(() => host.Page.OpenSearchFromShortcutAsync());
+        Assert.True(host.Page.SearchOpen);
+        Assert.Contains("data-testid=\"search-dialog\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_Search_FiltersLiveAndHighlightsMatches()
+    {
+        var menu = SearchTask(Guid.NewGuid(), "Vrchní menu", description: "Opravit české znaky");
+        var other = SearchTask(Guid.NewGuid(), "Platební tok");
+        var dashboard = new SequenceDashboardService(BuildSearchSnapshot(menu, other));
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenSearchAsync());
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"search-dialog\""),
+            "the search dialog");
+
+        await host.InvokeAsync(() => host.Page.SearchDialog!.SetQuery("vrchni"));
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+        Assert.Contains("data-testid=\"search-results\"", html);
+        Assert.Contains($"data-task-id=\"{menu.Id}\"", html);
+        Assert.Equal(menu.Id, Assert.Single(host.Page.SearchDialog!.Results).Task.Id);
+        Assert.Contains("1 result", rendered);
+        Assert.Contains("data-testid=\"search-highlight\"", html);
+        Assert.Contains(">Vrchní<", rendered);
+    }
+
+    [Fact]
+    public async Task Home_Search_StaysInTheActiveScopeAndSearchesAcceptanceCriteriaAndGoalSteps()
+    {
+        var active = SearchTask(
+            Guid.NewGuid(),
+            "Live endpoint",
+            acceptance: "The endpoint returns 200 and stays fast");
+        var done = SearchTask(
+            Guid.NewGuid(),
+            "Endpoint done",
+            status: WorkItemStatus.Done,
+            acceptance: "The endpoint returns 200");
+        var goalId = Guid.NewGuid();
+        var goal = SearchTask(
+            goalId,
+            "Endpoint feature",
+            status: WorkItemStatus.Backlog,
+            childCount: 1,
+            childDone: 0);
+        var step = SearchTask(
+            Guid.NewGuid(),
+            "Wire the endpoint",
+            parentId: goalId,
+            parentTitle: "Endpoint feature");
+        var doneChild = SearchTask(
+            Guid.NewGuid(),
+            "Endpoint finished step",
+            status: WorkItemStatus.Done,
+            parentId: goalId,
+            parentTitle: "Endpoint feature");
+
+        var dashboard = new SequenceDashboardService(
+            BuildSearchSnapshot(active, done, goal, step, doneChild));
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenSearchAsync());
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"search-dialog\""),
+            "the search dialog");
+
+        await host.InvokeAsync(() => host.Page.SearchDialog!.SetQuery("endpoint"));
+
+        var html = host.Html;
+        Assert.Contains($"data-task-id=\"{active.Id}\"", html);
+        Assert.Contains($"data-task-id=\"{step.Id}\"", html);
+        Assert.DoesNotContain($"data-task-id=\"{done.Id}\"", html);
+        Assert.DoesNotContain($"data-task-id=\"{doneChild.Id}\"", html);
+        Assert.Equal(
+            [active.Id, goal.Id, step.Id],
+            host.Page.SearchDialog!.ActiveTasks.Select(task => task.Id).ToArray());
+    }
+
+    [Fact]
+    public async Task Home_Search_ArrowKeysAndEnterSelectTheTaskCloseAndScrollItIntoView()
+    {
+        var alpha = SearchTask(Guid.NewGuid(), "Menu alpha");
+        var beta = SearchTask(Guid.NewGuid(), "Menu beta");
+        var dashboard = new SequenceDashboardService(BuildSearchSnapshot(alpha, beta));
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenSearchAsync());
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"search-dialog\""),
+            "the search dialog");
+        await host.InvokeAsync(() => host.Page.SearchDialog!.SetQuery("menu"));
+
+        Assert.Equal(0, host.Page.SearchDialog!.ActiveIndex);
+        Assert.Equal(2, host.Page.SearchDialog!.Results.Count);
+        await host.InvokeAsync(() =>
+            host.Page.SearchDialog!.HandleKeyDownAsync(new KeyboardEventArgs { Key = "ArrowDown" }));
+        Assert.Equal(1, host.Page.SearchDialog!.ActiveIndex);
+        var expectedSelection = host.Page.SearchDialog!.Results[1].Task.Id;
+
+        await host.InvokeAsync(() =>
+            host.Page.SearchDialog!.HandleKeyDownAsync(new KeyboardEventArgs { Key = "Enter" }));
+
+        Assert.False(host.Page.SearchOpen);
+        Assert.Equal(expectedSelection, host.Page.SelectedTaskId);
+        Assert.DoesNotContain("data-testid=\"search-dialog\"", host.Html);
+        Assert.Contains(
+            host.Js.Module.CallsFor("scrollToTask"),
+            call => call.Args?[0]?.ToString() == expectedSelection.ToString());
+        Assert.Contains(
+            host.Js.Module.CallsFor("focus"),
+            call => call.Args?[0]?.ToString() == "board-search-trigger");
+    }
+
+    [Fact]
+    public async Task Home_Search_ClickingASuggestionSelectsItAndClosesTheDialog()
+    {
+        var alpha = SearchTask(Guid.NewGuid(), "Menu alpha");
+        var dashboard = new SequenceDashboardService(BuildSearchSnapshot(alpha));
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenSearchAsync());
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"search-dialog\""),
+            "the search dialog");
+        await host.InvokeAsync(() => host.Page.SearchDialog!.SetQuery("menu"));
+
+        await host.InvokeAsync(() =>
+            host.Page.SearchDialog!.SelectAndCloseAsync(alpha));
+
+        Assert.False(host.Page.SearchOpen);
+        Assert.Equal(alpha.Id, host.Page.SelectedTaskId);
+        Assert.DoesNotContain("data-testid=\"search-dialog\"", host.Html);
+        Assert.Contains("Menu alpha", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_Search_ShowsNoResultsAndEscapeClosesTheDialog()
+    {
+        var task = SearchTask(Guid.NewGuid(), "Menu alpha");
+        var dashboard = new SequenceDashboardService(BuildSearchSnapshot(task));
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenSearchAsync());
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"search-dialog\""),
+            "the search dialog");
+        await host.InvokeAsync(() => host.Page.SearchDialog!.SetQuery("nothing matches this"));
+
+        var rendered = WebUtility.HtmlDecode(host.Html);
+        Assert.Contains("data-testid=\"search-no-results\"", host.Html);
+        Assert.Contains("0 results", rendered);
+        Assert.DoesNotContain("data-testid=\"search-results\"", host.Html);
+
+        await host.InvokeAsync(() =>
+            host.Page.SearchDialog!.HandleKeyDownAsync(new KeyboardEventArgs { Key = "Escape" }));
+
+        Assert.False(host.Page.SearchOpen);
+        Assert.DoesNotContain("data-testid=\"search-dialog\"", host.Html);
+        Assert.Contains(
+            host.Js.Module.CallsFor("focus"),
+            call => call.Args?[0]?.ToString() == "board-search-trigger");
+    }
+
+    [Fact]
+    public async Task Home_Search_SelectingAGoalStepExpandsTheGoalAndSelectsTheStep()
+    {
+        var goalId = Guid.NewGuid();
+        var goal = SearchTask(
+            goalId,
+            "Search feature",
+            status: WorkItemStatus.Backlog,
+            childCount: 1,
+            childDone: 0);
+        var step = SearchTask(
+            Guid.NewGuid(),
+            "Search step",
+            parentId: goalId,
+            parentTitle: "Search feature");
+        var dashboard = new SequenceDashboardService(BuildSearchSnapshot(goal, step));
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenSearchAsync());
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"search-dialog\""),
+            "the search dialog");
+        await host.InvokeAsync(() => host.Page.SearchDialog!.SetQuery("step"));
+
+        await host.InvokeAsync(() =>
+            host.Page.SearchDialog!.SelectAndCloseAsync(step));
+
+        Assert.Equal(step.Id, host.Page.SelectedTaskId);
+        Assert.Contains("data-testid=\"goal-steps\"", host.Html);
+        Assert.Contains("Search step", host.Html);
+    }
+
+    [Fact]
     public async Task Home_NewTask_ModalShowsThePasteHintAndTheAttachmentCounter()
     {
         var snapshot = BuildSnapshot(
@@ -1377,6 +1629,49 @@ public sealed class HomeLiveRenderingTests
 
     private static Home.PastedAttachment Pasted(string fileName, string contentType, byte[] bytes) =>
         new(fileName, contentType, Convert.ToBase64String(bytes));
+
+    private static DashboardSnapshot BuildSearchSnapshot(params TaskCard[] tasks) =>
+        BuildSnapshot(
+            "Search project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null), Agent(NovaId, "Nova", AgentState.Idle, null)],
+            latestRun: null) with
+        {
+            Tasks = BoardOrdering.Sort(tasks)
+        };
+
+    private static TaskCard SearchTask(
+        Guid id,
+        string title,
+        string role = "Programmer",
+        WorkItemStatus status = WorkItemStatus.Ready,
+        int priority = 2,
+        string? agent = null,
+        string? description = null,
+        string? acceptance = null,
+        DateTimeOffset? createdAt = null,
+        Guid? parentId = null,
+        string? parentTitle = null,
+        int childCount = 0,
+        int childDone = 0) => new(
+            Id: id,
+            Title: title,
+            Role: role,
+            Status: status,
+            Priority: priority,
+            AgentName: agent,
+            AgentInitials: null,
+            AgentColor: null,
+            StartedAt: null,
+            Description: description,
+            CreatedAt: createdAt ?? Now,
+            LatestRun: null,
+            ParentTaskId: parentId,
+            ParentTitle: parentTitle,
+            ChildTaskCount: childCount,
+            ChildTasksDone: childDone,
+            ChildTasksRunning: 0,
+            AcceptanceCriteria: acceptance);
 
     private static DashboardSnapshot BuildSnapshot(
         string projectName,

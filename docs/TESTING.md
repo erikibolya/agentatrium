@@ -49,6 +49,8 @@ Migration tests that need a controlled history use `TemporaryDatabase`: it creat
 
 Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) with a fake `IDashboardService` that returns snapshot A then B and counts reads. The renderer expands child-component frames, so assertions see the rendered task rows, goal steps and office markup instead of only the page's own frames. `HtmlRenderer` never calls `OnAfterRenderAsync`, so static page tests never start the refresh loop; the interaction tests do, and they wait on rendered state through the bounded `BoundedWait` helper (poll plus hard deadline) instead of fixed sleeps. The office interop contract is asserted with `FakeJSRuntime`/`FakeJSModule`, which records `import`, `init`, `update`, `destroy` and their payloads and can gate or fail a call, so the canvas does not need a browser or a manual smoke check.
 
+The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-search.js`. Renderer tests assert the `import`, `registerShortcut`, `focus` and `scrollToTask` calls through the same fake JS runtime, so the keyboard and focus contract is covered without a browser. The search model itself is pure (`TaskSearch`) and tested directly for matching, scope and ranking.
+
 ## 3. Current inventory
 
 | Feature | Test | Status |
@@ -245,6 +247,17 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Send forwards pasted attachments to `ITaskIntakeService` with their names, content types and bytes | `HomeLiveRenderingTests.Home_NewTask_SendForwardsPastedAttachments` / `TaskIntakeServiceTests.CreateAsync_PersistsAnOrchestratorGoalAndStoresTheAttachment` | ✅ |
 | Closing the intake modal destroys the paste bridge and releases its reference | `HomeLiveRenderingTests.Home_NewTask_ClosingTheModalDestroysThePasteBridge` | ✅ |
 | The board maps a goal's child count and a child's parent title from persisted rows | `DashboardServiceTests.GetSnapshot_MapsTheGoalChildCountAndTheParentTitle` | ✅ |
+| The read model maps a task's acceptance criteria onto the card so search can rank it | `DashboardServiceTests.GetSnapshot_MapsAcceptanceCriteriaOntoTheTaskCard` | ✅ |
+| Search matches title, description, acceptance criteria, role, agent and parent goal case- and diacritics-insensitively, and every term must match | `TaskSearchTests.Search_MatchesCaseAndDiacriticsInsensitivelyAcrossEverySearchableField` / `Search_RequiresEveryTermAcrossFields` | ✅ |
+| Search ranks title prefix before title contains before other fields, then priority/created/id | `TaskSearchTests.Search_RanksTitlePrefixThenTitleContainsThenOtherFields` / `Search_TieBreaksByPriorityThenCreatedAtThenId` | ✅ |
+| Search only ranks the Active set, including active goal steps and never Done/Cancelled work | `TaskSearchTests.Search_OnlyReturnsTheActiveTabSetIncludingGoalChildrenAndNeverDoneOrCancelled` / `ActiveTasks_MatchesTheActiveTabSetAndKeepsGoalChildrenVisible` | ✅ |
+| Search highlights every matched term and keeps the original diacritics | `TaskSearchTests.Highlight_MarksEveryTermAndKeepsTheOriginalText` / `Highlight_MatchesDiacriticsAndReturnsOnePlainSegmentWithoutAQuery` | ✅ |
+| The Search button and Ctrl/Cmd+K open the modal with the empty-query hint and register the shortcut | `HomeLiveRenderingTests.Home_Search_OpensFromTheButtonWithTheEmptyQueryHintAndRegistersTheShortcut` | ✅ |
+| Typing filters live, shows the result count and highlights the matched title | `HomeLiveRenderingTests.Home_Search_FiltersLiveAndHighlightsMatches` | ✅ |
+| The search result list stays in the Active scope and searches acceptance criteria and goal steps | `HomeLiveRenderingTests.Home_Search_StaysInTheActiveScopeAndSearchesAcceptanceCriteriaAndGoalSteps` | ✅ |
+| ↑/↓ and Enter select a task, close the dialog, scroll the row into view and return focus to the trigger; a click does the same | `HomeLiveRenderingTests.Home_Search_ArrowKeysAndEnterSelectTheTaskCloseAndScrollItIntoView` / `Home_Search_ClickingASuggestionSelectsItAndClosesTheDialog` | ✅ |
+| An empty query renders the hint; no matches render the no-results state and Esc closes the dialog | `HomeLiveRenderingTests.Home_Search_ShowsNoResultsAndEscapeClosesTheDialog` | ✅ |
+| Selecting a goal step from search expands the owning goal and selects the step | `HomeLiveRenderingTests.Home_Search_SelectingAGoalStepExpandsTheGoalAndSelectsTheStep` | ✅ |
 | The board card shows the Goal and From goal badges | `TaskCardViewRenderingTests.GoalAndChildCards_RenderTheFeatureLink` | ✅ |
 | An incomplete goal stays Active as Delegated until its children finish | `TaskCardViewRenderingTests.RowView_ShowsTheStatusAndTheFeatureLink` | ✅ |
 | A goal row hides its steps until expanded and shows Delegated until they finish | `GoalRowViewRenderingTests.CollapsedGoal_HidesTheStepsAndShowsDelegatedProgress` / `ExpandedGoal_ShowsEveryStepWithItsOwnStatus` | ✅ |

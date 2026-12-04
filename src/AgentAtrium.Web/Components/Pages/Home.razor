@@ -158,12 +158,24 @@ else
                                 <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">@Snapshot.ProjectName</h1>
                                 <p class="mt-2 max-w-2xl text-[14px] leading-6 text-[#94a3b8]">A live operations floor for autonomous agents. Board first, office second, real OpenCode sessions underneath.</p>
                             </div>
-                            <button type="button"
-                                    data-testid="new-task-button"
-                                    class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
-                                    @onclick="OpenNewTaskAsync">
-                                <span class="text-[15px] leading-none">+</span> New task
-                            </button>
+                            <div class="flex shrink-0 flex-wrap items-center gap-2">
+                                <button type="button"
+                                        id="board-search-trigger"
+                                        data-testid="search-button"
+                                        aria-keyshortcuts="Control+K Meta+K"
+                                        title="Search active tasks · Ctrl/Cmd+K"
+                                        class="inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-semibold text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white"
+                                        @onclick="OpenSearch">
+                                    <span aria-hidden="true" class="text-[13px] leading-none">⌕</span> Search
+                                    <span class="hidden rounded border border-[#334155] px-1 py-0.5 font-mono text-[9px] text-[#64748b] sm:inline">Ctrl K</span>
+                                </button>
+                                <button type="button"
+                                        data-testid="new-task-button"
+                                        class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
+                                        @onclick="OpenNewTaskAsync">
+                                    <span class="text-[15px] leading-none">+</span> New task
+                                </button>
+                            </div>
                         </div>
                     </section>
 
@@ -567,11 +579,20 @@ else
                 </div>
             </div>
         }
+
+        @if (_showSearch)
+        {
+            <TaskSearchDialog @ref="_searchDialog"
+                              Tasks="Snapshot.Tasks"
+                              OnSelect="SelectTaskFromSearchAsync"
+                              OnClose="CloseSearchAsync" />
+        }
     </div>
 }
 
 @code {
     private const string IntakeComposerElementId = "intake-composer";
+    private const string SearchTriggerElementId = "board-search-trigger";
 
     /// <summary>
     /// How often the page re-reads the board snapshot. Zero or negative disables the loop, which
@@ -597,6 +618,8 @@ else
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
     private bool _showNewTask;
+    private bool _showSearch;
+    private TaskSearchDialog? _searchDialog;
     private bool _intakeBusy;
     private string? _taskError;
     private string? _taskMessage;
@@ -609,6 +632,9 @@ else
     private DotNetObjectReference<Home>? _intakePasteDotNetRef;
     private bool _intakePasteInitialized;
     private bool _intakePasteInitializing;
+    private IJSObjectReference? _searchModule;
+    private DotNetObjectReference<Home>? _searchDotNetRef;
+    private bool _searchShortcutInitialized;
     private bool _disposed;
 
     private DashboardSnapshot Snapshot => _snapshot!;
@@ -706,6 +732,15 @@ else
     /// <summary>Test seam for the intake attachments.</summary>
     public IReadOnlyList<IntakeAttachment> IntakeAttachments => _intakeAttachments;
 
+    /// <summary>Test seam for the rendered search dialog while it is open.</summary>
+    public TaskSearchDialog? SearchDialog => _searchDialog;
+
+    /// <summary>True while the task search modal is open.</summary>
+    public bool SearchOpen => _showSearch;
+
+    /// <summary>The selected task id, exposed so interaction tests can assert the real selection.</summary>
+    public Guid? SelectedTaskId => _selectedTaskId;
+
     protected override async Task OnInitializedAsync()
     {
         if (ProjectId is null)
@@ -735,6 +770,9 @@ else
         // The modal composer is rendered conditionally, so the paste bridge is registered on the
         // first render after the modal opens and released again when it closes.
         await EnsureIntakePasteAsync();
+
+        // Ctrl/Cmd+K is a window-level shortcut; register it once with the live circuit.
+        await EnsureSearchShortcutAsync();
     }
 
     private async Task RunRefreshLoopAsync(CancellationToken cancellationToken)
@@ -1196,6 +1234,150 @@ else
         StateHasChanged();
     }
 
+    /// <summary>
+    /// Opens the live task search over the current snapshot. The dialog owns its query and results;
+    /// the page only owns visibility, selection and focus return.
+    /// </summary>
+    public void OpenSearch()
+    {
+        if (_snapshot is null)
+        {
+            return;
+        }
+
+        _showSearch = true;
+    }
+
+    public Task OpenSearchAsync()
+    {
+        OpenSearch();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>JS entry point for Ctrl/Cmd+K.</summary>
+    [JSInvokable]
+    public Task OpenSearchFromShortcutAsync()
+    {
+        OpenSearch();
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Applies a search selection: switches back to the Active board, expands the goal that owns the
+    /// step, selects the task and asks the browser to scroll its row into view.
+    /// </summary>
+    public async Task SelectTaskFromSearchAsync(TaskCard task)
+    {
+        if (!string.Equals(_view, "board", StringComparison.Ordinal))
+        {
+            _view = "board";
+            await ReplaceUrlAsync(ProjectId);
+        }
+
+        _boardTab = "active";
+        if (task.ParentTaskId is { } parentId)
+        {
+            _expandedGoalIds.Add(parentId);
+        }
+
+        await SelectTaskAsync(task);
+        StateHasChanged();
+        await ScrollTaskIntoViewAsync(task.Id);
+    }
+
+    /// <summary>Closes the search modal and returns focus to its trigger button.</summary>
+    public async Task CloseSearchAsync()
+    {
+        _showSearch = false;
+        _searchDialog = null;
+        StateHasChanged();
+        await FocusAsync(SearchTriggerElementId);
+    }
+
+    private async Task EnsureSearchShortcutAsync()
+    {
+        if (_searchShortcutInitialized || _disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            var module = _searchModule ??=
+                await JS.InvokeAsync<IJSObjectReference>("import", "./js/task-search.js");
+            _searchDotNetRef ??= DotNetObjectReference.Create(this);
+            await module.InvokeVoidAsync("registerShortcut", _searchDotNetRef);
+            _searchShortcutInitialized = true;
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is already gone; there is nothing left to listen with.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The component was disposed while the import was in flight.
+        }
+        catch (JSException)
+        {
+            // The shortcut is an enhancement; the Search button keeps working without it.
+        }
+        catch (InvalidOperationException)
+        {
+            // Static prerendering has no JS runtime.
+        }
+    }
+
+    private async Task FocusAsync(string elementId)
+    {
+        if (_searchModule is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _searchModule.InvokeVoidAsync("focus", elementId);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (JSException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private async Task ScrollTaskIntoViewAsync(Guid taskId)
+    {
+        if (_searchModule is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _searchModule.InvokeVoidAsync("scrollToTask", taskId.ToString());
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (JSException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
     /// <summary>Opens the chat intake; Aria is always the receiving role.</summary>
     public void OpenNewTaskAsync()
     {
@@ -1612,6 +1794,49 @@ else
         }
 
         await ReleaseIntakePasteAsync();
+        await ReleaseSearchShortcutAsync();
+    }
+
+    private async Task ReleaseSearchShortcutAsync()
+    {
+        var module = _searchModule;
+        var reference = _searchDotNetRef;
+        _searchModule = null;
+        _searchDotNetRef = null;
+        _searchShortcutInitialized = false;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("destroyShortcut");
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (JSException)
+            {
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            try
+            {
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        reference?.Dispose();
     }
 
     private static async Task CancelLoopAsync(CancellationTokenSource cts, Task? loopTask)
