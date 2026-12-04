@@ -172,6 +172,43 @@ public sealed class WorkerGitWorktreeService(
                 cancellationToken);
     }
 
+    public Task<WorktreeIntegrationResult> IntegrateDefaultBranchAsync(
+        Project project,
+        WorktreeHandle handle,
+        string expectedCommitSha,
+        WorktreeIntegrationStrategy strategy,
+        CancellationToken cancellationToken = default)
+    {
+        if (handle.WorkerId is not null)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.MergeFailed,
+                "Automatic conflict integration is only supported when the run worktree is local to the supervisor.");
+        }
+
+        return local.IntegrateDefaultBranchAsync(
+            project,
+            handle,
+            expectedCommitSha,
+            strategy,
+            cancellationToken);
+    }
+
+    public Task ResetToCommitAsync(
+        WorktreeHandle handle,
+        string commitSha,
+        CancellationToken cancellationToken = default)
+    {
+        if (handle.WorkerId is not null)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.MergeFailed,
+                "Resetting a run branch after an integration attempt is only supported on a local run worktree.");
+        }
+
+        return local.ResetToCommitAsync(handle, commitSha, cancellationToken);
+    }
+
     public Task<bool> DeleteBranchAsync(
         Project project,
         string branch,

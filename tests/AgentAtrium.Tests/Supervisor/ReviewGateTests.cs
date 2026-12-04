@@ -958,6 +958,7 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
             var coordinator = new ReviewDecisionCoordinator(
                 factory,
                 worktrees,
+                new ProcessCommandRunner(),
                 events,
                 options,
                 new SupervisorSignal(time),

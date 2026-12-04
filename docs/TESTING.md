@@ -515,7 +515,9 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | Reviewer reject auto-retries without a human decision | `ReviewDecisionServiceTests.ReviewerReject_IsAutoRetriedWithoutHumanFeedbackAndKeepsReviewerEvidence` / `ReviewGateTests.ExecuteOnce_WithPolicy_ReviewerReject_AutoRetriesTheTask` | ✅ |
 | Reviewer error auto-retries with the typed error in the next prompt | `ReviewDecisionServiceTests.ReviewerError_IsAutoRetriedWithTheTypedErrorInTheNextPrompt` / `ReviewGateTests.ExecuteOnce_WithPolicy_ReviewerError_AutoRetriesTheTask` | ✅ |
 | Reviewer-approved work is the only human-decidable state | `ReviewDecisionServiceTests.HumanDecision_CannotApproveOrRejectAReviewerRejectedRun` / `ReviewPanelRenderingTests.ReviewerReject_HidesTheHumanControlsAndExplainsTheAutomaticRetry` | ✅ |
-| Autonomous mode merges and prunes a reviewer-approved run | `ReviewGateTests.ExecuteOnce_WithAutonomousMode_ReviewerApproves_AutoMergesAndPrunes` / `ReviewDecisionServiceTests.AutonomousApprove_WithAMergeConflict_BlocksTheTaskInsteadOfWaitingForAHuman` | ✅ |
+| Autonomous mode merges and prunes a reviewer-approved run | `ReviewGateTests.ExecuteOnce_WithAutonomousMode_ReviewerApproves_AutoMergesAndPrunes` / `ReviewDecisionServiceTests.AutonomousApprove_WithAMergeConflict_IntegratesAndLandsInTheDefaultBranch` | ✅ |
+| A conflicting reviewed run is integrated automatically | `ReviewDecisionServiceTests.AutonomousApprove_WithAMergeConflict_IntegratesAndLandsInTheDefaultBranch` / `Approve_WithAnUnresolvableConflict_IsTypedAndLeavesTheTaskInReviewAndTheCheckoutClean` | ✅ |
+| An unresolved conflict blocks only after the integration budget | `ReviewDecisionServiceTests.AutonomousApprove_WithAnUnresolvableConflict_BlocksOnlyAfterTheIntegrationBudget` | ✅ |
 | Review mode is a persisted project setting with an API and panel toggle | `LoopApiTests.ReviewMode_SwitchesBetweenHumanAndAutonomousAndRejectsUnknownModes` / `LoopPanelRenderingTests.ReviewMode_DefaultsToHumanAndTogglesFullAutonomyThroughThePanel` | ✅ |
 | Screenshot evidence is ignored, captured, listed and streamed | `ReviewEvidenceStoreTests.PrepareAsync_CreatesASelfIgnoringEvidenceFolder` / `CaptureAsync_CopiesImagesAndNormalizesTheManifestCaptions` / `OpenAsync_RejectsPathTraversalAndUnknownFiles` / `ReviewApiTests.Evidence_ListsAndStreamsTheCapturedScreenshot` / `ReviewPanelRenderingTests.Screenshots_RenderAGalleryWithTitlesCaptionsAndTheEvidenceUrl` | ✅ |
 | Reviewer verdict, human merge and prune | `ReviewGateTests.ExecuteOnce_Success_LeavesTheTaskInReviewAndPersistsTheReviewerVerdict` / `ReviewDecisionServiceTests.Approve_MergesIntoTheDefaultBranchTransitionsToDoneAndPrunes` / `ReviewApiTests.Approve_MergesPrunesAndASecondApproveIsIdempotent` | ✅ |
@@ -738,7 +740,13 @@ builder and reviewer sessions return different answers.
   `review.decision` row whose actor is `supervisor`, no human feedback, and a `review.auto_retry`
   event. The worktree is kept and the next prompt labels the evidence as reviewer evidence.
 - Autonomous mode merges a reviewer-approved run, moves it to `Done`, prunes and records
-  `review.merged`; a merge conflict blocks it with `ReviewMergeFailed` and `AutoMergeFailed`.
+  `review.merged`. A content conflict is integrated first: the default branch is merged into the
+  run branch, the reviewed side wins the first attempt, the verify command runs and the merge is
+  retried; the task lands in `Done` with `review.integration_succeeded` and the run attempt counter
+  unchanged. A modify/delete conflict the automatic resolver refuses blocks only after
+  `Supervisor:IntegrationAttempts` (`review.integration_attempt` x budget,
+  `review.integration_exhausted`) with `ReviewMergeFailed` and `AutoMergeFailed`, keeping the
+  worktree and branch. Human mode returns the same typed `MergeFailed` and stays in `Review`.
 - A human cannot approve or reject a reviewer-rejected/errored run; the API returns `InvalidState`
   and the panel hides the controls.
 - A human decision while the reviewer session is still running is `ReviewPending` and writes
@@ -794,9 +802,19 @@ change, a Succeeded run and a persisted reviewer verdict:
   `review_pending`); a stale run and a non-Review task are also typed conflicts.
 - Reject at the attempt budget: `Blocked` with `TaskStopReason.MaxAttempts`, the stop detail and
   the worktree retained.
-- Merge conflict: the default branch moves with a conflicting file; approve returns
-  `MergeFailed`, the task stays `Review`, no decision row exists, the worktree/branch stay, the
-  default branch HEAD is unchanged, the checkout is clean and `MERGE_HEAD` is absent.
+- Merge conflict recovery: the default branch moves with a conflicting file; approve merges the
+  default branch into the run branch, the reviewed side wins the content conflict, verify runs, the
+  retry lands in `Done` with a merge commit, the worktree/branch are pruned and
+  `review.integration_succeeded` is emitted. The task attempt counter is unchanged.
+- Unresolvable conflict: the reviewed commit deletes a file the default branch modifies
+  (modify/delete, which `-X ours|theirs` cannot resolve); approve returns `MergeFailed`, the task
+  stays `Review`, no decision row exists, the worktree/branch stay, the default branch HEAD is
+  unchanged, the checkout is clean, `MERGE_HEAD` is absent and exactly
+  `Supervisor:IntegrationAttempts` `review.integration_attempt` events plus
+  `review.integration_exhausted` are recorded.
+- Autonomous unresolved conflict: after the same budget the task is `Blocked` with
+  `ReviewMergeFailed`, `AutoMergeFailed`, the integration attempt count and the worktree/branch
+  intact; `TaskItem.Attempts` is unchanged.
 - Prune failure: a decorator dirties the worktree after the merge; the task is `Done` and merged,
   the decision payload has `worktreePruned=false` and `DirtyWorktree`, the branch is kept and
   `review.prune_failed` is emitted. A repeated approve deletes the blocker and completes the prune
@@ -811,7 +829,7 @@ and a second different decision is 409 `conflict`; POST approve returns the merg
 state and a second approve is 200 idempotent; an invalid decision is 400 `validation`; a blank
 human reject after a reviewer approve is 400 `validation`; a pending reviewer is 409
 `review_pending`; an unknown run is 404 `run_not_found`; a non-Review task is 409 `invalid_state`;
-a merge conflict is 409 `merge_failed` with no HEAD movement.
+an unresolvable modify/delete conflict is 409 `merge_failed` with no HEAD movement.
 
 `RunPageRenderingTests` renders the run detail with a reviewer reject and findings: the verdict
 chip, summary, `file:line`, severities, feedback, reviewer verify/diff evidence, `data-can-decide="true"`,
@@ -826,8 +844,8 @@ decision approvals from EF in SQL.
 
 `ReviewPanelRenderingTests` drives the real panel with `ComponentTestRenderer` and the real review
 service/PostgreSQL/git: Approve persists `Done` + merge/prune and a fresh render shows the decision
-with no controls; Reject persists `Ready` with feedback and renders the decision; a merge conflict
-shows the typed error and keeps the controls/Review state; a pending reviewer hides the controls
+with no controls; Reject persists `Ready` with feedback and renders the decision; an unresolvable
+merge conflict shows the typed error and keeps the controls/Review state; a pending reviewer hides the controls
 and shows the pending message; a prune failure renders the Retry prune action. The RunHistory badge
 test covers the history column.
 

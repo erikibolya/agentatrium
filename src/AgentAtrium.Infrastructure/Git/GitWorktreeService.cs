@@ -889,6 +889,286 @@ public sealed class GitWorktreeService : IWorktreeService
         return new WorktreeMergeResult(WorktreeMergeKind.Merged, mergedHead, defaultBranch);
     }
 
+    public async Task<WorktreeIntegrationResult> IntegrateDefaultBranchAsync(
+        Project project,
+        WorktreeHandle handle,
+        string expectedCommitSha,
+        WorktreeIntegrationStrategy strategy,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(handle);
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedCommitSha);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var worktreePath = RequireWorktreePath(handle);
+        var defaultBranch = project.DefaultBranch?.Trim();
+        if (string.IsNullOrEmpty(defaultBranch))
+        {
+            return WorktreeIntegrationResult.Failed(
+                WorktreeIntegrationOutcome.Failed,
+                "Project.DefaultBranch is required to integrate the default branch.");
+        }
+
+        var branch = await RunGitAsync(
+            worktreePath,
+            ["rev-parse", "--abbrev-ref", "HEAD"],
+            cancellationToken);
+        if (!branch.Succeeded)
+        {
+            return WorktreeIntegrationResult.Failed(
+                WorktreeIntegrationOutcome.Failed,
+                $"Could not read the checked-out branch of '{worktreePath}': {branch.StandardError.Trim()}");
+        }
+
+        var currentBranch = branch.StandardOutput.Trim();
+        if (!string.Equals(currentBranch, handle.Branch, StringComparison.Ordinal))
+        {
+            return WorktreeIntegrationResult.Failed(
+                WorktreeIntegrationOutcome.Failed,
+                $"Worktree '{worktreePath}' is on '{currentBranch}', not the run branch '{handle.Branch}'.");
+        }
+
+        var head = await RunGitAsync(worktreePath, ["rev-parse", "HEAD"], cancellationToken);
+        if (!head.Succeeded)
+        {
+            return WorktreeIntegrationResult.Failed(
+                WorktreeIntegrationOutcome.Failed,
+                $"Could not read HEAD in '{worktreePath}': {head.StandardError.Trim()}");
+        }
+
+        var headSha = head.StandardOutput.Trim();
+        if (!string.Equals(headSha, expectedCommitSha.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return WorktreeIntegrationResult.Failed(
+                WorktreeIntegrationOutcome.StaleCommit,
+                $"Run branch '{handle.Branch}' is at '{headSha}', not the reviewed commit '{expectedCommitSha}'.");
+        }
+
+        var status = await RunGitAsync(
+            worktreePath,
+            ["status", "--porcelain", "--untracked-files=no"],
+            cancellationToken);
+        if (!status.Succeeded)
+        {
+            return WorktreeIntegrationResult.Failed(
+                WorktreeIntegrationOutcome.Failed,
+                $"git status failed in '{worktreePath}': {status.StandardError.Trim()}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(status.StandardOutput))
+        {
+            return WorktreeIntegrationResult.Failed(
+                WorktreeIntegrationOutcome.DirtyWorktree,
+                $"Worktree '{worktreePath}' has tracked changes; the default branch was not integrated.");
+        }
+
+        var sourceRef = $"refs/heads/{defaultBranch}";
+        var source = await RunGitAsync(
+            worktreePath,
+            ["rev-parse", "--verify", "--quiet", $"{sourceRef}^{{commit}}"],
+            cancellationToken);
+        if (!source.Succeeded)
+        {
+            return WorktreeIntegrationResult.Failed(
+                WorktreeIntegrationOutcome.Failed,
+                $"The project default branch '{defaultBranch}' does not exist in the run repository.");
+        }
+
+        var ancestor = await RunGitAsync(
+            worktreePath,
+            ["merge-base", "--is-ancestor", sourceRef, "HEAD"],
+            cancellationToken);
+        if (ancestor.Succeeded)
+        {
+            return WorktreeIntegrationResult.AlreadyIntegrated(headSha);
+        }
+
+        if (ancestor.ExitCode != 1)
+        {
+            return WorktreeIntegrationResult.Failed(
+                WorktreeIntegrationOutcome.Failed,
+                $"git merge-base --is-ancestor failed for '{defaultBranch}': {ancestor.StandardError.Trim()}");
+        }
+
+        var strategyArgument = strategy == WorktreeIntegrationStrategy.Theirs ? "theirs" : "ours";
+        var message = $"chore: integrate {defaultBranch} into {handle.Branch} for review recovery";
+
+        // The merge command is deliberately non-cancellable with its own bounded timeout, like the
+        // main merge: abandoning it mid-flight would leave the run worktree with MERGE_HEAD. The
+        // caller's cancellation is observed before and after this step.
+        GitResult merge;
+        try
+        {
+            merge = await RunGitAsync(
+                worktreePath,
+                ["merge", "--no-ff", "--no-edit", "-X", strategyArgument, "-m", message, sourceRef],
+                CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is WorktreeException or OperationCanceledException)
+        {
+            var conflictPaths = await ReadUnmergedPathsAsync(worktreePath);
+            var abortProblem = await AbortIntegrationMergeAsync(worktreePath);
+            var reason = ex is WorktreeException typed
+                ? $"{typed.Reason}: {typed.Message}"
+                : ex.Message;
+            var cleanupText = abortProblem is null ? string.Empty : $" Cleanup also reported: {abortProblem}";
+            return conflictPaths.Count > 0
+                ? WorktreeIntegrationResult.Failed(
+                    WorktreeIntegrationOutcome.UnresolvedConflicts,
+                    $"Integrating '{defaultBranch}' into '{handle.Branch}' stopped with conflicts: " +
+                    string.Join(", ", conflictPaths) + $". {reason}{cleanupText}",
+                    conflictPaths)
+                : WorktreeIntegrationResult.Failed(
+                    WorktreeIntegrationOutcome.Failed,
+                    $"Integrating '{defaultBranch}' into '{handle.Branch}' did not complete: {reason}{cleanupText}");
+        }
+
+        if (merge.Succeeded)
+        {
+            var merged = await RunGitAsync(worktreePath, ["rev-parse", "HEAD"], CancellationToken.None);
+            if (!merged.Succeeded || string.IsNullOrWhiteSpace(merged.StandardOutput))
+            {
+                await AbortIntegrationMergeAsync(worktreePath);
+                return WorktreeIntegrationResult.Failed(
+                    WorktreeIntegrationOutcome.Failed,
+                    $"The integration merge completed but HEAD could not be read: {merged.StandardError.Trim()}");
+            }
+
+            var mergedSha = merged.StandardOutput.Trim();
+            _logger.LogInformation(
+                "Integrated {DefaultBranch} into {Branch} at {Commit} with strategy {Strategy}",
+                defaultBranch,
+                handle.Branch,
+                mergedSha,
+                strategy);
+            return WorktreeIntegrationResult.Integrated(mergedSha);
+        }
+
+        var conflicted = await ReadUnmergedPathsAsync(worktreePath);
+        var cleanup = await AbortIntegrationMergeAsync(worktreePath);
+        var suffix = cleanup is null ? string.Empty : $" Cleanup also reported: {cleanup}";
+        var gitDetail = merge.StandardError.Trim();
+        if (string.IsNullOrWhiteSpace(gitDetail))
+        {
+            gitDetail = merge.StandardOutput.Trim();
+        }
+
+        if (conflicted.Count > 0)
+        {
+            return WorktreeIntegrationResult.Failed(
+                WorktreeIntegrationOutcome.UnresolvedConflicts,
+                $"Integrating '{defaultBranch}' into '{handle.Branch}' left conflicts the automatic resolver refuses: " +
+                string.Join(", ", conflicted) + "." + suffix,
+                conflicted);
+        }
+
+        return WorktreeIntegrationResult.Failed(
+            WorktreeIntegrationOutcome.Failed,
+            $"Integrating '{defaultBranch}' into '{handle.Branch}' failed: {gitDetail}{suffix}");
+    }
+
+    public async Task ResetToCommitAsync(
+        WorktreeHandle handle,
+        string commitSha,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(commitSha);
+        var worktreePath = RequireWorktreePath(handle);
+
+        var verify = await RunGitAsync(
+            worktreePath,
+            ["rev-parse", "--verify", "--quiet", $"{commitSha}^{{commit}}"],
+            cancellationToken);
+        if (!verify.Succeeded)
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.CommandFailed,
+                $"Commit '{commitSha}' does not exist in worktree '{worktreePath}'.",
+                verify.StandardError,
+                verify.StandardOutput,
+                verify.ExitCode);
+        }
+
+        var reset = await RunGitAsync(
+            worktreePath,
+            ["reset", "--hard", commitSha],
+            cancellationToken);
+        if (!reset.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git reset --hard '{commitSha}' failed in '{worktreePath}'",
+                reset);
+        }
+
+        _logger.LogInformation(
+            "Reset worktree {WorktreePath} on {Branch} to {Commit} after an integration attempt",
+            worktreePath,
+            handle.Branch,
+            commitSha.Trim());
+    }
+
+    private async Task<IReadOnlyList<string>> ReadUnmergedPathsAsync(string worktreePath)
+    {
+        var unmerged = await RunGitAsync(
+            worktreePath,
+            ["ls-files", "--unmerged"],
+            CancellationToken.None);
+
+        if (!unmerged.Succeeded)
+        {
+            return [];
+        }
+
+        var paths = new List<string>();
+        foreach (var rawLine in unmerged.StandardOutput.Split('\n'))
+        {
+            var line = rawLine.TrimEnd('\r');
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            var separator = line.IndexOf('\t');
+            var path = separator >= 0 ? line[(separator + 1)..] : line;
+            if (!string.IsNullOrWhiteSpace(path) &&
+                !paths.Contains(path, StringComparer.Ordinal))
+            {
+                paths.Add(path);
+            }
+        }
+
+        return paths;
+    }
+
+    /// <summary>
+    /// Aborts an integration merge and leaves the run worktree on its original commit. Unlike the
+    /// main-checkout cleanup this never resets a successful merge; the caller decides to reset.
+    /// </summary>
+    private async Task<string?> AbortIntegrationMergeAsync(string worktreePath)
+    {
+        var mergeHead = await RunGitAsync(
+            worktreePath,
+            ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"],
+            CancellationToken.None);
+        if (!mergeHead.Succeeded)
+        {
+            return null;
+        }
+
+        var abort = await RunGitAsync(
+            worktreePath,
+            ["merge", "--abort"],
+            CancellationToken.None);
+        if (abort.Succeeded)
+        {
+            return null;
+        }
+
+        return "git merge --abort failed: " + abort.StandardError.Trim();
+    }
+
     /// <summary>
     /// Restores the main checkout after a failed, timed-out or cancelled merge. It aborts an
     /// in-progress merge with a non-cancellable token, then resets and cleans only if the tracked

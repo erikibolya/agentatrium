@@ -7,6 +7,7 @@ using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
@@ -315,15 +316,15 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
-    public async Task MergeConflict_ReturnsConflictAndLeavesTheTaskInReview()
+    public async Task UnresolvableMergeConflict_ReturnsConflictAndLeavesTheTaskInReview()
     {
         using var repo = new ToyRepoFixture();
         var scenario = await ReviewScenarioFactory.SeedAsync(
             Database,
             repo,
             reviewerVerdict: ReviewVerdict.Approve,
-            includeConflictFile: true);
-        repo.WriteFile(ReviewScenarioFactory.ConflictFile, "the main branch version\n");
+            deleteFileOnRun: "README.md");
+        repo.WriteFile("README.md", "# the main branch version\n");
         var conflictingCommit = repo.Commit("test: conflicting main change");
         Assert.True(conflictingCommit.Succeeded, conflictingCommit.ToString());
         var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
@@ -395,6 +396,7 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
                 new ReviewDecisionCoordinator(
                     factory,
                     new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+                    new ProcessCommandRunner(),
                     new RunEventStore(factory, time),
                     options,
                     signal,
