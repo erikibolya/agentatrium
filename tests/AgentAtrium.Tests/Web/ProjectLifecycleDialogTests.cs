@@ -1,4 +1,3 @@
-using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Web.Components.Projects;
 using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
@@ -44,21 +43,39 @@ public sealed class ProjectLifecycleDialogTests
             Assert.Contains("2 agents and their desks.", html);
             Assert.Contains("4 tasks, 3 runs, 2 run events and 1 review approvals.", html);
             Assert.Contains("2 worktrees under D:/worktrees/Alpha.", html);
+            Assert.Contains("1 local branches named atrium/", html);
+            Assert.Contains("taskId", html);
+            Assert.DoesNotContain("not merged into", html);
             Assert.Contains("What will be kept", html);
             Assert.Contains("D:/repos/Alpha", html);
             Assert.Contains("data-testid=\"project-delete-name\"", html);
             Assert.Contains("data-testid=\"project-delete-name-hint\"", html);
             Assert.Contains("The project name is case-sensitive.", html);
+
+            // Counts belong to the line they describe, not to the project-row line.
+            Assert.Contains("<li data-count=\"agents\">", html);
+            Assert.Contains("<li data-count=\"tasks\">", html);
+            Assert.Contains("<span data-count=\"runs\"", html);
+            Assert.Contains("<li data-count=\"worktrees\">", html);
+            Assert.Contains("<li data-count=\"branches\">", html);
+            Assert.Contains("<li data-count=\"evidence\">", html);
+            Assert.Contains("<li data-count=\"intake\">", html);
+            Assert.DoesNotContain("data-count=\"unmerged-branches\"", html);
+
             Assert.Contains("data-testid=\"project-delete-replacement\"", html);
+            Assert.Contains("role=\"radiogroup\"", html);
+            Assert.Contains("aria-labelledby=", html);
+            Assert.Contains("aria-describedby=", html);
             Assert.Contains("data-testid=\"project-delete-replacement-option\"", html);
+            Assert.Contains("type=\"radio\"", html);
             Assert.Contains("Beta (archived — will be restored)", html);
             Assert.Contains("Gamma (archived — will be restored)", html);
             Assert.Contains("data-archived=\"true\"", html);
             Assert.DoesNotContain("(active)", html);
-            Assert.Contains("data-testid=\"project-delete-replacement-empty\"", html);
-            Assert.Contains("Leave the atrium empty", html);
+            Assert.DoesNotContain("data-testid=\"project-delete-replacement-empty\"", html);
+            Assert.DoesNotContain("Leave the atrium empty", html);
             Assert.Contains("data-testid=\"project-delete-replacement-required\"", html);
-            Assert.Contains("Choose a replacement project, or choose Leave the atrium empty, before deleting.", html);
+            Assert.Contains("Choose a replacement project before deleting.", html);
             Assert.Contains("data-testid=\"project-delete-confirm\" disabled", html);
             Assert.Contains("data-testid=\"project-delete-cancel\"", html);
 
@@ -78,6 +95,7 @@ public sealed class ProjectLifecycleDialogTests
             await component.Component.SelectReplacementAsync(ReplacementId);
             html = renderer.GetHtml(component.ComponentId);
             Assert.DoesNotContain("data-testid=\"project-delete-confirm\" disabled", html);
+            Assert.Contains("The board will open Beta after the delete.", html);
             Assert.True(component.Component.CanConfirm);
 
             await component.Component.ConfirmAsync();
@@ -95,11 +113,11 @@ public sealed class ProjectLifecycleDialogTests
     }
 
     [Fact]
-    public async Task DeleteDialog_RequiresAnExplicitReplacementChoiceWhenTheProjectIsTheLastActiveOne()
+    public async Task DeleteDialog_RequiresAnExplicitArchivedReplacementWhenTheProjectIsTheLastActiveOne()
     {
         var service = new RecordingLifecycleService
         {
-            DeleteResult = ProjectDeleteResult.Success(Counts(), null)
+            DeleteResult = ProjectDeleteResult.Success(Counts(), ReplacementId)
         };
         var completed = new List<ProjectLifecycleDialogOutcome>();
         var (provider, renderer) = CreateRenderer(service);
@@ -114,7 +132,66 @@ public sealed class ProjectLifecycleDialogTests
             Assert.Contains("data-testid=\"project-delete-replacement-required\"", html);
             Assert.Contains("data-testid=\"project-delete-confirm\" disabled", html);
 
-            await component.Component.SelectReplacementAsync(null);
+            // Enter does not bypass the required radio group.
+            await component.Component.HandleNameKeyDownAsync(new KeyboardEventArgs { Key = "Enter" });
+            Assert.Empty(service.DeleteCalls);
+            html = renderer.GetHtml(component.ComponentId);
+            Assert.Contains("data-testid=\"project-lifecycle-error\"", html);
+            Assert.Contains("data-reason=\"replacement_required\"", html);
+
+            await component.Component.SelectReplacementAsync(ReplacementId);
+            html = renderer.GetHtml(component.ComponentId);
+            Assert.DoesNotContain("data-testid=\"project-delete-confirm\" disabled", html);
+
+            await component.Component.ConfirmAsync();
+            var call = Assert.Single(service.DeleteCalls);
+            Assert.Equal(ReplacementId, call.ReplacementProjectId);
+        }
+    }
+
+    [Fact]
+    public async Task DeleteDialog_WithNoArchivedReplacementCannotConfirmAndSaysWhy()
+    {
+        var service = new RecordingLifecycleService
+        {
+            DeleteResult = ProjectDeleteResult.Failure(ProjectLifecycleError.ReplacementRequired, "not configured")
+        };
+        var (provider, renderer) = CreateRenderer(service);
+
+        await using (provider)
+        await using (renderer)
+        {
+            var component = await renderer.RenderAsync<ProjectLifecycleDialog>(
+                Parameters(ProjectOption(), ProjectLifecycleDialogAction.Delete, [], requiresReplacement: true, []));
+            await component.Component.SetNameAsync("Alpha");
+
+            var html = renderer.GetHtml(component.ComponentId);
+            Assert.Contains("data-testid=\"project-delete-replacement-none\"", html);
+            Assert.Contains("No archived project is available as a replacement.", html);
+            Assert.Contains("data-testid=\"project-delete-confirm\" disabled", html);
+
+            await component.Component.ConfirmAsync();
+            Assert.Empty(service.DeleteCalls);
+        }
+    }
+
+    [Fact]
+    public async Task DeleteDialog_HidesTheReplacementPickerWhenAnotherActiveProjectExists()
+    {
+        var service = new RecordingLifecycleService
+        {
+            DeleteResult = ProjectDeleteResult.Success(Counts(), null)
+        };
+        var (provider, renderer) = CreateRenderer(service);
+
+        await using (provider)
+        await using (renderer)
+        {
+            var component = await RenderDeleteAsync(renderer, [], requiresReplacement: false);
+            var html = renderer.GetHtml(component.ComponentId);
+            Assert.DoesNotContain("data-testid=\"project-delete-replacement\"", html);
+
+            await component.Component.SetNameAsync("Alpha");
             html = renderer.GetHtml(component.ComponentId);
             Assert.DoesNotContain("data-testid=\"project-delete-confirm\" disabled", html);
 
@@ -216,9 +293,8 @@ public sealed class ProjectLifecycleDialogTests
         await using (provider)
         await using (renderer)
         {
-            var project = ProjectOption();
             var component = await renderer.RenderAsync<ProjectLifecycleDialog>(
-                Parameters(project, ProjectLifecycleDialogAction.Archive, [], requiresReplacement: false, completed));
+                Parameters(ProjectOption(), ProjectLifecycleDialogAction.Archive, [], requiresReplacement: false, completed));
 
             var html = renderer.GetHtml(component.ComponentId);
             Assert.Contains("data-testid=\"project-archive-dialog\"", html);
@@ -272,6 +348,31 @@ public sealed class ProjectLifecycleDialogTests
         }
     }
 
+    [Fact]
+    public async Task Dialog_ActivatesTheFocusTrapAndPassesTheReturnFocusTarget()
+    {
+        var service = new RecordingLifecycleService();
+        var js = new FakeJSRuntime();
+        var (provider, renderer) = CreateRenderer(service, js);
+        var completed = new List<ProjectLifecycleDialogOutcome>();
+
+        await using (provider)
+        await using (renderer)
+        {
+            var component = await renderer.RenderAsync<ProjectLifecycleDialog>(
+                Parameters(ProjectOption(), ProjectLifecycleDialogAction.Archive, [], false, completed, "project-card-menu-1"));
+
+            await BoundedWait.UntilAsync(
+                () => js.Module.CallsFor("activateDialog").Count == 1,
+                "the dialog to activate its focus trap");
+
+            var activation = Assert.Single(js.Module.CallsFor("activateDialog"));
+            Assert.Equal("project-card-menu-1", activation.Args![1]);
+            Assert.Contains("data-testid=\"project-archive-cancel\"", (string)activation.Args![2]!);
+            Assert.Contains(js.RuntimeCalls, call => call.Identifier == "import");
+        }
+    }
+
     private static async Task<RenderedComponent<ProjectLifecycleDialog>> RenderDeleteAsync(
         ComponentTestRenderer renderer,
         List<ProjectLifecycleDialogOutcome> completed,
@@ -294,7 +395,8 @@ public sealed class ProjectLifecycleDialogTests
         ProjectLifecycleDialogAction action,
         IReadOnlyList<ProjectOption> replacements,
         bool requiresReplacement,
-        List<ProjectLifecycleDialogOutcome> completed) =>
+        List<ProjectLifecycleDialogOutcome> completed,
+        string? returnFocusId = null) =>
         ParameterView.FromDictionary(new Dictionary<string, object?>
         {
             ["Open"] = true,
@@ -302,17 +404,20 @@ public sealed class ProjectLifecycleDialogTests
             ["Project"] = project,
             ["ReplacementOptions"] = replacements,
             ["RequiresReplacement"] = requiresReplacement,
+            ["ReturnFocusId"] = returnFocusId,
             ["OnCompleted"] = EventCallback.Factory.Create<ProjectLifecycleDialogOutcome>(
                 new object(),
                 completed.Add)
         });
 
     private static (ServiceProvider Provider, ComponentTestRenderer Renderer) CreateRenderer(
-        RecordingLifecycleService service)
+        RecordingLifecycleService service,
+        FakeJSRuntime? js = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IProjectLifecycleService>(service);
+        services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(js ?? new FakeJSRuntime());
         var provider = services.BuildServiceProvider();
         return (provider, new ComponentTestRenderer(provider));
     }

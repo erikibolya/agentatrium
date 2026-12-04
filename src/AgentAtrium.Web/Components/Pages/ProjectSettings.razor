@@ -11,6 +11,7 @@
 <PageTitle>AgentAtrium — Settings</PageTitle>
 
 <div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased" data-testid="project-settings-page">
+    <div inert="@(_dialogOpen ? "true" : null)">
     <header class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 backdrop-blur lg:px-6">
         <a href="/" class="flex items-center gap-3">
             <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
@@ -28,7 +29,7 @@
         </div>
     </header>
 
-    <main class="mx-auto max-w-6xl p-4 lg:p-6" inert="@(_dialogOpen ? "true" : null)">
+    <main class="mx-auto max-w-6xl p-4 lg:p-6">
         @if (_settings is null)
         {
             <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-6">
@@ -360,6 +361,7 @@
                     @if (_settings.IsArchived)
                     {
                         <button type="button"
+                                id="danger-restore-project"
                                 data-testid="danger-restore-project"
                                 aria-label="@($"Restore project {_settings.Name}")"
                                 class="@LifecycleButtonClass"
@@ -368,11 +370,13 @@
                     else
                     {
                         <button type="button"
+                                id="danger-archive-project"
                                 data-testid="danger-archive-project"
                                 aria-label="@($"Archive project {_settings.Name}")"
                                 class="@LifecycleButtonClass"
                                 @onclick="OpenArchiveAsync">Archive project</button>
                         <button type="button"
+                                id="danger-delete-project"
                                 data-testid="danger-delete-project"
                                 aria-label="@($"Delete project {_settings.Name} permanently")"
                                 class="@DangerButtonClass"
@@ -382,12 +386,15 @@
             </section>
         }
     </main>
+    </div>
 
-    <ProjectLifecycleDialog Open="@_dialogOpen"
+    <ProjectLifecycleDialog @ref="_dialog"
+                            Open="@_dialogOpen"
                             Action="@_dialogAction"
                             Project="@(_dialogProject ?? new ProjectOption(Guid.Empty, string.Empty))"
                             ReplacementOptions="@_replacementOptions"
                             RequiresReplacement="@_requiresReplacement"
+                            ReturnFocusId="@_returnFocusId"
                             OnClose="CloseDialog"
                             OnCompleted="CompleteDialogAsync" />
 </div>
@@ -418,10 +425,15 @@
     private bool _busy;
     private ProjectOption? _dialogProject;
     private ProjectLifecycleDialogAction _dialogAction;
+    private ProjectLifecycleDialog? _dialog;
     private IReadOnlyList<ProjectOption> _replacementOptions = [];
     private bool _requiresReplacement;
     private bool _dialogOpen;
+    private string? _returnFocusId;
     private int _directoryVersion;
+
+    /// <summary>The lifecycle dialog instance, exposed so tests drive the real confirmation path.</summary>
+    public ProjectLifecycleDialog? Dialog => _dialog;
 
     /// <summary>The rendered settings view, exposed for interaction tests.</summary>
     public ProjectSettingsView? CurrentSettings => _settings;
@@ -558,6 +570,12 @@
             _requiresReplacement = action == ProjectLifecycleDialogAction.Delete &&
                                    !project.IsArchived &&
                                    !active.Any(candidate => candidate.Id != project.Id);
+            _returnFocusId = action switch
+            {
+                ProjectLifecycleDialogAction.Archive => "danger-archive-project",
+                ProjectLifecycleDialogAction.Delete => "danger-delete-project",
+                _ => "danger-restore-project"
+            };
             _dialogOpen = true;
             _message = null;
             _error = null;

@@ -95,6 +95,7 @@ public sealed class ProjectsPageTests(PostgresFixture fixture) : DatabaseTestBas
         services.AddSingleton<AgentAtrium.Web.Services.WorkerRegistryService>();
         services.AddSingleton<AgentAtrium.Web.Services.IProjectLifecycleService>(
             new AgentAtrium.Tests.Web.UnavailableLifecycleService());
+        services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(new AgentAtrium.Tests.Web.FakeJSRuntime());
         var navigation = new AgentAtrium.Tests.Web.StubNavigationManager();
         services.AddSingleton<Microsoft.AspNetCore.Components.NavigationManager>(navigation);
 

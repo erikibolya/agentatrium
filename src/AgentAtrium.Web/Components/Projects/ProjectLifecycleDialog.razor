@@ -1,14 +1,18 @@
 @using AgentAtrium.Core.Domain
 @using AgentAtrium.Web.Models
 @using AgentAtrium.Web.Services
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
 @inject IProjectLifecycleService Lifecycle
+@inject IJSRuntime JS
 
 @if (Open)
 {
     <div class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-[#020617]/80 p-3 py-6 sm:items-center sm:p-6"
          data-testid="@DialogTestId">
         <div class="absolute inset-0" aria-hidden="true" @onclick="CloseAsync"></div>
-        <section role="dialog"
+        <section @ref="_dialogElement"
+                 role="dialog"
                  aria-modal="true"
                  aria-labelledby="@TitleId"
                  aria-describedby="@DescriptionId"
@@ -63,13 +67,16 @@
                     <section data-testid="project-delete-removed" class="rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.06] px-3 py-3">
                         <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fca5a5]">What will be removed</p>
                         <ul class="mt-2 space-y-1 text-[11px] leading-5 text-[#fecaca]">
-                            <li data-count="tasks">The project row, its settings, budget and loop state.</li>
+                            <li>The project row, its settings, budget and loop state.</li>
                             <li data-count="agents">@($"{Counts.Agents} agents and their desks.")</li>
-                            <li data-count="runs">@($"{Counts.Tasks} tasks, {Counts.Runs} runs, {Counts.RunEvents} run events and {Counts.Approvals} review approvals.")</li>
+                            <li data-count="tasks">
+                                @($"{Counts.Tasks} tasks, {Counts.Runs} runs, {Counts.RunEvents} run events and {Counts.Approvals} review approvals.")
+                                <span data-count="runs" class="sr-only" aria-hidden="true">@Counts.Runs</span>
+                            </li>
                             <li data-count="worktrees">@($"{Counts.Worktrees} worktrees under {WorktreeRoot}.")</li>
-                            <li data-count="branches">@($"{Counts.Branches} local branches named atrium/<taskId> (0 not merged into {Project.DefaultBranch}).")</li>
-                            <li data-count="evidence">@($"Evidence in .atrium/evidence/<runId> ({Counts.EvidenceDirectories} run folders).")</li>
-                            <li data-count="intake">@($"Intake files in .atrium/intake/<taskId> ({Counts.IntakeDirectories} task folders).")</li>
+                            <li data-count="branches">@Counts.Branches local branches named atrium/&lt;taskId&gt;.</li>
+                            <li data-count="evidence">Evidence in .atrium/evidence/&lt;runId&gt; (@Counts.EvidenceDirectories run folders).</li>
+                            <li data-count="intake">Intake files in .atrium/intake/&lt;taskId&gt; (@Counts.IntakeDirectories task folders).</li>
                         </ul>
                     </section>
 
@@ -84,29 +91,50 @@
 
                     @if (RequiresReplacement)
                     {
-                        <section data-testid="project-delete-replacement" class="rounded-xl border border-[#fbbf24]/30 bg-[#fbbf24]/[0.06] px-3 py-3">
-                            <label for="@ReplacementId" class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fcd34d]">Replacement project</label>
+                        <section data-testid="project-delete-replacement"
+                                 role="radiogroup"
+                                 aria-labelledby="@ReplacementLabelId"
+                                 aria-describedby="@ReplacementRequiredId"
+                                 class="rounded-xl border border-[#fbbf24]/30 bg-[#fbbf24]/[0.06] px-3 py-3">
+                            <p id="@ReplacementLabelId" class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fcd34d]">Replacement project</p>
                             <p class="mt-1 text-[11px] leading-5 text-[#fde68a]">
                                 This is the last active project. Choose the project the board should open after @Project.Name is deleted. Archived projects are restored when you choose them.
                             </p>
-                            <select id="@ReplacementId"
-                                    data-testid="project-delete-replacement-select"
-                                    aria-describedby="@ReplacementRequiredId"
-                                    class="mt-2 w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[12px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60"
-                                    @bind="ReplacementInput">
-                                <option value="">Choose a replacement project</option>
-                                @foreach (var option in ArchivedReplacementOptions)
-                                {
-                                    <option value="@option.Id"
-                                            data-testid="project-delete-replacement-option"
-                                            data-project-id="@option.Id"
-                                            data-archived="true">@ReplacementLabel(option)</option>
-                                }
-                                <option value="@EmptyReplacementValue" data-testid="project-delete-replacement-empty">Leave the atrium empty</option>
-                            </select>
+                            @if (ArchivedReplacementOptions.Count == 0)
+                            {
+                                <p data-testid="project-delete-replacement-none" class="mt-2 text-[11px] leading-5 text-[#fecaca]">
+                                    No archived project is available as a replacement. Archive another project first, then delete this one.
+                                </p>
+                            }
+                            else
+                            {
+                                <div class="mt-2 space-y-1">
+                                    @foreach (var option in ArchivedReplacementOptions)
+                                    {
+                                        <label class="flex cursor-pointer items-start gap-2 rounded-lg border border-transparent px-2 py-1.5 text-[12px] text-[#fef3c7] transition hover:border-[#fbbf24]/30 hover:bg-[#fbbf24]/[0.06]">
+                                            <input type="radio"
+                                                   name="@ReplacementName"
+                                                   value="@option.Id"
+                                                   checked="@(ReplacementInput == option.Id.ToString())"
+                                                   data-testid="project-delete-replacement-option"
+                                                   data-project-id="@option.Id"
+                                                   data-archived="true"
+                                                   class="mt-0.5 h-3.5 w-3.5 accent-[#fbbf24]"
+                                                   @onchange="() => SelectReplacementAsync(option.Id)" />
+                                            <span>@ReplacementLabel(option)</span>
+                                        </label>
+                                    }
+                                </div>
+                            }
                             <p id="@ReplacementRequiredId" data-testid="project-delete-replacement-required" class="mt-1 text-[10px] leading-5 text-[#fcd34d]">
-                                Choose a replacement project, or choose Leave the atrium empty, before deleting.
+                                Choose a replacement project before deleting.
                             </p>
+                            @if (SelectedReplacementName is { } selectedName)
+                            {
+                                <p role="status" data-testid="project-delete-replacement-result" class="mt-1 text-[10px] leading-5 text-[#d9f99d]">
+                                    @($"The board will open {selectedName} after the delete.")
+                                </p>
+                            }
                         </section>
                     }
 
@@ -160,8 +188,6 @@
 }
 
 @code {
-    private const string EmptyReplacementValue = "__empty__";
-
     private const string ConfirmDangerClass =
         "rounded-xl border border-[#f87171]/40 bg-[#f87171]/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/70 disabled:cursor-not-allowed disabled:opacity-30";
 
@@ -173,9 +199,16 @@
     [Parameter] public ProjectOption Project { get; set; } = new(Guid.Empty, string.Empty);
     [Parameter] public IReadOnlyList<ProjectOption> ReplacementOptions { get; set; } = [];
     [Parameter] public bool RequiresReplacement { get; set; }
+
+    /// <summary>The id of the control that opened the dialog; focus returns there on close.</summary>
+    [Parameter] public string? ReturnFocusId { get; set; }
+
     [Parameter] public EventCallback OnClose { get; set; }
     [Parameter] public EventCallback<ProjectLifecycleDialogOutcome> OnCompleted { get; set; }
 
+    private ElementReference _dialogElement;
+    private IJSObjectReference? _module;
+    private bool _focusActivated;
     private string _nameInput = string.Empty;
     private string _replacementInput = string.Empty;
     private bool _nameTouched;
@@ -194,8 +227,9 @@
     private string NameInputId => $"{DialogTestId}-name";
     private string NameHintId => $"{DialogTestId}-name-hint";
     private string NameErrorId => $"{DialogTestId}-name-error";
-    private string ReplacementId => $"{DialogTestId}-replacement";
+    private string ReplacementLabelId => $"{DialogTestId}-replacement-label";
     private string ReplacementRequiredId => $"{DialogTestId}-replacement-required";
+    private string ReplacementName => $"{DialogTestId}-replacement-choice";
 
     private string DialogTestId => Action switch
     {
@@ -279,16 +313,21 @@
 
     private bool ReplacementChosen =>
         !RequiresReplacement ||
-        (!string.IsNullOrWhiteSpace(ReplacementInput) &&
-         (ReplacementInput == EmptyReplacementValue || Guid.TryParse(ReplacementInput, out _)));
+        (Guid.TryParse(ReplacementInput, out var replacementId) && replacementId != Guid.Empty);
 
     /// <summary>
     /// The replacement picker is shown only when this is the last active project, so every real
-    /// choice is an archived project that the delete restores. An active option is a contract
-    /// violation; it is filtered out rather than offered as a second board default.
+    /// choice is an archived project that the delete restores. Active and deleting projects are
+    /// never offered: the merged lifecycle service requires a real replacement and refuses the
+    /// last-active delete without one.
     /// </summary>
-    private IEnumerable<ProjectOption> ArchivedReplacementOptions =>
-        ReplacementOptions.Where(option => option.IsArchived);
+    private IReadOnlyList<ProjectOption> ArchivedReplacementOptions =>
+        ReplacementOptions.Where(option => option.IsArchived).ToArray();
+
+    private string? SelectedReplacementName =>
+        Guid.TryParse(ReplacementInput, out var selected)
+            ? ArchivedReplacementOptions.FirstOrDefault(option => option.Id == selected)?.Name
+            : null;
 
     public string NameInput
     {
@@ -389,6 +428,53 @@
         _lastProjectId = Project.Id;
     }
 
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Open && !_focusActivated)
+        {
+            _focusActivated = true;
+            await ActivateFocusTrapAsync();
+        }
+        else if (!Open && _focusActivated)
+        {
+            _focusActivated = false;
+            await DeactivateFocusTrapAsync();
+        }
+    }
+
+    private async Task ActivateFocusTrapAsync()
+    {
+        try
+        {
+            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "/js/project-lifecycle.js");
+            var initialFocus = Action == ProjectLifecycleDialogAction.Delete
+                ? $"[data-testid=\"{CancelTestId}\"], [data-testid=\"project-delete-name\"]"
+                : $"[data-testid=\"{CancelTestId}\"]";
+            await _module.InvokeVoidAsync("activateDialog", _dialogElement, ReturnFocusId, initialFocus);
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException or NotSupportedException or JSException)
+        {
+            // A disconnected circuit or a test host without JS must not break the dialog; the
+            // rendered autofocus attributes still provide a usable fallback.
+        }
+    }
+
+    private async Task DeactivateFocusTrapAsync()
+    {
+        if (_module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _module.InvokeVoidAsync("deactivateDialog");
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException or NotSupportedException or JSException)
+        {
+        }
+    }
+
     private void Reset()
     {
         _nameInput = string.Empty;
@@ -406,10 +492,10 @@
         return InvokeAsync(StateHasChanged);
     }
 
-    /// <summary>Test seam: choose a replacement or the explicit empty-atrium option.</summary>
+    /// <summary>Test seam: choose an archived replacement project.</summary>
     public Task SelectReplacementAsync(Guid? projectId)
     {
-        ReplacementInput = projectId is { } id ? id.ToString() : EmptyReplacementValue;
+        ReplacementInput = projectId is { } id && id != Guid.Empty ? id.ToString() : string.Empty;
         return InvokeAsync(StateHasChanged);
     }
 
@@ -495,9 +581,9 @@
 
     private async Task CompleteDeleteAsync()
     {
-        Guid? replacement = ReplacementInput == EmptyReplacementValue
-            ? null
-            : Guid.TryParse(ReplacementInput, out var id) ? id : null;
+        Guid? replacement = Guid.TryParse(ReplacementInput, out var id) && id != Guid.Empty
+            ? id
+            : null;
 
         var result = await Lifecycle.DeleteAsync(
             Project.Id,
@@ -567,4 +653,19 @@
 
     private static string ReplacementLabel(ProjectOption option) =>
         $"{option.Name} (archived — will be restored)";
+
+    public async ValueTask DisposeAsync()
+    {
+        await DeactivateFocusTrapAsync();
+        if (_module is not null)
+        {
+            try
+            {
+                await _module.DisposeAsync();
+            }
+            catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException or JSException)
+            {
+            }
+        }
+    }
 }

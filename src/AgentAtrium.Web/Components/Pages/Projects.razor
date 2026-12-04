@@ -7,10 +7,12 @@
 @inject IProjectService ProjectWriter
 @inject WorkerRegistryService Workers
 @inject NavigationManager Navigation
+@inject IJSRuntime JS
 
 <PageTitle>AgentAtrium — Projects</PageTitle>
 
 <div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased" data-testid="projects-page">
+    <div inert="@(_dialogOpen ? "true" : null)">
     <header class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 backdrop-blur lg:px-6">
         <a href="/" class="flex items-center gap-3">
             <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
@@ -28,7 +30,7 @@
         </div>
     </header>
 
-    <main class="mx-auto max-w-5xl p-4 lg:p-6" inert="@(_dialogOpen ? "true" : null)">
+    <main class="mx-auto max-w-5xl p-4 lg:p-6">
         <section class="rounded-2xl border border-[#334155] bg-[#111827]/80 p-5 lg:p-6">
             <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">Workspace</p>
             <h1 class="mt-2 text-[26px] font-semibold text-white">Projects</h1>
@@ -92,39 +94,56 @@
                                 <p class="mt-1 text-[10px] text-[#94a3b8]">@($"Archived {project.ArchivedAt?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")}")</p>
                             }
                         </div>
-                        <details class="relative shrink-0">
-                            <summary data-testid="project-card-menu"
-                                     aria-label="@($"Project actions for {project.Name}")"
-                                     class="cursor-pointer list-none rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] font-semibold text-[#cbd5e1] transition hover:border-[#38bdf8]/50 hover:text-white [&::-webkit-details-marker]:hidden">
-                                Project actions
-                            </summary>
-                            <div role="menu" class="absolute right-0 z-20 mt-1 w-64 rounded-xl border border-[#334155] bg-[#0b1120] p-1 shadow-xl shadow-black/50">
-                                @if (!project.IsArchived)
-                                {
-                                    <button type="button"
-                                            role="menuitem"
-                                            data-testid="project-card-archive"
-                                            aria-label="@($"Archive project {project.Name}")"
-                                            class="@MenuItemClass"
-                                            @onclick="() => OpenArchive(project)">Archive project</button>
-                                }
-                                else
-                                {
-                                    <button type="button"
-                                            role="menuitem"
-                                            data-testid="project-card-restore"
-                                            aria-label="@($"Restore project {project.Name}")"
-                                            class="@MenuItemClass"
-                                            @onclick="() => OpenRestore(project)">Restore project</button>
-                                }
-                                <button type="button"
-                                        role="menuitem"
-                                        data-testid="project-card-delete"
-                                        aria-label="@($"Delete project {project.Name} permanently")"
-                                        class="@DangerMenuItemClass"
-                                        @onclick="() => OpenDelete(project)">Delete project permanently</button>
-                            </div>
-                        </details>
+                        <div class="relative shrink-0">
+                            <button type="button"
+                                    id="@MenuTriggerId(project)"
+                                    data-testid="project-card-menu"
+                                    aria-label="@($"Project actions for {project.Name}")"
+                                    aria-haspopup="menu"
+                                    aria-expanded="@(IsMenuOpen(project) ? "true" : "false")"
+                                    class="cursor-pointer rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] font-semibold text-[#cbd5e1] transition hover:border-[#38bdf8]/50 hover:text-white"
+                                    @onclick="() => ToggleMenuAsync(project)"
+                                    @onkeydown="args => HandleMenuTriggerKeyDownAsync(project, args)">Project actions</button>
+                            @if (IsMenuOpen(project))
+                            {
+                                <div id="@MenuListId(project)"
+                                     role="menu"
+                                     aria-labelledby="@MenuTriggerId(project)"
+                                     class="absolute right-0 z-20 mt-1 w-64 rounded-xl border border-[#334155] bg-[#0b1120] p-1 shadow-xl shadow-black/50"
+                                     @onkeydown="args => HandleMenuKeyDownAsync(project, args)">
+                                    @if (!project.IsArchived)
+                                    {
+                                        <button type="button"
+                                                id="@MenuItemId(project, 0)"
+                                                role="menuitem"
+                                                tabindex="@MenuItemTabIndex(project, 0)"
+                                                data-testid="project-card-archive"
+                                                aria-label="@($"Archive project {project.Name}")"
+                                                class="@MenuItemClass"
+                                                @onclick="() => OpenArchive(project)">Archive project</button>
+                                        <button type="button"
+                                                id="@MenuItemId(project, 1)"
+                                                role="menuitem"
+                                                tabindex="@MenuItemTabIndex(project, 1)"
+                                                data-testid="project-card-delete"
+                                                aria-label="@($"Delete project {project.Name} permanently")"
+                                                class="@DangerMenuItemClass"
+                                                @onclick="() => OpenDelete(project)">Delete project permanently</button>
+                                    }
+                                    else
+                                    {
+                                        <button type="button"
+                                                id="@MenuItemId(project, 0)"
+                                                role="menuitem"
+                                                tabindex="@MenuItemTabIndex(project, 0)"
+                                                data-testid="project-card-restore"
+                                                aria-label="@($"Restore project {project.Name}")"
+                                                class="@MenuItemClass"
+                                                @onclick="() => OpenRestore(project)">Restore project</button>
+                                    }
+                                </div>
+                            }
+                        </div>
                     </div>
 
                     <dl class="mt-4 grid grid-cols-2 gap-2 text-[11px] text-[#94a3b8]">
@@ -226,12 +245,15 @@
             </form>
         </details>
     </main>
+    </div>
 
-    <ProjectLifecycleDialog Open="@_dialogOpen"
+    <ProjectLifecycleDialog @ref="_dialog"
+                            Open="@_dialogOpen"
                             Action="@_dialogAction"
                             Project="@(_dialogProject ?? new ProjectOption(Guid.Empty, string.Empty))"
                             ReplacementOptions="@_replacementOptions"
                             RequiresReplacement="@_requiresReplacement"
+                            ReturnFocusId="@_returnFocusId"
                             OnClose="CloseDialog"
                             OnCompleted="CompleteDialogAsync" />
 </div>
@@ -255,12 +277,26 @@
     private ProjectCreateInput _input = new();
     private ProjectOption? _dialogProject;
     private ProjectLifecycleDialogAction _dialogAction;
+    private ProjectLifecycleDialog? _dialog;
     private bool _dialogOpen;
     private bool _requiresReplacement;
+    private string? _returnFocusId;
     private string? _error;
     private string? _message;
     private bool _busy;
     private int _directoryVersion;
+    private Guid? _openMenuId;
+    private int _menuFocusIndex;
+    private IJSObjectReference? _jsModule;
+
+    /// <summary>The lifecycle dialog instance, exposed so tests drive the real confirmation path.</summary>
+    public ProjectLifecycleDialog? Dialog => _dialog;
+
+    /// <summary>The card menu that is currently open, exposed for keyboard tests.</summary>
+    public Guid? OpenMenuId => _openMenuId;
+
+    /// <summary>The roving menu focus index, exposed for keyboard tests.</summary>
+    public int MenuFocusIndex => _menuFocusIndex;
 
     /// <summary>Read from the URL so /projects?filter=archived is linkable and survives a refresh.</summary>
     [SupplyParameterFromQuery(Name = "filter")]
@@ -365,6 +401,8 @@
         _replacementOptions = _allProjects
             .Where(other => other.Id != project.Id)
             .ToArray();
+        _returnFocusId = MenuTriggerId(project);
+        _openMenuId = null;
         _dialogOpen = true;
         _message = null;
         _error = null;
@@ -374,6 +412,117 @@
     {
         _dialogOpen = false;
         _directoryVersion++;
+    }
+
+    private string MenuTriggerId(ProjectOption project) => $"project-card-menu-{project.Id}";
+
+    private string MenuListId(ProjectOption project) => $"project-card-menu-list-{project.Id}";
+
+    private string MenuItemId(ProjectOption project, int index) => $"project-card-menu-item-{project.Id}-{index}";
+
+    private bool IsMenuOpen(ProjectOption project) => _openMenuId == project.Id;
+
+    private int MenuItemCount(ProjectOption project) => project.IsArchived ? 1 : 2;
+
+    private string MenuItemTabIndex(ProjectOption project, int index) =>
+        IsMenuOpen(project) && _menuFocusIndex == index ? "0" : "-1";
+
+    /// <summary>Toggle the overflow menu, opening it on the first item.</summary>
+    public async Task ToggleMenuAsync(ProjectOption project)
+    {
+        if (IsMenuOpen(project))
+        {
+            await CloseMenuAsync(project, focusTrigger: false);
+            return;
+        }
+
+        await OpenMenuAsync(project, 0);
+    }
+
+    /// <summary>Open one card's menu and move roving focus to the requested item.</summary>
+    public async Task OpenMenuAsync(ProjectOption project, int index)
+    {
+        _openMenuId = project.Id;
+        _menuFocusIndex = Math.Clamp(index, 0, MenuItemCount(project) - 1);
+        await InvokeAsync(StateHasChanged);
+        await FocusByIdAsync(MenuItemId(project, _menuFocusIndex));
+    }
+
+    /// <summary>Close the menu and optionally return focus to its trigger.</summary>
+    public async Task CloseMenuAsync(ProjectOption project, bool focusTrigger)
+    {
+        _openMenuId = null;
+        await InvokeAsync(StateHasChanged);
+
+        if (focusTrigger)
+        {
+            await FocusByIdAsync(MenuTriggerId(project));
+        }
+    }
+
+    /// <summary>Enter/Space click the trigger; arrows open the menu at the first/last item.</summary>
+    public async Task HandleMenuTriggerKeyDownAsync(ProjectOption project, KeyboardEventArgs args)
+    {
+        switch (args.Key)
+        {
+            case "ArrowDown":
+                await OpenMenuAsync(project, 0);
+                break;
+            case "ArrowUp":
+                await OpenMenuAsync(project, MenuItemCount(project) - 1);
+                break;
+            case "Escape":
+                await CloseMenuAsync(project, focusTrigger: true);
+                break;
+        }
+    }
+
+    /// <summary>Roving menu focus: arrows wrap, Home/End jump, Escape closes, Tab leaves.</summary>
+    public async Task HandleMenuKeyDownAsync(ProjectOption project, KeyboardEventArgs args)
+    {
+        var last = MenuItemCount(project) - 1;
+
+        switch (args.Key)
+        {
+            case "ArrowDown":
+                await MoveMenuFocusAsync(project, _menuFocusIndex >= last ? 0 : _menuFocusIndex + 1);
+                break;
+            case "ArrowUp":
+                await MoveMenuFocusAsync(project, _menuFocusIndex <= 0 ? last : _menuFocusIndex - 1);
+                break;
+            case "Home":
+                await MoveMenuFocusAsync(project, 0);
+                break;
+            case "End":
+                await MoveMenuFocusAsync(project, last);
+                break;
+            case "Escape":
+                await CloseMenuAsync(project, focusTrigger: true);
+                break;
+            case "Tab":
+                await CloseMenuAsync(project, focusTrigger: false);
+                break;
+        }
+    }
+
+    private async Task MoveMenuFocusAsync(ProjectOption project, int index)
+    {
+        _menuFocusIndex = Math.Clamp(index, 0, MenuItemCount(project) - 1);
+        await InvokeAsync(StateHasChanged);
+        await FocusByIdAsync(MenuItemId(project, _menuFocusIndex));
+    }
+
+    private async Task FocusByIdAsync(string id)
+    {
+        try
+        {
+            _jsModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "/js/project-lifecycle.js");
+            await _jsModule.InvokeVoidAsync("focusById", id);
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException or NotSupportedException or JSException)
+        {
+            // A disconnected circuit or a test host without JS must not break the menu.
+        }
     }
 
     /// <summary>Apply the outcome of a confirmed dialog after the dialog has called the service.</summary>

@@ -10,6 +10,7 @@ using AgentAtrium.Web.Components.Projects;
 using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -19,8 +20,9 @@ namespace AgentAtrium.Tests.Web;
 
 /// <summary>
 /// The Projects cards and the settings Danger zone are rendered against PostgreSQL. The lifecycle
-/// service is the real one, so every assertion can also read the persisted ArchivedAt or deleted
-/// row instead of trusting component state.
+/// actions are driven through the real dialog and the real service, so every assertion can also
+/// read the persisted ArchivedAt, restored replacement or deleted row instead of trusting
+/// component state.
 /// </summary>
 [Collection(DatabaseCollection.Name)]
 public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
@@ -32,7 +34,8 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         var beta = await SeedProjectAsync("Beta", DateTimeOffset.UtcNow.AddDays(-2));
         var gamma = await SeedProjectAsync("Gamma", DateTimeOffset.UtcNow.AddDays(-1));
         var navigation = new StubNavigationManager();
-        await using var provider = CreateProvider(navigation);
+        var js = new FakeJSRuntime();
+        await using var provider = CreateProvider(navigation, js);
         await using var renderer = new ComponentTestRenderer(provider);
 
         var page = await renderer.RenderAsync<Projects>(ParameterView.Empty);
@@ -45,21 +48,20 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         Assert.Contains($"data-project-id=\"{beta.Id}\"", html);
         Assert.Contains($"data-project-id=\"{gamma.Id}\"", html);
         Assert.Contains("data-testid=\"project-card-menu\"", html);
-        Assert.Contains("data-testid=\"project-card-archive\"", html);
-        Assert.Contains("data-testid=\"project-card-delete\"", html);
+        Assert.Contains("aria-haspopup=\"menu\"", html);
         Assert.Contains(">Alpha</option>", html);
         Assert.Contains(">Beta</option>", html);
         Assert.Contains(">Gamma</option>", html);
 
-        var service = provider.GetRequiredService<ProjectLifecycleService>();
-        var archived = await service.ArchiveAsync(alpha.Id, ProjectLifecycleActors.Human);
-        Assert.True(archived.Succeeded, archived.Message);
+        page.Component.OpenArchive(page.Component.ActiveProjects.Single(project => project.Id == alpha.Id));
+        await page.Component.RefreshUiAsync();
+        html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-testid=\"project-archive-dialog\"", html);
+        Assert.Contains("Archive \"Alpha\"?", html);
+        Assert.Contains("The loop is stopped and no new work starts while the project is archived.", html);
 
-        await page.Component.CompleteDialogAsync(new ProjectLifecycleDialogOutcome(
-            ProjectLifecycleDialogAction.Archive,
-            ProjectLifecycleError.None,
-            $"Project \"{alpha.Name}\" archived. Restore it from Projects › Archived.",
-            null));
+        await page.Component.Dialog!.ConfirmAsync();
+        await page.Component.RefreshAsync();
         await page.Component.RefreshUiAsync();
 
         await BoundedWait.UntilAsync(
@@ -68,14 +70,15 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         await BoundedWait.UntilAsync(
             () => !renderer.GetHtml(page.ComponentId).Contains($">Alpha</option>", StringComparison.Ordinal),
             "the archived project to leave the switcher");
+        await page.Component.RefreshUiAsync();
 
         html = renderer.GetHtml(page.ComponentId);
         Assert.DoesNotContain($"data-project-id=\"{alpha.Id}\"", html);
         Assert.Contains($"data-project-id=\"{beta.Id}\"", html);
         Assert.Contains($"data-project-id=\"{gamma.Id}\"", html);
         Assert.DoesNotContain(">Alpha</option>", html);
-        Assert.Contains(">Beta</option>", html);
-        Assert.Contains(">Gamma</option>", html);
+        Assert.Contains("data-testid=\"projects-message\"", html);
+        Assert.Contains("Project \"Alpha\" archived.", html);
 
         await using (var db = Database.CreateDbContext())
         {
@@ -86,17 +89,23 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         page.Component.Filter = "archived";
         await page.Component.LoadAsync();
         await page.Component.RefreshUiAsync();
+        var archivedCard = page.Component.ArchivedProjects.Single(project => project.Id == alpha.Id);
+        await page.Component.OpenMenuAsync(archivedCard, 0);
+        await page.Component.RefreshUiAsync();
+
         html = renderer.GetHtml(page.ComponentId);
         Assert.Contains($"data-project-id=\"{alpha.Id}\"", html);
         Assert.Contains("data-testid=\"project-card-archived-badge\"", html);
         Assert.Contains("data-archived-at=", html);
         Assert.Contains("data-testid=\"project-card-restore\"", html);
+        Assert.Contains("Restore project", html);
         Assert.DoesNotContain("data-testid=\"project-card-archive\"", html);
+        Assert.DoesNotContain("data-testid=\"project-card-delete\"", html);
         Assert.Contains("Archived", html);
     }
 
     [Fact]
-    public async Task ProjectsPage_DeleteCallsTheServiceNavigatesAndLeavesNoStaleCard()
+    public async Task ProjectsPage_DeleteDrivesTheDialogCallsTheServiceNavigatesAndLeavesNoStaleCard()
     {
         var alpha = await SeedProjectAsync("Alpha", DateTimeOffset.UtcNow.AddDays(-2));
         var beta = await SeedProjectAsync("Beta", DateTimeOffset.UtcNow.AddDays(-1));
@@ -108,30 +117,36 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         await WaitForActiveAsync(page.Component, 2);
         await page.Component.RefreshUiAsync();
 
-        var service = provider.GetRequiredService<ProjectLifecycleService>();
-        var deleted = await service.DeleteAsync(
-            alpha.Id,
-            ProjectLifecycleActors.Human,
-            alpha.Name,
-            replacementProjectId: null,
-            ProjectCleanupOptions.Default);
-        Assert.True(deleted.Succeeded, deleted.Message);
+        page.Component.OpenDelete(page.Component.ActiveProjects.Single(project => project.Id == alpha.Id));
+        await page.Component.RefreshUiAsync();
 
-        await page.Component.CompleteDialogAsync(new ProjectLifecycleDialogOutcome(
-            ProjectLifecycleDialogAction.Delete,
-            ProjectLifecycleError.None,
-            $"Project \"{alpha.Name}\" deleted. The repository checkout at {alpha.RepoPath} was kept.",
-            null));
+        var html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-testid=\"project-delete-dialog\"", html);
+        Assert.DoesNotContain("data-testid=\"project-delete-replacement\"", html);
+
+        await page.Component.Dialog!.SetNameAsync("alpha");
+        html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-testid=\"project-delete-name-error\"", html);
+        Assert.Contains("data-testid=\"project-delete-confirm\" disabled", html);
+
+        await page.Component.Dialog!.SetNameAsync("Alpha");
+        html = renderer.GetHtml(page.ComponentId);
+        Assert.DoesNotContain("data-testid=\"project-delete-confirm\" disabled", html);
+
+        await page.Component.Dialog!.ConfirmAsync();
         await page.Component.RefreshUiAsync();
 
         await BoundedWait.UntilAsync(
             () => page.Component.ActiveProjects.All(project => project.Id != alpha.Id),
             "the deleted card to disappear");
+        await page.Component.RefreshUiAsync();
         Assert.Contains("/projects", navigation.Navigations);
 
-        var html = renderer.GetHtml(page.ComponentId);
+        html = renderer.GetHtml(page.ComponentId);
         Assert.DoesNotContain($"data-project-id=\"{alpha.Id}\"", html);
         Assert.Contains($"data-project-id=\"{beta.Id}\"", html);
+        Assert.Contains("data-testid=\"projects-message\"", html);
+        Assert.Contains("Project \"Alpha\" deleted.", html);
 
         await using var db = Database.CreateDbContext();
         Assert.False(await db.Projects.AnyAsync(project => project.Id == alpha.Id));
@@ -139,9 +154,13 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
-    public async Task ProjectsPage_LastActiveDeleteRequiresAReplacementPicker()
+    public async Task ProjectsPage_LastActiveDeleteRequiresTheRadioReplacementAndRestoresIt()
     {
         var only = await SeedProjectAsync("Only project", DateTimeOffset.UtcNow.AddDays(-2));
+        var archived = await SeedProjectAsync(
+            "Archived replacement",
+            DateTimeOffset.UtcNow.AddDays(-3),
+            DateTimeOffset.UtcNow.AddDays(-1));
         var navigation = new StubNavigationManager();
         await using var provider = CreateProvider(navigation);
         await using var renderer = new ComponentTestRenderer(provider);
@@ -155,17 +174,130 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
 
         var html = renderer.GetHtml(page.ComponentId);
         Assert.Contains("data-testid=\"project-delete-replacement\"", html);
-        Assert.Contains("data-testid=\"project-delete-replacement-select\"", html);
+        Assert.Contains("role=\"radiogroup\"", html);
+        Assert.Contains("data-testid=\"project-delete-replacement-option\"", html);
+        Assert.Contains("type=\"radio\"", html);
+        Assert.Contains($"data-project-id=\"{archived.Id}\"", html);
+        Assert.Contains("data-archived=\"true\"", html);
+        Assert.Contains("Archived replacement (archived — will be restored)", html);
         Assert.Contains("data-testid=\"project-delete-replacement-required\"", html);
-        Assert.Contains("Choose a replacement project, or choose Leave the atrium empty, before deleting.", html);
-        Assert.Contains("data-testid=\"project-delete-replacement-empty\"", html);
-        Assert.Contains("Leave the atrium empty", html);
+        Assert.Contains("Choose a replacement project before deleting.", html);
+        Assert.DoesNotContain("data-testid=\"project-delete-replacement-empty\"", html);
+        Assert.DoesNotContain("Leave the atrium empty", html);
         Assert.Contains("data-testid=\"project-delete-name\"", html);
         Assert.Contains("data-testid=\"project-delete-confirm\" disabled", html);
         Assert.Empty(navigation.Navigations);
 
+        await page.Component.Dialog!.SetNameAsync("Only project");
+        html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-testid=\"project-delete-confirm\" disabled", html);
+
+        await page.Component.Dialog!.SelectReplacementAsync(archived.Id);
+        html = renderer.GetHtml(page.ComponentId);
+        Assert.DoesNotContain("data-testid=\"project-delete-confirm\" disabled", html);
+        Assert.Contains("The board will open Archived replacement after the delete.", html);
+
+        await page.Component.Dialog!.ConfirmAsync();
+        await page.Component.RefreshUiAsync();
+
+        await BoundedWait.UntilAsync(
+            () => page.Component.ActiveProjects.Count == 1 && page.Component.ActiveProjects[0].Id == archived.Id,
+            "the replacement to become the only active project");
+
+        Assert.Contains($"/?project={archived.Id}", navigation.Navigations);
+
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.Projects.AnyAsync(project => project.Id == only.Id));
+        var restored = await db.Projects.AsNoTracking().SingleAsync(project => project.Id == archived.Id);
+        Assert.Null(restored.ArchivedAt);
+    }
+
+    [Fact]
+    public async Task ProjectsPage_LastActiveDeleteWithoutAnArchivedReplacementCannotConfirm()
+    {
+        var only = await SeedProjectAsync("Only project", DateTimeOffset.UtcNow.AddDays(-2));
+        var navigation = new StubNavigationManager();
+        await using var provider = CreateProvider(navigation);
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var page = await renderer.RenderAsync<Projects>(ParameterView.Empty);
+        await WaitForActiveAsync(page.Component, 1);
+        await page.Component.RefreshUiAsync();
+
+        page.Component.OpenDelete(page.Component.ActiveProjects.Single(project => project.Id == only.Id));
+        await page.Component.RefreshUiAsync();
+        await page.Component.Dialog!.SetNameAsync("Only project");
+
+        var html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-testid=\"project-delete-replacement-none\"", html);
+        Assert.Contains("data-testid=\"project-delete-confirm\" disabled", html);
+
+        await page.Component.Dialog!.ConfirmAsync();
+        await page.Component.RefreshUiAsync();
+        Assert.Empty(navigation.Navigations);
+
         await using var db = Database.CreateDbContext();
         Assert.True(await db.Projects.AnyAsync(project => project.Id == only.Id));
+    }
+
+    [Fact]
+    public async Task ProjectsPage_CardMenuFollowsTheKeyboardContract()
+    {
+        var alpha = await SeedProjectAsync("Alpha", DateTimeOffset.UtcNow.AddDays(-2));
+        await SeedProjectAsync("Beta", DateTimeOffset.UtcNow.AddDays(-1));
+        var navigation = new StubNavigationManager();
+        var js = new FakeJSRuntime();
+        await using var provider = CreateProvider(navigation, js);
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var page = await renderer.RenderAsync<Projects>(ParameterView.Empty);
+        await WaitForActiveAsync(page.Component, 2);
+        await page.Component.RefreshUiAsync();
+
+        var project = page.Component.ActiveProjects.Single(candidate => candidate.Id == alpha.Id);
+
+        await page.Component.HandleMenuTriggerKeyDownAsync(project, new KeyboardEventArgs { Key = "ArrowDown" });
+        await page.Component.RefreshUiAsync();
+
+        var html = renderer.GetHtml(page.ComponentId);
+        Assert.Equal(alpha.Id, page.Component.OpenMenuId);
+        Assert.Equal(0, page.Component.MenuFocusIndex);
+        Assert.Contains("role=\"menu\"", html);
+        Assert.Contains("aria-expanded=\"true\"", html);
+        Assert.Contains($"id=\"project-card-menu-item-{alpha.Id}-0\" role=\"menuitem\" tabindex=\"0\" data-testid=\"project-card-archive\"", html);
+        Assert.Contains($"id=\"project-card-menu-item-{alpha.Id}-1\" role=\"menuitem\" tabindex=\"-1\" data-testid=\"project-card-delete\"", html);
+        Assert.Contains(js.Module.CallsFor("focusById"), call =>
+            (string?)call.Args![0] == $"project-card-menu-item-{alpha.Id}-0");
+
+        await page.Component.HandleMenuKeyDownAsync(project, new KeyboardEventArgs { Key = "ArrowDown" });
+        await page.Component.RefreshUiAsync();
+        Assert.Equal(1, page.Component.MenuFocusIndex);
+        html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains($"id=\"project-card-menu-item-{alpha.Id}-1\" role=\"menuitem\" tabindex=\"0\" data-testid=\"project-card-delete\"", html);
+        Assert.Contains($"id=\"project-card-menu-item-{alpha.Id}-0\" role=\"menuitem\" tabindex=\"-1\" data-testid=\"project-card-archive\"", html);
+
+        await page.Component.HandleMenuKeyDownAsync(project, new KeyboardEventArgs { Key = "Home" });
+        await page.Component.RefreshUiAsync();
+        Assert.Equal(0, page.Component.MenuFocusIndex);
+
+        await page.Component.HandleMenuKeyDownAsync(project, new KeyboardEventArgs { Key = "End" });
+        await page.Component.RefreshUiAsync();
+        Assert.Equal(1, page.Component.MenuFocusIndex);
+
+        await page.Component.HandleMenuKeyDownAsync(project, new KeyboardEventArgs { Key = "Escape" });
+        await page.Component.RefreshUiAsync();
+        Assert.Null(page.Component.OpenMenuId);
+        Assert.DoesNotContain("role=\"menu\"", renderer.GetHtml(page.ComponentId));
+        Assert.Contains(js.Module.CallsFor("focusById"), call =>
+            (string?)call.Args![0] == $"project-card-menu-{alpha.Id}");
+
+        await page.Component.HandleMenuTriggerKeyDownAsync(project, new KeyboardEventArgs { Key = "ArrowUp" });
+        await page.Component.RefreshUiAsync();
+        Assert.Equal(1, page.Component.MenuFocusIndex);
+
+        await page.Component.HandleMenuKeyDownAsync(project, new KeyboardEventArgs { Key = "Tab" });
+        await page.Component.RefreshUiAsync();
+        Assert.Null(page.Component.OpenMenuId);
     }
 
     [Fact]
@@ -199,19 +331,13 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         Assert.Contains("data-testid=\"project-archive-dialog\"", html);
         Assert.Contains("Archive \"Alpha\"?", html);
 
-        var service = provider.GetRequiredService<ProjectLifecycleService>();
-        var archived = await service.ArchiveAsync(alpha.Id, ProjectLifecycleActors.Human);
-        Assert.True(archived.Succeeded, archived.Message);
-
-        await page.Component.CompleteDialogAsync(new ProjectLifecycleDialogOutcome(
-            ProjectLifecycleDialogAction.Archive,
-            ProjectLifecycleError.None,
-            "Project archived.",
-            null));
+        await page.Component.Dialog!.ConfirmAsync();
+        await page.Component.LoadAsync();
         await page.Component.RefreshUiAsync();
         await BoundedWait.UntilAsync(
-            () => page.Component.CurrentSettings?.IsArchived == true,
-            "settings to re-read the archived state");
+            () => page.Component.CurrentSettings?.IsArchived == true &&
+                  renderer.GetHtml(page.ComponentId).Contains("data-testid=\"project-archived-banner\""),
+            "settings to re-read and render the archived state");
 
         html = renderer.GetHtml(page.ComponentId);
         Assert.Contains("data-testid=\"project-archived-banner\"", html);
@@ -235,17 +361,13 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         html = renderer.GetHtml(page.ComponentId);
         Assert.Contains("data-testid=\"project-restore-dialog\"", html);
 
-        var restored = await service.RestoreAsync(alpha.Id, ProjectLifecycleActors.Human);
-        Assert.True(restored.Succeeded, restored.Message);
-        await page.Component.CompleteDialogAsync(new ProjectLifecycleDialogOutcome(
-            ProjectLifecycleDialogAction.Restore,
-            ProjectLifecycleError.None,
-            "Project restored.",
-            null));
+        await page.Component.Dialog!.ConfirmAsync();
+        await page.Component.LoadAsync();
         await page.Component.RefreshUiAsync();
         await BoundedWait.UntilAsync(
-            () => page.Component.CurrentSettings?.IsArchived == false,
-            "settings to re-read the restored state");
+            () => page.Component.CurrentSettings?.IsArchived == false &&
+                  !renderer.GetHtml(page.ComponentId).Contains("data-testid=\"project-archived-banner\""),
+            "settings to re-read and render the restored state");
 
         html = renderer.GetHtml(page.ComponentId);
         Assert.DoesNotContain("data-testid=\"project-archived-banner\"", html);
@@ -254,7 +376,48 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         Assert.DoesNotContain("data-testid=\"danger-restore-project\"", html);
     }
 
-    private ServiceProvider CreateProvider(StubNavigationManager navigation)
+    [Fact]
+    public async Task SettingsPage_DeleteDrivesTheSameDialogAndNavigatesToTheReplacement()
+    {
+        var only = await SeedProjectAsync("Only project", DateTimeOffset.UtcNow.AddDays(-2));
+        var archived = await SeedProjectAsync(
+            "Archived replacement",
+            DateTimeOffset.UtcNow.AddDays(-3),
+            DateTimeOffset.UtcNow.AddDays(-1));
+        var navigation = new StubNavigationManager();
+        await using var provider = CreateProvider(navigation);
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var page = await renderer.RenderAsync<ProjectSettings>(Parameters(only.Id));
+        await BoundedWait.UntilAsync(() => page.Component.CurrentSettings is not null, "settings to load");
+        await page.Component.RefreshUiAsync();
+
+        await page.Component.OpenDeleteAsync();
+        await page.Component.RefreshUiAsync();
+        var html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-testid=\"project-delete-dialog\"", html);
+        Assert.Contains("data-testid=\"project-delete-replacement\"", html);
+        Assert.Contains("data-testid=\"project-delete-confirm\" disabled", html);
+
+        await page.Component.Dialog!.SetNameAsync("Only project");
+        await page.Component.Dialog!.SelectReplacementAsync(archived.Id);
+        html = renderer.GetHtml(page.ComponentId);
+        Assert.DoesNotContain("data-testid=\"project-delete-confirm\" disabled", html);
+
+        await page.Component.Dialog!.ConfirmAsync();
+        await page.Component.RefreshUiAsync();
+        await BoundedWait.UntilAsync(
+            () => navigation.Navigations.Count > 0,
+            "the delete to navigate to the replacement board");
+
+        Assert.Contains($"/?project={archived.Id}", navigation.Navigations);
+
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.Projects.AnyAsync(project => project.Id == only.Id));
+        Assert.Null((await db.Projects.AsNoTracking().SingleAsync(project => project.Id == archived.Id)).ArchivedAt);
+    }
+
+    private ServiceProvider CreateProvider(StubNavigationManager navigation, FakeJSRuntime? js = null)
     {
         var factory = Database.CreateFactory();
         var services = new ServiceCollection();
@@ -278,6 +441,7 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         services.AddSingleton<IOptions<SupervisorOptions>>(
             Options.Create(new SupervisorOptions { ReviewerRoleName = "Reviewer" }));
         services.AddSingleton<NavigationManager>(navigation);
+        services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(js ?? new FakeJSRuntime());
         return services.BuildServiceProvider();
     }
 
