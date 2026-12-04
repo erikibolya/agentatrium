@@ -480,6 +480,12 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>([]);
+
+        public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
+            string sessionId,
+            int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("UI tests do not read transcripts.");
     }
 
     private sealed class NoOpenCodeRunApi : IOpenCodeRunApi

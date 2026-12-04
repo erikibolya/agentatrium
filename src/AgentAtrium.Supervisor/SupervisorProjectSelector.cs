@@ -45,7 +45,7 @@ internal static class SupervisorProjectSelector
             .AsNoTracking()
             .Where(loop => loop.Status == LoopStatus.Running)
             .Join(
-                db.Projects.AsNoTracking(),
+                db.Projects.AsNoTracking().Where(project => project.ArchivedAt == null),
                 loop => loop.ProjectId,
                 project => project.Id,
                 (loop, project) => new { ProjectId = loop.ProjectId, project.CreatedAt })
@@ -64,6 +64,7 @@ internal static class SupervisorProjectSelector
 
         return await db.Projects
             .AsNoTracking()
+            .Where(project => project.ArchivedAt == null)
             .OrderBy(project => project.CreatedAt)
             .ThenBy(project => project.Id)
             .Select(project => project.Id)

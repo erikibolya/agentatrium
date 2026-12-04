@@ -74,7 +74,10 @@
                                 <span data-count="runs" class="sr-only" aria-hidden="true">@Counts.Runs</span>
                             </li>
                             <li data-count="worktrees">@($"{Counts.Worktrees} worktrees under {WorktreeRoot}.")</li>
-                            <li data-count="branches">@Counts.Branches local branches named atrium/&lt;taskId&gt;.</li>
+                            <li data-count="branches">
+                                @($"{Counts.Branches} local branches named atrium/<taskId> ({Counts.UnmergedBranches} not merged into {Project.DefaultBranch}).")
+                                <span data-count="unmerged-branches" class="sr-only" aria-hidden="true">@Counts.UnmergedBranches</span>
+                            </li>
                             <li data-count="evidence">Evidence in .atrium/evidence/&lt;runId&gt; (@Counts.EvidenceDirectories run folders).</li>
                             <li data-count="intake">Intake files in .atrium/intake/&lt;taskId&gt; (@Counts.IntakeDirectories task folders).</li>
                         </ul>

@@ -110,7 +110,8 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
                 ProjectId = run.Task.ProjectId,
                 run.Id,
                 run.WorktreePath,
-                run.BranchName
+                run.BranchName,
+                TaskStatus = run.Task.Status
             })
             .ToListAsync(cancellationToken);
 
@@ -135,6 +136,10 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
         return projects.Select(project =>
         {
             var runs = runGroups.GetValueOrDefault(project.Id) ?? [];
+            var branches = runs
+                .Where(run => !string.IsNullOrWhiteSpace(run.BranchName))
+                .GroupBy(run => run.BranchName!, StringComparer.Ordinal)
+                .ToArray();
             var counts = new ProjectArtifactCounts(
                 taskCounts.GetValueOrDefault(project.Id),
                 runs.Length,
@@ -142,12 +147,10 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
                 approvalCounts.GetValueOrDefault(project.Id),
                 agentCounts.GetValueOrDefault(project.Id),
                 runs.Count(run => !string.IsNullOrWhiteSpace(run.WorktreePath)),
-                runs.Where(run => !string.IsNullOrWhiteSpace(run.BranchName))
-                    .Select(run => run.BranchName)
-                    .Distinct(StringComparer.Ordinal)
-                    .Count(),
+                branches.Length,
                 runs.Length,
-                taskCounts.GetValueOrDefault(project.Id));
+                taskCounts.GetValueOrDefault(project.Id),
+                branches.Count(branch => branch.All(run => run.TaskStatus != WorkItemStatus.Done)));
 
             return new ProjectOption(
                 project.Id,

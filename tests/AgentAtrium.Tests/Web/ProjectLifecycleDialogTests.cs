@@ -43,9 +43,8 @@ public sealed class ProjectLifecycleDialogTests
             Assert.Contains("2 agents and their desks.", html);
             Assert.Contains("4 tasks, 3 runs, 2 run events and 1 review approvals.", html);
             Assert.Contains("2 worktrees under D:/worktrees/Alpha.", html);
-            Assert.Contains("1 local branches named atrium/", html);
+            Assert.Contains("1 local branches named atrium/<taskId> (1 not merged into dev).", html);
             Assert.Contains("taskId", html);
-            Assert.DoesNotContain("not merged into", html);
             Assert.Contains("What will be kept", html);
             Assert.Contains("D:/repos/Alpha", html);
             Assert.Contains("data-testid=\"project-delete-name\"", html);
@@ -58,9 +57,9 @@ public sealed class ProjectLifecycleDialogTests
             Assert.Contains("<span data-count=\"runs\"", html);
             Assert.Contains("<li data-count=\"worktrees\">", html);
             Assert.Contains("<li data-count=\"branches\">", html);
+            Assert.Contains("<span data-count=\"unmerged-branches\"", html);
             Assert.Contains("<li data-count=\"evidence\">", html);
             Assert.Contains("<li data-count=\"intake\">", html);
-            Assert.DoesNotContain("data-count=\"unmerged-branches\"", html);
 
             Assert.Contains("data-testid=\"project-delete-replacement\"", html);
             Assert.Contains("role=\"radiogroup\"", html);
@@ -430,7 +429,7 @@ public sealed class ProjectLifecycleDialogTests
         "D:/worktrees/Alpha",
         25m,
         null,
-        Counts(4, 3, 2, 1, 2, 2, 1, 3, 4));
+        Counts(4, 3, 2, 1, 2, 2, 1, 3, 4, 1));
 
     private static ProjectArtifactCounts Counts(
         int tasks = 0,
@@ -441,8 +440,9 @@ public sealed class ProjectLifecycleDialogTests
         int worktrees = 0,
         int branches = 0,
         int evidence = 0,
-        int intake = 0) =>
-        new(tasks, runs, runEvents, approvals, agents, worktrees, branches, evidence, intake);
+        int intake = 0,
+        int unmergedBranches = 0) =>
+        new(tasks, runs, runEvents, approvals, agents, worktrees, branches, evidence, intake, unmergedBranches);
 
     private sealed class RecordingLifecycleService : IProjectLifecycleService
     {

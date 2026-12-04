@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Evidence;
@@ -8,6 +9,7 @@ using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Services;
 using AgentAtrium.Worker.Core;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Tests.Worker;
 
@@ -94,6 +96,67 @@ public sealed class WorkerGitWorktreeServiceTests(PostgresFixture fixture) : Dat
                 force: true,
                 cancellationToken: CancellationToken.None,
                 workerId: workerId));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await loop;
+        }
+    }
+
+    [Fact]
+    public async Task Evidence_IsUploadedFromTheWorkerIntoTheServerStore()
+    {
+        using var repo = new ToyRepoFixture();
+        var factory = Database.CreateFactory();
+        var clock = TimeProvider.System;
+        var registry = new WorkerRegistryService(factory, clock);
+        var created = await registry.CreateAsync("erik-pc-evidence");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
+        var workerId = created.Worker!.Id;
+
+        var commands = new WorkerCommandService(factory, clock);
+        using var stop = new CancellationTokenSource();
+        var worker = new WorkerGitExecutor(new WorkerConfig { PathMappings = [] });
+        var loop = Task.Run(() => PumpAsync(commands, workerId, worker, stop.Token));
+
+        try
+        {
+            // The worktree is worker-local. The server only ever names its path; it never opens it.
+            var worktree = Path.Combine(repo.Path, "worker-evidence-worktree");
+            Directory.CreateDirectory(worktree);
+            var evidence = Path.Combine(worktree, ".agentatrium", "evidence");
+            var transport = new WorkerCommandEvidenceFiles(commands);
+
+            await transport.PrepareAsync(workerId, evidence);
+            Assert.True(Directory.Exists(evidence), "The worker must create its own evidence folder.");
+            Assert.True(File.Exists(Path.Combine(worktree, ".agentatrium", ".gitignore")));
+
+            await File.WriteAllBytesAsync(Path.Combine(evidence, "office.png"), [137, 80, 78, 71]);
+            await File.WriteAllTextAsync(
+                Path.Combine(evidence, ReviewEvidenceLimits.ManifestFileName),
+                """
+                {"items":[{"file":"office.png","title":"Office","caption":"Captured on the worker."}]}
+                """);
+
+            var serverRoot = Path.Combine(repo.Path, "server-evidence");
+            var store = new ReviewEvidenceStore(
+                NullLogger<ReviewEvidenceStore>.Instance,
+                Options.Create(new ReviewEvidenceOptions { RootPath = serverRoot }),
+                transport);
+            var run = new Run { WorkerId = workerId, WorktreePath = worktree };
+
+            var capture = await store.CaptureAsync(run);
+
+            Assert.Null(capture.Warning);
+            var screenshot = Assert.Single(capture.Screenshots);
+            Assert.Equal("Office", screenshot.Title);
+            Assert.Equal("Captured on the worker.", screenshot.Caption);
+            var stored = Path.Combine(serverRoot, run.Id.ToString("N"), screenshot.FileName);
+            Assert.Equal([137, 80, 78, 71], await File.ReadAllBytesAsync(stored));
         }
         finally
         {

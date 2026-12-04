@@ -138,8 +138,8 @@ public sealed class ReviewPanelRenderingTests(PostgresFixture fixture) : Databas
             Database,
             repo,
             reviewerVerdict: ReviewVerdict.Approve,
-            includeConflictFile: true);
-        repo.WriteFile(ReviewScenarioFactory.ConflictFile, "the main branch version\n");
+            deleteFileOnRun: "README.md");
+        repo.WriteFile("README.md", "# the main branch version\n");
         var commit = repo.Commit("test: conflicting main change");
         Assert.True(commit.Succeeded, commit.ToString());
 
@@ -205,15 +205,20 @@ public sealed class ReviewPanelRenderingTests(PostgresFixture fixture) : Databas
             Database,
             repo,
             reviewerVerdict: ReviewVerdict.Approve);
-        var evidence = new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance);
-        var source = await evidence.PrepareAsync(scenario.Handle.Path);
+        var evidence = new ReviewEvidenceStore(
+            NullLogger<ReviewEvidenceStore>.Instance,
+            Options.Create(new ReviewEvidenceOptions
+            {
+                RootPath = Path.Combine(repo.Path, "server-evidence")
+            }));
+        var source = await evidence.PrepareAsync(scenario.Handle.Path, workerId: null);
         await File.WriteAllBytesAsync(Path.Combine(source, "office-1440.png"), [1, 2, 3, 4]);
         await File.WriteAllTextAsync(
             Path.Combine(source, ReviewEvidenceStore.ManifestFileName),
             """
             {"items":[{"file":"office-1440.png","title":"Office at 1440 px","caption":"Larger sidebar and readable names."}]}
             """);
-        await evidence.CaptureAsync(scenario.Run, scenario.Project);
+        await evidence.CaptureAsync(scenario.Run);
 
         var runQuery = new RunQueryService(Database.CreateFactory(), evidence);
         var detail = await runQuery.GetAsync(scenario.Run.Id);
@@ -235,6 +240,37 @@ public sealed class ReviewPanelRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("Larger sidebar and readable names.", html);
         Assert.Contains($"/api/runs/{scenario.Run.Id}/evidence/", html);
         Assert.Contains(screenshot.FileName, html);
+    }
+
+    [Fact]
+    public async Task EvidenceNotice_RendersWhenTheWorkerCouldNotProvideScreenshots()
+    {
+        var review = new ReviewEvidence(
+            Guid.NewGuid(),
+            ReviewVerdict.Approve,
+            "Approved on the diff.",
+            [],
+            "Ship it.",
+            null,
+            null,
+            "reviewer",
+            "Reviewer",
+            "ses_review",
+            "abcdef0123456789abcdef0123456789abcdef01",
+            "reviewed.txt | 1 +",
+            OfficeTestSupport.Now)
+        {
+            EvidenceNotice = "The worker could not provide visual evidence for this run: worker offline."
+        };
+        var detail = BuildDetail(review, decision: null);
+        var service = new RecordingReviewService();
+        await using var renderer = CreateRenderer(service);
+        var component = await renderer.RenderAsync<ReviewPanel>(Parameters(detail, EventCallback.Empty));
+        var html = renderer.GetHtml(component.ComponentId);
+
+        Assert.Contains("data-testid=\"review-evidence-notice\"", html);
+        Assert.Contains("worker could not provide visual evidence", html);
+        Assert.DoesNotContain("data-testid=\"review-screenshots\"", html);
     }
 
     [Fact]

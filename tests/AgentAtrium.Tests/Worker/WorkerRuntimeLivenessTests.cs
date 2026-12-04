@@ -120,11 +120,21 @@ public sealed class WorkerRuntimeLivenessTests
             WorkerCommandTimeouts.OpenCode,
             WorkerCommandTimeouts.ForCommand(WorkerCommandKinds.OpenCodeCreateSession, "{}"));
         Assert.Equal(
+            TimeSpan.FromSeconds(42),
+            WorkerCommandTimeouts.ForCommand(
+                WorkerCommandKinds.OpenCodeCreateSession,
+                """{"timeoutMilliseconds":42000}"""));
+        Assert.Equal(
             WorkerCommandTimeouts.OpenCode,
             WorkerCommandTimeouts.ForCommand(WorkerCommandKinds.OpenCodeInterrupt, "{}"));
         Assert.Equal(
-            WorkerCommandTimeouts.OpenCodePrompt,
+            WorkerCommandTimeouts.OpenCode,
             WorkerCommandTimeouts.ForCommand(WorkerCommandKinds.OpenCodePrompt, "{}"));
+        Assert.Equal(
+            WorkerCommandTimeouts.OpenCodePrompt,
+            WorkerCommandTimeouts.ForCommand(
+                WorkerCommandKinds.OpenCodePrompt,
+                """{"timeoutMilliseconds":60000}"""));
         Assert.Equal(
             WorkerCommandTimeouts.FileWrite,
             WorkerCommandTimeouts.ForCommand(WorkerCommandKinds.FileWrite, "{}"));

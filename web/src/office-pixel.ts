@@ -1,21 +1,9 @@
-import { Application, Container, Graphics, Text, TextStyle } from "pixi.js";
+import { Application, Assets, Container, Graphics, Rectangle, Sprite, Text, TextStyle, Texture } from "pixi.js";
 import {
-  bubbleHitAreaAt,
-  bubbleRectAt,
-  DESIGN_HEIGHT,
-  DESIGN_WIDTH,
-  DESK_COUNT,
-  DESK_HEIGHT,
-  DESK_POSITIONS,
-  DESK_WIDTH,
-  deskHitAreaAt,
-  fillStyle,
-  fitScale,
-  hitTest,
-  plaqueRectAt,
-  PIXEL
-} from "./office-geometry";
-import type { HitArea } from "./office-geometry";
+  CHARACTER_POSES,
+  idleSpot,
+  type IdlePlan
+} from "./office-idle";
 
 type OfficeAgentState =
   | "Offline"
@@ -35,12 +23,30 @@ type OfficeAgent = {
   deskIndex: number;
   color: string;
   initials: string;
+  stateChangedAt?: string | null;
+};
+
+type OfficeDesk = {
+  seat: number;
+  row: number;
+  column: number;
+  deskIndex: number;
+  agentId: string;
+  name: string;
+  role: string;
+  state: OfficeAgentState;
+  atDesk: boolean;
+  pose: string;
+  task?: string | null;
+  idle?: IdlePlan | null;
 };
 
 type OfficeState = {
   projectName: string;
   selectedAgentId?: string | null;
   agents: OfficeAgent[];
+  desks?: OfficeDesk[];
+  meeting?: { id: string; label: string; decoration: boolean; note: string } | null;
   snapshotAt?: string | null;
   liveState?: string | null;
 };
@@ -53,6 +59,14 @@ type Camera = {
   x: number;
   y: number;
   scale: number;
+};
+
+type HitArea = {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 };
 
 type Session = {
@@ -73,69 +87,86 @@ type Session = {
   cameraStartX: number;
   cameraStartY: number;
   cleanup: Array<() => void>;
+  textures: Map<string, Texture>;
+  characters: Texture[][] | null;
 };
 
-// The canvas owns its own pixel palette; the HTML chrome uses the slate/cyan tokens from
-// web/src/app.css. Light floor, dark navy wall and bright state accents.
+const DESIGN_WIDTH = 1440;
+const DESIGN_HEIGHT = 810;
+const PIXEL = 2;
+const DESK_WIDTH = 300;
+const DESK_HEIGHT = 108;
+const DESK_GAP = 45;
+const DESK_ROW_STEP = 110;
+const DESK_TOP = 430;
+const MAX_COLUMNS = 4;
+const CHARACTER_CELL = { width: 32, height: 48 };
+const CHARACTER_SCALE = 2;
+const FONT = "Courier New, ui-monospace, monospace";
+
+const SPRITE_FILES = [
+  "room-shell",
+  "characters",
+  "desk",
+  "chair",
+  "sofa",
+  "bookshelf",
+  "plant",
+  "coffee-table",
+  "coffee-machine",
+  "counter",
+  "fridge",
+  "vending-machine",
+  "water-cooler",
+  "whiteboard",
+  "meeting-table",
+  "table-tennis",
+  "window",
+  "clock"
+] as const;
+
+type Furniture = {
+  name: string;
+  x: number;
+  y: number;
+};
+
+const FURNITURE: Furniture[] = [
+  { name: "bookshelf", x: 40, y: 140 },
+  { name: "sofa", x: 180, y: 280 },
+  { name: "coffee-table", x: 235, y: 356 },
+  { name: "plant", x: 350, y: 250 },
+  { name: "vending-machine", x: 416, y: 150 },
+  { name: "water-cooler", x: 456, y: 258 },
+  { name: "counter", x: 492, y: 268 },
+  { name: "coffee-machine", x: 690, y: 216 },
+  { name: "fridge", x: 760, y: 152 },
+  { name: "table-tennis", x: 880, y: 250 },
+  { name: "whiteboard", x: 1140, y: 150 },
+  { name: "meeting-table", x: 1160, y: 290 },
+  { name: "plant", x: 1080, y: 290 },
+  { name: "plant", x: 1380, y: 240 }
+];
+
 const PALETTE = {
-  ink: "#1e293b",
-  inkSoft: "#475569",
-  outline: "#0f172a",
-  wall: "#334155",
-  wallTop: "#1e293b",
-  wallTrim: "#475569",
-  wallLight: "#3f4c63",
-  floorA: "#d9dde3",
-  floorB: "#cfd4dc",
-  floorLine: "#c2c9d3",
-  floorAccent: "#bcc4cf",
-  window: "#38bdf8",
-  windowDeep: "#0ea5e9",
-  windowLight: "#bae6fd",
-  frame: "#e2e8f0",
-  wood: "#b07a4a",
-  woodLight: "#d29a63",
-  woodDark: "#7c4f2c",
-  deskEdge: "#8b5a33",
-  screen: "#0f172a",
-  screenOff: "#334155",
-  screenGlow: "#38bdf8",
-  metal: "#94a3b8",
-  metalDark: "#64748b",
-  white: "#f8fafc",
-  cream: "#f1f5f9",
-  paper: "#ffffff",
-  rugBlue: "#3b82f6",
-  rugBlueDark: "#1d4ed8",
-  rugOrange: "#f59e0b",
-  rugOrangeDark: "#b45309",
-  rugLight: "#fde68a",
-  sofa: "#475569",
-  sofaLight: "#64748b",
-  sofaDark: "#334155",
-  leaf: "#22c55e",
-  leafDark: "#15803d",
-  leafLight: "#86efac",
-  pot: "#c2703f",
+  ink: "#2b2622",
+  inkSoft: "#574b40",
+  cream: "#f6edd9",
+  paper: "#fffdf4",
+  white: "#fdf9ee",
+  trim: "#bda987",
+  lime: "#b8f36b",
   amber: "#fbbf24",
-  cyan: "#38bdf8",
-  lime: "#a3e635",
-  pink: "#f472b6",
   red: "#f87171",
+  violet: "#a78bfa",
   done: "#34d399",
   slate: "#94a3b8",
   offline: "#64748b",
-  skinA: "#f2c49b",
-  skinB: "#d99f74",
-  skinC: "#b97a52",
-  hairA: "#1f2937",
-  hairB: "#5b3a29",
-  hairC: "#a16207"
+  screen: "#23303a",
+  screenOff: "#3b4850",
+  floorA: "#e9dcc2",
+  wall: "#f6eddc"
 } as const;
-
-const SHIRT_COLORS = ["#38bdf8", "#f472b6", "#fbbf24", "#a3e635", "#34d399", "#fb923c"];
-
-const FONT = "Courier New, ui-monospace, monospace";
 
 let session: Session | null = null;
 
@@ -151,9 +182,10 @@ export async function init(
     return;
   }
 
+  const textures = await loadTextures();
   const app = new Application();
   await app.init({
-    background: "#0f172a",
+    background: "#0b1a26",
     resizeTo: element,
     antialias: false,
     resolution: Math.min(window.devicePixelRatio || 1, 2),
@@ -186,7 +218,9 @@ export async function init(
     pointerStartY: 0,
     cameraStartX: 0,
     cameraStartY: 0,
-    cleanup: []
+    cleanup: [],
+    textures,
+    characters: buildCharacterFrames(textures.get("characters"))
   };
 
   installInput(session);
@@ -288,7 +322,57 @@ export async function destroy(): Promise<void> {
     // The renderer may already be gone.
   }
 
+  current.characters?.flat().forEach((texture) => texture.destroy(false));
   current.host.replaceChildren();
+}
+
+async function loadTextures(): Promise<Map<string, Texture>> {
+  const textures = new Map<string, Texture>();
+  const base = new URL("../office/", import.meta.url).href;
+
+  await Promise.all(
+    SPRITE_FILES.map(async (name) => {
+      try {
+        const texture = await Assets.load<Texture>(`${base}${name}.png`);
+        texture.source.scaleMode = "nearest";
+        textures.set(name, texture);
+      } catch {
+        // The fallback scene still renders if a single sprite is unavailable.
+      }
+    })
+  );
+
+  return textures;
+}
+
+function buildCharacterFrames(sheet: Texture | undefined): Texture[][] | null {
+  if (!sheet) {
+    return null;
+  }
+
+  const columns = Object.keys(CHARACTER_POSES).length;
+  const rows = 3;
+  const frames: Texture[][] = [];
+
+  for (let row = 0; row < rows; row += 1) {
+    const rowFrames: Texture[] = [];
+    for (let column = 0; column < columns; column += 1) {
+      rowFrames.push(
+        new Texture({
+          source: sheet.source,
+          frame: new Rectangle(
+            column * CHARACTER_CELL.width,
+            row * CHARACTER_CELL.height,
+            CHARACTER_CELL.width,
+            CHARACTER_CELL.height
+          )
+        })
+      );
+    }
+    frames.push(rowFrames);
+  }
+
+  return frames;
 }
 
 function installInput(current: Session): void {
@@ -330,7 +414,7 @@ function installInput(current: Session): void {
     }
 
     const point = canvasPoint(canvas, event);
-    canvas.style.cursor = hitTestAt(current, point.x, point.y) ? "pointer" : "grab";
+    canvas.style.cursor = hitTest(current, point.x, point.y) ? "pointer" : "grab";
   };
 
   const pointerUp = (event: PointerEvent): void => {
@@ -352,7 +436,7 @@ function installInput(current: Session): void {
     }
 
     const point = canvasPoint(canvas, event);
-    const hit = hitTestAt(current, point.x, point.y);
+    const hit = hitTest(current, point.x, point.y);
     if (!hit || !current.dotNet) {
       return;
     }
@@ -401,7 +485,11 @@ function canvasPoint(canvas: HTMLCanvasElement, event: MouseEvent): { x: number;
 function fitCamera(current: Session): void {
   const width = current.app.screen.width;
   const height = current.app.screen.height;
-  const scale = fitScale(width, height);
+  const padding = 24;
+  const scale = Math.max(
+    0.12,
+    Math.min((width - padding * 2) / DESIGN_WIDTH, (height - padding * 2) / DESIGN_HEIGHT)
+  );
 
   current.fitScale = scale;
   current.camera.scale = scale;
@@ -427,10 +515,23 @@ function applyCamera(current: Session): void {
   current.world.position.set(Math.round(current.camera.x), Math.round(current.camera.y));
 }
 
-function hitTestAt(current: Session, screenX: number, screenY: number): HitArea | null {
+function hitTest(current: Session, screenX: number, screenY: number): HitArea | null {
   const worldX = (screenX - current.camera.x) / current.camera.scale;
   const worldY = (screenY - current.camera.y) / current.camera.scale;
-  return hitTest(current.hits, worldX, worldY);
+
+  for (let index = current.hits.length - 1; index >= 0; index -= 1) {
+    const hit = current.hits[index];
+    if (
+      worldX >= hit.x &&
+      worldX <= hit.x + hit.width &&
+      worldY >= hit.y &&
+      worldY <= hit.y + hit.height
+    ) {
+      return hit;
+    }
+  }
+
+  return null;
 }
 
 function buildScene(current: Session): void {
@@ -444,14 +545,12 @@ function buildScene(current: Session): void {
   const scene = new Container();
   current.world.addChild(scene);
 
-  drawFloor(scene);
-  drawRoomRugs(scene);
-  drawLounge(scene);
-  drawKitchen(scene);
-  drawMeetingRoom(scene);
-  drawPlants(scene);
+  drawShell(scene, current);
+  drawWallDressing(scene, current);
+  drawFurniture(scene, current);
+  drawRoomLabels(scene);
+  drawIdleAgents(scene, current);
   drawDesks(scene, current);
-  drawAgentBubbles(scene, current);
   drawWallSign(scene, current.state);
   drawClockHands(scene, current.state);
 
@@ -460,671 +559,279 @@ function buildScene(current: Session): void {
       const selected = current.state.selectedAgentId;
       const ring = scene.getChildByName(`selection-${selected}`);
       if (ring) {
-        ring.alpha = 0.72 + Math.sin(seconds * 5) * 0.22;
+        ring.alpha = 0.7 + Math.sin(seconds * 5) * 0.25;
       }
     });
   }
 }
 
-function drawFloor(scene: Container): void {
-  rect(scene, 0, 0, DESIGN_WIDTH, DESIGN_HEIGHT, PALETTE.floorA);
+function drawShell(scene: Container, current: Session): void {
+  const shell = current.textures.get("room-shell");
+  if (shell) {
+    const sprite = new Sprite(shell);
+    sprite.position.set(0, 0);
+    scene.addChild(sprite);
+    return;
+  }
 
-  const tile = 80;
-  const wallHeight = 140;
-  for (let row = 0; row < Math.ceil((DESIGN_HEIGHT - wallHeight) / tile); row += 1) {
-    for (let column = 0; column < Math.ceil(DESIGN_WIDTH / tile); column += 1) {
-      const x = column * tile;
-      const y = wallHeight + row * tile;
-      const tone = (row + column) % 2 === 0 ? PALETTE.floorA : PALETTE.floorB;
-      rect(scene, x, y, tile, tile, tone);
-      line(scene, x, y + tile, x + tile, y + tile, PALETTE.floorLine, 2, 0.5);
-      line(scene, x + tile, y, x + tile, y + tile, PALETTE.floorLine, 2, 0.4);
+  rect(scene, 0, 0, DESIGN_WIDTH, DESIGN_HEIGHT, PALETTE.floorA);
+  rect(scene, 0, 0, DESIGN_WIDTH, 128, PALETTE.wall);
+}
+
+function drawWallDressing(scene: Container, current: Session): void {
+  for (const x of [80, 520, 960]) {
+    addSprite(scene, current, "window", x, 20);
+  }
+  addSprite(scene, current, "clock", 1300, 36);
+}
+
+function drawFurniture(scene: Container, current: Session): void {
+  for (const item of FURNITURE) {
+    addSprite(scene, current, item.name, item.x, item.y);
+  }
+}
+
+function drawRoomLabels(scene: Container): void {
+  label(scene, "LOUNGE", 208, 140, 10, PALETTE.inkSoft, "700", 0.5);
+  label(scene, "KITCHEN", 614, 140, 10, PALETTE.inkSoft, "700", 0.5);
+  label(scene, "REC", 968, 140, 10, PALETTE.inkSoft, "700", 0.5);
+  label(scene, "MEETING · DECORATION", 1262, 140, 9, PALETTE.inkSoft, "700", 0.5);
+}
+
+function drawIdleAgents(scene: Container, current: Session): void {
+  for (const desk of desksOf(current.state)) {
+    if (desk.atDesk || !desk.idle) {
+      continue;
+    }
+
+    const now = Date.now();
+    const spot = idleSpot(desk.idle, desk.agentId, now);
+    if (!spot) {
+      continue;
+    }
+
+    const agent = current.state.agents.find((candidate) => candidate.id === desk.agentId);
+    const variant = agent ? variantFor(agent.id) : 0;
+    const sprite = addCharacter(scene, current, variant, spot.frame, spot.x, spot.y, spot.flip);
+    const tag = new Graphics();
+    tag.rect(-46, -118, 92, 14).fill(PALETTE.paper, 0.9);
+    tag.rect(-46, -118, 92, 2).fill(PALETTE.trim, 0.8);
+    tag.position.set(spot.x, spot.y);
+    scene.addChild(tag);
+    const actionLabel = label(scene, spot.label, spot.x, spot.y - 111, 7, PALETTE.ink, "700", 0.5);
+    const badge = new Graphics();
+    badge.rect(-3, -2, 7, 5).fill(agent?.color ?? PALETTE.lime, 0.95);
+    badge.position.set(spot.x, spot.y - 56);
+    scene.addChild(badge);
+
+    if (!sprite) {
+      continue;
+    }
+
+    current.animations.push(() => {
+      const next = idleSpot(desk.idle as IdlePlan, desk.agentId, Date.now());
+      if (!next) {
+        return;
+      }
+
+      const texture = characterFrame(current, variant, next.frame);
+      if (texture) {
+        sprite.texture = texture;
+      }
+      sprite.position.set(next.x, next.y);
+      sprite.scale.x = next.flip ? -CHARACTER_SCALE : CHARACTER_SCALE;
+      tag.position.set(next.x, next.y);
+      actionLabel.text = next.label;
+      actionLabel.x = next.x;
+      actionLabel.y = next.y - 111;
+      badge.position.set(next.x, next.y - 56);
+    });
+  }
+}
+
+type DeskLayout = {
+  x: number;
+  y: number;
+  columns: number;
+  rows: number;
+};
+
+function deskLayout(count: number): DeskLayout {
+  if (count <= 0) {
+    return { x: 0, y: 0, columns: 0, rows: 0 };
+  }
+
+  const columns = Math.min(MAX_COLUMNS, count);
+  const rows = Math.ceil(count / columns);
+  const totalWidth = columns * DESK_WIDTH + (columns - 1) * DESK_GAP;
+  return {
+    x: (DESIGN_WIDTH - totalWidth) / 2,
+    y: DESK_TOP,
+    columns,
+    rows
+  };
+}
+
+function deskPosition(layout: DeskLayout, seat: number): { x: number; y: number } {
+  const row = Math.floor(seat / layout.columns);
+  const column = seat % layout.columns;
+  return {
+    x: layout.x + column * (DESK_WIDTH + DESK_GAP),
+    y: layout.y + row * DESK_ROW_STEP
+  };
+}
+
+function desksOf(state: OfficeState): OfficeDesk[] {
+  if (state.desks) {
+    return state.desks;
+  }
+
+  // Defensive fallback for an old payload; the server always sends desks.
+  return state.agents
+    .slice()
+    .sort((left, right) => left.deskIndex - right.deskIndex)
+    .map((agent, seat) => ({
+      seat,
+      row: 0,
+      column: seat,
+      deskIndex: agent.deskIndex,
+      agentId: agent.id,
+      name: agent.name,
+      role: agent.role,
+      state: agent.state,
+      atDesk: agent.state !== "Idle",
+      pose: "idle",
+      task: agent.task,
+      idle: null
+    }));
+}
+
+function drawDesks(scene: Container, current: Session): void {
+  const desks = desksOf(current.state);
+  const layout = deskLayout(desks.length);
+
+  for (const desk of desks) {
+    const position = deskPosition(layout, desk.seat);
+    drawDesk(scene, current, desk, position.x, position.y);
+  }
+}
+
+function drawDesk(scene: Container, current: Session, desk: OfficeDesk, x: number, y: number): void {
+  const agent = current.state.agents.find((candidate) => candidate.id === desk.agentId);
+  const selected = desk.agentId === current.state.selectedAgentId;
+  const accent = stateColorFor(desk.state);
+
+  rect(scene, x + 8, y + DESK_HEIGHT + 4, DESK_WIDTH - 16, 8, PALETTE.ink, 0.12);
+
+  // Chair behind the agent.
+  addSprite(scene, current, "chair", x + 92, y - 2);
+
+  if (desk.atDesk && agent) {
+    const variant = variantFor(agent.id);
+    const frames = stateFrames(desk.state);
+    const sprite = addCharacter(scene, current, variant, frames.frames[0], x + 112, y + 42, false);
+    if (sprite) {
+      badge(scene, agent, x + 112, y + 42);
+      current.animations.push((seconds) => {
+        const nextFrame = frames[Math.floor(seconds * frames.rate) % frames.frames.length];
+        const texture = characterFrame(current, variant, nextFrame);
+        if (texture) {
+          sprite.texture = texture;
+        }
+        sprite.y = y + 42 + (desk.state === "Working" ? 0 : Math.sin(seconds * 1.6) * 1.5);
+      });
     }
   }
 
-  // A walkway marks the central aisle between the two desk pods.
-  rect(scene, 690, wallHeight, 220, DESIGN_HEIGHT - wallHeight, PALETTE.floorAccent, 0.22);
-  line(scene, 690, wallHeight, 690, DESIGN_HEIGHT, PALETTE.floorLine, 3, 0.5);
-  line(scene, 910, wallHeight, 910, DESIGN_HEIGHT, PALETTE.floorLine, 3, 0.5);
+  addSprite(scene, current, "desk", x, y);
 
-  // Top wall: dark slate with a lighter trim, cyan windows and the real project sign.
-  rect(scene, 0, 0, DESIGN_WIDTH, wallHeight, PALETTE.wall);
-  rect(scene, 0, 0, DESIGN_WIDTH, 20, PALETTE.wallTop);
-  rect(scene, 0, 116, DESIGN_WIDTH, 24, PALETTE.wallTop);
-  rect(scene, 0, 112, DESIGN_WIDTH, 6, PALETTE.wallTrim);
-  for (let x = 0; x < DESIGN_WIDTH; x += 128) {
-    rect(scene, x + 56, 8, 16, 6, PALETTE.wallLight);
+  // Desk plaque with the full state, name and role. The canvas may truncate; the HTML roster
+  // and the title carry the full persisted text.
+  const plaqueWidth = 188;
+  rect(scene, x + 8, y + 64, plaqueWidth, 36, selected ? PALETTE.lime : PALETTE.cream);
+  rect(scene, x + 8, y + 64, plaqueWidth, 3, selected ? "#e6ffbe" : PALETTE.white, 0.85);
+  rect(scene, x + 8, y + 97, plaqueWidth, 3, selected ? "#8fbf4e" : PALETTE.trim);
+  label(scene, truncate(desk.name, 18), x + 14, y + 76, 10, PALETTE.ink, "700", 0);
+  label(scene, truncate(desk.role, 24).toUpperCase(), x + 14, y + 90, 7, PALETTE.inkSoft, "700", 0);
+
+  const chipX = x + 204;
+  const chipWidth = 88;
+  rect(scene, chipX, y + 68, chipWidth, 28, accent, desk.state === "Idle" || desk.state === "Offline" ? 0.22 : 0.92);
+  rect(scene, chipX + 5, y + 79, 5, 5, accent);
+  label(scene, stateLabel(desk.state).toUpperCase(), chipX + 44, y + 82, 7, PALETTE.ink, "700", 0.5);
+
+  if (selected) {
+    const ring = new Graphics();
+    ring.name = `selection-${desk.agentId}`;
+    ring
+      .rect(x - 8, y - 64, DESK_WIDTH + 16, DESK_HEIGHT + 70)
+      .stroke({ width: 3, color: PALETTE.lime, alpha: 0.9 });
+    scene.addChild(ring);
+
+    const marker = new Graphics();
+    marker.rect(x + DESK_WIDTH / 2 - 10, y - 76, 20, 4).fill(PALETTE.lime);
+    marker.rect(x + DESK_WIDTH / 2 - 6, y - 72, 12, 4).fill(PALETTE.lime);
+    marker.rect(x + DESK_WIDTH / 2 - 2, y - 68, 4, 4).fill(PALETTE.lime);
+    scene.addChild(marker);
   }
 
-  drawWindow(scene, 72, 36, 300, 64);
-  drawWindow(scene, 1128, 36, 300, 64);
-  drawClockBase(scene, 1520, 68);
-}
-
-function drawWindow(scene: Container, x: number, y: number, width: number, height: number): void {
-  rect(scene, x - 10, y - 10, width + 20, height + 20, PALETTE.frame);
-  rect(scene, x - 10, y - 10, width + 20, 6, PALETTE.wallLight);
-  rect(scene, x, y, width, height, PALETTE.windowDeep);
-  rect(scene, x + 6, y + 6, width - 12, height - 24, PALETTE.window);
-  rect(scene, x + 18, y + 14, 84, 14, PALETTE.windowLight, 0.9);
-  rect(scene, x + 112, y + 32, 36, 10, PALETTE.windowLight, 0.7);
-  rect(scene, x + width / 2 - 3, y, 6, height, PALETTE.frame);
-  rect(scene, x, y + height / 2 - 3, width, 6, PALETTE.frame);
-}
-
-function drawClockBase(scene: Container, x: number, y: number): void {
-  rect(scene, x - 34, y - 34, 72, 76, PALETTE.wallTop);
-  rect(scene, x - 30, y - 30, 64, 64, PALETTE.cream);
-  rect(scene, x - 30, y - 30, 64, 64, PALETTE.white, 0.4);
-  for (let index = 0; index < 12; index += 1) {
-    const angle = (index / 12) * Math.PI * 2;
-    rect(
-      scene,
-      x + Math.cos(angle) * 24 - 2,
-      y + Math.sin(angle) * 24 - 2,
-      4,
-      4,
-      index % 3 === 0 ? PALETTE.ink : PALETTE.inkSoft
-    );
-  }
-  rect(scene, x - 4, y - 4, 8, 8, PALETTE.ink);
+  current.hits.push({
+    id: desk.agentId,
+    x: x - 8,
+    y: y - 64,
+    width: DESK_WIDTH + 16,
+    height: DESK_HEIGHT + 74
+  });
 }
 
 function drawWallSign(scene: Container, state: OfficeState): void {
-  const x = 688;
-  const y = 24;
-  const width = 224;
-  const height = 88;
+  const x = 744;
+  const y = 26;
+  const width = 196;
+  const height = 54;
 
-  rect(scene, x + 6, y + 8, width, height, PALETTE.outline, 0.35);
-  rect(scene, x, y, width, height, PALETTE.woodDark);
-  rect(scene, x + 6, y + 6, width - 12, height - 12, PALETTE.cream);
-  rect(scene, x + 10, y + 10, width - 20, 6, PALETTE.cyan);
+  rect(scene, x + 4, y + 6, width, height, PALETTE.ink, 0.18);
+  rect(scene, x, y, width, height, "#7c4f2c");
+  rect(scene, x + 4, y + 4, width - 8, height - 8, "#ead9be");
+  rect(scene, x + 8, y + 8, width - 16, height - 16, "#4c5a4b");
+  rect(scene, x + 8, y + 8, width - 16, 4, PALETTE.lime, 0.85);
 
-  const name = truncate((state.projectName || "AgentAtrium").toUpperCase(), 16);
-  label(scene, name, x + width / 2, y + 34, 24, PALETTE.ink, "700", 0.5, width - 28);
+  label(
+    scene,
+    truncate((state.projectName || "AgentAtrium").toUpperCase(), 24),
+    x + width / 2,
+    y + height / 2 + 1,
+    9,
+    PALETTE.cream,
+    "700",
+    0.5
+  );
 
   const stamp = snapshotClock(state.snapshotAt);
-  const readState =
-    state.liveState === "paused"
-      ? "PAUSED"
-      : state.liveState === "live"
-        ? "LIVE"
-        : state.liveState === "offline"
-          ? "OFFLINE"
-          : "NO READ";
-  const readColor =
-    state.liveState === "paused"
-      ? PALETTE.amber
-      : state.liveState === "live"
-        ? PALETTE.lime
-        : state.liveState === "offline"
-          ? PALETTE.red
-          : PALETTE.slate;
-  rect(scene, x + 24, y + 52, width - 48, 24, PALETTE.ink, 0.08);
+  const readState = state.liveState === "paused"
+    ? "PAUSED"
+    : state.liveState === "live"
+      ? "LIVE"
+      : state.liveState === "offline"
+        ? "OFFLINE"
+        : "NO READ";
+  const readColor = state.liveState === "paused"
+    ? PALETTE.amber
+    : state.liveState === "live"
+      ? PALETTE.lime
+      : state.liveState === "offline"
+        ? PALETTE.red
+        : PALETTE.slate;
   label(
     scene,
     stamp ? `${readState} · ${stamp}` : readState,
     x + width / 2,
-    y + 64,
-    15,
+    y + height + 10,
+    7,
     readColor,
     "700",
     0.5
   );
-}
-
-function drawRoomRugs(scene: Container): void {
-  // Only two rugs: one blue pod and one orange pod. They separate the desks from the floor
-  // without adding props.
-  drawRug(scene, 40, 492, 640, 320, PALETTE.rugBlue, PALETTE.rugBlueDark, 0.18);
-  drawRug(scene, 976, 492, 620, 320, PALETTE.rugOrange, PALETTE.rugOrangeDark, 0.18);
-}
-
-function drawRug(
-  scene: Container,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  base: string,
-  accent: string,
-  alpha: number
-): void {
-  rect(scene, x, y, width, height, base, alpha);
-  rect(scene, x + 10, y + 10, width - 20, height - 20, base, alpha * 0.6);
-  line(scene, x + 10, y + 10, x + width - 10, y + 10, accent, 4, alpha + 0.2);
-  line(scene, x + 10, y + height - 10, x + width - 10, y + height - 10, accent, 4, alpha + 0.2);
-}
-
-function drawLounge(scene: Container): void {
-  rect(scene, 56, 188, 440, 148, PALETTE.rugOrange, 0.22);
-  rect(scene, 56, 188, 440, 8, PALETTE.rugOrangeDark, 0.5);
-  rect(scene, 56, 328, 440, 8, PALETTE.rugOrangeDark, 0.5);
-
-  // Sofa against the left wall.
-  rect(scene, 96, 212, 272, 28, PALETTE.sofaDark);
-  rect(scene, 84, 238, 296, 60, PALETTE.sofa);
-  rect(scene, 84, 238, 24, 68, PALETTE.sofaDark);
-  rect(scene, 356, 238, 24, 68, PALETTE.sofaDark);
-  rect(scene, 108, 250, 120, 36, PALETTE.sofaLight);
-  rect(scene, 236, 250, 120, 36, PALETTE.sofaLight);
-  rect(scene, 108, 300, 248, 14, PALETTE.sofaDark);
-  rect(scene, 120, 314, 16, 12, PALETTE.woodDark);
-  rect(scene, 328, 314, 16, 12, PALETTE.woodDark);
-
-  // Side table with a lamp.
-  rect(scene, 398, 258, 58, 12, PALETTE.woodLight);
-  rect(scene, 402, 270, 6, 48, PALETTE.woodDark);
-  rect(scene, 446, 270, 6, 48, PALETTE.woodDark);
-  rect(scene, 420, 214, 4, 44, PALETTE.metalDark);
-  rect(scene, 402, 198, 40, 22, PALETTE.cream);
-  rect(scene, 408, 203, 28, 12, PALETTE.amber, 0.8);
-  rect(scene, 404, 262, 46, 4, PALETTE.metalDark);
-
-  roomLabel(scene, "LOUNGE", 276, 158, 196);
-}
-
-function drawKitchen(scene: Container): void {
-  // Counter and cabinets against the wall. No vending machine or loose mugs.
-  rect(scene, 584, 206, 388, 86, PALETTE.woodDark);
-  rect(scene, 584, 206, 388, 8, PALETTE.woodLight);
-  rect(scene, 584, 288, 388, 12, PALETTE.wood);
-  rect(scene, 592, 220, 80, 58, PALETTE.woodLight, 0.5);
-  rect(scene, 680, 220, 80, 58, PALETTE.woodLight, 0.5);
-  rect(scene, 768, 220, 80, 58, PALETTE.woodLight, 0.5);
-
-  rect(scene, 600, 190, 220, 16, PALETTE.metal);
-  rect(scene, 610, 194, 92, 8, PALETTE.metalDark);
-  rect(scene, 648, 172, 6, 20, PALETTE.metal);
-  rect(scene, 642, 166, 18, 6, PALETTE.metal);
-
-  // Fridge.
-  rect(scene, 1000, 190, 76, 138, PALETTE.metal);
-  rect(scene, 1006, 196, 64, 56, PALETTE.white, 0.6);
-  rect(scene, 1006, 258, 64, 62, PALETTE.white, 0.4);
-  rect(scene, 1058, 206, 5, 24, PALETTE.metalDark);
-  rect(scene, 1058, 268, 5, 24, PALETTE.metalDark);
-  rect(scene, 1012, 330, 52, 5, PALETTE.metalDark);
-
-  // Coffee machine on the counter.
-  rect(scene, 856, 218, 56, 58, PALETTE.outline);
-  rect(scene, 864, 226, 40, 20, PALETTE.metalDark);
-  rect(scene, 870, 230, 28, 10, PALETTE.window, 0.8);
-  rect(scene, 872, 254, 20, 14, PALETTE.cream);
-
-  roomLabel(scene, "KITCHEN", 820, 158, 208);
-}
-
-function drawMeetingRoom(scene: Container): void {
-  // Whiteboard on the wall.
-  rect(scene, 1160, 196, 252, 78, PALETTE.woodDark);
-  rect(scene, 1166, 202, 240, 66, PALETTE.paper);
-  rect(scene, 1178, 214, 108, 5, PALETTE.inkSoft);
-  rect(scene, 1178, 226, 154, 5, PALETTE.inkSoft);
-  rect(scene, 1178, 238, 84, 5, PALETTE.inkSoft);
-  rect(scene, 1316, 214, 46, 28, PALETTE.window, 0.5);
-  rect(scene, 1326, 228, 18, 5, PALETTE.ink, 0.5);
-
-  // Table and chairs.
-  const chair = (x: number, y: number): void => {
-    rect(scene, x, y, 34, 14, PALETTE.outline);
-    rect(scene, x + 5, y + 14, 24, 10, PALETTE.metalDark);
-    rect(scene, x + 7, y + 24, 5, 8, PALETTE.outline);
-    rect(scene, x + 22, y + 24, 5, 8, PALETTE.outline);
-  };
-  chair(1204, 276);
-  chair(1302, 276);
-  chair(1400, 276);
-  chair(1204, 332);
-  chair(1302, 332);
-  chair(1400, 332);
-
-  rect(scene, 1180, 298, 300, 32, PALETTE.woodDark);
-  rect(scene, 1176, 290, 308, 14, PALETTE.woodLight);
-  rect(scene, 1176, 304, 308, 24, PALETTE.wood);
-  rect(scene, 1200, 328, 10, 18, PALETTE.woodDark);
-  rect(scene, 1450, 328, 10, 18, PALETTE.woodDark);
-  rect(scene, 1248, 296, 32, 8, PALETTE.paper);
-  rect(scene, 1340, 294, 20, 12, PALETTE.pink);
-
-  roomLabel(scene, "MEETING", 1320, 158, 216);
-}
-
-function roomLabel(
-  scene: Container,
-  text: string,
-  centerX: number,
-  y: number,
-  width: number
-): void {
-  rect(scene, centerX - width / 2 + 4, y + 4, width, 40, PALETTE.outline, 0.18);
-  rect(scene, centerX - width / 2, y, width, 40, PALETTE.cream);
-  rect(scene, centerX - width / 2, y, width, 5, PALETTE.cyan);
-  rect(scene, centerX - width / 2, y, 4, 40, PALETTE.ink, 0.25);
-  rect(scene, centerX + width / 2 - 4, y, 4, 40, PALETTE.ink, 0.25);
-  label(scene, text, centerX, y + 22, 30, PALETTE.ink, "700", 0.5);
-}
-
-function drawPlants(scene: Container): void {
-  drawPottedPlant(scene, 456, 240, 1);
-  drawPottedPlant(scene, 1512, 236, 1);
-}
-
-function drawPottedPlant(scene: Container, x: number, y: number, scale: number): void {
-  const width = 44 * scale;
-  const height = 78 * scale;
-
-  rect(scene, x + 8 * scale, y + height - 22 * scale, width - 16 * scale, 22 * scale, PALETTE.pot);
-  rect(scene, x + 4 * scale, y + height - 26 * scale, width - 8 * scale, 8 * scale, PALETTE.woodDark);
-  rect(scene, x + width / 2 - 2, y + 18 * scale, 4, height - 40 * scale, PALETTE.leafDark);
-
-  const leaves = [
-    [-18, 4, 16, 20],
-    [2, 0, 16, 24],
-    [-24, 20, 18, 18],
-    [8, 22, 18, 20],
-    [-10, 32, 20, 18],
-    [0, 40, 20, 16]
-  ];
-
-  for (let index = 0; index < leaves.length; index += 1) {
-    const [offsetX, offsetY, leafWidth, leafHeight] = leaves[index];
-    const color = index % 2 === 0 ? PALETTE.leaf : PALETTE.leafDark;
-    rect(
-      scene,
-      x + width / 2 + offsetX * scale,
-      y + offsetY * scale,
-      leafWidth * scale,
-      leafHeight * scale,
-      color
-    );
-    if (index % 3 === 0) {
-      rect(
-        scene,
-        x + width / 2 + (offsetX + 4) * scale,
-        y + (offsetY + 4) * scale,
-        4 * scale,
-        8 * scale,
-        PALETTE.leafLight
-      );
-    }
-  }
-}
-
-function drawDesks(scene: Container, current: Session): void {
-  for (let index = 0; index < DESK_COUNT; index += 1) {
-    const position = DESK_POSITIONS[index];
-    const agent = current.state.agents.find((candidate) => candidate.deskIndex === index);
-    const selected = agent !== undefined && agent.id === current.state.selectedAgentId;
-    drawDesk(scene, current, position.x, position.y, agent, selected);
-    if (agent) {
-      current.hits.push(deskHitAreaAt(agent.id, position.x, position.y));
-    }
-  }
-}
-
-function drawDesk(
-  scene: Container,
-  current: Session,
-  x: number,
-  y: number,
-  agent: OfficeAgent | undefined,
-  selected: boolean
-): void {
-  const width = DESK_WIDTH;
-  const height = DESK_HEIGHT;
-  const stateColor = agent ? stateColorFor(agent.state) : PALETTE.offline;
-
-  // Deep shadow keeps the wood desk separate from the light floor.
-  rect(scene, x + 8, y + 10, width, height, PALETTE.outline, 0.22);
-
-  if (agent) {
-    drawCharacter(scene, current, x, y, agent);
-  }
-
-  // Desk surface.
-  rect(scene, x, y, width, height, PALETTE.wood);
-  rect(scene, x, y, width, 10, PALETTE.woodLight);
-  rect(scene, x, y + height - 10, width, 10, PALETTE.deskEdge);
-  rect(scene, x, y, 10, height, PALETTE.woodLight, 0.65);
-  rect(scene, x + width - 10, y, 10, height, PALETTE.woodDark, 0.8);
-
-  // Monitor.
-  const monitorX = x + width - 104;
-  const monitorY = y + 10;
-  rect(scene, monitorX + 6, monitorY + 6, 78, 50, PALETTE.outline, 0.25);
-  rect(scene, monitorX, monitorY, 78, 50, PALETTE.outline);
-  rect(scene, monitorX + 5, monitorY + 5, 68, 38, agent ? PALETTE.screen : PALETTE.screenOff);
-  if (agent) {
-    const screenTone =
-      agent.state === "Idle" || agent.state === "Offline" ? PALETTE.screenOff : stateColor;
-    rect(scene, monitorX + 10, monitorY + 10, 56, 6, screenTone, 0.85);
-    rect(scene, monitorX + 10, monitorY + 21, 38, 4, screenTone, 0.6);
-    rect(scene, monitorX + 10, monitorY + 29, 46, 4, screenTone, 0.45);
-    if (agent.state === "Working") {
-      const blink = new Graphics();
-      blink.rect(monitorX + 54, monitorY + 31, 10, 4).fill(PALETTE.screenGlow);
-      scene.addChild(blink);
-      current.animations.push((seconds) => {
-        blink.alpha = Math.floor(seconds * 6) % 2 === 0 ? 1 : 0.25;
-      });
-    }
-  }
-  rect(scene, monitorX + 30, monitorY + 50, 18, 8, PALETTE.metalDark);
-  rect(scene, monitorX + 20, monitorY + 58, 38, 5, PALETTE.outline);
-
-  // Keyboard.
-  rect(scene, x + width - 94, y + height - 46, 76, 8, PALETTE.outline);
-  for (let key = 0; key < 6; key += 1) {
-    rect(scene, x + width - 88 + key * 12, y + height - 43, 8, 4, PALETTE.metal);
-  }
-
-  if (agent?.state === "Working") {
-    const skin = skinFor(agent.id);
-    const leftHand = new Graphics();
-    leftHand.rect(x + width - 86, y + height - 56, 10, 8).fill(skin);
-    const rightHand = new Graphics();
-    rightHand.rect(x + width - 68, y + height - 56, 10, 8).fill(skin);
-    scene.addChild(leftHand);
-    scene.addChild(rightHand);
-    current.animations.push((seconds) => {
-      const phase = Math.floor(seconds * 5) % 2;
-      leftHand.y = phase === 0 ? 0 : -5;
-      rightHand.y = phase === 0 ? -5 : 0;
-    });
-  }
-
-  // Papers on the left of the desk.
-  rect(scene, x + 16, y + 14, 30, 22, agent ? PALETTE.cream : PALETTE.wallTrim);
-  rect(scene, x + 50, y + 18, 42, 6, PALETTE.paper);
-  rect(scene, x + 50, y + 28, 30, 5, PALETTE.outline, 0.25);
-  if (agent) {
-    rect(scene, x + 16, y + 14, 30, 4, stateColor, 0.8);
-  }
-
-  // Selection ring and marker use the cyan accent, matching the HTML chrome.
-  if (selected) {
-    const ring = new Graphics();
-    ring.name = `selection-${agent?.id ?? ""}`;
-    ring
-      .rect(x - 12, y - 60, width + 24, height + 96)
-      .stroke({ width: 5, color: PALETTE.cyan, alpha: 0.95 });
-    ring.rect(x - 20, y - 68, 28, 5).fill(PALETTE.cyan);
-    ring.rect(x + width - 8, y - 68, 28, 5).fill(PALETTE.cyan);
-    scene.addChild(ring);
-
-    const marker = new Graphics();
-    marker.rect(x + width / 2 - 16, y - 82, 32, 6).fill(PALETTE.cyan);
-    marker.rect(x + width / 2 - 10, y - 76, 20, 6).fill(PALETTE.cyan);
-    marker.rect(x + width / 2 - 4, y - 70, 8, 6).fill(PALETTE.cyan);
-    scene.addChild(marker);
-  }
-
-  // Large name plaque on the desk apron. Both rows keep the same readable size.
-  const plaque = plaqueRectAt(x, y);
-  const tagX = plaque.x;
-  const tagY = plaque.y;
-  const tagWidth = plaque.width;
-  const tagHeight = plaque.height;
-  rect(scene, tagX + 4, tagY + 4, tagWidth, tagHeight, PALETTE.outline, 0.22);
-  rect(scene, tagX, tagY, tagWidth, tagHeight, selected ? PALETTE.cyan : PALETTE.cream);
-  rect(scene, tagX, tagY, tagWidth, 4, selected ? PALETTE.windowLight : PALETTE.paper, 0.9);
-  rect(scene, tagX, tagY + tagHeight - 4, tagWidth, 4, selected ? PALETTE.windowDeep : PALETTE.ink, 0.25);
-  rect(scene, tagX, tagY, 3, tagHeight, PALETTE.outline, 0.35);
-  rect(scene, tagX + tagWidth - 3, tagY, 3, tagHeight, PALETTE.outline, 0.35);
-
-  if (agent) {
-    const chipWidth = stateLabel(agent.state).length * 8 + 16;
-    const chipX = tagX + tagWidth - chipWidth - 6;
-    rect(scene, chipX, tagY + 6, chipWidth, 18, stateColor, agent.state === "Idle" ? 0.35 : 1);
-    label(
-      scene,
-      stateLabel(agent.state).toUpperCase(),
-      chipX + chipWidth / 2,
-      tagY + 15,
-      15,
-      PALETTE.outline,
-      "700",
-      0.5
-    );
-    label(
-      scene,
-      truncate(agent.name, 10),
-      tagX + 10,
-      tagY + 15,
-      24,
-      selected ? PALETTE.outline : PALETTE.ink,
-      "700",
-      0
-    );
-  } else {
-    label(scene, "OPEN DESK", tagX + tagWidth / 2, tagY + 15, 18, PALETTE.inkSoft, "700", 0.5);
-  }
-}
-
-function drawCharacter(
-  scene: Container,
-  current: Session,
-  x: number,
-  y: number,
-  agent: OfficeAgent
-): void {
-  const centerX = x + 92;
-  const skin = skinFor(agent.id);
-  const hair = hairFor(agent.name);
-  const shirt = shirtFor(agent);
-  const offline = agent.state === "Offline";
-
-  // Chair back behind the character.
-  rect(scene, centerX - 34, y - 64, 68, 38, PALETTE.outline, 0.22);
-  rect(scene, centerX - 30, y - 60, 60, 34, offline ? PALETTE.offline : PALETTE.sofaDark);
-
-  // Dark silhouette/outline so the character never blends into the desk.
-  rect(scene, centerX - 22, y - 32, 44, 30, PALETTE.outline);
-  rect(scene, centerX - 18, y - 29, 36, 24, offline ? PALETTE.offline : shirt);
-  rect(scene, centerX - 18, y - 29, 36, 5, PALETTE.white, 0.22);
-  rect(scene, centerX - 4, y - 22, 8, 17, PALETTE.outline, 0.32);
-
-  // Head and hair with a 2-3 px dark outline. The hair starts at y - 54, leaving a 22 px gap
-  // below the plaque of the row above.
-  rect(scene, centerX - 16, y - 52, 32, 26, PALETTE.outline);
-  rect(scene, centerX - 13, y - 49, 26, 20, skin);
-  rect(scene, centerX - 16, y - 54, 32, 9, hair);
-  rect(scene, centerX - 16, y - 49, 7, 11, hair);
-  rect(scene, centerX + 9, y - 49, 7, 11, hair);
-  rect(scene, centerX - 8, y - 43, 5, 5, PALETTE.outline);
-  rect(scene, centerX + 4, y - 43, 5, 5, PALETTE.outline);
-  rect(scene, centerX - 3, y - 36, 10, 4, PALETTE.inkSoft, 0.7);
-
-  // Arms rest on the desk.
-  rect(scene, centerX - 28, y - 24, 10, 20, PALETTE.outline);
-  rect(scene, centerX - 26, y - 22, 6, 16, skin);
-  rect(scene, centerX + 18, y - 24, 10, 20, PALETTE.outline);
-  rect(scene, centerX + 20, y - 22, 6, 16, skin);
-
-  if (offline) {
-    return;
-  }
-
-  if (agent.state === "Thinking") {
-    const dots: Graphics[] = [];
-    for (let index = 0; index < 3; index += 1) {
-      const dot = new Graphics();
-      dot.rect(centerX - 22 + index * 14, y - 76, 8, 8).fill(PALETTE.pink);
-      scene.addChild(dot);
-      dots.push(dot);
-    }
-
-    current.animations.push((seconds) => {
-      dots.forEach((dot, index) => {
-        dot.y = -Math.abs(Math.sin(seconds * 2 + index * 0.6)) * 10;
-        dot.alpha = 0.55 + Math.abs(Math.cos(seconds * 2 + index * 0.6)) * 0.45;
-      });
-    });
-  }
-
-  if (agent.state === "WaitingForApproval" || agent.state === "Error") {
-    const hand = new Graphics();
-    hand.rect(centerX + 30, y - 26, 10, 24).fill(skin);
-    hand.rect(centerX + 30, y - 34, 10, 10).fill(skin);
-    scene.addChild(hand);
-    current.animations.push((seconds) => {
-      hand.y = Math.floor(seconds * 3) % 2 === 0 ? 0 : -5;
-    });
-  }
-}
-
-function drawAgentBubbles(scene: Container, current: Session): void {
-  for (let index = 0; index < DESK_COUNT; index += 1) {
-    const agent = current.state.agents.find((candidate) => candidate.deskIndex === index);
-    if (!agent) {
-      continue;
-    }
-
-    const position = DESK_POSITIONS[index];
-    const selected = agent.id === current.state.selectedAgentId;
-    drawAgentBubble(
-      scene,
-      current,
-      position.x,
-      position.y,
-      agent,
-      stateColorFor(agent.state),
-      selected
-    );
-  }
-}
-
-function drawAgentBubble(
-  scene: Container,
-  current: Session,
-  x: number,
-  y: number,
-  agent: OfficeAgent,
-  accent: string,
-  selected: boolean
-): void {
-  const task = agent.task?.trim() ?? "";
-  const bubble = bubbleRectAt(x, y, selected);
-  const bubbleX = bubble.x;
-  const bubbleY = bubble.y;
-  const bubbleWidth = bubble.width;
-  const bubbleHeight = bubble.height;
-  const secondRow = y >= 600;
-
-  const tone =
-    agent.state === "WaitingForApproval"
-      ? PALETTE.amber
-      : agent.state === "Error"
-        ? PALETTE.red
-        : agent.state === "Done"
-          ? PALETTE.done
-          : selected
-            ? PALETTE.cyan
-            : accent;
-
-  const showBubble =
-    selected ||
-    agent.state === "WaitingForApproval" ||
-    agent.state === "Error" ||
-    agent.state === "Done" ||
-    task.length > 0;
-
-  if (!showBubble) {
-    return;
-  }
-
-  // The bubble has its own hit region. The desk hit region is clamped to its row, so a top-row
-  // plaque can never resolve to the second row.
-  current.hits.push(bubbleHitAreaAt(agent.id, x, y, selected));
-
-  // Dark shadow and a 4 px outline keep bubbles readable over the light floor.
-  rect(scene, bubbleX + 6, bubbleY + 8, bubbleWidth, bubbleHeight, PALETTE.outline, 0.28);
-  rect(scene, bubbleX, bubbleY, bubbleWidth, bubbleHeight, PALETTE.paper);
-  const outline = new Graphics();
-  outline
-    .rect(bubbleX, bubbleY, bubbleWidth, bubbleHeight)
-    .stroke({ width: 4, color: PALETTE.outline, alpha: 1 });
-  scene.addChild(outline);
-  rect(scene, bubbleX, bubbleY, 10, bubbleHeight, tone);
-
-  if (secondRow) {
-    rect(scene, bubbleX + bubbleWidth / 2 - 12, bubbleY - 6, 24, 6, PALETTE.outline);
-    rect(scene, bubbleX + bubbleWidth / 2 - 6, bubbleY - 12, 12, 6, PALETTE.outline);
-  } else {
-    rect(scene, bubbleX + bubbleWidth / 2 - 12, bubbleY + bubbleHeight, 24, 6, PALETTE.outline);
-    rect(scene, bubbleX + bubbleWidth / 2 - 6, bubbleY + bubbleHeight + 6, 12, 6, PALETTE.outline);
-  }
-
-  if (selected) {
-    label(
-      scene,
-      truncate(task || "No current task", 34),
-      bubbleX + bubbleWidth / 2 + 4,
-      bubbleY + 32,
-      26,
-      PALETTE.ink,
-      "700",
-      0.5,
-      bubbleWidth - 36
-    );
-    label(
-      scene,
-      `${agent.name.toUpperCase()} · ${stateLabel(agent.state).toUpperCase()}`,
-      bubbleX + bubbleWidth / 2 + 4,
-      bubbleY + 80,
-      20,
-      PALETTE.inkSoft,
-      "700",
-      0.5,
-      bubbleWidth - 28
-    );
-    if (agent.state === "Done") {
-      drawCheck(scene, bubbleX + bubbleWidth - 34, bubbleY + 14, PALETTE.done);
-    }
-    current.animations.push((seconds) => {
-      outline.alpha = 0.86 + Math.sin(seconds * 4) * 0.14;
-    });
-    return;
-  }
-
-  const text =
-    agent.state === "WaitingForApproval"
-      ? truncate(task || "Needs your approval", 28)
-      : agent.state === "Error"
-        ? truncate(task || "Run failed", 28)
-        : agent.state === "Done"
-          ? truncate(task || "Task done", 28)
-          : truncate(task, 28);
-
-  label(
-    scene,
-    text,
-    bubbleX + bubbleWidth / 2 + 4,
-    bubbleY + 34,
-    26,
-    PALETTE.ink,
-    "700",
-    0.5,
-    bubbleWidth - 32
-  );
-
-  if (agent.state === "Done") {
-    drawCheck(scene, bubbleX + bubbleWidth - 28, bubbleY + 12, PALETTE.done);
-  }
-
-  if (agent.state === "WaitingForApproval" || agent.state === "Error") {
-    rect(scene, bubbleX + bubbleWidth - 28, bubbleY + 12, 16, 16, accent);
-    label(scene, "!", bubbleX + bubbleWidth - 20, bubbleY + 20, 16, PALETTE.outline, "700", 0.5);
-  }
-}
-
-function drawCheck(scene: Container, x: number, y: number, color: string): void {
-  rect(scene, x, y + 6, 6, 6, color);
-  rect(scene, x + 6, y + 12, 6, 6, color);
-  rect(scene, x + 12, y + 6, 6, 6, color);
-  rect(scene, x + 18, y, 6, 6, color);
 }
 
 function drawClockHands(scene: Container, state: OfficeState): void {
@@ -1138,50 +845,84 @@ function drawClockHands(scene: Container, state: OfficeState): void {
   const minute = Number(minuteText);
   const hourAngle = ((hour + minute / 60) / 12) * Math.PI * 2 - Math.PI / 2;
   const minuteAngle = (minute / 60) * Math.PI * 2 - Math.PI / 2;
-  const centerX = 1520;
-  const centerY = 68;
+  const centerX = 1328;
+  const centerY = 64;
 
-  line(scene, centerX, centerY, centerX + Math.cos(hourAngle) * 16, centerY + Math.sin(hourAngle) * 16, PALETTE.ink, 5, 1);
-  line(scene, centerX, centerY, centerX + Math.cos(minuteAngle) * 24, centerY + Math.sin(minuteAngle) * 24, PALETTE.inkSoft, 3, 1);
-  rect(scene, centerX - 3, centerY - 3, 6, 6, PALETTE.ink);
+  line(scene, centerX, centerY, centerX + Math.cos(hourAngle) * 10, centerY + Math.sin(hourAngle) * 10, PALETTE.ink, 3, 1);
+  line(scene, centerX, centerY, centerX + Math.cos(minuteAngle) * 16, centerY + Math.sin(minuteAngle) * 16, PALETTE.inkSoft, 2, 1);
+  rect(scene, centerX - 2, centerY - 2, 4, 4, PALETTE.ink);
 }
 
-function snapshotClock(value?: string | null): string | null {
-  if (!value) {
+function stateFrames(state: OfficeAgentState): { frames: number[]; rate: number } {
+  switch (state) {
+    case "Working":
+      return { frames: [CHARACTER_POSES.workingA, CHARACTER_POSES.workingB], rate: 4 };
+    case "Thinking":
+      return { frames: [CHARACTER_POSES.thinking], rate: 1 };
+    case "WaitingForApproval":
+    case "Error":
+      return { frames: [CHARACTER_POSES.waiting], rate: 1 };
+    case "Done":
+      return { frames: [CHARACTER_POSES.done], rate: 1 };
+    default:
+      return { frames: [CHARACTER_POSES.idle], rate: 1 };
+  }
+}
+
+function addCharacter(
+  scene: Container,
+  current: Session,
+  variant: number,
+  frame: number,
+  x: number,
+  y: number,
+  flip: boolean
+): Sprite | null {
+  const texture = characterFrame(current, variant, frame);
+  if (!texture) {
+    rect(scene, x - 14, y - 56, 28, 56, PALETTE.offline);
     return null;
   }
 
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
+  const sprite = new Sprite(texture);
+  sprite.anchor.set(0.5, 1);
+  sprite.position.set(x, y);
+  sprite.scale.set(flip ? -CHARACTER_SCALE : CHARACTER_SCALE, CHARACTER_SCALE);
+  scene.addChild(sprite);
+  return sprite;
+}
+
+function characterFrame(current: Session, variant: number, frame: number): Texture | null {
+  const row = current.characters?.[variant % 3];
+  return row?.[frame] ?? null;
+}
+
+function badge(scene: Container, agent: OfficeAgent, x: number, y: number): void {
+  // A tiny lanyard in the persisted agent colour, so the asset character still reads as this
+  // agent without generating a sprite per colour.
+  rect(scene, x - 4, y - 40, 8, 4, agent.color, 0.95);
+  rect(scene, x - 2, y - 36, 4, 6, agent.color, 0.7);
+}
+
+function addSprite(
+  parent: Container,
+  current: Session,
+  name: string,
+  x: number,
+  y: number,
+  scale = 2
+): Sprite | null {
+  const texture = current.textures.get(name);
+  if (!texture) {
+    rect(parent, x, y, 32 * scale, 32 * scale, PALETTE.screenOff, 0.5);
     return null;
   }
 
-  return `${date.getHours().toString().padStart(2, "0")}:${date.getMinutes().toString().padStart(2, "0")}`;
-}
-
-function skinFor(id: string): string {
-  return [PALETTE.skinA, PALETTE.skinB, PALETTE.skinC][hash(id) % 3];
-}
-
-function hairFor(name: string): string {
-  return [PALETTE.hairA, PALETTE.hairB, PALETTE.hairC][hash(name) % 3];
-}
-
-function shirtFor(agent: OfficeAgent): string {
-  const color = agent.color?.trim() ?? "";
-  if (/^#[0-9a-f]{6}$/i.test(color) && luminance(color) >= 0.38) {
-    return color;
-  }
-
-  return SHIRT_COLORS[hash(agent.id) % SHIRT_COLORS.length];
-}
-
-function luminance(hex: string): number {
-  const value = Number.parseInt(hex.slice(1), 16);
-  const red = (value >> 16) & 0xff;
-  const green = (value >> 8) & 0xff;
-  const blue = value & 0xff;
-  return (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255;
+  const sprite = new Sprite(texture);
+  sprite.position.set(x, y);
+  sprite.scale.set(scale);
+  parent.addChild(sprite);
+  return sprite;
 }
 
 function stateColorFor(state: OfficeAgentState): string {
@@ -1189,7 +930,7 @@ function stateColorFor(state: OfficeAgentState): string {
     case "Working":
       return PALETTE.lime;
     case "Thinking":
-      return PALETTE.pink;
+      return PALETTE.violet;
     case "WaitingForApproval":
       return PALETTE.amber;
     case "Error":
@@ -1222,6 +963,23 @@ function stateLabel(state: OfficeAgentState): string {
   }
 }
 
+function variantFor(id: string): number {
+  return hash(id) % 3;
+}
+
+function snapshotClock(value?: string | null): string | null {
+  if (!value) {
+    return null;
+  }
+
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+
+  return `${date.getHours().toString().padStart(2, "0")}:${date.getMinutes().toString().padStart(2, "0")}`;
+}
+
 function rect(
   parent: Container,
   x: number,
@@ -1232,9 +990,7 @@ function rect(
   alpha = 1
 ): Graphics {
   const graphics = new Graphics();
-  graphics
-    .rect(Math.round(x / PIXEL) * PIXEL, Math.round(y / PIXEL) * PIXEL, width, height)
-    .fill(fillStyle(color, alpha));
+  graphics.rect(Math.round(x / PIXEL) * PIXEL, Math.round(y / PIXEL) * PIXEL, width, height).fill(color, alpha);
   parent.addChild(graphics);
   return graphics;
 }
@@ -1276,7 +1032,7 @@ function label(
       align: "center",
       wordWrap: wrapWidth > 0,
       wordWrapWidth: wrapWidth,
-      lineHeight: size + 6
+      lineHeight: size + 4
     }),
     textureStyle: { scaleMode: "nearest" }
   });

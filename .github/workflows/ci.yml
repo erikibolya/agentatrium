@@ -22,6 +22,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # The deploy trigger signs its own request; run the known-vector check on
+      # every PR so a broken signature is caught before a dev merge reaches Komodo.
+      - name: Test Komodo webhook signing
+        run: bash deploy/komodo/trigger-auto-update.sh --self-test
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
@@ -64,7 +69,8 @@ jobs:
 
   # Publish only after the build-test job is green. A merge to dev publishes the dev image;
   # a release tag publishes the version image and refreshes stable. The Komodo stack watches
-  # the dev tag, so it redeploys without a manual rebuild on Holly.
+  # the dev tag. After the push succeeds, the trigger step below wakes Komodo's Global Auto
+  # Update procedure immediately; the procedure's 15-minute schedule remains the fallback.
   publish-image:
     needs: build-test
     if: >-
@@ -111,3 +117,20 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # Best-effort and dev-only: the image is already in GHCR, so a slow or
+      # unavailable Komodo must never fail the publish. The script logs a
+      # warning and exits 0; continue-on-error is a second guard around it.
+      # Komodo's 15-minute schedule still catches a missed or rejected call.
+      # See deploy/komodo/auto-update.md for setup, rotation and disabling.
+      - name: Trigger Komodo auto-update
+        if: github.ref == 'refs/heads/dev'
+        continue-on-error: true
+        shell: bash
+        env:
+          KOMODO_AUTO_UPDATE_WEBHOOK_URL: ${{ secrets.KOMODO_AUTO_UPDATE_WEBHOOK_URL }}
+          KOMODO_AUTO_UPDATE_WEBHOOK_SECRET: ${{ secrets.KOMODO_AUTO_UPDATE_WEBHOOK_SECRET }}
+          KOMODO_AUTO_UPDATE_ENABLED: ${{ vars.KOMODO_AUTO_UPDATE_ENABLED }}
+          KOMODO_WEBHOOK_BODY: >-
+            {"ref":"${{ github.ref }}","repository":"${{ github.repository }}","after":"${{ github.sha }}","source":"github-actions"}
+        run: bash deploy/komodo/trigger-auto-update.sh

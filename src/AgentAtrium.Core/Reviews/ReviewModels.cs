@@ -139,6 +139,12 @@ public sealed record ReviewApprovalPayload
     public string? DiffStat { get; init; }
     public ReviewVerifyEvidence? Verify { get; init; }
 
+    /// <summary>
+    /// A human-readable notice when the worker could not provide visual evidence. It never turns
+    /// an otherwise valid review into a failure.
+    /// </summary>
+    public string? EvidenceNotice { get; init; }
+
     /// <summary>Set only when the reviewer could not produce a valid verdict; no approval is fabricated.</summary>
     public string? ErrorCode { get; init; }
 
@@ -206,6 +212,19 @@ public sealed record ReviewDecisionPayload
     public bool BranchDeleted { get; init; }
 
     public string? PruneError { get; init; }
+
+    /// <summary>How many automatic default-branch integration attempts ran before the decision.</summary>
+    public int IntegrationAttempts { get; init; }
+
+    /// <summary>True when an automatic integration recovered a conflicting merge.</summary>
+    public bool IntegrationRecovered { get; init; }
+
+    /// <summary>The run branch tip after the successful integration, including the integrated default branch.</summary>
+    public string? IntegrationCommitSha { get; init; }
+
+    /// <summary>A bounded summary of the automatic integration attempts.</summary>
+    public string? IntegrationDetail { get; init; }
+
     public string? ErrorCode { get; init; }
     public string? Error { get; init; }
     public DateTimeOffset DecidedAt { get; init; }
