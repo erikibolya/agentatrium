@@ -36,31 +36,6 @@
    "caption": "The integrated supervisor card on the current dev board: the live 0 / 3 active concurrency count and durable limit input sit above the stop reason and the review-gate toggle, so the bounded pool and the existing review controls render together."
   },
   {
-   "file": "office-v2-overview-1440.png",
-   "title": "Office v2 overview at 1440 px",
-   "caption": "Six desks for six persisted agents, each with a name, role and state chip; no empty desks and no OPEN DESK row. The decoration legend is visible above the floor."
-  },
-  {
-   "file": "office-v2-idle-action-1440.png",
-   "title": "Office v2 idle actions at 1440 px",
-   "caption": "Seeded, presentation-only idle life: Iris reads in the lounge while Sol and Lina are paired at the table-tennis table; the roster still reports Idle for all three."
-  },
-  {
-   "file": "office-v2-working-desk-1440.png",
-   "title": "Office v2 live desk for a working agent at 1440 px",
-   "caption": "A Working-agent click opens the live desk with the same project context. OpenCode was offline in this environment, so the desk shows the honest offline state instead of a fabricated transcript."
-  },
-  {
-   "file": "office-v2-meeting-label-1440.png",
-   "title": "MEETING room label at 1440 px",
-   "caption": "The MEETING room and the MEETING ROOM · DECORATION legend, cropped from the real 1440 px office viewport."
-  },
-  {
-   "file": "office-v2-merged-1440.png",
-   "title": "Merged office v2 on current dev at 1440 px",
-   "caption": "The integrated office after merging dev into the office v2 branch: the asset-based floor and one desk per agent render next to the dev supervisor panel (live 0 / 3 active concurrency with the durable limit input). Both changes coexist on the running app."
-  },
-  {
    "file": "review-panel-1440.png",
    "title": "Review panel: worker evidence warning and gallery",
    "caption": "At 1440 px, the run review shows the notice when the worker could not provide a new capture, plus the screenshot the worker uploaded earlier with its manifest caption."
