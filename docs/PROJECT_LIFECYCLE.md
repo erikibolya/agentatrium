@@ -111,6 +111,16 @@ run counts.
 Cards use `data-testid="project-card"` plus `data-project-id` and `data-state` (`active`,
 `archived`, `deleting`).
 
+**Styling** follows the existing dark UI and adds no new palette. Cards, the deletion status card
+and the Danger zone panel use the board's card surface (`rounded-2xl border border-white/10
+bg-white/[0.02]`; inner rows `rounded-xl border border-white/10 bg-white/[0.03]`). Dialogs use the
+same surface family on the app background (`rounded-2xl border border-white/10 bg-[#0b0f17]
+shadow-2xl`) over a `bg-black/60` backdrop. The destructive confirm and the Danger zone's delete
+button use the existing Stop tone (`border-red-300/30 bg-red-300/10 text-red-100`, hover
+`bg-red-300/20`); archive/restore use the ordinary `border-white/10 bg-white/[0.02]` tone. Body
+text is `text-slate-300`/`text-slate-400`, headings `text-white`, and archived/deleting state is
+always also text, never colour alone.
+
 ### 3.2 `/settings/{projectId}` Danger zone
 
 The settings page ends with one Danger zone section:
@@ -247,13 +257,20 @@ A project is the **last active project** when it is the only project with
   the most recently opened other active project; if there is no browser selection, the oldest
   other active project by `CreatedAt`.
 - If the target is the last active project, the delete dialog shows the required replacement
-  picker (`COPY_DELETE_REPLACEMENT_LABEL`, `COPY_DELETE_REPLACEMENT_BODY`). It lists every other
-  non-deleting project:
-  - active: `COPY_DELETE_REPLACEMENT_ACTIVE`
-  - archived: `COPY_DELETE_REPLACEMENT_ARCHIVED`; choosing it restores it to `Active` in the
-    same final transaction as the delete
-  - the explicit `COPY_DELETE_REPLACEMENT_EMPTY` option, which leaves the atrium with no active
-    project and shows the empty-atrium screen
+  picker (`COPY_DELETE_REPLACEMENT_LABEL`, `COPY_DELETE_REPLACEMENT_BODY`). It lists the other
+  non-deleting projects plus the explicit empty option (`COPY_DELETE_REPLACEMENT_EMPTY`, which
+  leaves the atrium with no active project and shows the empty-atrium screen). Because the target
+  is the only `Active` project, **every other non-deleting project is `Archived`**: the picker
+  renders those with `COPY_DELETE_REPLACEMENT_ARCHIVED` and `data-archived="true"`, and there is
+  no "(active)" choice because none can exist when the picker is shown. An active option is a
+  contract violation, not a missing state. Choosing an archived project restores it to `Active` in
+  the same final transaction as the delete.
+- The picker is a render-time decision that Phase A re-checks, not a client-side guarantee. If the
+  target is no longer the last active project when the request arrives, the replacement is not
+  required and is ignored. If a chosen archived replacement became `Active` in the meantime, it is
+  accepted as-is without a restore; if it became `Deleting` or was removed, the section 5.7
+  fallback applies. The dialog does not live-refresh its option list, so these changes are handled
+  by that server re-check rather than by a new option appearing while it is open.
 - No option is preselected. `COPY_DELETE_CONFIRM` stays disabled until the human picks one; the
   helper text `COPY_DELETE_REPLACEMENT_REQUIRED` explains why. The chosen project is announced as
   `COPY_DELETE_REPLACEMENT_RESULT`.
@@ -455,11 +472,18 @@ lifecycle transaction's `FOR UPDATE`. The two cases are exhaustive:
   COMMITTED), the claim sees a non-`Active` state and returns no task. The loop writes nothing and
   no lease exists, so Phase B/C cannot race a claim into starting work.
 
-Both paths take the `Projects` lock before `TaskItems`, so the lock order is the same everywhere and
-cannot deadlock. PostgreSQL queues a waiting `FOR UPDATE` ahead of later `FOR SHARE` requests, so
-new claims cannot starve a pending archive. Stated as a testable invariant: **no transaction
-updates `TaskItems` for a project without first locking that project's `Projects` row, and no
-lifecycle transaction reads `TaskItems` before it holds the `FOR UPDATE` lock.**
+Both the claim path and the lifecycle path take the `Projects` lock before `TaskItems`, so their
+lock order is the same and cannot deadlock. PostgreSQL queues a waiting `FOR UPDATE` ahead of later
+`FOR SHARE` requests, so new claims cannot starve a pending archive. Stated as a testable
+invariant: **every `TaskItems` transition that can start work — the queue claim's `Ready` →
+`Running` with a new `LeaseOwner`/`LeaseUntil`, and any future path that turns a task into a
+runnable attempt — takes the `FOR SHARE` lock on the project's `Projects` row before it updates
+`TaskItems` and holds it until commit, and no lifecycle transaction reads `TaskItems` before it
+holds the `FOR UPDATE` lock.** Updates that only maintain or end an existing attempt —
+`RenewAsync`, `ReleaseAsync`, `BlockAsync`, `RequeueAsync`, `RecoverExpiredAsync` — are exempt:
+they cannot create a new live lease or start a run, so archive/delete either already see that
+attempt's lease and refuse, or the attempt is no longer live. They must never turn a task into
+`Running`; only the locked claim does that.
 
 The rest of the tick is guarded the same way, because a claim is not the only way work starts:
 
@@ -467,11 +491,17 @@ The rest of the tick is guarded the same way, because a claim is not the only wa
   `SupervisorLoop` re-checks it after `GetOrCreateAsync` and after a null claim. An archived or
   deleting project returns `LoopOutcome.Idle`; a null claim for a project that just left `Active`
   is `Idle`, never a `QueueEmpty` stop and never a loop-row write.
-- The reviewer recovery pass starts a session without a live claim, so `ReviewGate` takes the same
-  `FOR SHARE` lock and reads `LifecycleState` before it creates the reviewer session; a non-`Active`
-  project skips the pass. It writes `review.session_started` with the session id on the run before
-  the first prompt (§6), so a reviewer that started earlier is the `active_session` blocker instead
-  of an invisible session.
+- The reviewer recovery pass starts a session without a live claim, so `ReviewGate` opens one
+  transaction, takes the same `FOR SHARE` lock, reads `LifecycleState`, creates the reviewer
+  session and writes `review.session_started` with the session id on the run, then commits — all
+  before the first prompt (§6). **The lock is held from the state read until that commit, not
+  released after the read.** Releasing it after the read would leave a gap in which archive's
+  `FOR UPDATE` is granted, its post-lock session check finds nothing, and the reviewer then creates
+  a session the archive never saw. With the lock held to commit, the two interleavings are
+  exhaustive: a reviewer that commits first makes archive wait, and archive's post-lock re-read
+  finds the recorded active session (`active_session`); an archive that commits first makes
+  `ReviewGate` see a non-`Active` project and skip the pass, creating no session. A reviewer whose
+  session is already running is therefore a visible blocker, never an invisible session.
 - `RunExecutor` re-checks the state under its live claim before it creates a worktree or session;
   the lease already blocks archive/delete, this is the second fence.
 - Lease renewal does not need the row lock: an expired lease is not live, and recovery only returns
@@ -548,7 +578,7 @@ project checkout.
 | `.atrium/evidence/<runId>` (under `<RepoPath>/.atrium`) | Kept. | Removed for recorded run IDs only. | Never remove the `.atrium` directory itself, `worktrees`, `intake` rows for another project, or a path outside the project's `.atrium` tree. |
 | `.atrium/intake/<taskId>` (under `<RepoPath>/.atrium`) | Kept; read-only source material. | Removed for recorded task IDs only. | Intake files may be the only copy of uploaded material; the delete dialog counts the folders before the human types the name. Same path containment as evidence. |
 | OpenCode sessions (`Runs.OpenCodeSessionId`, plus reviewer session ids in `review.session_started` run events) | Stored IDs kept as history; no session is created, prompted or deleted. | Stored IDs removed with the run rows; AgentAtrium does **not** delete the external OpenCode session store. | Any active recorded session blocks both actions. After a delete the OpenCode server keeps its own history. |
-| Worker commands (claims, leases, setup/verify, reviewer passes) | No new claim or command starts: the claim is lifecycle-aware, so it takes the project's `FOR SHARE` lock and returns no task once the project is `Archived` (section 5.8). Queued work stays in the read-only task history. The loop is `Stopped`. | No new command after Phase A: the claim requires `LifecycleState = Active`, and a live lease or run blocks Phase A. A reviewer pass start also re-checks the state under the same lock. Queue/loop rows are removed in Phase C. | AgentAtrium never kills an arbitrary OS process. A live worker command must finish or be stopped through its normal run/loop control first. |
+| Worker commands (claims, leases, setup/verify, reviewer passes) | No new claim or command starts: the lifecycle-aware claim (section 5.8) takes the project's `FOR SHARE` lock and returns no task once the project is `Archived`. Queued work stays in the read-only task history. The loop is `Stopped`. | No new command after Phase A: the claim requires `LifecycleState = Active`, and a live lease or run blocks Phase A. A reviewer pass start also re-checks the state under the same lock. Queue/loop rows are removed in Phase C. | AgentAtrium never kills an arbitrary OS process. A live worker command must finish or be stopped through its normal run/loop control first. |
 | Repository checkout (`RepoPath`, `.git`, source and user files) | Kept. | **Kept; never deleted.** | No lifecycle phase targets `RepoPath`. The delete dialog repeats this in `COPY_DELETE_KEPT_1`; success copy repeats it. |
 
 `WorktreeRoot` may be outside the repository. Evidence and intake remain under
@@ -662,7 +692,9 @@ Required data attributes:
   `branches`, `unmerged-branches`, `evidence`, `intake`.
 - `project-lifecycle-blocker`: `data-reason` (`active_run`, `live_lease`, `active_session`,
   `opencode_unreachable`, `race`).
-- `project-delete-replacement-option`: `data-project-id`, `data-archived` (`true`/`false`).
+- `project-delete-replacement-option`: `data-project-id`, `data-archived` (always `"true"`: the
+  picker appears only when the target is the last active project, so every non-empty option is an
+  archived project; an active option is a contract violation, not a missing state).
 - `project-lifecycle-status`: `data-state` (`active`, `archived`, `deleting`),
   `data-sub-state` (`in_progress`, `stalled`, `failed`; only while deleting), `data-archived-at`,
   `data-delete-phase`.
@@ -747,7 +779,6 @@ sentence case, punctuation and capitalisation exactly as written.
 | `COPY_DELETE_KEPT_3` | `Audit receipts with the project name, id, time, counts and actor. They contain no task, run or evidence content.` |
 | `COPY_DELETE_REPLACEMENT_LABEL` | `Replacement project` |
 | `COPY_DELETE_REPLACEMENT_BODY` | `This is the last active project. Choose the project the board should open after {project} is deleted. Archived projects are restored when you choose them.` |
-| `COPY_DELETE_REPLACEMENT_ACTIVE` | `{replacement} (active)` |
 | `COPY_DELETE_REPLACEMENT_ARCHIVED` | `{replacement} (archived — will be restored)` |
 | `COPY_DELETE_REPLACEMENT_EMPTY` | `Leave the atrium empty` |
 | `COPY_DELETE_REPLACEMENT_REQUIRED` | `Choose a replacement project, or choose Leave the atrium empty, before deleting.` |
@@ -832,8 +863,8 @@ project-owned rows; the audit receipts are the only surviving records and contai
 content.
 
 `LifecycleState = Archived` or `Deleting` is checked by the supervisor before every claim and by
-the dashboard snapshot when it resolves the switcher and board default. The claim check is not a
-read-then-act: `TryClaimAsync` takes the project's `FOR SHARE` row lock and requires
+the dashboard snapshot when it resolves the switcher and board default. The claim check must not
+be a read-then-act: `TryClaimAsync` must take the project's `FOR SHARE` row lock and require
 `LifecycleState = Active` in the same transaction that updates `TaskItems` (section 5.8). A project
 in either state is never selected by `SupervisorProjectSelector` and never produces a lease.
 
@@ -851,8 +882,10 @@ UI / component:
   sensitivity, whitespace trim, Enter does not bypass, mismatch is announced, removed/kept lists
   include live counts, success redirects and announces.
 - Last-active picker: absent when another active project exists, present when it is the last,
-  required, archived choice restores and becomes the board default, empty choice shows the
-  empty-atrium screen.
+  required, offers archived projects only (`data-archived="true"`, never an "(active)" option),
+  archived choice restores and becomes the board default, empty choice shows the
+  empty-atrium screen; a replacement that became active before submit is accepted without a
+  restore.
 - Blockers: each reason renders its exact copy and `data-reason`; multiple blockers render
   together; `Check again` re-reads; race shows no optimistic state.
 - Archived view: banner, badge, hidden switcher/default, read-only controls, `/runs` still

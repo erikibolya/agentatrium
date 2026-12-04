@@ -477,12 +477,14 @@ clients cannot invoke them. Both are reachable from the `/projects` card menu an
   never becomes a silent no-op or a vague "delete everything" step. A delete row with no heartbeat
   is `Deletion did not finish`, never "in progress", and the retry predicate matches it explicitly.
   Exact states, timings and copy are in `docs/PROJECT_LIFECYCLE.md` §5.7.
-- Archive and delete cannot race a claim into starting work. A claim locks the project row
-  (`FOR SHARE`), grants a task only while the project is `Active`, and updates `TaskItems` in the
-  same transaction; archive/delete take `FOR UPDATE` on the same row before they read leases and
-  runs. Whichever gets the lock first wins: the other sees the new lease and refuses, or sees the
-  non-`Active` state and claims nothing. Reviewer passes start under the same check. The full
-  ordering and its failure cases are in `docs/PROJECT_LIFECYCLE.md` §5.8.
+- Archive and delete must not be able to race a claim into starting work. The lifecycle contract
+  requires a claim to lock the project row (`FOR SHARE`), grant a task only while the project is
+  `Active`, and update `TaskItems` in the same transaction; archive/delete take `FOR UPDATE` on
+  the same row before they read leases and runs. Whichever gets the lock first wins: the other sees
+  the new lease and refuses, or sees the non-`Active` state and claims nothing. Reviewer passes
+  start under the same lock held to commit, so an archive cannot slip between the reviewer's state
+  read and its session creation. The full ordering and its failure cases are in
+  `docs/PROJECT_LIFECYCLE.md` §5.8.
 - Archived projects appear only under the `/projects` Archived filter and read-only routes; they
   are excluded from the switcher, the board/office default and supervisor selection. Their run
   history stays readable at `/runs`.
