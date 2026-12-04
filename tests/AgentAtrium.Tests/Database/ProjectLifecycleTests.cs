@@ -121,6 +121,64 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task Archive_WhenTheLoopCannotBeStopped_ReturnsConflictWithoutSettingArchivedAt()
+    {
+        var now = new DateTimeOffset(2026, 12, 3, 10, 45, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(now);
+        SeededProject target;
+        SeededProject other;
+        var function = "fail_loop_stop_" + Guid.NewGuid().ToString("N");
+
+        await using (var db = Database.CreateDbContext())
+        {
+            target = await SeedProjectAsync(
+                db,
+                "archive-stop-failure-target",
+                now.AddDays(-2),
+                loopStatus: LoopStatus.Running);
+            other = await SeedProjectAsync(db, "archive-stop-failure-other", now.AddDays(-1));
+
+            await db.Database.ExecuteSqlRawAsync(
+                $"""
+                CREATE FUNCTION "{function}"() RETURNS trigger AS $$
+                BEGIN
+                    RAISE EXCEPTION 'loop stop refused by test trigger';
+                END;
+                $$ LANGUAGE plpgsql
+                """);
+
+            await db.Database.ExecuteSqlRawAsync(
+                $"""
+                CREATE TRIGGER "trg_{function}"
+                BEFORE UPDATE ON "ProjectLoops"
+                FOR EACH ROW EXECUTE FUNCTION "{function}"()
+                """);
+        }
+
+        try
+        {
+            var result = await CreateService(clock).ArchiveAsync(target.Project.Id, "human");
+
+            Assert.False(result.Succeeded);
+            Assert.Equal(ProjectLifecycleError.Conflict, result.Error);
+        }
+        finally
+        {
+            await using var cleanup = Database.CreateDbContext();
+            await cleanup.Database.ExecuteSqlRawAsync(
+                $"""DROP TRIGGER IF EXISTS "trg_{function}" ON "ProjectLoops" """);
+            await cleanup.Database.ExecuteSqlRawAsync($"""DROP FUNCTION IF EXISTS "{function}"()""");
+        }
+
+        await using var verify = Database.CreateDbContext();
+        var stored = await verify.Projects.AsNoTracking().SingleAsync(project => project.Id == target.Project.Id);
+        Assert.Null(stored.ArchivedAt);
+        var loop = await verify.ProjectLoops.AsNoTracking().SingleAsync(row => row.ProjectId == target.Project.Id);
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.True(await verify.Projects.AnyAsync(project => project.Id == other.Project.Id));
+    }
+
+    [Fact]
     public async Task Archive_WhenItIsTheOnlyNonArchivedProject_IsRefusedWithoutChangingTheLoop()
     {
         var now = new DateTimeOffset(2026, 12, 3, 11, 0, 0, TimeSpan.Zero);
@@ -195,7 +253,7 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
-    public async Task Delete_WithAnActiveRun_IsRefusedAndChangesNothing()
+    public async Task Delete_WithAnActiveRun_StopsTheLoopThenRefusesAndKeepsEveryRow()
     {
         var now = new DateTimeOffset(2026, 12, 3, 13, 0, 0, TimeSpan.Zero);
         var clock = new ManualTimeProvider(now);
@@ -230,8 +288,103 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
         Assert.True(await verify.Agents.AnyAsync(agent => agent.Id == target.Agent.Id));
         Assert.True(await verify.Projects.AnyAsync(project => project.Id == other.Project.Id));
 
+        // The delete stops the loop before it checks active work; the refusal keeps every row.
         var loop = await verify.ProjectLoops.AsNoTracking().SingleAsync(loop => loop.ProjectId == target.Project.Id);
-        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+        Assert.Equal(ProjectLoopActors.Human, loop.UpdatedBy);
+    }
+
+    [Fact]
+    public async Task Delete_WhenTheOtherActiveProjectIsArchivedAfterPreflight_RequiresAReplacementUnderTheLock()
+    {
+        var now = new DateTimeOffset(2026, 12, 3, 13, 45, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(now);
+        SeededProject target;
+        SeededProject other;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            target = await SeedProjectAsync(db, "delete-last-race-target", now.AddDays(-2));
+            other = await SeedProjectAsync(db, "delete-last-race-other", now.AddDays(-1));
+        }
+
+        // The preflight sees two active projects, so no replacement is required. This mutation
+        // archives the other project in the window before the delete transaction locks Projects;
+        // the delete must re-evaluate the last-active rule under that lock and refuse.
+        var racer = new MutatingOpenCodeClient(() =>
+        {
+            using var db = Database.CreateDbContext();
+            var row = db.Projects.Single(candidate => candidate.Id == other.Project.Id);
+            row.ArchivedAt = now;
+            db.SaveChanges();
+        });
+
+        var result = await CreateService(clock, openCodeClient: racer).DeleteAsync(
+            target.Project.Id,
+            "human",
+            target.Project.Name);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ProjectLifecycleError.ReplacementRequired, result.Error);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.True(await verify.Projects.AnyAsync(project => project.Id == target.Project.Id));
+        Assert.True(await verify.TaskItems.AnyAsync(item => item.Id == target.Task.Id));
+        var otherRow = await verify.Projects.AsNoTracking().SingleAsync(project => project.Id == other.Project.Id);
+        Assert.Equal(now, otherRow.ArchivedAt);
+    }
+
+    [Fact]
+    public async Task Delete_WhenARunStartsAfterThePreflight_IsRefusedUnderTheDeleteLock()
+    {
+        var now = new DateTimeOffset(2026, 12, 3, 13, 30, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(now);
+        SeededProject target;
+        SeededProject other;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            target = await SeedProjectAsync(
+                db,
+                "delete-race-target",
+                now.AddDays(-2),
+                loopStatus: LoopStatus.Running);
+            other = await SeedProjectAsync(db, "delete-race-other", now.AddDays(-1));
+        }
+
+        // The first OpenCode query happens after the preflight active-run check. This client
+        // simulates a supervisor tick that claims and starts the run in exactly that window. The
+        // delete must stop the loop, then re-check under its row lock and refuse instead of
+        // deleting the fresh work.
+        var racer = new MutatingOpenCodeClient(() =>
+        {
+            using var db = Database.CreateDbContext();
+            var run = db.Runs.Single(candidate => candidate.Id == target.Run!.Id);
+            run.Status = RunStatus.Running;
+            run.EndedAt = null;
+            var task = db.TaskItems.Single(candidate => candidate.Id == target.Task.Id);
+            task.Status = WorkItemStatus.Running;
+            task.LeaseOwner = "supervisor-race";
+            task.LeaseUntil = now.AddMinutes(5);
+            db.SaveChanges();
+        });
+
+        var result = await CreateService(clock, openCodeClient: racer).DeleteAsync(
+            target.Project.Id,
+            "human",
+            target.Project.Name);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ProjectLifecycleError.ActiveRun, result.Error);
+
+        // The loop was stopped before the authoritative check; the refused delete keeps every row.
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.AsNoTracking().SingleAsync(loop => loop.ProjectId == target.Project.Id);
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+        Assert.True(await verify.Projects.AnyAsync(project => project.Id == target.Project.Id));
+        Assert.True(await verify.Projects.AnyAsync(project => project.Id == other.Project.Id));
+        Assert.True(await verify.TaskItems.AnyAsync(item => item.Id == target.Task.Id));
+        Assert.True(await verify.Runs.AnyAsync(run => run.Id == target.Run!.Id));
     }
 
     [Fact]
@@ -274,7 +427,7 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
-    public async Task Delete_WithALiveLease_IsRefusedAndChangesNothing()
+    public async Task Delete_WithALiveLease_StopsTheLoopThenRefusesAndKeepsTheLease()
     {
         var now = new DateTimeOffset(2026, 12, 3, 14, 30, 0, TimeSpan.Zero);
         var clock = new ManualTimeProvider(now);
@@ -305,6 +458,9 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
         var stored = await verify.TaskItems.AsNoTracking().SingleAsync(item => item.Id == target.Task.Id);
         Assert.Equal("worker-live", stored.LeaseOwner);
         Assert.True(await verify.Projects.AnyAsync(project => project.Id == other.Project.Id));
+
+        var loop = await verify.ProjectLoops.AsNoTracking().SingleAsync(loop => loop.ProjectId == target.Project.Id);
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
     }
 
     [Fact]
@@ -333,6 +489,13 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
         Assert.False(refused.Succeeded);
         Assert.Equal(ProjectLifecycleError.ActiveSession, refused.Error);
         Assert.Empty(runApi.InterruptedSessionIds);
+
+        await using (var verifyRefusal = Database.CreateDbContext())
+        {
+            var loop = await verifyRefusal.ProjectLoops.AsNoTracking()
+                .SingleAsync(loop => loop.ProjectId == target.Project.Id);
+            Assert.Equal(LoopStatus.Stopped, loop.Status);
+        }
 
         var deleted = await service.DeleteAsync(
             target.Project.Id,
@@ -783,6 +946,32 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
         public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>(sessions);
+
+        public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
+            string sessionId,
+            int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
+    /// <summary>Runs a mutation once, when the delete's OpenCode preflight queries sessions.</summary>
+    private sealed class MutatingOpenCodeClient(Action onGetActiveSessions) : IOpenCodeClient
+    {
+        private int _mutated;
+
+        public Task<OpenCodeHealth> GetHealthAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new OpenCodeHealth(true, "test", null));
+
+        public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _mutated, 1) == 0)
+            {
+                onGetActiveSessions();
+            }
+
+            return Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>([]);
+        }
 
         public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
             string sessionId,
