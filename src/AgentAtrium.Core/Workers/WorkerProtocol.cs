@@ -87,6 +87,12 @@ public static class WorkerCommandKinds
     public const string GitDeleteBranch = "git.deleteBranch";
     public const string CommandRun = "command.run";
     public const string FileWrite = "files.write";
+
+    /// <summary>Creates the builder's ignored evidence folder on the worker and returns its path.</summary>
+    public const string FilePrepareEvidence = "files.prepareEvidence";
+
+    /// <summary>Reads the run's evidence folder on the worker and uploads it to the server.</summary>
+    public const string FileCaptureEvidence = "files.captureEvidence";
 }
 
 /// <summary>Request to create a worker and its one-time token.</summary>

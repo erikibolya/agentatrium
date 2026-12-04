@@ -59,6 +59,8 @@ public static class DependencyInjection
             maxInfrastructureFailures));
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
         services.AddSingleton<IRunEventSink, RunEventStore>();
+        services.Configure<ReviewEvidenceOptions>(configuration.GetSection(ReviewEvidenceOptions.SectionName));
+        services.TryAddSingleton<IWorkerEvidenceFiles, NullWorkerEvidenceFiles>();
         services.AddSingleton<IReviewEvidenceStore, ReviewEvidenceStore>();
 
         services.Configure<OpenCodeOptions>(configuration.GetSection("OpenCode"));
