@@ -1,6 +1,7 @@
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Processes;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Git;
@@ -134,6 +135,30 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
                 await File.WriteAllBytesAsync(path, bytes, cancellationToken);
                 return Serialize(new WorkerFileWriteResult(path, bytes.Length));
             }
+            case WorkerCommandKinds.FilePrepareEvidence:
+            {
+                var payload = Deserialize<WorkerEvidencePathRequest>(payloadJson);
+                var path = _paths.Map(payload.Path);
+                Directory.CreateDirectory(path);
+
+                // Self-ignoring: the builder's screenshots must never dirty the worktree.
+                var atrium = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(atrium))
+                {
+                    var ignore = Path.Combine(atrium, ".gitignore");
+                    if (!File.Exists(ignore))
+                    {
+                        await File.WriteAllTextAsync(ignore, "*\n", cancellationToken);
+                    }
+                }
+
+                return Serialize(new WorkerEvidencePathResult(path));
+            }
+            case WorkerCommandKinds.FileCaptureEvidence:
+            {
+                var payload = Deserialize<WorkerEvidencePathRequest>(payloadJson);
+                return Serialize(ReadEvidenceSnapshot(_paths.Map(payload.Path)));
+            }
             case WorkerCommandKinds.CommandRun:
             {
                 var payload = Deserialize<WorkerProcessRequest>(payloadJson);
@@ -183,6 +208,85 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
 
     private WorktreeHandle ToHandle(WorktreeHandle handle) =>
         handle with { Path = _paths.Map(handle.Path) };
+
+    /// <summary>
+    /// Reads the builder's evidence folder into one upload payload. A missing folder is an empty
+    /// snapshot; unreadable or oversized files are skipped so one bad image cannot hide the rest.
+    /// </summary>
+    private static WorkerEvidenceSnapshot ReadEvidenceSnapshot(string path)
+    {
+        if (!Directory.Exists(path))
+        {
+            return WorkerEvidenceSnapshot.Empty(path);
+        }
+
+        string? manifestJson = null;
+        var manifestPath = Path.Combine(path, ReviewEvidenceLimits.ManifestFileName);
+        if (IsFlatFile(manifestPath) && new FileInfo(manifestPath).Length <= 1024 * 1024)
+        {
+            try
+            {
+                manifestJson = File.ReadAllText(manifestPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                manifestJson = null;
+            }
+        }
+
+        var files = new List<WorkerEvidenceFile>();
+        long total = 0;
+        foreach (var filePath in Directory.EnumerateFiles(path)
+                     .OrderBy(candidate => candidate, StringComparer.OrdinalIgnoreCase))
+        {
+            if (files.Count >= ReviewEvidenceLimits.MaxFiles)
+            {
+                break;
+            }
+
+            if (!ReviewEvidenceLimits.IsAllowedExtension(filePath) || !IsFlatFile(filePath))
+            {
+                continue;
+            }
+
+            var info = new FileInfo(filePath);
+            if (info.Length <= 0 ||
+                info.Length > ReviewEvidenceLimits.MaxFileBytes ||
+                total + info.Length > ReviewEvidenceLimits.MaxTotalBytes)
+            {
+                continue;
+            }
+
+            try
+            {
+                var bytes = File.ReadAllBytes(filePath);
+                total += bytes.Length;
+                files.Add(new WorkerEvidenceFile(
+                    info.Name,
+                    Convert.ToBase64String(bytes),
+                    bytes.Length));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A single unreadable image must not fail the whole capture.
+            }
+        }
+
+        return new WorkerEvidenceSnapshot(path, manifestJson, files);
+    }
+
+    private static bool IsFlatFile(string path)
+    {
+        try
+        {
+            return File.Exists(path) &&
+                   (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     private static T Deserialize<T>(string payloadJson) =>
         JsonSerializer.Deserialize<T>(payloadJson, JsonOptions)

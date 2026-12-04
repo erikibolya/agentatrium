@@ -38,6 +38,11 @@
     {
         <p class="mt-2 whitespace-pre-wrap break-words text-[11px] leading-5 text-slate-300">@review.Summary</p>
 
+        @if (!string.IsNullOrWhiteSpace(review.EvidenceNotice))
+        {
+            <p data-testid="review-evidence-notice" class="mt-2 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-2 text-[10px] leading-4 text-amber-100/90">@review.EvidenceNotice</p>
+        }
+
         @if (review.IsError)
         {
             <p data-testid="review-error" role="alert" class="mt-2 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-2 text-[10px] leading-4 text-amber-100">

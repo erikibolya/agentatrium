@@ -39,6 +39,8 @@ public static class WorkerCommandLanes
         {
             WorkerCommandKinds.CommandRun => WorkerCommandLane.CommandRun,
             WorkerCommandKinds.FileWrite => WorkerCommandLane.FileWrite,
+            WorkerCommandKinds.FilePrepareEvidence => WorkerCommandLane.FileWrite,
+            WorkerCommandKinds.FileCaptureEvidence => WorkerCommandLane.FileWrite,
             _ => WorkerCommandLane.Git
         };
     }

@@ -3,6 +3,7 @@ using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
@@ -1150,7 +1151,8 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
         SeededReview seeded,
         out SupervisorState state,
         IOpenCodeRunApi? openCode = null,
-        bool applyReviewPolicy = false)
+        bool applyReviewPolicy = false,
+        IReviewEvidenceStore? evidenceStore = null)
     {
         var factory = Database.CreateFactory();
         var time = TimeProvider.System;
@@ -1173,7 +1175,7 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
 
         var events = new RunEventStore(factory, time);
         var worktrees = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
-        var evidence = new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance);
+        var evidence = evidenceStore ?? new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance);
         var api = openCode ?? new OpenCodeRunApi(CreateClient(server), NullLogger<OpenCodeRunApi>.Instance);
         var executor = new RunExecutor(
             factory,
@@ -1337,6 +1339,61 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
         Assert.True(result.Succeeded, $"the loop did not start: {result.Outcome}");
     }
 
+    [Fact]
+    public async Task WorkerEvidenceFailure_DoesNotFailTheReviewAndRecordsAVisibleNotice()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        server.EditContent = "verified by the fake agent\n";
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+
+        var seeded = await SeedAsync(repo, reviewerRoleName: "Reviewer-evidence-" + Guid.NewGuid().ToString("N"));
+        var workerId = Guid.NewGuid();
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Workers.Add(new WorkerNode
+            {
+                Id = workerId,
+                Name = "evidence-worker-" + Guid.NewGuid().ToString("N"),
+                TokenHash = WorkerTokens.Hash(WorkerTokens.Create()),
+                LastSeenAt = DateTimeOffset.UtcNow,
+                PathMappingsJson = "[]"
+            });
+            var agent = await db.Agents.SingleAsync(row => row.Id == seeded.Agent.Id);
+            agent.WorkerId = workerId;
+            await db.SaveChangesAsync();
+        }
+
+        await StartLoopAsync(seeded.Project.Id);
+        var store = new ReviewEvidenceStore(
+            NullLogger<ReviewEvidenceStore>.Instance,
+            Options.Create(new ReviewEvidenceOptions { RootPath = Path.Combine(repo.Path, "server-evidence") }),
+            new FailingWorkerEvidenceFiles());
+        var loop = CreateLoop(server, seeded, out _, applyReviewPolicy: true, evidenceStore: store);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await loop.ExecuteOnceAsync(timeout.Token);
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.NotNull(outcome.Review);
+        Assert.Equal(ReviewGateOutcome.Approved, outcome.Review!.Outcome);
+
+        await using var verify = Database.CreateDbContext();
+        var approval = await verify.Approvals
+            .AsNoTracking()
+            .SingleAsync(row => row.RunId == outcome.RunOutcome!.RunId && row.Kind == ReviewSchema.ReviewKind);
+        Assert.Equal(ApprovalStatus.Approved, approval.Status);
+        var payload = ReviewJson.Deserialize<ReviewApprovalPayload>(approval.PayloadJson);
+        Assert.NotNull(payload);
+        Assert.NotNull(payload!.EvidenceNotice);
+        Assert.Contains("worker", payload.EvidenceNotice, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("visual evidence", payload.EvidenceNotice, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static HttpClient CreateClient(FakeOpenCodeServer server)
     {
         var client = server.CreateClient();
@@ -1350,6 +1407,21 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
         Role ReviewerRole,
         AgentInstance Agent,
         TaskItem Task);
+
+    private sealed class FailingWorkerEvidenceFiles : IWorkerEvidenceFiles
+    {
+        public Task PrepareAsync(
+            Guid workerId,
+            string evidencePath,
+            CancellationToken cancellationToken = default) =>
+            throw new WorkerCommandFailedException("The worker 'erik-pc' stopped responding.");
+
+        public Task<AgentAtrium.Core.Workers.WorkerEvidenceSnapshot?> CaptureAsync(
+            Guid workerId,
+            string evidencePath,
+            CancellationToken cancellationToken = default) =>
+            throw new WorkerCommandFailedException("The worker 'erik-pc' stopped responding.");
+    }
 
     /// <summary>
     /// Decorator that writes a file into the reviewer's worktree when the reviewer prompt is sent.

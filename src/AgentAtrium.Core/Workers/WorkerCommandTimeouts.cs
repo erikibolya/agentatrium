@@ -40,6 +40,9 @@ public static class WorkerCommandTimeouts
     /// <summary>Writing an intake attachment to the worker's checkout.</summary>
     public static readonly TimeSpan FileWrite = TimeSpan.FromMinutes(2);
 
+    /// <summary>Preparing or uploading a run's visual evidence folder on the worker.</summary>
+    public static readonly TimeSpan Evidence = TimeSpan.FromMinutes(5);
+
     /// <summary>Fallback for a command kind without a more specific deadline.</summary>
     public static readonly TimeSpan Default = TimeSpan.FromMinutes(5);
 
@@ -77,6 +80,7 @@ public static class WorkerCommandTimeouts
         {
             WorkerCommandKinds.CommandRun => CommandRun(ReadTimeoutMilliseconds(payloadJson)),
             WorkerCommandKinds.FileWrite => FileWrite,
+            WorkerCommandKinds.FilePrepareEvidence or WorkerCommandKinds.FileCaptureEvidence => Evidence,
             _ when kind.StartsWith("git.", StringComparison.Ordinal) => Git,
             _ => Default
         };

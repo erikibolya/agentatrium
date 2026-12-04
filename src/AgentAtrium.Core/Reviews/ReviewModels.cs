@@ -139,6 +139,12 @@ public sealed record ReviewApprovalPayload
     public string? DiffStat { get; init; }
     public ReviewVerifyEvidence? Verify { get; init; }
 
+    /// <summary>
+    /// A human-readable notice when the worker could not provide visual evidence. It never turns
+    /// an otherwise valid review into a failure.
+    /// </summary>
+    public string? EvidenceNotice { get; init; }
+
     /// <summary>Set only when the reviewer could not produce a valid verdict; no approval is fabricated.</summary>
     public string? ErrorCode { get; init; }
 

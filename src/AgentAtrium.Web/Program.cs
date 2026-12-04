@@ -1,5 +1,6 @@
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
+using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure;
 using AgentAtrium.Infrastructure.Git;
@@ -34,6 +35,7 @@ builder.Services.AddScoped<ITaskIntakeService, TaskIntakeService>();
 builder.Services.AddScoped<IProjectService, ProjectService>();
 builder.Services.AddScoped<WorkerRegistryService>();
 builder.Services.AddSingleton<WorkerCommandService>();
+builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>();
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
 
