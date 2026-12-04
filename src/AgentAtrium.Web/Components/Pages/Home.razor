@@ -602,7 +602,8 @@ else
     private int InFlight => _snapshot?.Tasks.Count(t =>
         t.Status is WorkItemStatus.Running or WorkItemStatus.Review) ?? 0;
 
-    private int InReview => _snapshot?.Tasks.Count(t => t.Status == WorkItemStatus.Review) ?? 0;
+    private int NeedsYou => _snapshot?.Tasks.Count(t =>
+        t.Status is WorkItemStatus.Review or WorkItemStatus.Blocked) ?? 0;
 
     private decimal SpendToday => _snapshot?.Agents.Sum(a => a.CostToday) ?? 0m;
 
@@ -655,7 +656,7 @@ else
         {
             new Stat("Active agents", ActiveAgents.ToString(), "thinking or working"),
             new Stat("In flight", InFlight.ToString(), "running + review"),
-            new Stat("Needs you", InReview.ToString(), "waiting on a human"),
+            new Stat("Needs you", NeedsYou.ToString(), "review or blocked"),
             new Stat("Spend today", $"${SpendToday:0.00}", "sum of agent cost today")
         };
 

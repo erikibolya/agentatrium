@@ -1338,6 +1338,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("data-testid=\"needs-attention\"", html);
         Assert.Contains("data-testid=\"needs-attention-count\"", html);
         Assert.Contains("Needs attention", rendered);
+        Assert.Contains("review or blocked", rendered);
         Assert.Contains("data-testid=\"needs-attention-item\"", html);
         Assert.Contains($"data-task-id=\"{BlockedTaskId}\"", html);
         Assert.Contains("data-stop-reason=\"VerifyFailed\"", html);
