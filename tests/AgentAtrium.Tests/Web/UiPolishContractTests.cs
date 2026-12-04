@@ -65,9 +65,28 @@ public sealed class UiPolishContractTests
         Assert.Contains("<LoopPanel @ref=\"_panel\"", drawer);
         Assert.Contains("TestId=\"loop-panel-narrow\"", drawer);
         Assert.Contains("InputId=\"loop-limit-input-narrow\"", drawer);
+        Assert.Contains("IdPrefix=\"narrow-\"", drawer);
+        Assert.Contains("ActionPrefix=\"narrow-\"", drawer);
 
-        Assert.Contains("data-testid=\"@TestId\"", panel);
-        Assert.Contains("id=\"@InputId\"", panel);
+        // The desktop stays unprefixed while the narrow surface prefixes every inner selector, so
+        // a page with both surfaces in the DOM never renders an ambiguous test id or action.
+        Assert.Contains("public string IdPrefix { get; set; } = string.Empty;", panel);
+        Assert.Contains("public string ActionPrefix { get; set; } = string.Empty;", panel);
+        Assert.Contains("data-testid=\"@($\"{IdPrefix}loop-concurrency\")\"", panel);
+        Assert.Contains("data-loop-action=\"@($\"{ActionPrefix}pause\")\"", panel);
+    }
+
+    [Fact]
+    public void NarrowScreens_AreHiddenFromLgUpByTheGeneratedUtility()
+    {
+        var css = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
+
+        // Tailwind's lg breakpoint is 64rem (1024 px). The drawer wrapper is inside that media
+        // query, so the narrow doorway covers 360-1023 px and disappears at 1024 px and above.
+        Assert.Contains("@media (min-width:64rem){", css);
+        Assert.Contains(".lg\\:hidden{display:none}", css);
+        Assert.Contains(".sm\\:w-\\[420px\\]{width:420px}", css);
+        Assert.Contains(".max-h-\\[85vh\\]{max-height:85vh}", css);
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 #pragma warning disable BL0006 // Test-only renderer walks the render tree directly.
+using System.Reflection;
 using System.Text;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.RenderTree;
@@ -55,6 +56,218 @@ internal sealed class ComponentTestRenderer : Renderer, IAsyncDisposable
         var html = new StringBuilder();
         RenderFrames(html, frames.Array, 0, frames.Count);
         return html.ToString();
+    }
+
+    /// <summary>
+    /// Invokes the handler the browser would invoke on the rendered element that carries
+    /// <paramref name="matchAttribute"/>="<paramref name="matchValue"/>". Dispatching the real
+    /// <see cref="EventCallback"/> means a missing or wrong binding fails the test instead of
+    /// being bypassed by a direct component-method call.
+    /// </summary>
+    public async Task DispatchEventAsync(
+        int componentId,
+        string matchAttribute,
+        string matchValue,
+        string eventAttributeName,
+        EventArgs eventArgs)
+    {
+        await Dispatcher.InvokeAsync(async () =>
+        {
+            var match = FindEventHandler(
+                    componentId,
+                    matchAttribute,
+                    matchValue,
+                    eventAttributeName)
+                ?? throw new InvalidOperationException(
+                    $"No rendered element has {matchAttribute}=\"{matchValue}\" with an {eventAttributeName} handler.");
+            await InvokeHandlerAsync(match.Handler, eventArgs);
+
+            // A Razor handler may reach the render tree as a plain delegate (Func<Task>) instead
+            // of an EventCallback. The browser's renderer re-renders the owning component after
+            // every event, so mirror that step or the changed state would stay invisible.
+            RequestRender(match.Owner);
+        });
+    }
+
+    private EventHandlerMatch? FindEventHandler(
+        int componentId,
+        string matchAttribute,
+        string matchValue,
+        string eventAttributeName)
+    {
+        var frames = GetCurrentRenderTreeFrames(componentId);
+        return FindEventHandler(
+            frames.Array,
+            0,
+            frames.Count,
+            GetComponentState(componentId).Component,
+            matchAttribute,
+            matchValue,
+            eventAttributeName);
+    }
+
+    private EventHandlerMatch? FindEventHandler(
+        RenderTreeFrame[] frames,
+        int start,
+        int end,
+        IComponent owner,
+        string matchAttribute,
+        string matchValue,
+        string eventAttributeName)
+    {
+        var index = start;
+        while (index < end)
+        {
+            ref readonly var frame = ref frames[index];
+            switch (frame.FrameType)
+            {
+                case RenderTreeFrameType.Element:
+                    var attributesEnd = index + 1;
+                    while (attributesEnd < end
+                        && frames[attributesEnd].FrameType == RenderTreeFrameType.Attribute)
+                    {
+                        attributesEnd++;
+                    }
+
+                    var matches = false;
+                    object? handler = null;
+                    for (var attributeIndex = index + 1; attributeIndex < attributesEnd; attributeIndex++)
+                    {
+                        ref readonly var attribute = ref frames[attributeIndex];
+                        if (attribute.AttributeName == matchAttribute
+                            && string.Equals(attribute.AttributeValue?.ToString(), matchValue, StringComparison.Ordinal))
+                        {
+                            matches = true;
+                        }
+
+                        if (attribute.AttributeName == eventAttributeName)
+                        {
+                            handler = attribute.AttributeValue;
+                        }
+                    }
+
+                    if (matches && handler is not null)
+                    {
+                        return new EventHandlerMatch(handler, owner);
+                    }
+
+                    var nested = FindEventHandler(
+                        frames,
+                        attributesEnd,
+                        index + frame.ElementSubtreeLength,
+                        owner,
+                        matchAttribute,
+                        matchValue,
+                        eventAttributeName);
+                    if (nested is not null)
+                    {
+                        return nested;
+                    }
+
+                    index += frame.ElementSubtreeLength;
+                    break;
+
+                case RenderTreeFrameType.Component:
+                    var childOwner = GetComponentState(frame.ComponentId).Component;
+                    var childFrames = GetCurrentRenderTreeFrames(frame.ComponentId);
+                    nested = FindEventHandler(
+                        childFrames.Array,
+                        0,
+                        childFrames.Count,
+                        childOwner,
+                        matchAttribute,
+                        matchValue,
+                        eventAttributeName);
+                    if (nested is not null)
+                    {
+                        return nested;
+                    }
+
+                    index += frame.ComponentSubtreeLength;
+                    break;
+
+                case RenderTreeFrameType.Region:
+                    nested = FindEventHandler(
+                        frames,
+                        index + 1,
+                        index + frame.RegionSubtreeLength,
+                        owner,
+                        matchAttribute,
+                        matchValue,
+                        eventAttributeName);
+                    if (nested is not null)
+                    {
+                        return nested;
+                    }
+
+                    index += frame.RegionSubtreeLength;
+                    break;
+
+                default:
+                    index++;
+                    break;
+            }
+        }
+
+        return null;
+    }
+
+    private static void RequestRender(IComponent owner)
+    {
+        var stateHasChanged = owner.GetType().GetMethod(
+            "StateHasChanged",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        stateHasChanged?.Invoke(owner, null);
+    }
+
+    private sealed record EventHandlerMatch(object Handler, IComponent Owner);
+
+    private static async Task InvokeHandlerAsync(object handler, EventArgs eventArgs)
+    {
+        if (handler is EventCallback callback)
+        {
+            await callback.InvokeAsync(eventArgs);
+            return;
+        }
+
+        if (handler is not Delegate && handler.GetType().GetMethod(
+                "InvokeAsync",
+                BindingFlags.Public | BindingFlags.Instance,
+                binder: null,
+                types: new[] { typeof(object) },
+                modifiers: null) is { } objectInvoke)
+        {
+            // An EventCallback<T> can expose a single-argument InvokeAsync; call it with the
+            // concrete ChangeEventArgs/MouseEventArgs the binding expects.
+            await AwaitResultAsync(objectInvoke.Invoke(handler, new object?[] { eventArgs }));
+            return;
+        }
+
+        if (handler is Delegate del)
+        {
+            var result = del.Method.GetParameters().Length == 0
+                ? del.DynamicInvoke()
+                : del.DynamicInvoke(eventArgs);
+            await AwaitResultAsync(result);
+            return;
+        }
+
+        var invoke = handler.GetType()
+            .GetMethods(BindingFlags.Public | BindingFlags.Instance)
+            .FirstOrDefault(method => method.Name == "InvokeAsync"
+                && method.GetParameters().Length == 1
+                && method.GetParameters()[0].ParameterType.IsInstanceOfType(eventArgs))
+            ?? throw new InvalidOperationException(
+                $"The {handler.GetType().FullName} handler cannot accept {eventArgs.GetType().Name}.");
+        await AwaitResultAsync(invoke.Invoke(handler, new object?[] { eventArgs }));
+    }
+
+    private static async Task AwaitResultAsync(object? result)
+    {
+        if (result is Task task)
+        {
+            await task;
+        }
     }
 
     protected override void HandleException(Exception exception) => throw exception;

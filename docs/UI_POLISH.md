@@ -87,11 +87,15 @@ the supervisor loop would otherwise be unreachable. `LoopPanelDrawer` adds a nar
 for both Board and Office:
 
 - A `lg:hidden` "Loop controls" pill sits at the bottom-right of the page and opens a bottom sheet
-  (`sm` and up: a 420 px right-side drawer).
+  (`sm` and up: a 420 px right-side drawer). `lg` is 1024 px, so the doorway is present from 360 px
+  up to 1023 px and disappears when the desktop sidebar appears.
 - The drawer embeds the real `LoopPanel`, so Start/Pause/Stop, the review gate and the concurrency
   input are the same controls and the same `LoopControlService` commands as the desktop panel.
-- The narrow surface uses `loop-panel-narrow` / `loop-limit-input-narrow` ids so a page that still
-  has the CSS-hidden desktop panel in the DOM never has duplicate ids.
+- The narrow surface uses `loop-panel-narrow` / `loop-limit-input-narrow` ids and passes
+  `IdPrefix="narrow-"` and `ActionPrefix="narrow-"`. Every inner `data-testid` and
+  `data-loop-action` therefore reads `narrow-loop-concurrency`, `narrow-pause`, and so on while the
+  desktop keeps the unprefixed values, so a page that still has the CSS-hidden desktop panel in the
+  DOM never has a duplicate selector.
 - The desktop 320 px right-hand project panel and its loop card are unchanged at `lg` and above.
 
 ## Navigation

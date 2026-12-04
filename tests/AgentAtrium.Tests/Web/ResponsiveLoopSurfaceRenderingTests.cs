@@ -9,6 +9,7 @@ using AgentAtrium.Tests.Supervisor;
 using AgentAtrium.Web.Components.Dashboard;
 using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -44,34 +45,41 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
         Assert.Contains("aria-expanded=\"false\"", narrow.Html);
         Assert.DoesNotContain("data-testid=\"loop-panel-narrow\"", narrow.Html);
 
-        await narrow.InvokeAsync(narrow.Drawer.Component.OpenAsync);
-        await narrow.WaitForAsync("data-loop-action=\"pause\"");
+        // The visible toggle is a real @onclick binding: dispatch the rendered event rather than
+        // calling the component method, so a broken binding fails the test.
+        await narrow.ClickTestIdAsync("loop-drawer-toggle");
+        await narrow.WaitForAsync("data-loop-action=\"narrow-pause\"");
 
         Assert.Contains("aria-expanded=\"true\"", narrow.Html);
         Assert.Contains("data-testid=\"loop-panel-narrow\"", narrow.Html);
         Assert.Contains("role=\"dialog\"", narrow.Html);
-        Assert.Contains("data-loop-action=\"pause\"", narrow.Html);
-        Assert.Contains("data-loop-action=\"stop\"", narrow.Html);
-        Assert.Contains("data-loop-action=\"toggle-review-mode\"", narrow.Html);
-        Assert.Contains("data-testid=\"loop-review-mode\"", narrow.Html);
+        Assert.Contains("data-loop-action=\"narrow-pause\"", narrow.Html);
+        Assert.Contains("data-loop-action=\"narrow-stop\"", narrow.Html);
+        Assert.Contains("data-loop-action=\"narrow-toggle-review-mode\"", narrow.Html);
+
+        // Every inner value and action has a narrow-only id while the desktop panel keeps the
+        // unprefixed one, so a page rendering both surfaces never has an ambiguous selector.
+        Assert.Contains("data-testid=\"narrow-loop-concurrency\"", narrow.Html);
+        Assert.Contains("data-testid=\"narrow-loop-review-mode\"", narrow.Html);
+        Assert.Contains("data-testid=\"narrow-loop-recovery\"", narrow.Html);
         Assert.Contains("data-testid=\"loop-limit-input-narrow\"", narrow.Html);
-        Assert.Contains("data-loop-action=\"save-limit\"", narrow.Html);
+        Assert.Contains("data-loop-action=\"narrow-save-limit\"", narrow.Html);
+        Assert.DoesNotContain("data-loop-action=\"save-limit\"", narrow.Html);
+        Assert.DoesNotContain("data-loop-action=\"toggle-review-mode\"", narrow.Html);
 
         // Both surfaces read the same durable settings and local status values.
         Assert.Contains("0 / 3 active", narrow.Html);
         Assert.Contains("value=\"3\"", narrow.Html);
         Assert.Contains("0 / 3 active", desktop.Html);
         Assert.Contains("value=\"3\"", desktop.Html);
+        Assert.Contains("data-testid=\"loop-concurrency\"", desktop.Html);
+        Assert.Contains("data-loop-action=\"save-limit\"", desktop.Html);
 
-        // A user edits the narrow input and clicks Save.
-        await narrow.InvokeAsync(async () =>
-        {
-            var panel = narrow.Drawer.Component.Panel!;
-            panel.OnLimitChanged(new ChangeEventArgs { Value = "5" });
-            await panel.SaveLimitAsync();
-        });
+        // A user edits the narrow input and clicks Save through the rendered bindings.
+        await narrow.ChangeAsync("loop-limit-input-narrow", "5");
+        await narrow.ClickActionAsync("narrow-save-limit");
+        await narrow.WaitForAsync("0 / 5 active");
 
-        Assert.Contains("0 / 5 active", narrow.Html);
         Assert.Contains("value=\"5\"", narrow.Html);
         Assert.DoesNotContain("role=\"alert\"", narrow.Html);
 
@@ -95,20 +103,30 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
         var graph = await SeedLoopAsync(LoopStatus.Stopped, LoopStopReason.StoppedByHuman, "Stopped by human.");
         await using var narrow = await LoopPanelDrawerHost.StartAsync(Database, graph.Project.Id);
 
-        await narrow.InvokeAsync(narrow.Drawer.Component.OpenAsync);
+        await narrow.ClickTestIdAsync("loop-drawer-toggle");
         await narrow.WaitForAsync(">Stopped<");
 
         Assert.Contains(">Stopped<", narrow.Html);
-        Assert.Contains("data-loop-action=\"start\"", narrow.Html);
+        Assert.Contains("data-loop-action=\"narrow-start\"", narrow.Html);
         Assert.Contains("Start loop", narrow.Html);
-        Assert.DoesNotContain("data-loop-action=\"pause\"", narrow.Html);
+        Assert.DoesNotContain("data-loop-action=\"narrow-pause\"", narrow.Html);
 
-        await narrow.InvokeAsync(narrow.Drawer.Component.Panel!.StartLoopAsync);
+        await narrow.ClickActionAsync("narrow-start");
+        await narrow.WaitForAsync(">Running<");
 
         Assert.Contains(">Running<", narrow.Html);
-        Assert.Contains("data-loop-action=\"pause\"", narrow.Html);
-        Assert.Contains("data-loop-action=\"stop\"", narrow.Html);
-        Assert.DoesNotContain("data-loop-action=\"start\"", narrow.Html);
+        Assert.Contains("data-loop-action=\"narrow-pause\"", narrow.Html);
+        Assert.Contains("data-loop-action=\"narrow-stop\"", narrow.Html);
+        Assert.DoesNotContain("data-loop-action=\"narrow-start\"", narrow.Html);
+
+        // Pause and resume are reachable from the same narrow surface.
+        await narrow.ClickActionAsync("narrow-pause");
+        await narrow.WaitForAsync(">Paused<");
+        Assert.Contains("data-loop-action=\"narrow-resume\"", narrow.Html);
+        Assert.Contains("data-loop-action=\"narrow-stop\"", narrow.Html);
+
+        await narrow.ClickActionAsync("narrow-resume");
+        await narrow.WaitForAsync(">Running<");
 
         await using var db = Database.CreateDbContext();
         var row = await db.ProjectLoops.AsNoTracking().SingleAsync();
@@ -122,13 +140,15 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
         var graph = await SeedLoopAsync(LoopStatus.Running);
         await using var narrow = await LoopPanelDrawerHost.StartAsync(Database, graph.Project.Id);
 
-        await narrow.InvokeAsync(narrow.Drawer.Component.OpenAsync);
+        await narrow.ClickTestIdAsync("loop-drawer-toggle");
         await narrow.WaitForAsync("data-review-mode=\"Human\"");
 
         Assert.Contains("data-review-mode=\"Human\"", narrow.Html);
         Assert.Contains("Human approval", narrow.Html);
+        Assert.Contains("data-testid=\"narrow-loop-review-mode\"", narrow.Html);
 
-        await narrow.InvokeAsync(narrow.Drawer.Component.Panel!.ToggleReviewModeAsync);
+        await narrow.ClickActionAsync("narrow-toggle-review-mode");
+        await narrow.WaitForAsync("data-review-mode=\"Autonomous\"");
 
         Assert.Contains("data-review-mode=\"Autonomous\"", narrow.Html);
         Assert.Contains("Full autonomy", narrow.Html);
@@ -140,7 +160,7 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
                 (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
         }
 
-        await narrow.InvokeAsync(narrow.Drawer.Component.CloseAsync);
+        await narrow.ClickTestIdAsync("loop-drawer-close");
 
         Assert.Contains("aria-expanded=\"false\"", narrow.Html);
         Assert.DoesNotContain("data-testid=\"loop-panel-narrow\"", narrow.Html);
@@ -253,17 +273,14 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
     {
         private readonly ServiceProvider _provider;
         private readonly ComponentTestRenderer _renderer;
-        private readonly ParameterView _parameters;
 
         private LoopPanelDrawerHost(
             ServiceProvider provider,
             ComponentTestRenderer renderer,
-            ParameterView parameters,
             RenderedComponent<LoopPanelDrawer> drawer)
         {
             _provider = provider;
             _renderer = renderer;
-            _parameters = parameters;
             Drawer = drawer;
         }
 
@@ -281,23 +298,35 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
             });
 
             var drawer = await renderer.RenderAsync<LoopPanelDrawer>(parameters);
-            return new LoopPanelDrawerHost(provider, renderer, parameters, drawer);
+            return new LoopPanelDrawerHost(provider, renderer, drawer);
         }
 
-        public async Task InvokeAsync(Func<Task> action)
-        {
-            Task nextRender = Task.CompletedTask;
+        /// <summary>Dispatches the rendered <c>@onclick</c> of the element with this test id.</summary>
+        public Task ClickTestIdAsync(string testId) =>
+            _renderer.DispatchEventAsync(
+                Drawer.ComponentId,
+                "data-testid",
+                testId,
+                "onclick",
+                new MouseEventArgs());
 
-            await _renderer.Dispatcher.InvokeAsync(async () =>
-            {
-                await action();
+        /// <summary>Dispatches the rendered <c>@onclick</c> of the element with this loop action.</summary>
+        public Task ClickActionAsync(string action) =>
+            _renderer.DispatchEventAsync(
+                Drawer.ComponentId,
+                "data-loop-action",
+                action,
+                "onclick",
+                new MouseEventArgs());
 
-                nextRender = _renderer.NextRenderAsync();
-                await Drawer.Component.SetParametersAsync(_parameters);
-            });
-
-            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
-        }
+        /// <summary>Dispatches the rendered <c>@onchange</c> of the concurrency input.</summary>
+        public Task ChangeAsync(string inputId, string value) =>
+            _renderer.DispatchEventAsync(
+                Drawer.ComponentId,
+                "id",
+                inputId,
+                "onchange",
+                new ChangeEventArgs { Value = value });
 
         /// <summary>Waits for the embedded panel's asynchronous status read to land in the markup.</summary>
         public Task WaitForAsync(string value) =>

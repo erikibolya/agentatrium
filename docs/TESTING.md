@@ -309,9 +309,10 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | A panel action lost to another actor re-reads their state, not an optimistic one | `LoopPanelRenderingTests.ActionLostToAnotherActor_ReReadsTheirStateInsteadOfShowingOptimisticState` | ✅ |
 | A missing project renders no loop controls and says why | `LoopPanelRenderingTests.MissingProject_RendersNoLoopControlsAndSaysWhy` | ✅ |
 | Below `lg` the Board and Office expose the loop drawer with the same live controls and values | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_OpensWithTheSameLiveControlsAndPersistsAConcurrencyChange` / `RunPageRenderingTests.Home_BoardAndOffice_ExposeTheNarrowLoopDrawerAndKeepTheDesktopPanel` | ✅ |
+| The narrow drawer's rendered bindings open it, edit the limit, save and toggle the review gate | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_OpensWithTheSameLiveControlsAndPersistsAConcurrencyChange` / `NarrowDrawer_TogglesTheReviewGateAndClosesBackToTheTrigger` | ✅ |
 | The narrow drawer persists a concurrency change and the desktop panel reads the same row | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_OpensWithTheSameLiveControlsAndPersistsAConcurrencyChange` | ✅ |
-| The narrow drawer starts a stopped loop and toggles the review gate | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_StartsAStoppedLoopAndExposesPauseAndStopOnceRunning` / `NarrowDrawer_TogglesTheReviewGateAndClosesBackToTheTrigger` | ✅ |
-| The narrow loop surface is `lg:hidden` and the desktop project sidebar stays unchanged | `UiPolishContractTests.NarrowScreens_ExposeTheLoopDrawerWithoutChangingTheDesktopSidebar` | ✅ |
+| The narrow drawer starts, pauses and resumes a loop from the rendered buttons | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_StartsAStoppedLoopAndExposesPauseAndStopOnceRunning` | ✅ |
+| The narrow surface uses prefixed selectors and is `lg:hidden` from 360-1023 px | `UiPolishContractTests.NarrowScreens_ExposeTheLoopDrawerWithoutChangingTheDesktopSidebar` / `NarrowScreens_AreHiddenFromLgUpByTheGeneratedUtility` | ✅ |
 | Loop HTTP endpoints return the same state as the persisted row | `LoopApiTests.StartPauseResumeStop_ReturnsTheSameStateAsTheDatabase` | ✅ |
 | An invalid loop HTTP transition returns 409 and leaves the row untouched | `LoopApiTests.InvalidTransition_ReturnsConflictAndKeepsThePersistedRow` | ✅ |
 | Unknown loop HTTP projects return 404 for reads and actions | `LoopApiTests.UnknownProject_ReturnsNotFoundForReadsAndActions` | ✅ |
