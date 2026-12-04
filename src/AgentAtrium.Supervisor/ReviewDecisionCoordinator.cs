@@ -1,5 +1,6 @@
 using System.Text;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
@@ -79,6 +80,7 @@ public interface IReviewDecisionCoordinator
 public sealed class ReviewDecisionCoordinator(
     IDbContextFactory<AtriumDbContext> factory,
     IWorktreeService worktrees,
+    ICommandRunner commands,
     IRunEventSink events,
     IOptions<SupervisorOptions> options,
     SupervisorSignal signal,
@@ -89,6 +91,11 @@ public sealed class ReviewDecisionCoordinator(
     private const int FeedbackCapBytes = 4 * 1024;
     private const int StopDetailCapBytes = 4 * 1024;
     private const int ErrorCapBytes = 2000;
+    private const int IntegrationDetailCapBytes = 2 * 1024;
+
+    // The project main checkout is one shared merge target. At most one review merge may run in
+    // this process; integration work in the separate run worktrees is not serialized.
+    private static readonly SemaphoreSlim MergeGate = new(1, 1);
 
     public const string TransitionedEventType = "task.transitioned";
 
@@ -445,16 +452,64 @@ public sealed class ReviewDecisionCoordinator(
                 $"Run {run.Id} is {run.Status}, not Succeeded; only a succeeded run can be approved.");
         }
 
-        WorktreeMergeResult merge;
+        MergeResolution resolution;
         try
         {
-            merge = await worktrees.MergeIntoDefaultBranchAsync(
-                project,
-                run.BranchName!,
-                run.CommitSha!,
-                $"chore: merge reviewed run {run.BranchName}",
-                cancellationToken,
-                run.WorkerId);
+            resolution = new MergeResolution(
+                await MergeOnceAsync(project, run, run.CommitSha!, cancellationToken),
+                IntegrationAttempts: 0,
+                IntegrationRecovered: false,
+                IntegrationCommitSha: null,
+                IntegrationDetail: null);
+        }
+        catch (WorktreeException ex) when (ex.Reason == WorktreeFailureReason.MergeConflict)
+        {
+            await EmitSafeAsync(
+                run.Id,
+                "review.merge_failed",
+                new
+                {
+                    taskId = task.Id,
+                    actor,
+                    automatic,
+                    reason = ex.Reason.ToString(),
+                    error = ex.Message,
+                    gitStderr = ex.GitStderr,
+                    branch = run.BranchName,
+                    commitSha = run.CommitSha,
+                    defaultBranch = project.DefaultBranch
+                },
+                CancellationToken.None);
+
+            var recovery = await TryRecoverConflictAsync(context, ex.Message, actor, automatic, cancellationToken);
+            if (recovery.Recovered)
+            {
+                resolution = new MergeResolution(
+                    recovery.Merge!,
+                    recovery.Attempts,
+                    IntegrationRecovered: true,
+                    IntegrationCommitSha: recovery.IntegrationCommitSha,
+                    IntegrationDetail: recovery.Detail);
+            }
+            else
+            {
+                var recoveryDetail = recovery.Detail ?? "the automatic integration did not produce a verifiable branch";
+                if (automatic)
+                {
+                    return await BlockAfterAutoMergeFailureAsync(
+                        context,
+                        reviewerPayload,
+                        reviewerApproval,
+                        recoveryDetail,
+                        recovery,
+                        cancellationToken: cancellationToken);
+                }
+
+                return ReviewDecisionOutcome.Failed(
+                    ReviewDecisionFailure.MergeFailed,
+                    $"The review was not applied because the merge conflicted ({ex.Reason}): {ex.Message} " +
+                    $"Automatic integration was tried {recovery.Attempts} time(s) and did not resolve it: {recoveryDetail}");
+            }
         }
         catch (WorktreeException ex)
         {
@@ -477,7 +532,13 @@ public sealed class ReviewDecisionCoordinator(
 
             if (automatic)
             {
-                return await BlockAfterAutoMergeFailureAsync(context, reviewerPayload, reviewerApproval, ex.Message, cancellationToken);
+                return await BlockAfterAutoMergeFailureAsync(
+                    context,
+                    reviewerPayload,
+                    reviewerApproval,
+                    ex.Message,
+                    recovery: null,
+                    cancellationToken: cancellationToken);
             }
 
             return ReviewDecisionOutcome.Failed(
@@ -508,7 +569,13 @@ public sealed class ReviewDecisionCoordinator(
 
             if (automatic)
             {
-                return await BlockAfterAutoMergeFailureAsync(context, reviewerPayload, reviewerApproval, ex.Message, cancellationToken);
+                return await BlockAfterAutoMergeFailureAsync(
+                    context,
+                    reviewerPayload,
+                    reviewerApproval,
+                    ex.Message,
+                    recovery: null,
+                    cancellationToken: cancellationToken);
             }
 
             return ReviewDecisionOutcome.Failed(
@@ -516,6 +583,7 @@ public sealed class ReviewDecisionCoordinator(
                 "The review was not applied because the merge failed: " + ex.Message);
         }
 
+        var merge = resolution.Merge;
         var now = time.GetUtcNow();
         var payload = BuildDecisionPayload(
             context,
@@ -527,7 +595,13 @@ public sealed class ReviewDecisionCoordinator(
             merged: true,
             mergeCommitSha: merge.CommitSha,
             defaultBranch: merge.DefaultBranch,
-            decidedAt: now);
+            decidedAt: now) with
+        {
+            IntegrationAttempts = resolution.IntegrationAttempts,
+            IntegrationRecovered = resolution.IntegrationRecovered,
+            IntegrationCommitSha = resolution.IntegrationCommitSha,
+            IntegrationDetail = Cap(resolution.IntegrationDetail, IntegrationDetailCapBytes)
+        };
 
         var approvalId = Guid.CreateVersion7();
         var applied = await ExecuteInTransactionAsync(
@@ -669,16 +743,364 @@ public sealed class ReviewDecisionCoordinator(
         return ReviewDecisionOutcome.Success(message, applied: true);
     }
 
+    /// <summary>
+    /// Runs one merge into the project default branch under the process-wide merge gate, so two
+    /// review decisions never mutate the shared main checkout at the same time.
+    /// </summary>
+    private async Task<WorktreeMergeResult> MergeOnceAsync(
+        Project project,
+        Run run,
+        string expectedCommitSha,
+        CancellationToken cancellationToken)
+    {
+        await MergeGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await worktrees.MergeIntoDefaultBranchAsync(
+                project,
+                run.BranchName!,
+                expectedCommitSha,
+                $"chore: merge reviewed run {run.BranchName}",
+                cancellationToken,
+                run.WorkerId);
+        }
+        finally
+        {
+            MergeGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Recovers a conflicting reviewed merge by merging the project default branch into the run
+    /// branch, resolving content conflicts in favour of the reviewed work first (then the default
+    /// branch), running the project verify command and retrying the merge into the default branch.
+    /// Every attempt is evidence; the task attempt budget is never touched.
+    /// </summary>
+    private async Task<IntegrationRecovery> TryRecoverConflictAsync(
+        ReviewContext context,
+        string originalError,
+        string actor,
+        bool automatic,
+        CancellationToken cancellationToken)
+    {
+        var project = context.Project;
+        var run = context.Run;
+        var budget = Math.Max(0, options.Value.IntegrationAttempts);
+
+        if (budget == 0)
+        {
+            return IntegrationRecovery.Unresolved(
+                attempts: 0,
+                "Automatic integration is disabled (Supervisor:IntegrationAttempts = 0). " + originalError);
+        }
+
+        if (string.IsNullOrWhiteSpace(project.VerifyCommand))
+        {
+            return IntegrationRecovery.Unresolved(
+                attempts: 0,
+                "Project.VerifyCommand is not configured, so an integrated branch cannot be verified. " + originalError);
+        }
+
+        if (string.IsNullOrWhiteSpace(run.WorktreePath) ||
+            string.IsNullOrWhiteSpace(run.BranchName) ||
+            string.IsNullOrWhiteSpace(run.CommitSha))
+        {
+            return IntegrationRecovery.Unresolved(
+                attempts: 0,
+                "The run has no worktree, branch or commit to integrate. " + originalError);
+        }
+
+        var handle = new WorktreeHandle(
+            run.WorktreePath,
+            run.BranchName,
+            project.DefaultBranch,
+            run.WorkerId);
+        var verifyCommand = project.VerifyCommand.Trim();
+        var verifyTimeout = TimeSpan.FromSeconds(options.Value.VerifyTimeoutSeconds);
+        var reviewedTip = run.CommitSha.Trim();
+        var failures = new List<string>();
+        var attempts = 0;
+
+        for (var attempt = 1; attempt <= budget; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            attempts = attempt;
+
+            // The first attempt protects the reviewed work; later attempts give the default branch
+            // precedence when the reviewed side does not verify cleanly.
+            var strategy = attempt == 1
+                ? WorktreeIntegrationStrategy.Ours
+                : WorktreeIntegrationStrategy.Theirs;
+
+            WorktreeIntegrationResult integration;
+            try
+            {
+                integration = await worktrees.IntegrateDefaultBranchAsync(
+                    project,
+                    handle,
+                    reviewedTip,
+                    strategy,
+                    cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is WorktreeException or IOException)
+            {
+                failures.Add($"attempt {attempt} ({strategy}): {ex.Message}");
+                await EmitIntegrationAttemptAsync(
+                    context,
+                    attempt,
+                    strategy,
+                    outcome: "Exception",
+                    verify: null,
+                    detail: ex.Message,
+                    cancellationToken: CancellationToken.None);
+                var resetError = await TryResetAsync(handle, reviewedTip);
+                if (resetError is not null)
+                {
+                    failures.Add($"attempt {attempt} ({strategy}): the run branch could not be reset: {resetError}");
+                    break;
+                }
+
+                continue;
+            }
+
+            if (!integration.Succeeded)
+            {
+                failures.Add($"attempt {attempt} ({strategy}): {integration.Outcome}: {integration.Detail}");
+                await EmitIntegrationAttemptAsync(
+                    context,
+                    attempt,
+                    strategy,
+                    integration.Outcome.ToString(),
+                    verify: null,
+                    detail: integration.Detail,
+                    cancellationToken: CancellationToken.None);
+
+                // A missing worktree or a moved branch will not heal by retrying the same step.
+                if (integration.Outcome is WorktreeIntegrationOutcome.StaleCommit or
+                    WorktreeIntegrationOutcome.DirtyWorktree)
+                {
+                    break;
+                }
+
+                // A failed or unresolved integration can leave a partial merge; restore the
+                // reviewed tip so the next strategy starts from a known commit.
+                var resetError = await TryResetAsync(handle, reviewedTip);
+                if (resetError is not null)
+                {
+                    failures.Add($"attempt {attempt} ({strategy}): the run branch could not be reset: {resetError}");
+                    break;
+                }
+
+                continue;
+            }
+
+            var integrationSha = integration.CommitSha ?? reviewedTip;
+            CommandResult verify;
+            try
+            {
+                verify = await commands.RunAsync(
+                    verifyCommand,
+                    handle.Path,
+                    verifyTimeout,
+                    environment: null,
+                    cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is CommandExecutionException or IOException)
+            {
+                failures.Add($"attempt {attempt} ({strategy}): the verify command could not run: {ex.Message}");
+                await EmitIntegrationAttemptAsync(
+                    context,
+                    attempt,
+                    strategy,
+                    integration.Outcome.ToString(),
+                    verify: null,
+                    detail: "The verify command could not run: " + ex.Message,
+                    cancellationToken: CancellationToken.None);
+
+                var resetError = await TryResetAsync(handle, reviewedTip);
+                if (resetError is not null)
+                {
+                    failures.Add($"attempt {attempt} ({strategy}): the run branch could not be reset: {resetError}");
+                    break;
+                }
+
+                continue;
+            }
+
+            if (!verify.Succeeded)
+            {
+                var verifyDetail = verify.TimedOut
+                    ? $"the verify command timed out after {verifyTimeout.TotalSeconds:0} seconds"
+                    : $"the verify command exited with code {verify.ExitCode}";
+                var stderr = Cap(verify.Stderr, 1024);
+                failures.Add($"attempt {attempt} ({strategy}): {verifyDetail}{(stderr.Length == 0 ? string.Empty : ": " + stderr)}");
+                await EmitIntegrationAttemptAsync(
+                    context,
+                    attempt,
+                    strategy,
+                    integration.Outcome.ToString(),
+                    verify,
+                    detail: verifyDetail + (stderr.Length == 0 ? string.Empty : ": " + stderr),
+                    cancellationToken: CancellationToken.None);
+
+                var resetError = await TryResetAsync(handle, reviewedTip);
+                if (resetError is not null)
+                {
+                    failures.Add($"attempt {attempt} ({strategy}): the run branch could not be reset: {resetError}");
+                    break;
+                }
+
+                continue;
+            }
+
+            await EmitIntegrationAttemptAsync(
+                context,
+                attempt,
+                strategy,
+                integration.Outcome.ToString(),
+                verify,
+                detail: null,
+                CancellationToken.None);
+
+            try
+            {
+                var merge = await MergeOnceAsync(project, run, integrationSha, cancellationToken);
+                await EmitSafeAsync(
+                    run.Id,
+                    "review.integration_succeeded",
+                    new
+                    {
+                        taskId = context.Task.Id,
+                        actor,
+                        automatic,
+                        attempts,
+                        strategy = strategy.ToString(),
+                        reviewedCommitSha = reviewedTip,
+                        integrationCommitSha = integrationSha,
+                        mergeCommitSha = merge.CommitSha,
+                        defaultBranch = merge.DefaultBranch,
+                        mergeKind = merge.Kind.ToString()
+                    },
+                    CancellationToken.None);
+
+                return IntegrationRecovery.Success(
+                    merge,
+                    attempts,
+                    integrationSha,
+                    failures.Count == 0 ? null : string.Join(" | ", failures));
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is WorktreeException or IOException)
+            {
+                failures.Add($"attempt {attempt} ({strategy}): the merge retry failed: {ex.Message}");
+
+                // Never reset a branch that moved underneath us; the reviewed tip is no longer
+                // the tip and resetting would discard whatever moved it.
+                if (ex is WorktreeException typed &&
+                    typed.Reason is WorktreeFailureReason.StaleCommit or WorktreeFailureReason.BranchNotFound)
+                {
+                    break;
+                }
+
+                var resetError = await TryResetAsync(handle, reviewedTip);
+                if (resetError is not null)
+                {
+                    failures.Add($"attempt {attempt} ({strategy}): the run branch could not be reset: {resetError}");
+                    break;
+                }
+            }
+        }
+
+        var detail = Cap(string.Join(" | ", failures), IntegrationDetailCapBytes);
+        await EmitSafeAsync(
+            context.Run.Id,
+            "review.integration_exhausted",
+            new
+            {
+                taskId = context.Task.Id,
+                actor,
+                automatic,
+                budget,
+                attempts,
+                branch = run.BranchName,
+                reviewedCommitSha = reviewedTip,
+                defaultBranch = project.DefaultBranch,
+                detail
+            },
+            CancellationToken.None);
+
+        return IntegrationRecovery.Unresolved(attempts, detail);
+    }
+
+    private async Task EmitIntegrationAttemptAsync(
+        ReviewContext context,
+        int attempt,
+        WorktreeIntegrationStrategy strategy,
+        string outcome,
+        CommandResult? verify,
+        string? detail,
+        CancellationToken cancellationToken)
+    {
+        await EmitSafeAsync(
+            context.Run.Id,
+            "review.integration_attempt",
+            new
+            {
+                taskId = context.Task.Id,
+                attempt,
+                budget = options.Value.IntegrationAttempts,
+                strategy = strategy.ToString(),
+                outcome,
+                verifyCommand = context.Project.VerifyCommand,
+                verifyExitCode = verify?.ExitCode,
+                verifyTimedOut = verify?.TimedOut,
+                verifyDurationMs = verify is null ? (int?)null : (int)Math.Min(int.MaxValue, verify.Duration.TotalMilliseconds),
+                verifyStderr = verify is null ? null : Cap(verify.Stderr, 1024),
+                detail = Cap(detail, IntegrationDetailCapBytes),
+                branch = context.Run.BranchName,
+                reviewedCommitSha = context.Run.CommitSha,
+                defaultBranch = context.Project.DefaultBranch
+            },
+            cancellationToken);
+    }
+
+    private async Task<string?> TryResetAsync(WorktreeHandle handle, string commitSha)
+    {
+        try
+        {
+            await worktrees.ResetToCommitAsync(handle, commitSha, CancellationToken.None);
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return ex.Message;
+        }
+    }
+
     private async Task<ReviewDecisionOutcome> BlockAfterAutoMergeFailureAsync(
         ReviewContext context,
         ReviewApprovalPayload reviewerPayload,
         Approval reviewerApproval,
         string error,
+        IntegrationRecovery? recovery,
         CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow();
+        var attempts = recovery?.Attempts ?? 0;
         var detail = Cap(
-            $"Autonomous review could not merge run {context.Run.Id}; the task is blocked for a human. {error}",
+            $"Autonomous review could not merge run {context.Run.Id} after {attempts} automatic integration attempt(s); " +
+            $"the task is blocked for a human. The branch and worktree were kept. {error}",
             StopDetailCapBytes);
         var payload = BuildDecisionPayload(
             context,
@@ -693,7 +1115,11 @@ public sealed class ReviewDecisionCoordinator(
             decidedAt: now) with
         {
             ErrorCode = "AutoMergeFailed",
-            Error = Cap(error, StopDetailCapBytes)
+            Error = Cap(error, StopDetailCapBytes),
+            IntegrationAttempts = attempts,
+            IntegrationRecovered = false,
+            IntegrationCommitSha = recovery?.IntegrationCommitSha,
+            IntegrationDetail = Cap(recovery?.Detail, IntegrationDetailCapBytes)
         };
 
         var approvalId = Guid.CreateVersion7();
@@ -758,7 +1184,9 @@ public sealed class ReviewDecisionCoordinator(
                 detail,
                 stopReason = TaskStopReason.ReviewMergeFailed.ToString(),
                 runId = context.Run.Id,
-                decisionApprovalId = approvalId
+                decisionApprovalId = approvalId,
+                integrationAttempts = attempts,
+                integrationDetail = Cap(recovery?.Detail, IntegrationDetailCapBytes)
             },
             CancellationToken.None);
 
@@ -772,7 +1200,10 @@ public sealed class ReviewDecisionCoordinator(
                 branch = context.Run.BranchName,
                 commitSha = context.Run.CommitSha,
                 defaultBranch = context.Project.DefaultBranch,
-                decisionApprovalId = approvalId
+                decisionApprovalId = approvalId,
+                integrationAttempts = attempts,
+                integrationCommitSha = recovery?.IntegrationCommitSha,
+                integrationDetail = Cap(recovery?.Detail, IntegrationDetailCapBytes)
             },
             CancellationToken.None);
 
@@ -1305,6 +1736,31 @@ public sealed class ReviewDecisionCoordinator(
     }
 
     private sealed record ApprovalSet(Approval? Review, Approval? Decision);
+
+    private sealed record MergeResolution(
+        WorktreeMergeResult Merge,
+        int IntegrationAttempts,
+        bool IntegrationRecovered,
+        string? IntegrationCommitSha,
+        string? IntegrationDetail);
+
+    private sealed record IntegrationRecovery(
+        bool Recovered,
+        WorktreeMergeResult? Merge,
+        int Attempts,
+        string? IntegrationCommitSha,
+        string? Detail)
+    {
+        public static IntegrationRecovery Success(
+            WorktreeMergeResult merge,
+            int attempts,
+            string integrationCommitSha,
+            string? detail) =>
+            new(true, merge, attempts, integrationCommitSha, detail);
+
+        public static IntegrationRecovery Unresolved(int attempts, string detail) =>
+            new(false, null, attempts, null, detail);
+    }
 
     private sealed record PruneOutcome(bool WorktreePruned, bool BranchDeleted, string? Error);
 

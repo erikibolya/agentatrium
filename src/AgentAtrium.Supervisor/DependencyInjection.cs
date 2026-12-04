@@ -39,6 +39,9 @@ public static class DependencyInjection
                 options => options.VerifyTimeoutSeconds > 0,
                 "Supervisor:VerifyTimeoutSeconds must be positive.")
             .Validate(
+                options => options.IntegrationAttempts >= 0,
+                "Supervisor:IntegrationAttempts must not be negative.")
+            .Validate(
                 options => options.MaxLoopHours > 0,
                 "Supervisor:MaxLoopHours must be positive.")
             .Validate(

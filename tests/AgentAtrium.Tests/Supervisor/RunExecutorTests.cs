@@ -1931,6 +1931,20 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             Guid? workerId = null) =>
             Inner.MergeIntoDefaultBranchAsync(project, sourceBranch, expectedCommitSha, message, cancellationToken, workerId);
 
+        public virtual Task<WorktreeIntegrationResult> IntegrateDefaultBranchAsync(
+            Project project,
+            WorktreeHandle handle,
+            string expectedCommitSha,
+            WorktreeIntegrationStrategy strategy,
+            CancellationToken cancellationToken = default) =>
+            Inner.IntegrateDefaultBranchAsync(project, handle, expectedCommitSha, strategy, cancellationToken);
+
+        public virtual Task ResetToCommitAsync(
+            WorktreeHandle handle,
+            string commitSha,
+            CancellationToken cancellationToken = default) =>
+            Inner.ResetToCommitAsync(handle, commitSha, cancellationToken);
+
         public virtual Task<bool> DeleteBranchAsync(
             Project project,
             string branch,
