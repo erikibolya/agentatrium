@@ -484,7 +484,8 @@ public sealed class ProjectSettingsService(
                 role.PermissionsJson,
                 agentCounts.GetValueOrDefault(role.Id))).ToArray(),
             project.DefaultWorkerId,
-            workerOptions);
+            workerOptions,
+            project.ArchivedAt);
     }
 
     private static ProjectSettingsResult Failure(string message) => new(null, message);

@@ -3,6 +3,7 @@
 @using AgentAtrium.Core.Domain
 @using AgentAtrium.Web.Models
 @inject ProjectSettingsService Settings
+@inject ProjectLifecycleService Lifecycle
 @inject ILogger<ProjectSettings> Logger
 
 <PageTitle>AgentAtrium — Settings</PageTitle>
@@ -43,11 +44,18 @@
                 <p data-testid="settings-error" role="alert" class="mb-4 rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_error</p>
             }
 
+            @if (_settings is not null && _archivedAt is not null)
+            {
+                <p data-testid="project-archived-banner" class="mb-4 rounded-xl border border-amber-300/25 bg-amber-300/[0.08] px-3 py-2 text-[12px] text-amber-100">
+                    This project is archived since @_archivedAt.Value.ToString("yyyy-MM-dd HH:mm 'UTC'"). Its history is read-only. Restore it to make it active again.
+                </p>
+            }
+
             <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div>
                         <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300/80">Project</p>
-                        <h1 class="mt-2 text-2xl font-semibold text-white">@_settings.Name</h1>
+                        <h1 class="mt-2 text-2xl font-semibold text-white">@_settings!.Name</h1>
                         <p class="mt-1 max-w-2xl text-sm leading-6 text-slate-400">
                             Everything on this page is persisted in PostgreSQL. The model on an agent overrides the role model for this project only.
                         </p>
@@ -303,6 +311,93 @@
                     }
                 </div>
             </section>
+
+            <section data-testid="project-danger-zone" class="mt-4 rounded-3xl border border-red-300/20 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-red-300/80">Danger zone</p>
+                <h2 class="mt-1 text-xl font-semibold text-white">Archive or permanently delete</h2>
+                <p class="mt-1 max-w-2xl text-[12px] leading-5 text-slate-400">
+                    Archive is reversible and keeps every task, run, agent, approval, worktree, branch, evidence and intake artifact.
+                    Delete is permanent: it removes the project row and those workspace artifacts, but never the repository checkout.
+                </p>
+                <p data-testid="danger-human-only" class="mt-2 text-[11px] text-slate-500">
+                    These actions are human-only. Agents, the supervisor and the API cannot archive or delete a project.
+                </p>
+                <div class="mt-4 flex flex-wrap gap-2">
+                    @if (_archivedAt is null)
+                    {
+                        <button type="button" data-testid="danger-archive-project" class="@SmallButtonClass" @onclick="OpenArchiveDialog">Archive project</button>
+                    }
+                    else
+                    {
+                        <button type="button" data-testid="danger-restore-project" class="@SmallButtonClass" @onclick="OpenRestoreDialog">Restore project</button>
+                    }
+                    <button type="button" data-testid="danger-delete-project" class="@DangerButtonClass" @onclick="OpenDeleteDialog">Delete project permanently</button>
+                </div>
+            </section>
+
+            @if (_dialog != ProjectLifecycleDialogKind.None)
+            {
+                <div class="fixed inset-0 z-40 grid place-items-center bg-black/70 p-4">
+                    <section role="dialog" aria-modal="true"
+                             data-testid="@DialogTestId"
+                             class="w-full max-w-lg rounded-2xl border border-[#334155] bg-[#111827] p-5 shadow-2xl">
+                        @if (_dialog == ProjectLifecycleDialogKind.Archive)
+                        {
+                            <h2 class="text-[18px] font-semibold text-white">Archive @_settings.Name?</h2>
+                            <p class="mt-2 text-[12px] leading-5 text-[#94a3b8]">
+                                The loop stops. Every task, run, agent, approval, worktree, branch, evidence and intake artifact is kept and becomes read-only.
+                            </p>
+                            <div class="mt-4 flex justify-end gap-2">
+                                <button type="button" data-testid="project-archive-cancel" class="@SmallButtonClass" @onclick="CloseDialogAsync">Cancel</button>
+                                <button type="button" data-testid="project-archive-confirm" class="@ButtonClass" disabled="@_busy" @onclick="ConfirmArchiveAsync">Archive project</button>
+                            </div>
+                        }
+                        else if (_dialog == ProjectLifecycleDialogKind.Restore)
+                        {
+                            <h2 class="text-[18px] font-semibold text-white">Restore @_settings.Name?</h2>
+                            <p class="mt-2 text-[12px] leading-5 text-[#94a3b8]">
+                                The project returns to active and the loop stays stopped until you press Start.
+                            </p>
+                            <div class="mt-4 flex justify-end gap-2">
+                                <button type="button" data-testid="project-restore-cancel" class="@SmallButtonClass" @onclick="CloseDialogAsync">Cancel</button>
+                                <button type="button" data-testid="project-restore-confirm" class="@ButtonClass" disabled="@_busy" @onclick="ConfirmRestoreAsync">Restore project</button>
+                            </div>
+                        }
+                        else
+                        {
+                            <h2 class="text-[18px] font-semibold text-white">Delete @_settings.Name permanently?</h2>
+                            <p class="mt-2 text-[12px] leading-5 text-[#94a3b8]">
+                                This removes the project row and its workspace artifacts. The repository checkout and its .git directory are never deleted.
+                            </p>
+                            @if (_replacementRequired)
+                            {
+                                <label class="mt-4 block">
+                                    <span class="@LabelClass">This is the last active project. Choose a replacement or leave the atrium empty.</span>
+                                    <select data-testid="project-delete-replacement" class="@InputClass" @bind="_replacementProjectId">
+                                        <option value="">Choose a replacement…</option>
+                                        @foreach (var candidate in _replacementCandidates)
+                                        {
+                                            <option value="@candidate.Id">@candidate.Name @(candidate.IsArchived ? "(archived, will be restored)" : "")</option>
+                                        }
+                                    </select>
+                                </label>
+                            }
+                            <label class="mt-4 block">
+                                <span class="@LabelClass">Type <strong class="text-[#fecaca]">@_settings.Name</strong> to confirm</span>
+                                <input data-testid="project-delete-name" class="@InputClass" @bind="_deleteName" @bind:event="oninput" />
+                            </label>
+                            @if (DeleteNameError is not null)
+                            {
+                                <p data-testid="project-delete-name-error" role="alert" class="mt-2 text-[11px] text-[#fecaca]">@DeleteNameError</p>
+                            }
+                            <div class="mt-4 flex justify-end gap-2">
+                                <button type="button" data-testid="project-delete-cancel" class="@SmallButtonClass" @onclick="CloseDialogAsync">Cancel</button>
+                                <button type="button" data-testid="project-delete-confirm" class="@DangerButtonClass" disabled="@(!CanConfirmDelete)" @onclick="ConfirmDeleteAsync">Delete permanently</button>
+                            </div>
+                        }
+                    </section>
+                </div>
+            }
         }
     </main>
 </div>
@@ -330,13 +425,54 @@
     private string? _message;
     private string? _error;
     private bool _busy;
+    private DateTimeOffset? _archivedAt;
+    private ProjectLifecycleDialogKind _dialog;
+    private string _deleteName = string.Empty;
+    private string? _replacementProjectId;
+    private bool _replacementRequired;
+    private IReadOnlyList<ProjectLifecycleProject> _replacementCandidates = [];
+
+    public ProjectLifecycleDialogKind Dialog => _dialog;
+
+    public string DeleteName
+    {
+        get => _deleteName;
+        set => _deleteName = value;
+    }
+
+    public string? ReplacementProjectId
+    {
+        get => _replacementProjectId;
+        set => _replacementProjectId = value;
+    }
+
+    public bool ReplacementRequired => _replacementRequired;
+
+    public bool CanConfirmDelete =>
+        _settings is not null
+        && string.Equals(_deleteName.Trim(), _settings.Name, StringComparison.Ordinal)
+        && (!_replacementRequired || !string.IsNullOrWhiteSpace(_replacementProjectId));
+
+    public string? DeleteNameError =>
+        _settings is not null
+        && _deleteName.Length > 0
+        && !string.Equals(_deleteName.Trim(), _settings.Name, StringComparison.Ordinal)
+            ? "The project name does not match. Nothing will be deleted."
+            : null;
+
+    private string DialogTestId => _dialog switch
+    {
+        ProjectLifecycleDialogKind.Archive => "project-archive-dialog",
+        ProjectLifecycleDialogKind.Restore => "project-restore-dialog",
+        _ => "project-delete-dialog"
+    };
 
     protected override async Task OnParametersSetAsync()
     {
         await LoadAsync();
     }
 
-    private async Task LoadAsync()
+    public async Task LoadAsync()
     {
         try
         {
@@ -354,11 +490,14 @@
             Logger.LogError(ex, "Project settings could not be read.");
             _error = "Project settings could not be read from the database.";
         }
+
+        StateHasChanged();
     }
 
     private void Apply(ProjectSettingsView settings)
     {
         _settings = settings;
+        _archivedAt = settings.ArchivedAt;
         _project = new ProjectSettingsUpdate
         {
             Name = settings.Name,
@@ -396,6 +535,187 @@
             Color = "#b8f36b",
             WorkerId = null
         };
+    }
+
+    public async Task OpenArchiveDialog()
+    {
+        _dialog = ProjectLifecycleDialogKind.Archive;
+        _error = null;
+        _message = null;
+        StateHasChanged();
+        await Task.CompletedTask;
+    }
+
+    public async Task OpenRestoreDialog()
+    {
+        _dialog = ProjectLifecycleDialogKind.Restore;
+        _error = null;
+        _message = null;
+        StateHasChanged();
+        await Task.CompletedTask;
+    }
+
+    public async Task OpenDeleteDialog()
+    {
+        if (_settings is null)
+        {
+            return;
+        }
+
+        _dialog = ProjectLifecycleDialogKind.Delete;
+        _deleteName = string.Empty;
+        _replacementProjectId = null;
+        _error = null;
+        _message = null;
+
+        var active = await Lifecycle.ListAsync(archived: false);
+        var archived = await Lifecycle.ListAsync(archived: true);
+        _replacementRequired = _archivedAt is null
+            && active.Count(candidate => candidate.Id != _settings.ProjectId) == 0;
+        _replacementCandidates = _replacementRequired
+            ? active.Concat(archived)
+                .Where(candidate => candidate.Id != _settings.ProjectId)
+                .OrderBy(candidate => candidate.Name)
+                .ToArray()
+            : [];
+        StateHasChanged();
+    }
+
+    public Task CloseDialogAsync()
+    {
+        _dialog = ProjectLifecycleDialogKind.None;
+        _deleteName = string.Empty;
+        _replacementProjectId = null;
+        _replacementRequired = false;
+        _replacementCandidates = [];
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    public async Task ConfirmArchiveAsync()
+    {
+        if (_settings is null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            var result = await Lifecycle.ArchiveAsync(_settings.ProjectId, ProjectLifecycleActors.Human);
+            if (!result.Succeeded)
+            {
+                _error = result.Message ?? "The project could not be archived.";
+                StateHasChanged();
+                return;
+            }
+
+            _message = "Project archived. Its history is kept.";
+            await CloseDialogAsync();
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Project archive failed.");
+            _error = "The project could not be archived. Nothing was changed.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public async Task ConfirmRestoreAsync()
+    {
+        if (_settings is null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            var result = await Lifecycle.RestoreAsync(_settings.ProjectId, ProjectLifecycleActors.Human);
+            if (!result.Succeeded)
+            {
+                _error = result.Message ?? "The project could not be restored.";
+                StateHasChanged();
+                return;
+            }
+
+            _message = "Project restored. The loop stays stopped.";
+            await CloseDialogAsync();
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Project restore failed.");
+            _error = "The project could not be restored. Nothing was changed.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public async Task ConfirmDeleteAsync()
+    {
+        if (_settings is null || _busy)
+        {
+            return;
+        }
+
+        if (!CanConfirmDelete)
+        {
+            _error = _replacementRequired && string.IsNullOrWhiteSpace(_replacementProjectId)
+                ? "Choose a replacement before deleting the last active project."
+                : "The project name does not match. Nothing will be deleted.";
+            StateHasChanged();
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            var replacement = Guid.TryParse(_replacementProjectId, out var parsed) ? parsed : (Guid?)null;
+            var result = await Lifecycle.DeleteAsync(
+                _settings.ProjectId,
+                ProjectLifecycleActors.Human,
+                _deleteName,
+                replacement);
+            if (!result.Succeeded)
+            {
+                _error = result.Message ?? "The project could not be deleted.";
+                StateHasChanged();
+                return;
+            }
+
+            _message = "Project deleted permanently.";
+            await CloseDialogAsync();
+            var remaining = await Settings.GetAsync();
+            if (remaining is null)
+            {
+                _settings = null;
+                return;
+            }
+
+            Apply(remaining);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Project delete failed.");
+            _error = "The project could not be deleted. Nothing was changed.";
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     public async Task SaveProjectAsync()

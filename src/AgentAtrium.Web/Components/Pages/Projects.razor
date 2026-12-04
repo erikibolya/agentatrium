@@ -1,8 +1,9 @@
 @page "/projects"
 @using AgentAtrium.Core.Domain
 @using AgentAtrium.Core.Workers
-@inject IProjectDirectory Directory
+@using AgentAtrium.Web.Models
 @inject IProjectService ProjectWriter
+@inject ProjectLifecycleService Lifecycle
 @inject WorkerRegistryService Workers
 @inject NavigationManager Navigation
 
@@ -29,7 +30,7 @@
             <h1 class="mt-2 text-[26px] font-semibold text-white">Projects</h1>
             <p class="mt-2 max-w-2xl text-[13px] leading-6 text-[#94a3b8]">
                 Every project owns a repository, a worker assignment, an agent roster and its own review policy.
-                Open a project on the board, or create a new one below.
+                Open a project on the board, or create a new one below. Archive keeps the history; delete removes the project and its workspace artifacts.
             </p>
         </section>
 
@@ -42,21 +43,47 @@
             <p data-testid="projects-message" role="status" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_message</p>
         }
 
-        <div class="mt-4 grid gap-3 md:grid-cols-2" data-testid="projects-list">
+        <div class="mt-4 flex flex-wrap items-center gap-2" data-testid="projects-filter">
+            <button type="button" data-testid="projects-filter-active" class="@FilterClass(!ShowArchived)" @onclick="ShowActiveAsync">Active</button>
+            <button type="button" data-testid="projects-filter-archived" class="@FilterClass(ShowArchived)" @onclick="ShowArchivedAsync">Archived</button>
+            <span class="ml-auto font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">@_projects.Count project(s)</span>
+        </div>
+
+        <div class="mt-3 grid gap-3 md:grid-cols-2" data-testid="projects-list">
             @foreach (var project in _projects)
             {
-                <article data-testid="project-card" class="flex flex-col rounded-2xl border border-[#334155] bg-[#172033] p-4">
+                <article data-testid="project-card" data-project-id="@project.Id" data-state="@(project.IsArchived ? "archived" : "active")" class="flex flex-col rounded-2xl border border-[#334155] bg-[#172033] p-4">
                     <div class="flex items-start justify-between gap-3">
                         <div class="min-w-0">
                             <h2 class="truncate text-[16px] font-semibold text-white">@project.Name</h2>
                             <p class="mt-1 font-mono text-[11px] text-[#64748b]">@project.Id</p>
+                            <p class="mt-1 truncate font-mono text-[10px] text-[#64748b]">@project.DefaultBranch · @project.RepoPath</p>
                         </div>
-                        <a href="/?project=@project.Id" class="rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70">Open</a>
+                        @if (project.IsArchived)
+                        {
+                            <span data-testid="project-card-archived-badge" class="rounded-full border border-amber-300/30 bg-amber-300/10 px-2.5 py-1 font-mono text-[9px] uppercase tracking-[0.14em] text-amber-100">Archived</span>
+                        }
+                        else
+                        {
+                            <a href="/?project=@project.Id" class="rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70">Open</a>
+                        }
                     </div>
-                    <div class="mt-4 flex items-center gap-2">
+                    <p class="mt-3 text-[11px] text-[#94a3b8]">
+                        @project.Counts.Tasks task(s) · @project.Counts.Runs run(s) · @project.Counts.Agents agent(s)
+                    </p>
+                    <div class="mt-4 flex flex-wrap items-center gap-2">
                         <a href="/settings/@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Settings</a>
-                        <a href="/office?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Office</a>
-                        <a href="/runs?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Runs</a>
+                        @if (!project.IsArchived)
+                        {
+                            <a href="/office?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Office</a>
+                            <a href="/runs?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Runs</a>
+                            <button type="button" data-testid="project-card-archive" class="@SmallButtonClass" @onclick="() => OpenArchiveAsync(project.Id)">Archive</button>
+                        }
+                        else
+                        {
+                            <button type="button" data-testid="project-card-restore" class="@SmallButtonClass" @onclick="() => OpenRestoreAsync(project.Id)">Restore</button>
+                        }
+                        <button type="button" data-testid="project-card-delete" class="@DangerButtonClass" @onclick="() => OpenDeleteAsync(project.Id)">Delete permanently</button>
                     </div>
                 </article>
             }
@@ -120,6 +147,76 @@
                 </div>
             </form>
         </details>
+
+        @if (_dialog != ProjectLifecycleDialogKind.None && _dialogProject is not null)
+        {
+            <div class="fixed inset-0 z-40 grid place-items-center bg-black/70 p-4" data-testid="project-lifecycle-backdrop">
+                <section role="dialog" aria-modal="true"
+                         data-testid="@DialogTestId"
+                         data-project-id="@_dialogProject.Id"
+                         class="w-full max-w-lg rounded-2xl border border-[#334155] bg-[#111827] p-5 shadow-2xl">
+                    @if (_dialog == ProjectLifecycleDialogKind.Archive)
+                    {
+                        <h2 class="text-[18px] font-semibold text-white">Archive @_dialogProject.Name?</h2>
+                        <p class="mt-2 text-[12px] leading-5 text-[#94a3b8]">
+                            The loop stops. Tasks, runs, agents, approvals, worktrees, branches, evidence and intake are kept and become read-only.
+                            You can restore the project later.
+                        </p>
+                        <div class="mt-4 flex justify-end gap-2">
+                            <button type="button" data-testid="project-archive-cancel" class="@SmallButtonClass" @onclick="CloseDialogAsync">Cancel</button>
+                            <button type="button" data-testid="project-archive-confirm" class="@ButtonClass" disabled="@_busy" @onclick="ConfirmArchiveAsync">Archive project</button>
+                        </div>
+                    }
+                    else if (_dialog == ProjectLifecycleDialogKind.Restore)
+                    {
+                        <h2 class="text-[18px] font-semibold text-white">Restore @_dialogProject.Name?</h2>
+                        <p class="mt-2 text-[12px] leading-5 text-[#94a3b8]">
+                            The project returns to active and appears in the switcher and board default. The loop stays stopped until you press Start.
+                        </p>
+                        <div class="mt-4 flex justify-end gap-2">
+                            <button type="button" data-testid="project-restore-cancel" class="@SmallButtonClass" @onclick="CloseDialogAsync">Cancel</button>
+                            <button type="button" data-testid="project-restore-confirm" class="@ButtonClass" disabled="@_busy" @onclick="ConfirmRestoreAsync">Restore project</button>
+                        </div>
+                    }
+                    else
+                    {
+                        <h2 class="text-[18px] font-semibold text-white">Delete @_dialogProject.Name permanently?</h2>
+                        <p class="mt-2 text-[12px] leading-5 text-[#94a3b8]">
+                            This removes the project row, agents, tasks, runs, run events, approvals, loop row, worktrees, local branches, evidence and intake folders.
+                            The repository checkout and its .git directory are never deleted.
+                        </p>
+                        <p class="mt-3 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[11px] text-[#fecaca]">
+                            @_dialogProject.Counts.Tasks task(s) · @_dialogProject.Counts.Runs run(s) · @_dialogProject.Counts.Agents agent(s)
+                        </p>
+                        @if (_replacementRequired)
+                        {
+                            <label class="mt-4 block">
+                                <span class="@LabelClass">This is the last active project. Choose a replacement or leave the atrium empty.</span>
+                                <select data-testid="project-delete-replacement" class="@InputClass" @bind="_replacementProjectId">
+                                    <option value="">Choose a replacement…</option>
+                                    @foreach (var candidate in _replacementCandidates)
+                                    {
+                                        <option value="@candidate.Id">@candidate.Name @(candidate.IsArchived ? "(archived, will be restored)" : "")</option>
+                                    }
+                                </select>
+                            </label>
+                        }
+                        <label class="mt-4 block">
+                            <span class="@LabelClass">Type <strong class="text-[#fecaca]">@_dialogProject.Name</strong> to confirm</span>
+                            <input data-testid="project-delete-name" class="@InputClass" @bind="_deleteName" @bind:event="oninput" />
+                        </label>
+                        @if (DeleteNameError is not null)
+                        {
+                            <p data-testid="project-delete-name-error" role="alert" class="mt-2 text-[11px] text-[#fecaca]">@DeleteNameError</p>
+                        }
+                        <div class="mt-4 flex justify-end gap-2">
+                            <button type="button" data-testid="project-delete-cancel" class="@SmallButtonClass" @onclick="CloseDialogAsync">Cancel</button>
+                            <button type="button" data-testid="project-delete-confirm" class="@DangerButtonClass" disabled="@(!CanConfirmDelete)" @onclick="ConfirmDeleteAsync">Delete permanently</button>
+                        </div>
+                    }
+                </section>
+            </div>
+        }
     </main>
 </div>
 
@@ -127,31 +224,271 @@
     private const string LabelClass = "mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]";
     private const string InputClass = "w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60";
     private const string ButtonClass = "rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/70 disabled:cursor-not-allowed disabled:opacity-40";
+    private const string SmallButtonClass = "rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white";
+    private const string DangerButtonClass = "rounded-lg border border-[#f87171]/30 bg-[#f87171]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#fecaca] transition hover:border-[#f87171]/60 disabled:cursor-not-allowed disabled:opacity-40";
 
-    private IReadOnlyList<ProjectOption> _projects = [];
+    private IReadOnlyList<ProjectLifecycleProject> _projects = [];
+    private IReadOnlyList<ProjectLifecycleProject> _activeProjects = [];
+    private IReadOnlyList<ProjectLifecycleProject> _archivedProjects = [];
     private IReadOnlyList<WorkerView> _workers = [];
     private ProjectCreateInput _input = new();
     private string? _error;
     private string? _message;
     private bool _busy;
+    private ProjectLifecycleDialogKind _dialog;
+    private ProjectLifecycleProject? _dialogProject;
+    private string _deleteName = string.Empty;
+    private string? _replacementProjectId;
+    private bool _replacementRequired;
+    private IReadOnlyList<ProjectLifecycleProject> _replacementCandidates = [];
 
-    /// <summary>Test seam; the form binds the same object.</summary>
-    public ProjectCreateInput Input => _input;
+    /// <summary>Test seam; the page renders the same catalog as the switcher source.</summary>
+    public IReadOnlyList<ProjectLifecycleProject> ProjectCards => _projects;
+
+    public bool ShowArchived { get; private set; }
+
+    public ProjectLifecycleDialogKind Dialog => _dialog;
+
+    public string DeleteName
+    {
+        get => _deleteName;
+        set => _deleteName = value;
+    }
+
+    public string? ReplacementProjectId
+    {
+        get => _replacementProjectId;
+        set => _replacementProjectId = value;
+    }
+
+    public bool ReplacementRequired => _replacementRequired;
+
+    public bool CanConfirmDelete =>
+        _dialogProject is not null
+        && string.Equals(_deleteName.Trim(), _dialogProject.Name, StringComparison.Ordinal)
+        && (!_replacementRequired || !string.IsNullOrWhiteSpace(_replacementProjectId));
+
+    public string? DeleteNameError =>
+        _dialogProject is not null
+        && _deleteName.Length > 0
+        && !string.Equals(_deleteName.Trim(), _dialogProject.Name, StringComparison.Ordinal)
+            ? "The project name does not match. Nothing will be deleted."
+            : null;
+
+    private string DialogTestId => _dialog switch
+    {
+        ProjectLifecycleDialogKind.Archive => "project-archive-dialog",
+        ProjectLifecycleDialogKind.Restore => "project-restore-dialog",
+        _ => "project-delete-dialog"
+    };
 
     protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private string FilterClass(bool selected) => selected
+        ? "rounded-xl border border-[#38bdf8]/50 bg-[#38bdf8]/15 px-3 py-1.5 text-[11px] font-semibold text-[#7dd3fc]"
+        : "rounded-xl border border-[#334155] px-3 py-1.5 text-[11px] text-[#94a3b8] hover:text-white";
 
     public async Task LoadAsync()
     {
         try
         {
-            _projects = await Directory.ListAsync();
+            _activeProjects = await Lifecycle.ListAsync(archived: false);
+            _archivedProjects = await Lifecycle.ListAsync(archived: true);
+            _projects = ShowArchived ? _archivedProjects : _activeProjects;
             _workers = await Workers.GetAllAsync();
         }
         catch (Exception)
         {
             _error = "Projects could not be read from the database.";
         }
+
+        StateHasChanged();
     }
+
+    public async Task ShowActiveAsync()
+    {
+        ShowArchived = false;
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    public async Task ShowArchivedAsync()
+    {
+        ShowArchived = true;
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    public Task OpenArchiveAsync(Guid projectId)
+    {
+        Open(projectId, ProjectLifecycleDialogKind.Archive);
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    public Task OpenRestoreAsync(Guid projectId)
+    {
+        Open(projectId, ProjectLifecycleDialogKind.Restore);
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    public Task OpenDeleteAsync(Guid projectId)
+    {
+        Open(projectId, ProjectLifecycleDialogKind.Delete);
+        _deleteName = string.Empty;
+        _replacementProjectId = null;
+        _replacementRequired = _dialogProject is { IsArchived: false }
+            && _activeProjects.Count(candidate => candidate.Id != projectId) == 0;
+        _replacementCandidates = (!_replacementRequired
+                ? []
+                : _activeProjects.Concat(_archivedProjects)
+                    .Where(candidate => candidate.Id != projectId)
+                    .OrderBy(candidate => candidate.Name)
+                    .ToArray());
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private void Open(Guid projectId, ProjectLifecycleDialogKind dialog)
+    {
+        _dialog = dialog;
+        _dialogProject = _activeProjects.Concat(_archivedProjects)
+            .SingleOrDefault(project => project.Id == projectId);
+        _error = null;
+        _message = null;
+    }
+
+    public Task CloseDialogAsync()
+    {
+        _dialog = ProjectLifecycleDialogKind.None;
+        _dialogProject = null;
+        _deleteName = string.Empty;
+        _replacementProjectId = null;
+        _replacementRequired = false;
+        _replacementCandidates = [];
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    public async Task ConfirmArchiveAsync()
+    {
+        if (_dialogProject is null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            var result = await Lifecycle.ArchiveAsync(_dialogProject.Id, ProjectLifecycleActors.Human);
+            if (!result.Succeeded)
+            {
+                _error = result.Message ?? "The project could not be archived.";
+                StateHasChanged();
+                return;
+            }
+
+            _message = $"Project {_dialogProject.Name} archived. Its history is kept.";
+            await CloseDialogAsync();
+            await LoadAsync();
+        }
+        catch (Exception)
+        {
+            _error = "The project could not be archived. Nothing was changed.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public async Task ConfirmRestoreAsync()
+    {
+        if (_dialogProject is null || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            var result = await Lifecycle.RestoreAsync(_dialogProject.Id, ProjectLifecycleActors.Human);
+            if (!result.Succeeded)
+            {
+                _error = result.Message ?? "The project could not be restored.";
+                StateHasChanged();
+                return;
+            }
+
+            _message = $"Project {_dialogProject.Name} restored. The loop stays stopped.";
+            await CloseDialogAsync();
+            await LoadAsync();
+        }
+        catch (Exception)
+        {
+            _error = "The project could not be restored. Nothing was changed.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public async Task ConfirmDeleteAsync()
+    {
+        if (_dialogProject is null || _busy)
+        {
+            return;
+        }
+
+        if (!CanConfirmDelete)
+        {
+            _error = _replacementRequired && string.IsNullOrWhiteSpace(_replacementProjectId)
+                ? "Choose a replacement before deleting the last active project."
+                : "The project name does not match. Nothing will be deleted.";
+            StateHasChanged();
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            var replacement = Guid.TryParse(_replacementProjectId, out var parsed) ? parsed : (Guid?)null;
+            var result = await Lifecycle.DeleteAsync(
+                _dialogProject.Id,
+                ProjectLifecycleActors.Human,
+                _deleteName,
+                replacement);
+            if (!result.Succeeded)
+            {
+                _error = result.Message ?? "The project could not be deleted.";
+                StateHasChanged();
+                return;
+            }
+
+            _message = $"Project {_dialogProject.Name} deleted permanently.";
+            await CloseDialogAsync();
+            await LoadAsync();
+        }
+        catch (Exception)
+        {
+            _error = "The project could not be deleted. Nothing was changed.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    /// <summary>Test seam; the form binds the same object.</summary>
+    public ProjectCreateInput Input => _input;
 
     /// <summary>Creates the project and opens its board; the roster is persisted with it.</summary>
     public async Task CreateAsync()
