@@ -425,6 +425,54 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         }
     }
 
+    [Fact]
+    public async Task TickAsync_ClearsAStaleErrorAgentWithoutAnActiveRun()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Stopped);
+        await SetAgentErrorAsync(graph.Agent.Id, "A blocked task");
+        var time = new ManualTimeProvider(Now);
+        var worker = CreateWorker(new SupervisorState(time), time, new RecordingWorkSource());
+
+        await worker.TickAsync();
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(Now, agent.StateChangedAt);
+    }
+
+    [Fact]
+    public async Task RunStartupAsync_ClearsAStaleErrorAgentBeforeTheFirstClaim()
+    {
+        var graph = await SeedProjectWithLoopAsync(LoopStatus.Stopped);
+        await SetAgentErrorAsync(graph.Agent.Id, "A blocked task");
+        var time = new ManualTimeProvider(Now);
+        var worker = CreateWorker(new SupervisorState(time), time, new RecordingWorkSource());
+
+        await worker.RunStartupAsync();
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(Now, agent.StateChangedAt);
+    }
+
+    private async Task SetAgentErrorAsync(Guid agentId, string currentTask)
+    {
+        await using var db = Database.CreateDbContext();
+        var agent = await db.Agents.SingleAsync(candidate => candidate.Id == agentId);
+        agent.State = AgentState.Error;
+        agent.CurrentTask = currentTask;
+        agent.StateChangedAt = Now.AddHours(-1);
+        await db.SaveChangesAsync();
+    }
+
+    private async Task<AgentInstance> ReadAgentAsync(Guid agentId)
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.Agents.AsNoTracking().SingleAsync(agent => agent.Id == agentId);
+    }
+
     private SupervisorWorker CreateWorker(
         SupervisorState state,
         TimeProvider time,
@@ -476,6 +524,7 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             supervisorSignal,
             supervisorEvents,
             factory,
+            new AgentStateReconciler(factory, time, NullLogger<AgentStateReconciler>.Instance),
             supervisorOptions,
             time,
             NullLogger<SupervisorWorker>.Instance);

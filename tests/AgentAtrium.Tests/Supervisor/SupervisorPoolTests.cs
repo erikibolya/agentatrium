@@ -428,6 +428,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             new SupervisorSignal(time),
             events,
             factory,
+            new AgentStateReconciler(factory, time, NullLogger<AgentStateReconciler>.Instance),
             supervisorOptions,
             time,
             NullLogger<SupervisorWorker>.Instance,

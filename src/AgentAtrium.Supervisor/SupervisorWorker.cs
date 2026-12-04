@@ -33,6 +33,11 @@ namespace AgentAtrium.Supervisor;
 /// restarting the loop. Its failure is isolated from the tick path: the worker logs it, reports it
 /// in <see cref="SupervisorState"/> and retries on the next interval.
 /// </para>
+/// <para>
+/// Agent-state reconciliation runs once at startup and on every tick. It clears a stale
+/// <see cref="AgentState.Error"/> from an agent that has no active run; the blocked task keeps its
+/// stop reason on the board. A reconciliation failure is logged and never stops the worker.
+/// </para>
 /// </remarks>
 public sealed class SupervisorWorker(
     SupervisorLoop loop,
@@ -42,6 +47,7 @@ public sealed class SupervisorWorker(
     SupervisorSignal signal,
     SupervisorEvents events,
     IDbContextFactory<AtriumDbContext> factory,
+    AgentStateReconciler reconciler,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<SupervisorWorker> logger,
@@ -74,7 +80,7 @@ public sealed class SupervisorWorker(
         {
             // Startup recovery happens before the first claim. A transient database failure is
             // logged and left to the periodic recovery timer instead of failing host startup.
-            await RunRecoveryAsync(stoppingToken);
+            await RunStartupAsync(stoppingToken);
 
             // Both periodic timers stay armed across signal wake-ups. Re-arming a one-shot
             // timeout after every tick would let a manual clock advance between the tick and the
@@ -222,6 +228,38 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
+    /// Runs the startup work that must happen before the first claim: lease recovery and agent-state
+    /// reconciliation. Public so a test can drive the exact startup path without waiting on timers.
+    /// </summary>
+    public async Task RunStartupAsync(CancellationToken stoppingToken = default)
+    {
+        await RunRecoveryAsync(stoppingToken);
+        await RunReconcileAsync(stoppingToken);
+    }
+
+    /// <summary>
+    /// Runs one agent-state reconciliation attempt. A failure is logged and retried on the next
+    /// tick; it never stops the worker or rolls back a task transition.
+    /// </summary>
+    private async Task RunReconcileAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await reconciler.ReconcileAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Agent-state reconciliation failed; the worker stays alive and retries on the next tick.");
+        }
+    }
+
+    /// <summary>
     /// Runs one lease-recovery attempt. A queue or database failure has already been logged and
     /// recorded by <see cref="SupervisorRecovery"/>; the worker stays alive and retries on the next
     /// recovery interval. Cancellation is the shutdown path.
@@ -251,6 +289,10 @@ public sealed class SupervisorWorker(
     {
         state.MarkAlive(options.Value.WorkerId);
         state.Tick();
+
+        // A stale Error left by an older build or a crash is repaired on every tick. The task keeps
+        // its stop reason; only the agent's availability is corrected.
+        await RunReconcileAsync(cancellationToken);
 
         // A loop that stopped only because its queue was empty is restarted as soon as work
         // appears. Human stops and budget/deadline/failure gates are never overridden.

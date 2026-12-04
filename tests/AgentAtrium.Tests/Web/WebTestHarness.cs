@@ -229,3 +229,15 @@ internal sealed class StubTaskIntakeService : AgentAtrium.Web.Services.ITaskInta
         Task.FromResult(AgentAtrium.Web.Services.IntakeResult.Failed(
             "The intake service is not exercised by this rendering test."));
 }
+
+/// <summary>A retry service that never touches the queue; rendering tests that never click Retry.</summary>
+internal sealed class StubTaskRetryService : AgentAtrium.Web.Services.ITaskRetryService
+{
+    public Task<AgentAtrium.Web.Services.TaskRetryResult> RetryBlockedAsync(
+        Guid taskId,
+        string actor = AgentAtrium.Web.Services.TaskRetryActors.Human,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Services.TaskRetryResult.Failed(
+            taskId,
+            "The retry service is not exercised by this rendering test."));
+}

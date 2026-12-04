@@ -814,7 +814,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
-    public async Task RecoverExpired_WhenTheLatestRunIsAlreadyFailedAtMaxAttempts_BlocksAndSetsAgentError()
+    public async Task RecoverExpired_WhenTheLatestRunIsAlreadyFailedAtMaxAttempts_BlocksAndLeavesTheAgentIdle()
     {
         var graph = await SeedGraphAsync(maxAttempts: 3, attempts: 2);
         var claim = await ClaimAsync(graph);
@@ -841,7 +841,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal("VerifyFailed", run.FailureReason);
 
         var agent = await ReadAgentAsync(graph.Agent.Id);
-        Assert.Equal(AgentState.Error, agent.State);
+        Assert.Equal(AgentState.Idle, agent.State);
         Assert.Null(agent.CurrentTask);
         Assert.Equal(now, agent.StateChangedAt!.Value, TimeSpan.FromMilliseconds(1));
     }
@@ -919,7 +919,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal("LeaseExpired", run.FailureReason);
 
         var agent = await ReadAgentAsync(graph.Agent.Id);
-        Assert.Equal(AgentState.Error, agent.State);
+        Assert.Equal(AgentState.Idle, agent.State);
         Assert.Null(agent.CurrentTask);
         Assert.NotNull(agent.StateChangedAt);
     }
