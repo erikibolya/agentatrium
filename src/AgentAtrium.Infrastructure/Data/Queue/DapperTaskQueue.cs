@@ -105,6 +105,12 @@ public sealed class DapperTaskQueue(
             FOR UPDATE SKIP LOCKED
             LIMIT 1
         )
+          AND EXISTS (
+              SELECT 1
+              FROM "Projects"
+              WHERE "Id" = @projectId
+                AND "ArchivedAt" IS NULL
+          )
         RETURNING *;
         """;
 
@@ -170,19 +176,34 @@ public sealed class DapperTaskQueue(
           AND "Status" = 'Running';
         """;
 
+    /// <summary>
+    /// The queue never hands out work for an archived project, even when its loop row still says
+    /// Running. The claim carries its own copy of this guard so it holds in one statement.
+    /// </summary>
+    private const string ActiveProjectPredicateSql = """
+        EXISTS (
+              SELECT 1
+              FROM "Projects" AS p
+              WHERE p."Id" = @projectId
+                AND p."ArchivedAt" IS NULL
+          )
+        """;
+
     private static readonly string CountReadySql = $"""
         SELECT COUNT(*)::int
         FROM "TaskItems" AS t
         WHERE t."ProjectId" = @projectId
           AND t."AvailableAt" <= @now
-          AND {ClaimablePredicateSql};
+          AND {ClaimablePredicateSql}
+          AND {ActiveProjectPredicateSql};
         """;
 
     private static readonly string NextReadyAtSql = $"""
         SELECT MIN(t."AvailableAt")
         FROM "TaskItems" AS t
         WHERE t."ProjectId" = @projectId
-          AND {ClaimablePredicateSql};
+          AND {ClaimablePredicateSql}
+          AND {ActiveProjectPredicateSql};
         """;
 
     private const string SelectExpiredSql = """

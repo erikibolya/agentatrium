@@ -129,6 +129,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<DateTimeOffset?>("ArchivedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<decimal>("BudgetUsd")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
@@ -181,6 +184,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasColumnType("character varying(1024)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ArchivedAt")
+                        .HasDatabaseName("ix_projects_archived_at")
+                        .HasFilter("\"ArchivedAt\" IS NULL");
 
                     b.HasIndex("DefaultWorkerId");
 
