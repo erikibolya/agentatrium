@@ -25,8 +25,9 @@ public enum ProjectLifecycleError
 }
 
 /// <summary>
-/// What an archive keeps or a delete removes. The numbers are the recorded project inventory, not
-/// a guess from the filesystem; a missing directory is still counted when the run/task row exists.
+/// What an archive keeps or a delete removes. Row counts come from the database. Worktrees and
+/// branches are counted from what each run records; evidence and intake directories only when the
+/// directory still exists on disk, so an already-missing folder is not reported as removed.
 /// </summary>
 public sealed record ProjectArtifactCounts(
     int Tasks,
