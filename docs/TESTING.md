@@ -353,6 +353,15 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | An invalid panel action renders the typed message and keeps the current state | `LoopPanelRenderingTests.InvalidAction_RendersTheTypedMessageAndKeepsTheCurrentState` | ✅ |
 | A panel action lost to another actor re-reads their state, not an optimistic one | `LoopPanelRenderingTests.ActionLostToAnotherActor_ReReadsTheirStateInsteadOfShowingOptimisticState` | ✅ |
 | A missing project renders no loop controls and says why | `LoopPanelRenderingTests.MissingProject_RendersNoLoopControlsAndSaysWhy` | ✅ |
+| Below `lg` the Board and Office expose the loop drawer with the same live controls and values | `ResponsiveLoopSurfaceRenderingTests.HomePage_NarrowViewport_ExposesTheLoopControlsAndPersistsAConcurrencyChange` (board + office) / `RunPageRenderingTests.Home_BoardAndOffice_ExposeTheNarrowLoopDrawerAndKeepTheDesktopPanel` | ✅ |
+| The real Home page mounts the drawer beside the CSS-hidden sidebar and its rendered bindings open it | `ResponsiveLoopSurfaceRenderingTests.HomePage_NarrowViewport_ExposesTheLoopControlsAndPersistsAConcurrencyChange` | ✅ |
+| The narrow drawer's rendered bindings open it, edit the limit, save and toggle the review gate | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_OpensWithTheSameLiveControlsAndPersistsAConcurrencyChange` / `NarrowDrawer_TogglesTheReviewGateAndClosesBackToTheTrigger` | ✅ |
+| Escape closes the narrow dialog and returns to the trigger | `ResponsiveLoopSurfaceRenderingTests.HomePage_NarrowViewport_ExposesTheLoopControlsAndPersistsAConcurrencyChange` | ✅ |
+| The narrow drawer persists a concurrency change and the desktop panel reads the same row | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_OpensWithTheSameLiveControlsAndPersistsAConcurrencyChange` / `HomePage_NarrowViewport_ExposesTheLoopControlsAndPersistsAConcurrencyChange` | ✅ |
+| A review-gate change made on the narrow surface is visible to a fresh desktop panel | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_TogglesTheReviewGateAndClosesBackToTheTrigger` | ✅ |
+| A key that is not Escape leaves the narrow dialog open | `ResponsiveLoopSurfaceRenderingTests.HomePage_NarrowViewport_ExposesTheLoopControlsAndPersistsAConcurrencyChange` | ✅ |
+| The narrow drawer starts, pauses and resumes a loop from the rendered buttons | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_StartsAStoppedLoopAndExposesPauseAndStopOnceRunning` | ✅ |
+| The narrow surface uses prefixed selectors and is `lg:hidden` from 360-1023 px | `UiPolishContractTests.NarrowScreens_ExposeTheLoopDrawerWithoutChangingTheDesktopSidebar` / `NarrowScreens_AreHiddenFromLgUpByTheGeneratedUtility` | ✅ |
 | Loop HTTP endpoints return the same state as the persisted row | `LoopApiTests.StartPauseResumeStop_ReturnsTheSameStateAsTheDatabase` | ✅ |
 | An invalid loop HTTP transition returns 409 and leaves the row untouched | `LoopApiTests.InvalidTransition_ReturnsConflictAndKeepsThePersistedRow` | ✅ |
 | Unknown loop HTTP projects return 404 for reads and actions | `LoopApiTests.UnknownProject_ReturnsNotFoundForReadsAndActions` | ✅ |

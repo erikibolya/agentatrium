@@ -499,6 +499,10 @@ else
             }
         </div>
 
+        @* Below lg the project sidebar (and its loop panel) is hidden. This drawer is the
+           narrow-screen doorway to the same LoopPanel and therefore the same durable state. *@
+        <LoopPanelDrawer ProjectId="Snapshot.ProjectId" />
+
         @if (_showNewTask)
         {
             <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"

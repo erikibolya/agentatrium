@@ -51,6 +51,50 @@ public sealed class UiPolishContractTests
     }
 
     [Fact]
+    public void NarrowScreens_ExposeTheLoopDrawerWithoutChangingTheDesktopSidebar()
+    {
+        var home = ReadRepoFile("src/AgentAtrium.Web/Components/Pages/Home.razor");
+        var drawer = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/LoopPanelDrawer.razor");
+        var panel = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/LoopPanel.razor");
+
+        Assert.Contains("hidden w-[320px] shrink-0 flex-col border-r border-[#334155] bg-[#0f172a]/70 lg:flex", home);
+        Assert.Contains("<LoopPanelDrawer ProjectId=\"Snapshot.ProjectId\" />", home);
+
+        Assert.Contains("lg:hidden", drawer);
+        Assert.Contains("data-testid=\"loop-drawer-toggle\"", drawer);
+        // Keyboard entry and exit: focus moves into the dialog, Escape closes it.
+        Assert.Contains("tabindex=\"-1\"", drawer);
+        Assert.Contains("autofocus", drawer);
+        Assert.Contains("@onkeydown=\"OnKeyDown\"", drawer);
+        Assert.Contains("Press Escape to close", drawer);
+        Assert.Contains("<LoopPanel @ref=\"_panel\"", drawer);
+        Assert.Contains("TestId=\"loop-panel-narrow\"", drawer);
+        Assert.Contains("InputId=\"loop-limit-input-narrow\"", drawer);
+        Assert.Contains("IdPrefix=\"narrow-\"", drawer);
+        Assert.Contains("ActionPrefix=\"narrow-\"", drawer);
+
+        // The desktop stays unprefixed while the narrow surface prefixes every inner selector, so
+        // a page with both surfaces in the DOM never renders an ambiguous test id or action.
+        Assert.Contains("public string IdPrefix { get; set; } = string.Empty;", panel);
+        Assert.Contains("public string ActionPrefix { get; set; } = string.Empty;", panel);
+        Assert.Contains("data-testid=\"@($\"{IdPrefix}loop-concurrency\")\"", panel);
+        Assert.Contains("data-loop-action=\"@($\"{ActionPrefix}pause\")\"", panel);
+    }
+
+    [Fact]
+    public void NarrowScreens_AreHiddenFromLgUpByTheGeneratedUtility()
+    {
+        var css = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
+
+        // Tailwind's lg breakpoint is 64rem (1024 px). The drawer wrapper is inside that media
+        // query, so the narrow doorway covers 360-1023 px and disappears at 1024 px and above.
+        Assert.Contains("@media (min-width:64rem){", css);
+        Assert.Contains(".lg\\:hidden{display:none}", css);
+        Assert.Contains(".sm\\:w-\\[420px\\]{width:420px}", css);
+        Assert.Contains(".max-h-\\[85vh\\]{max-height:85vh}", css);
+    }
+
+    [Fact]
     public void GeneratedCss_ContainsThePriorityPickerUtilities()
     {
         // The picker is an absolutely positioned popover with a five-column grid. These classes
