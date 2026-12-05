@@ -1,84 +1,29 @@
 {
- "items": [
-  {
-   "file": "board-active-tab-1440.png",
-   "title": "Board Active tab at 1440 px",
-   "caption": "The old Active heading and stacked list are replaced by two counted tabs; Active is selected by default and the panel shows only active tasks."
-  },
-  {
-   "file": "board-done-tab-1440.png",
-   "title": "Board Done tab at 1440 px",
-   "caption": "Selecting Done swaps the panel to shipped tasks while both tab counts and the New task button stay in place."
-  },
-  {
-   "file": "board-active-goal-working-1440.png",
-   "title": "Board Active tab at 1440 px — collapsed goal with a running step",
-   "caption": "The collapsed goal row 'Refresh the board chips' shows the new pulsing Working · 1 step chip right after the existing Goal 2/3 pill, so a person can see that one of its subtasks is running without expanding the steps. The goal keeps its Delegated status."
-  },
-  {
-   "file": "board-done-goal-no-working-badge-1440.png",
-   "title": "Board Done tab at 1440 px — finished goal without the working chip",
-   "caption": "A goal whose children are all done shows only Goal 2/2; the Working chip is absent because no child is running."
-  },
-  {
-   "file": "board-1440.png",
-   "title": "Board at 1440 px with the bounded supervisor pool settings",
-   "caption": "The supervisor card now shows the live active/limit concurrency count and a validated 1..32 number input with Save. The limit is durable and defaults to 3."
-  },
-  {
-   "file": "loop-panel-1440.png",
-   "title": "Loop panel detail",
-   "caption": "Close crop of the changed loop panel: concurrency sits next to the queue, active task and lease recovery rows and keeps the existing Start/Pause/Resume/Stop controls."
-  },
-  {
-   "file": "supervisor-pool-1440.png",
-   "title": "Merged supervisor panel at 1440 px",
-   "caption": "The integrated supervisor card on the current dev board: the live 0 / 3 active concurrency count and durable limit input sit above the stop reason and the review-gate toggle, so the bounded pool and the existing review controls render together."
-  },
-  {
-   "file": "review-panel-1440.png",
-   "title": "Review panel: worker evidence warning and gallery",
-   "caption": "At 1440 px, the run review shows the notice when the worker could not provide a new capture, plus the screenshot the worker uploaded earlier with its manifest caption."
-  },
-  {
-   "file": "review-panel-detail.png",
-   "title": "Review panel close-up",
-   "caption": "The gallery card renders the uploaded image, its title and its caption from the server-managed per-run evidence folder."
-  },
-  {
-   "file": "projects-active-1440.png",
-   "title": "Projects page at 1440 px with the project actions menu open",
-   "caption": "Active cards expose a keyboard-driven Project actions menu with Archive project and Delete project permanently. The Active/Archived filter and the active-only project switcher stay above the grid."
-  },
-  {
-   "file": "delete-dialog-1440.png",
-   "title": "Delete confirmation at 1440 px with the exact name typed",
-   "caption": "The shared dialog lists what will be removed and kept, separates each live count on the line it describes, and enables Delete project permanently only after the exact, case-sensitive project name is typed."
-  },
-  {
-   "file": "delete-replacement-1440.png",
-   "title": "Last-active delete with the required replacement radio group",
-   "caption": "When the target is the last active project, the delete dialog shows a role=radiogroup of archived replacements, announces the chosen board, and keeps Confirm disabled until the name matches and a replacement is chosen. The merged service requires a real replacement, so no empty choice is offered."
-  },
-  {
-   "file": "projects-archived-1440.png",
-   "title": "Archived filter at 1440 px with the restore-only card menu",
-   "caption": "Archived cards show the Archived badge and date and expose only Restore project in their menu. Restoring returns the card to the active list and the project switcher."
-  },
-  {
-   "file": "settings-danger-zone-1440.png",
-   "title": "Project settings Danger zone at 1440 px",
-   "caption": "Settings ends with the Danger zone explaining archive versus permanent delete, the human-only note, the persisted lifecycle status and the active project's Archive and Delete actions."
-  },
-  {
-   "file": "settings-archived-banner-1440.png",
-   "title": "Archived project settings banner at 1440 px",
-   "caption": "An archived project renders the read-only banner above its inert settings so the page cannot be edited until it is restored."
-  },
-  {
-   "file": "settings-archived-1440.png",
-   "title": "Archived project settings Danger zone at 1440 px",
-   "caption": "The archived Danger zone exposes Restore project only; there is no archive or delete control while the project is read-only history."
-  }
- ]
+  "items": [
+    {
+      "file": "projects-active-1440.png",
+      "title": "Projects page at 1440 px with an active card menu",
+      "caption": "Active cards expose the keyboard-driven Project actions menu with Archive project and Delete project permanently. The card runs link keeps the shared project-card-runs test id."
+    },
+    {
+      "file": "delete-dialog-1440.png",
+      "title": "Delete confirmation at 1440 px with the exact name typed",
+      "caption": "The shared dialog lists what will be removed and kept with live counts, including '(2 not merged into dev)' on the branch line. Delete project permanently stays disabled until the exact, case-sensitive project name is typed."
+    },
+    {
+      "file": "projects-archived-1440.png",
+      "title": "Archived filter at 1440 px with the restore-only card menu",
+      "caption": "Archived cards show the Archived badge and date, relabel the runs link to View run history, and expose only Restore project in their menu. Restoring returns the card to the active list and the project switcher."
+    },
+    {
+      "file": "settings-danger-zone-1440.png",
+      "title": "Project settings Danger zone at 1440 px for an active project",
+      "caption": "The Danger zone explains that archive is reversible and delete is permanent, shows the human-only note, the persisted lifecycle status, and the active project's Archive and Delete actions."
+    },
+    {
+      "file": "settings-archived-1440.png",
+      "title": "Project settings Danger zone at 1440 px for an archived project",
+      "caption": "An archived project renders read-only with the archived date and only Restore project, matching the task's read-only policy. The human-only note now names archive, restore and delete."
+    }
+  ]
 }
