@@ -209,6 +209,29 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(LoopStopReason.BudgetExhausted, loop.StopReason);
     }
 
+    [Fact]
+    public async Task RetryBlocked_DoesNotLiftADeadlineGate()
+    {
+        var graph = await SeedGraphAsync();
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                task.Status = WorkItemStatus.Blocked;
+                task.StopReason = TaskStopReason.MaxAttempts;
+            });
+        await SeedLoopAsync(graph.Project.Id, LoopStopReason.Deadline);
+
+        var result = await CreateService().RetryBlockedAsync(graph.Task.Id);
+
+        Assert.True(result.Succeeded);
+        Assert.False(result.LoopRestarted);
+
+        var loop = await ReadLoopAsync(graph.Project.Id);
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+        Assert.Equal(LoopStopReason.Deadline, loop.StopReason);
+    }
+
     private TaskRetryService CreateService()
     {
         var factory = Database.CreateFactory();

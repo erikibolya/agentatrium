@@ -33,12 +33,15 @@ public sealed class AgentStateReconcilerTests(PostgresFixture fixture) : Databas
         Assert.Equal(Now, agent.StateChangedAt);
     }
 
-    [Fact]
-    public async Task Reconcile_LeavesAnAgentThatStillOwnsAnActiveRunAlone()
+    [Theory]
+    [InlineData(RunStatus.Starting)]
+    [InlineData(RunStatus.Running)]
+    [InlineData(RunStatus.WaitingForApproval)]
+    public async Task Reconcile_LeavesAnAgentThatStillOwnsAnActiveRunAlone(RunStatus activeStatus)
     {
         var graph = await SeedGraphAsync();
         await UpdateAgentAsync(graph.Agent.Id, AgentState.Error, "A blocked task");
-        await AddRunAsync(graph, RunStatus.Running);
+        await AddRunAsync(graph, activeStatus);
 
         var reconciled = await CreateReconciler().ReconcileAsync();
 
@@ -47,6 +50,24 @@ public sealed class AgentStateReconcilerTests(PostgresFixture fixture) : Databas
         var agent = await ReadAgentAsync(graph.Agent.Id);
         Assert.Equal(AgentState.Error, agent.State);
         Assert.Equal("A blocked task", agent.CurrentTask);
+    }
+
+    [Theory]
+    [InlineData(RunStatus.Failed)]
+    [InlineData(RunStatus.Succeeded)]
+    [InlineData(RunStatus.Cancelled)]
+    public async Task Reconcile_ClearsAnErrorWhoseOnlyRunIsTerminal(RunStatus terminalStatus)
+    {
+        var graph = await SeedGraphAsync();
+        await UpdateAgentAsync(graph.Agent.Id, AgentState.Error, "A blocked task");
+        await AddRunAsync(graph, terminalStatus);
+
+        var reconciled = await CreateReconciler().ReconcileAsync();
+
+        Assert.Equal(1, reconciled);
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
     }
 
     [Theory]
