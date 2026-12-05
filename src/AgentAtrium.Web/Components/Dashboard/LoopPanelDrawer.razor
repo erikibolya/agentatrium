@@ -10,6 +10,7 @@
      data-responsive="narrow"
      class="lg:hidden">
     <button type="button"
+            @ref="_toggleButton"
             data-testid="loop-drawer-toggle"
             aria-controls="loop-drawer-panel"
             aria-expanded="@(_open ? "true" : "false")"
@@ -28,18 +29,23 @@
                  role="dialog"
                  aria-modal="true"
                  aria-labelledby="loop-drawer-title"
+                 aria-describedby="loop-drawer-description"
+                 tabindex="-1"
                  data-testid="loop-drawer-panel"
-                 class="absolute inset-x-0 bottom-0 max-h-[85vh] overflow-y-auto rounded-t-2xl border-t border-[#334155] bg-[#0b1120] p-4 shadow-2xl scrollbar-thin sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[420px] sm:rounded-2xl sm:border"
+                 class="absolute inset-x-0 bottom-0 max-h-[85vh] overflow-y-auto rounded-t-2xl border-t border-[#334155] bg-[#0b1120] p-4 outline-none shadow-2xl scrollbar-thin sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[420px] sm:rounded-2xl sm:border"
+                 @onkeydown="OnKeyDown"
                  @onclick:stopPropagation>
                 <div class="flex items-start justify-between gap-3">
                     <div class="min-w-0">
                         <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">Supervisor loop</p>
                         <h2 id="loop-drawer-title" class="mt-1 text-[16px] font-semibold text-white">Loop controls</h2>
-                        <p class="mt-1 text-[11px] leading-5 text-[#94a3b8]">Start, pause, stop, review gate and the concurrent run limit.</p>
+                        <p id="loop-drawer-description" class="mt-1 text-[11px] leading-5 text-[#94a3b8]">Start, pause, stop, review gate and the concurrent run limit. Press Escape to close.</p>
                     </div>
                     <button type="button"
+                            @ref="_closeButton"
                             data-testid="loop-drawer-close"
                             aria-label="Close loop controls"
+                            autofocus
                             class="rounded-lg border border-[#334155] px-2.5 py-1 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white"
                             @onclick="CloseAsync">Close</button>
                 </div>
@@ -60,21 +66,88 @@
 
     private bool _open;
     private LoopPanel? _panel;
+    private ElementReference _toggleButton;
+    private ElementReference _closeButton;
+    private bool _focusClosePending;
+    private bool _focusTogglePending;
 
     /// <summary>The embedded panel, exposed so the narrow rendering tests drive the same actions a user does.</summary>
     public LoopPanel? Panel => _panel;
 
     public Task OpenAsync()
     {
-        _open = true;
+        if (!_open)
+        {
+            _open = true;
+            // The dialog is rendered after this render batch; move focus inside it so the
+            // keyboard and screen-reader entry point matches the visible overlay.
+            _focusClosePending = true;
+        }
+
         return Task.CompletedTask;
     }
 
     public Task CloseAsync()
     {
-        _open = false;
+        if (_open)
+        {
+            _open = false;
+            _focusTogglePending = true;
+        }
+
         return Task.CompletedTask;
     }
 
     public Task ToggleAsync() => _open ? CloseAsync() : OpenAsync();
+
+    /// <summary>Escape closes the dialog, as it does for every other modal surface on the board.</summary>
+    public Task OnKeyDown(KeyboardEventArgs args) =>
+        string.Equals(args.Key, "Escape", StringComparison.Ordinal) ? CloseAsync() : Task.CompletedTask;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusClosePending && _open)
+        {
+            _focusClosePending = false;
+            await FocusAsync(_closeButton);
+        }
+        else if (_focusTogglePending && !_open)
+        {
+            _focusTogglePending = false;
+            await FocusAsync(_toggleButton);
+        }
+    }
+
+    /// <summary>
+    /// Moves focus without taking the static-prerender or test-renderer paths through JS interop.
+    /// A browser that cannot focus the element leaves the drawer exactly as it was.
+    /// </summary>
+    private async Task FocusAsync(ElementReference element)
+    {
+        if (!IsInteractiveRenderer() || element.Id is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await element.FocusAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JSException)
+        {
+            // The circuit closed or the element was replaced between render and focus.
+        }
+    }
+
+    private bool IsInteractiveRenderer()
+    {
+        try
+        {
+            return RendererInfo.IsInteractive;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
 }

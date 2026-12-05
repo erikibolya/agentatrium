@@ -91,6 +91,9 @@ for both Board and Office:
   up to 1023 px and disappears when the desktop sidebar appears.
 - The drawer embeds the real `LoopPanel`, so Start/Pause/Stop, the review gate and the concurrency
   input are the same controls and the same `LoopControlService` commands as the desktop panel.
+- The dialog moves focus to its Close button when it opens, returns focus to the pill when it
+  closes, and Escape closes it. It is `role="dialog"` with `aria-modal` and a description, so a
+  keyboard or screen-reader user never has to tab through the page behind the overlay.
 - The narrow surface uses `loop-panel-narrow` / `loop-limit-input-narrow` ids and passes
   `IdPrefix="narrow-"` and `ActionPrefix="narrow-"`. Every inner `data-testid` and
   `data-loop-action` therefore reads `narrow-loop-concurrency`, `narrow-pause`, and so on while the

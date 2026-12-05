@@ -1,5 +1,6 @@
 #pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
@@ -7,10 +8,14 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Supervisor;
 using AgentAtrium.Web.Components.Dashboard;
+using AgentAtrium.Web.Components.Pages;
+using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -167,6 +172,89 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
         Assert.DoesNotContain("role=\"dialog\"", narrow.Html);
     }
 
+    /// <summary>
+    /// The real Board and Office page (both render <see cref="Home"/>) at a narrow viewport:
+    /// the desktop sidebar is present but CSS-hidden below lg, and the mounted drawer is the
+    /// reachable control surface. The drawer and the desktop panel read the same row, and a
+    /// concurrency save made through the narrow surface is visible to a fresh desktop render.
+    /// </summary>
+    [Theory]
+    [InlineData("board")]
+    [InlineData("office")]
+    public async Task HomePage_NarrowViewport_ExposesTheLoopControlsAndPersistsAConcurrencyChange(string view)
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running);
+        await SetLimitAsync(3);
+
+        await using var home = await HomeHost.StartAsync(Database, graph.Project.Id, view);
+
+        // Below lg the unified project sidebar and its LoopPanel are display:none (Board) and the
+        // office sidebar stacks below the canvas (Office), so the drawer is the reachable surface
+        // in both views.
+        if (view == "board")
+        {
+            Assert.Contains("data-testid=\"board-project-sidebar\"", home.Html);
+            Assert.Contains(
+                "hidden w-[320px] shrink-0 flex-col border-r border-[#334155] bg-[#0f172a]/70 lg:flex",
+                home.Html);
+        }
+        else
+        {
+            Assert.Contains("data-testid=\"office\"", home.Html);
+            Assert.Contains("data-testid=\"office-loop-panel\"", home.Html);
+        }
+        Assert.Contains("data-testid=\"loop-drawer\"", home.Html);
+        Assert.Contains("data-responsive=\"narrow\"", home.Html);
+        Assert.Contains("data-testid=\"loop-drawer-toggle\"", home.Html);
+        Assert.Contains("aria-expanded=\"false\"", home.Html);
+        Assert.DoesNotContain("data-testid=\"loop-panel-narrow\"", home.Html);
+
+        // The same drawer is the one mounted once in Home, so Board and Office behave identically.
+        await home.ClickTestIdAsync("loop-drawer-toggle");
+        await home.WaitForAsync("data-loop-action=\"narrow-pause\"");
+
+        Assert.Contains("data-testid=\"loop-panel-narrow\"", home.Html);
+        Assert.Contains("role=\"dialog\"", home.Html);
+        Assert.Contains("data-loop-action=\"narrow-pause\"", home.Html);
+        Assert.Contains("data-loop-action=\"narrow-stop\"", home.Html);
+        Assert.Contains("data-loop-action=\"narrow-toggle-review-mode\"", home.Html);
+        Assert.Contains("data-testid=\"narrow-loop-review-mode\"", home.Html);
+        Assert.Contains("data-testid=\"loop-limit-input-narrow\"", home.Html);
+
+        // Both surfaces show the same live values from the same durable row.
+        Assert.Contains("0 / 3 active", home.Html);
+        Assert.Contains("data-testid=\"loop-concurrency\"", home.Html);
+        Assert.Contains("value=\"3\"", home.Html);
+        Assert.Contains("data-loop-action=\"save-limit\"", home.Html);
+
+        // Save a new limit through the rendered narrow input and button.
+        await home.ChangeAsync("loop-limit-input-narrow", "6");
+        await home.ClickActionAsync("narrow-save-limit");
+        await home.WaitForAsync("0 / 6 active");
+
+        Assert.Contains("value=\"6\"", home.Html);
+        Assert.DoesNotContain("role=\"alert\"", home.Html);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.SupervisorSettings.AsNoTracking().SingleAsync();
+            Assert.Equal(6, row.MaxConcurrentRuns);
+            Assert.Equal(ProjectLoopActors.Human, row.UpdatedBy);
+        }
+
+        // A fresh page's desktop panel reads the same persisted value, proving there is no second
+        // state store behind the narrow surface.
+        await using var refreshed = await HomeHost.StartAsync(Database, graph.Project.Id, view);
+        Assert.Contains("data-testid=\"loop-panel\"", refreshed.Html);
+        Assert.Contains("0 / 6 active", refreshed.Html);
+        Assert.Contains("value=\"6\"", refreshed.Html);
+
+        // Escape closes the dialog and returns to the trigger.
+        await home.KeyDownAsync("loop-drawer-panel", "Escape");
+        await home.WaitForGoneAsync("data-testid=\"loop-panel-narrow\"");
+        Assert.Contains("aria-expanded=\"false\"", home.Html);
+    }
+
     private async Task SetLimitAsync(int maxConcurrentRuns)
     {
         var store = new SupervisorSettingsStore(
@@ -206,11 +294,25 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
 
     private static ServiceProvider BuildProvider(DatabaseHarness database)
     {
+        var services = new ServiceCollection();
+        AddLoopServices(services, database);
+        return services.BuildServiceProvider();
+    }
+
+    /// <summary>
+    /// The loop services behind both surfaces, plus the web stubs <see cref="Home"/> resolves.
+    /// The page-level test uses the same registration so it exercises the real composition.
+    /// </summary>
+    private static void AddLoopServices(IServiceCollection services, DatabaseHarness database)
+    {
         var factory = database.CreateFactory();
         var time = TimeProvider.System;
 
-        var services = new ServiceCollection();
         services.AddLogging();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
+        services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(new FakeJSRuntime());
+        services.AddSingleton<NavigationManager>(new StubNavigationManager());
         services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
         services.AddSingleton(time);
         services.AddSingleton(new ProjectLoopStore(factory, time));
@@ -224,8 +326,145 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
             Microsoft.Extensions.Options.Options.Create(new SupervisorOptions { WorkerId = "narrow-test" }),
             NullLogger<SupervisorSettingsStore>.Instance));
         services.AddSingleton<LoopControlService>();
-        return services.BuildServiceProvider();
+        services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
+        services.AddSingleton<AgentAtrium.Web.Services.ITaskService>(new StubTaskService());
+        services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
     }
+
+    /// <summary>The real Board/Office page over the test database, with a snapshot that has a project id.</summary>
+    private sealed class HomeHost : IAsyncDisposable
+    {
+        private readonly ServiceProvider _provider;
+        private readonly ComponentTestRenderer _renderer;
+        private readonly RenderedComponent<Home> _home;
+
+        private HomeHost(ServiceProvider provider, ComponentTestRenderer renderer, RenderedComponent<Home> home)
+        {
+            _provider = provider;
+            _renderer = renderer;
+            _home = home;
+        }
+
+        public string Html => _renderer.GetHtml(_home.ComponentId);
+
+        public static async Task<HomeHost> StartAsync(DatabaseHarness database, Guid projectId, string view)
+        {
+            var services = new ServiceCollection();
+            AddLoopServices(services, database);
+            services.AddSingleton<IDashboardService>(new StaticDashboardService(BuildSnapshot(projectId)));
+            services.AddSingleton<IRunQueryService>(new EmptyRunQueryService());
+
+            var provider = services.BuildServiceProvider();
+            var renderer = new ComponentTestRenderer(provider);
+            var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["RefreshInterval"] = TimeSpan.Zero,
+                ["InitialView"] = view,
+                ["ProjectId"] = projectId
+            });
+
+            var home = await renderer.RenderAsync<Home>(parameters);
+            return new HomeHost(provider, renderer, home);
+        }
+
+        public Task ClickTestIdAsync(string testId) =>
+            _renderer.DispatchEventAsync(
+                _home.ComponentId,
+                "data-testid",
+                testId,
+                "onclick",
+                new MouseEventArgs());
+
+        public Task ClickActionAsync(string action) =>
+            _renderer.DispatchEventAsync(
+                _home.ComponentId,
+                "data-loop-action",
+                action,
+                "onclick",
+                new MouseEventArgs());
+
+        public Task ChangeAsync(string inputId, string value) =>
+            _renderer.DispatchEventAsync(
+                _home.ComponentId,
+                "id",
+                inputId,
+                "onchange",
+                new ChangeEventArgs { Value = value });
+
+        public Task KeyDownAsync(string testId, string key) =>
+            _renderer.DispatchEventAsync(
+                _home.ComponentId,
+                "data-testid",
+                testId,
+                "onkeydown",
+                new KeyboardEventArgs { Key = key });
+
+        public Task WaitForAsync(string value) =>
+            BoundedWait.UntilAsync(
+                () => _renderer.Dispatcher.InvokeAsync(() => Html.Contains(value, StringComparison.Ordinal)),
+                value);
+
+        public Task WaitForGoneAsync(string value) =>
+            BoundedWait.UntilAsync(
+                () => _renderer.Dispatcher.InvokeAsync(() => !Html.Contains(value, StringComparison.Ordinal)),
+                $"removal of {value}");
+
+        public async ValueTask DisposeAsync()
+        {
+            await _renderer.DisposeAsync();
+            await _provider.DisposeAsync();
+        }
+    }
+
+    private sealed class StaticDashboardService(DashboardSnapshot snapshot) : IDashboardService
+    {
+        public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<DashboardSnapshot?>(snapshot);
+    }
+
+    private sealed class EmptyRunQueryService : IRunQueryService
+    {
+        public Task<RunDetail?> GetAsync(Guid runId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<RunDetail?>(null);
+    }
+
+    private static DashboardSnapshot BuildSnapshot(Guid projectId) => new(
+        projectId,
+        "Narrow project",
+        "/tmp/narrow-project",
+        "dev",
+        [
+            new AgentCard(
+                Guid.Parse("11111111-1111-4111-8111-111111111111"),
+                "Aria",
+                "Orchestrator",
+                "AR",
+                "#38bdf8",
+                AgentState.Idle,
+                null,
+                0,
+                null,
+                0m)
+        ],
+        [
+            new TaskCard(
+                Guid.Parse("33333333-3333-4333-8333-333333333333"),
+                "Narrow loop task",
+                "Orchestrator",
+                WorkItemStatus.Running,
+                1,
+                "Aria",
+                "AR",
+                "#38bdf8",
+                Now.AddMinutes(-5),
+                "A persisted task for the narrow doorway test.",
+                Now.AddHours(-1))
+        ],
+        new OpenCodeHealth(false, null, "offline"),
+        0,
+        new SupervisorSnapshot(false, string.Empty, "idle", null, null),
+        [new ProjectSummary(projectId, "Narrow project")]);
 
     private sealed class LoopPanelHost : IAsyncDisposable
     {

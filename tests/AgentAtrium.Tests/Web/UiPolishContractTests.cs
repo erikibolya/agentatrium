@@ -62,6 +62,11 @@ public sealed class UiPolishContractTests
 
         Assert.Contains("lg:hidden", drawer);
         Assert.Contains("data-testid=\"loop-drawer-toggle\"", drawer);
+        // Keyboard entry and exit: focus moves into the dialog, Escape closes it.
+        Assert.Contains("tabindex=\"-1\"", drawer);
+        Assert.Contains("autofocus", drawer);
+        Assert.Contains("@onkeydown=\"OnKeyDown\"", drawer);
+        Assert.Contains("Press Escape to close", drawer);
         Assert.Contains("<LoopPanel @ref=\"_panel\"", drawer);
         Assert.Contains("TestId=\"loop-panel-narrow\"", drawer);
         Assert.Contains("InputId=\"loop-limit-input-narrow\"", drawer);
