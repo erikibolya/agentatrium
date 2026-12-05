@@ -236,6 +236,7 @@ public sealed class HomeDeskNavigationTests
             services.AddSingleton<IDashboardService>(new FixedDashboardService(snapshot));
             services.AddSingleton<IRunQueryService>(new FakeRunQueryService());
             services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
+            services.AddSingleton<ITaskService>(new StubTaskService());
             services.AddSingleton<IProjectDirectory>(new EmptyProjectDirectory());
             services.AddSingleton(transcriptService);
             OfficeTestSupport.AddLoopServices(services);
