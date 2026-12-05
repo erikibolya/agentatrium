@@ -1360,6 +1360,27 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_RetryThatRestartsTheGatedLoop_SaysSo()
+    {
+        var snapshot = BuildBlockedSnapshot();
+        var retry = new RecordingTaskRetryService
+        {
+            Next = TaskRetryResult.Retried(BlockedTaskId, loopRestarted: true)
+        };
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot, snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            retry: retry);
+
+        await host.InvokeAsync(() => host.Page.RetryBlockedTaskAsync(snapshot.Tasks.Single()));
+
+        var rendered = WebUtility.HtmlDecode(host.Html);
+        Assert.Contains("the project loop restarted", rendered);
+        Assert.DoesNotContain("data-testid=\"board-error\"", host.Html);
+    }
+
+    [Fact]
     public async Task Home_BlockedTask_RetryFailureIsReportedAndThePanelStays()
     {
         var snapshot = BuildBlockedSnapshot();
@@ -1809,7 +1830,7 @@ public sealed class HomeLiveRenderingTests
             CancellationToken cancellationToken = default)
         {
             Calls.Add(taskId);
-            return Task.FromResult(Next.Succeeded ? TaskRetryResult.Retried(taskId) : Next);
+            return Task.FromResult(Next.Succeeded ? Next with { TaskId = taskId } : Next);
         }
     }
 
