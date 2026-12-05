@@ -97,8 +97,9 @@ run counts.
   `COPY_MENU_DELETE` (`project-card-delete`); it does not offer `COPY_MENU_ARCHIVE`.
 - Menu actions open the dialogs from §5. They never act immediately, even when the project is
   already stopped.
-- The card itself opens the active project board. An archived card opens the read-only project
-  overview (`/projects/{projectId}`), not the live board.
+- The card itself opens the active project board. An archived card never opens the live board: its
+  primary link opens the read-only run history (`/runs?project={projectId}`), and its Settings
+  link opens `/settings/{projectId}`.
 - An **archived** card shows the archived badge (`project-card-archived-badge`,
   `data-archived-at`) with `COPY_ARCHIVED_BADGE` and `COPY_ARCHIVED_SINCE`; an active card shows
   `COPY_STATUS_ACTIVE` and an archived card also carries `COPY_STATUS_ARCHIVED`. Status is always
@@ -463,8 +464,9 @@ While archived:
 - It is present under `/projects?filter=archived` with
   `data-testid="project-card-archived-badge"` (`data-archived-at`), `COPY_ARCHIVED_BADGE` and
   `COPY_ARCHIVED_SINCE`.
-- The read-only overview and settings page show the banner
-  (`project-archived-banner`, `COPY_ARCHIVED_BANNER`) and
+- The archived card, the `/settings/{projectId}` page and the `/runs?project={projectId}` history
+  convey the archived state with `COPY_ARCHIVED_BADGE` and `COPY_ARCHIVED_SINCE`; the settings page
+  shows the banner (`project-archived-banner`, `COPY_ARCHIVED_BANNER`) and
   `project-readonly-history` (`COPY_READONLY_HISTORY`). The board, office and review controls are
   not live: no Start/Pause/Resume/Stop, no approve/reject, no Retry prune, no task edits. The
   read-only region is `project-readonly`.
