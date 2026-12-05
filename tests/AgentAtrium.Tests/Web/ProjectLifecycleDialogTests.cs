@@ -236,6 +236,55 @@ public sealed class ProjectLifecycleDialogTests
         }
     }
 
+    [Fact]
+    public async Task DeleteDialog_ShowsTheResolvedDefaultWorktreeRootWhenNoneIsConfigured()
+    {
+        var service = new RecordingLifecycleService();
+        var (provider, renderer) = CreateRenderer(service);
+
+        await using (provider)
+        await using (renderer)
+        {
+            var project = ProjectOption() with { WorktreeRoot = null };
+            var component = await renderer.RenderAsync<ProjectLifecycleDialog>(
+                Parameters(project, ProjectLifecycleDialogAction.Delete, [], requiresReplacement: false, []));
+
+            var html = renderer.GetHtml(component.ComponentId);
+            Assert.Contains("2 worktrees under D:/repos/Alpha/.atrium/worktrees.", html);
+            Assert.DoesNotContain("2 worktrees under D:/repos/Alpha.", html);
+        }
+    }
+
+    [Fact]
+    public async Task DeleteDialog_EnterAfterABlockerDoesNotResendTheDelete()
+    {
+        const string serviceDetail = "Run 019a1b2c is Running for \"Fix login\". Stop the run and wait until it ends, or explicitly select cleanup.";
+        var service = new RecordingLifecycleService
+        {
+            DeleteResult = ProjectDeleteResult.Failure(ProjectLifecycleError.ActiveRun, serviceDetail)
+        };
+        var (provider, renderer) = CreateRenderer(service);
+
+        await using (provider)
+        await using (renderer)
+        {
+            var component = await RenderDeleteAsync(renderer, [], requiresReplacement: false);
+            await component.Component.SetNameAsync("Alpha");
+            await component.Component.ConfirmAsync();
+            Assert.Single(service.DeleteCalls);
+
+            // Enter must not clear the blocker and send a second delete.
+            await component.Component.HandleNameKeyDownAsync(new KeyboardEventArgs { Key = "Enter" });
+
+            var html = renderer.GetHtml(component.ComponentId);
+            Assert.Single(service.DeleteCalls);
+            Assert.Contains("data-reason=\"active_run\"", html);
+            Assert.Contains("data-testid=\"project-lifecycle-blocker\"", html);
+            Assert.DoesNotContain("data-testid=\"project-delete-confirm\"", html);
+            Assert.False(component.Component.CanConfirm);
+        }
+    }
+
     [Theory]
     [InlineData(
         ProjectLifecycleError.LiveLease,

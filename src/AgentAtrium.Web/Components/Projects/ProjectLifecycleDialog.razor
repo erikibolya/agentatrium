@@ -214,6 +214,14 @@
     [Parameter] public string? ReturnFocusId { get; set; }
 
     [Parameter] public EventCallback OnClose { get; set; }
+
+    /// <summary>
+    /// Raised for every typed refusal and for the post-commit cleanup warning. The page re-reads
+    /// the directory without closing the dialog, because the service can stop the loop or change
+    /// rows before it refuses.
+    /// </summary>
+    [Parameter] public EventCallback OnRefused { get; set; }
+
     [Parameter] public EventCallback<ProjectLifecycleDialogOutcome> OnCompleted { get; set; }
 
     private ElementReference _dialogElement;
@@ -233,7 +241,28 @@
 
     private ProjectArtifactCounts Counts => Project.Counts ?? new ProjectArtifactCounts(0, 0, 0, 0, 0, 0, 0, 0, 0);
 
-    private string WorktreeRoot => string.IsNullOrWhiteSpace(Project.WorktreeRoot) ? Project.RepoPath : Project.WorktreeRoot!;
+    /// <summary>
+    /// Mirrors the service's worktree-root resolution: an unset root means
+    /// <c>&lt;RepoPath&gt;/.atrium/worktrees</c> and a relative root is resolved against the
+    /// repository. Otherwise the copy would tell the human worktrees live in the checkout.
+    /// </summary>
+    private string WorktreeRoot
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(Project.WorktreeRoot))
+            {
+                return DisplayPath(Path.Combine(Project.RepoPath, ".atrium", "worktrees"));
+            }
+
+            var root = Project.WorktreeRoot.Trim();
+            return DisplayPath(Path.IsPathRooted(root)
+                ? root
+                : Path.Combine(Project.RepoPath, root));
+        }
+    }
+
+    private static string DisplayPath(string path) => path.Replace('\\', '/');
 
     private string TitleId => $"{DialogTestId}-title";
     private string DescriptionId => $"{DialogTestId}-description";
@@ -371,6 +400,7 @@
     public bool CanConfirm =>
         !_busy &&
         !_cleanupFailed &&
+        !IsBlocker &&
         (Action != ProjectLifecycleDialogAction.Delete || (NameMatches && ReplacementChosen));
 
     private bool IsBlocker => Action == ProjectLifecycleDialogAction.Delete &&
@@ -617,10 +647,15 @@
         return InvokeAsync(StateHasChanged);
     }
 
-    /// <summary>Test seam and the native Enter target; invalid input never sends a request.</summary>
-    public async Task ConfirmAsync()
+    /// <summary>
+    /// Test seam and the native Enter target; invalid input never sends a request. Marshal onto
+    /// the renderer so a callback to the owning page is invoked on its dispatcher.
+    /// </summary>
+    public Task ConfirmAsync() => InvokeAsync(ConfirmCoreAsync);
+
+    private async Task ConfirmCoreAsync()
     {
-        if (_busy || _cleanupFailed || !Open)
+        if (_busy || _cleanupFailed || IsBlocker || !Open)
         {
             return;
         }
@@ -667,6 +702,7 @@
         {
             _errorReason = "request_failed";
             _error = "The request failed before it reached the database. Nothing was changed.";
+            await OnRefused.InvokeAsync();
         }
         finally
         {
@@ -686,7 +722,7 @@
         var result = await Lifecycle.ArchiveAsync(Project.Id, ProjectLifecycleActors.Human);
         if (!result.Succeeded)
         {
-            Fail(result.Error, result.Message);
+            await FailAsync(result.Error, result.Message);
             return;
         }
 
@@ -723,10 +759,11 @@
                 _cleanupReplacementId = result.ReplacementProjectId;
                 _errorReason = ReasonFor(result.Error);
                 _error = _cleanupMessage;
+                await OnRefused.InvokeAsync();
                 return;
             }
 
-            Fail(result.Error, result.Message);
+            await FailAsync(result.Error, result.Message);
             return;
         }
 
@@ -742,7 +779,7 @@
         var result = await Lifecycle.RestoreAsync(Project.Id, ProjectLifecycleActors.Human);
         if (!result.Succeeded)
         {
-            Fail(result.Error, result.Message);
+            await FailAsync(result.Error, result.Message);
             return;
         }
 
@@ -753,16 +790,19 @@
             null));
     }
 
-    private void Fail(ProjectLifecycleError error, string? message)
+    private async Task FailAsync(ProjectLifecycleError error, string? message)
     {
         _cleanupFailed = false;
         _cleanupMessage = null;
         _cleanupReplacementId = null;
         _errorReason = ReasonFor(error);
         _error = DescribeFailure(error, message);
+        await OnRefused.InvokeAsync();
     }
 
-    public async Task CloseAsync()
+    public Task CloseAsync() => InvokeAsync(CloseCoreAsync);
+
+    private async Task CloseCoreAsync()
     {
         if (_busy)
         {

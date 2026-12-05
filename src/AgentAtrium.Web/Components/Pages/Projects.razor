@@ -87,6 +87,13 @@
                                         Archived
                                     </span>
                                 }
+                                else
+                                {
+                                    <span data-testid="project-card-active-badge"
+                                          class="rounded-full border border-[#34d399]/30 bg-[#34d399]/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-[#a7f3d0]">
+                                        Active
+                                    </span>
+                                }
                             </div>
                             <p class="mt-1 font-mono text-[11px] text-[#64748b]">@project.Id</p>
                             @if (project.IsArchived)
@@ -271,6 +278,7 @@
                             RequiresReplacement="@_requiresReplacement"
                             ReturnFocusId="@_returnFocusId"
                             OnClose="CloseDialog"
+                            OnRefused="RefreshAfterRefusal"
                             OnCompleted="CompleteDialogAsync" />
 </div>
 
@@ -434,10 +442,21 @@
         _error = null;
     }
 
-    private void CloseDialog()
+    /// <summary>
+    /// Re-read the directory while a refused dialog is still open. The service can stop the loop
+    /// before it refuses, so the cards behind the dialog must not stay stale.
+    /// </summary>
+    private async Task RefreshAfterRefusal()
+    {
+        await LoadAsync();
+        _directoryVersion++;
+    }
+
+    /// <summary>Close the dialog and re-read the directory so no stale card survives.</summary>
+    private async Task CloseDialog()
     {
         _dialogOpen = false;
-        _directoryVersion++;
+        await RefreshAsync();
     }
 
     private string MenuTriggerId(ProjectOption project) => $"project-card-menu-{project.Id}";

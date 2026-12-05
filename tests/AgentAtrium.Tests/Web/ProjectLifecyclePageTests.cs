@@ -49,6 +49,8 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         Assert.Contains($"data-project-id=\"{gamma.Id}\"", html);
         Assert.Contains("data-testid=\"project-card-menu\"", html);
         Assert.Contains("aria-haspopup=\"menu\"", html);
+        Assert.Matches("data-testid=\"project-card-active-badge\"[^>]*>\\s*Active\\s*</span>", html);
+        Assert.DoesNotContain("data-testid=\"project-card-archived-badge\"", html);
         Assert.Contains(">Alpha</option>", html);
         Assert.Contains(">Beta</option>", html);
         Assert.Contains(">Gamma</option>", html);
@@ -96,6 +98,8 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         html = renderer.GetHtml(page.ComponentId);
         Assert.Contains($"data-project-id=\"{alpha.Id}\"", html);
         Assert.Contains("data-testid=\"project-card-archived-badge\"", html);
+        Assert.Matches("data-testid=\"project-card-archived-badge\"[^>]*>\\s*Archived\\s*</span>", html);
+        Assert.DoesNotContain("data-testid=\"project-card-active-badge\"", html);
         Assert.Contains("data-archived-at=", html);
         Assert.Contains("data-testid=\"project-card-restore\"", html);
         Assert.Contains("Restore project", html);
@@ -384,6 +388,65 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task ProjectsPage_RefusedDeleteReReadsTheDirectoryWhileTheDialogStaysOpen()
+    {
+        var alpha = await SeedProjectAsync("Alpha", DateTimeOffset.UtcNow.AddDays(-2));
+        await SeedProjectAsync("Beta", DateTimeOffset.UtcNow.AddDays(-1));
+        var navigation = new StubNavigationManager();
+        var lifecycle = new RefusingLifecycleService(
+            ProjectLifecycleError.ActiveRun,
+            "Run 019a1b2c is Running for \"Fix login\". Stop the run and wait until it ends, or explicitly select cleanup.");
+        await using var provider = CreateProvider(navigation, lifecycleOverride: lifecycle);
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var page = await renderer.RenderAsync<Projects>(ParameterView.Empty);
+        await WaitForActiveAsync(page.Component, 2);
+        await page.Component.RefreshUiAsync();
+
+        page.Component.OpenDelete(page.Component.ActiveProjects.Single(project => project.Id == alpha.Id));
+        await page.Component.RefreshUiAsync();
+        await page.Component.Dialog!.SetNameAsync("Alpha");
+
+        // The supervisor stopped the loop and the row changed while the confirmation was open.
+        // The refusal must trigger a directory re-read even before the human closes the dialog.
+        await using (var db = Database.CreateDbContext())
+        {
+            var stored = await db.Projects.SingleAsync(project => project.Id == alpha.Id);
+            stored.Name = "Alpha renamed";
+            await db.SaveChangesAsync();
+        }
+
+        await page.Component.Dialog!.ConfirmAsync();
+        await page.Component.RefreshUiAsync();
+
+        Assert.Single(lifecycle.DeleteCalls);
+        var html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-testid=\"project-delete-dialog\"", html);
+        Assert.Contains("data-reason=\"active_run\"", html);
+        Assert.Contains("data-testid=\"project-lifecycle-blocker\"", html);
+        Assert.Contains("Alpha renamed", html);
+        Assert.Equal("Alpha renamed", page.Component.ActiveProjects.Single(project => project.Id == alpha.Id).Name);
+
+        // Closing the refused dialog re-reads once more, so an external change after the refusal
+        // is also reflected and no stale card survives.
+        await using (var db = Database.CreateDbContext())
+        {
+            var stored = await db.Projects.SingleAsync(project => project.Id == alpha.Id);
+            stored.Name = "Alpha closed";
+            await db.SaveChangesAsync();
+        }
+
+        await page.Component.Dialog!.CloseAsync();
+        await page.Component.RefreshUiAsync();
+
+        html = renderer.GetHtml(page.ComponentId);
+        Assert.DoesNotContain("data-testid=\"project-delete-dialog\"", html);
+        Assert.Contains("Alpha closed", html);
+        Assert.Equal("Alpha closed", page.Component.ActiveProjects.Single(project => project.Id == alpha.Id).Name);
+        Assert.Equal(2, page.Component.ActiveProjects.Count);
+    }
+
+    [Fact]
     public async Task ProjectsPage_LastActiveArchiveMenuIsDisabledWithTheReason()
     {
         var only = await SeedProjectAsync("Only project", DateTimeOffset.UtcNow.AddDays(-2));
@@ -638,7 +701,8 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
     private ServiceProvider CreateProvider(
         StubNavigationManager navigation,
         FakeJSRuntime? js = null,
-        bool cleanupFailure = false)
+        bool cleanupFailure = false,
+        IProjectLifecycleService? lifecycleOverride = null)
     {
         var factory = Database.CreateFactory();
         var services = new ServiceCollection();
@@ -653,10 +717,17 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         services.AddSingleton<IOpenCodeClient, NoOpenCodeClient>();
         services.AddSingleton<IOpenCodeRunApi, NoOpenCodeRunApi>();
         services.AddSingleton<ProjectLifecycleService>();
-        services.AddSingleton<IProjectLifecycleService>(provider =>
-            cleanupFailure
-                ? new CleanupFailedLifecycleService(provider.GetRequiredService<ProjectLifecycleService>())
-                : provider.GetRequiredService<ProjectLifecycleService>());
+        if (lifecycleOverride is not null)
+        {
+            services.AddSingleton(lifecycleOverride);
+        }
+        else
+        {
+            services.AddSingleton<IProjectLifecycleService>(provider =>
+                cleanupFailure
+                    ? new CleanupFailedLifecycleService(provider.GetRequiredService<ProjectLifecycleService>())
+                    : provider.GetRequiredService<ProjectLifecycleService>());
+        }
         services.AddSingleton<IProjectDirectory, ProjectDirectory>();
         services.AddSingleton<WorkerRegistryService>();
         services.AddSingleton<IProjectService, ProjectService>();
@@ -740,6 +811,37 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
                 result.ReplacementProjectId);
         }
     }
+
+    private sealed class RefusingLifecycleService(ProjectLifecycleError error, string message) : IProjectLifecycleService
+    {
+        public List<DeleteAttempt> DeleteCalls { get; } = [];
+
+        public Task<ProjectArchiveResult> ArchiveAsync(
+            Guid projectId,
+            string actor,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectArchiveResult.Failure(error, message));
+
+        public Task<ProjectRestoreResult> RestoreAsync(
+            Guid projectId,
+            string actor,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ProjectRestoreResult.Failure(error, message));
+
+        public Task<ProjectDeleteResult> DeleteAsync(
+            Guid projectId,
+            string actor,
+            string confirmation,
+            Guid? replacementProjectId = null,
+            ProjectCleanupOptions? cleanupOptions = null,
+            CancellationToken cancellationToken = default)
+        {
+            DeleteCalls.Add(new DeleteAttempt(projectId, confirmation));
+            return Task.FromResult(ProjectDeleteResult.Failure(error, message));
+        }
+    }
+
+    private sealed record DeleteAttempt(Guid ProjectId, string Confirmation);
 
     private sealed class NoOpenCodeClient : IOpenCodeClient
     {
