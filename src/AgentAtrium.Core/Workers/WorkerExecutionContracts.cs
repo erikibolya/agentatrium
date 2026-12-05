@@ -44,6 +44,18 @@ public sealed record WorkerMergeRequest(
     string ExpectedCommitSha,
     string? Message);
 
+/// <summary>Asks the worker to integrate its default branch into the run worktree.</summary>
+public sealed record WorkerIntegrationRequest(
+    WorkerProjectRef Project,
+    WorktreeHandle Handle,
+    string ExpectedCommitSha,
+    WorktreeIntegrationStrategy Strategy);
+
+/// <summary>Asks the worker to reset a run branch to the reviewed commit.</summary>
+public sealed record WorkerResetRequest(
+    WorktreeHandle Handle,
+    string CommitSha);
+
 /// <summary>Branch deletion request for a worker-owned repository.</summary>
 public sealed record WorkerDeleteBranchRequest(
     WorkerProjectRef Project,

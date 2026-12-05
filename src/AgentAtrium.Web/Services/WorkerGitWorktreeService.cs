@@ -177,37 +177,33 @@ public sealed class WorkerGitWorktreeService(
         WorktreeHandle handle,
         string expectedCommitSha,
         WorktreeIntegrationStrategy strategy,
-        CancellationToken cancellationToken = default)
-    {
-        if (handle.WorkerId is not null)
-        {
-            throw new WorktreeException(
-                WorktreeFailureReason.MergeFailed,
-                "Automatic conflict integration is only supported when the run worktree is local to the supervisor.");
-        }
-
-        return local.IntegrateDefaultBranchAsync(
-            project,
-            handle,
-            expectedCommitSha,
-            strategy,
-            cancellationToken);
-    }
+        CancellationToken cancellationToken = default) =>
+        handle.WorkerId is { } workerId
+            ? RemoteAsync<WorktreeIntegrationResult>(
+                workerId,
+                WorkerCommandKinds.GitIntegrateDefaultBranch,
+                new WorkerIntegrationRequest(ToRef(project), handle, expectedCommitSha, strategy),
+                GitTimeout,
+                cancellationToken)
+            : local.IntegrateDefaultBranchAsync(
+                project,
+                handle,
+                expectedCommitSha,
+                strategy,
+                cancellationToken);
 
     public Task ResetToCommitAsync(
         WorktreeHandle handle,
         string commitSha,
-        CancellationToken cancellationToken = default)
-    {
-        if (handle.WorkerId is not null)
-        {
-            throw new WorktreeException(
-                WorktreeFailureReason.MergeFailed,
-                "Resetting a run branch after an integration attempt is only supported on a local run worktree.");
-        }
-
-        return local.ResetToCommitAsync(handle, commitSha, cancellationToken);
-    }
+        CancellationToken cancellationToken = default) =>
+        handle.WorkerId is { } workerId
+            ? RemoteVoidAsync(
+                workerId,
+                WorkerCommandKinds.GitResetToCommit,
+                new WorkerResetRequest(handle, commitSha),
+                GitTimeout,
+                cancellationToken)
+            : local.ResetToCommitAsync(handle, commitSha, cancellationToken);
 
     public Task<bool> DeleteBranchAsync(
         Project project,

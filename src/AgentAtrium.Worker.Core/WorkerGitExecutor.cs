@@ -107,6 +107,26 @@ public sealed class WorkerGitExecutor : IWorkerCommandExecutor
                     cancellationToken);
                 return Serialize(result);
             }
+            case WorkerCommandKinds.GitIntegrateDefaultBranch:
+            {
+                var payload = Deserialize<WorkerIntegrationRequest>(payloadJson);
+                var result = await _worktrees.IntegrateDefaultBranchAsync(
+                    ToProject(payload.Project),
+                    ToHandle(payload.Handle),
+                    payload.ExpectedCommitSha,
+                    payload.Strategy,
+                    cancellationToken);
+                return Serialize(result);
+            }
+            case WorkerCommandKinds.GitResetToCommit:
+            {
+                var payload = Deserialize<WorkerResetRequest>(payloadJson);
+                await _worktrees.ResetToCommitAsync(
+                    ToHandle(payload.Handle),
+                    payload.CommitSha,
+                    cancellationToken);
+                return "null";
+            }
             case WorkerCommandKinds.GitDeleteBranch:
             {
                 var payload = Deserialize<WorkerDeleteBranchRequest>(payloadJson);
