@@ -1,9 +1,10 @@
 {
   "pack": "AgentAtrium Office Pack",
-  "version": "1.0.0",
-  "author": "AgentAtrium contributors (Erik Ibolya)",
-  "licence": "MIT",
-  "source": "web/tools/generate-office-assets.py",
+  "version": "2.0.0",
+  "author": "AgentAtrium contributors; furniture, floors and props by Coppercrumb",
+  "licence": "MIT for the code and original AgentAtrium art; Coppercrumb art used under the purchased licence",
+  "credit": "Furniture, floors and props: Cozy Office & Workplace by Coppercrumb (https://coppercrumb.itch.io/cozy-office-workplace), used under the purchased licence. Re-composed for AgentAtrium.",
+  "source": "web/tools/import-coppercrumb-assets.py",
   "characterCell": {
     "width": 32,
     "height": 48,
@@ -30,7 +31,7 @@
       "file": "room-shell.png",
       "width": 1440,
       "height": 810,
-      "sha256": "46bea93bed610c7cacef25105fde1e26ea93076ed2fd765376b85088b43443af"
+      "sha256": "dc719825327219ee911000a153400f2f201bdd6229efb2cedc1c378b99d626ff"
     },
     {
       "file": "characters.png",
@@ -40,93 +41,93 @@
     },
     {
       "file": "desk.png",
-      "width": 150,
-      "height": 54,
-      "sha256": "1f0782854f58bfe9005f652eb538bc019718b93377cdac9de4f9de8bd31a826d"
+      "width": 48,
+      "height": 32,
+      "sha256": "7d0b46624bb140a971361d7a2d5908e8d0c20d215b77dee5046c22145f20e3ea"
     },
     {
       "file": "chair.png",
-      "width": 36,
-      "height": 42,
-      "sha256": "f292c7155fd25a42be0843bc533e20caf874cf6e6bac61cbd8692974edb1ef11"
+      "width": 16,
+      "height": 32,
+      "sha256": "c919fdf22b64f018602b22235c6d767ba8673911493815e641842506b5e56344"
     },
     {
       "file": "sofa.png",
-      "width": 110,
-      "height": 52,
-      "sha256": "e4e44b7dfe5b7d92e7361174835299f1600a29cc5aafd8fb21b7ef6fa9dbf2a9"
+      "width": 64,
+      "height": 32,
+      "sha256": "b0c0946edf85a524fe7e171d9a02b95b9e457505b0e09a994c5b7c9e9c929e55"
     },
     {
       "file": "bookshelf.png",
-      "width": 56,
-      "height": 76,
-      "sha256": "40185d374b3ad9bcd64405852fe41dab093fe8f06a4889f0825db3b516788f7d"
+      "width": 32,
+      "height": 48,
+      "sha256": "673ee0fb2355c98dc30a1b1e3c91b1f09309c2a5c0ee760d00a4bc7e3d2e60b6"
     },
     {
       "file": "plant.png",
-      "width": 30,
-      "height": 52,
-      "sha256": "b7c85358305602074fa174bf4d8b9f8693de33145d15188bb0be0f8ae0e542fe"
+      "width": 32,
+      "height": 48,
+      "sha256": "4b2e0d3a143c5744fddf455bada421d3b707234867a42562b4eb9acddaaafa22"
     },
     {
       "file": "coffee-table.png",
-      "width": 50,
-      "height": 24,
-      "sha256": "beb5b6d75261659b2e3a006b45026df5f7948e12925330ac340c552567fc7a95"
+      "width": 32,
+      "height": 32,
+      "sha256": "60ca4a760824b3084f4695ef38fbc7bc45864679581cd99320cab6e20e29d957"
     },
     {
       "file": "coffee-machine.png",
-      "width": 34,
-      "height": 44,
-      "sha256": "520f4dffecf9a72000bfef225eefdd128f392c5d6f87391f622c497604db3e00"
+      "width": 16,
+      "height": 32,
+      "sha256": "e4143d0f7c65caf3dedaff7123d8cbb967f183fd707369c0f963f8de6f142611"
     },
     {
       "file": "counter.png",
-      "width": 120,
-      "height": 46,
-      "sha256": "6c687ce2a0d87598e972fdcdd04f0a0d83ce518d99d2d635a5a0a41a5668625f"
+      "width": 48,
+      "height": 32,
+      "sha256": "564cee128621d5f6c939ded188a776b8fa2a0318650b988a2a0aa463ac75bc0b"
     },
     {
       "file": "fridge.png",
-      "width": 36,
-      "height": 68,
-      "sha256": "f706ff5ea1164c4d0e3a6210cff46bfeb45b25199236269f5b75a2eabba8d0a3"
+      "width": 32,
+      "height": 48,
+      "sha256": "0cb9a3428ba59cb5d050a76a7ccbbc06666cda6218b4aeae9067ab6459ad9706"
     },
     {
       "file": "vending-machine.png",
-      "width": 36,
-      "height": 68,
-      "sha256": "5fa95e5a13273ddbdecce31cb11238255d04cd650244fb755b280c5e5e71c03d"
+      "width": 32,
+      "height": 48,
+      "sha256": "8e5e224d6bbc971e15e9d8c9b220f73913dae6f8ee6b9d9b3686806cfe191150"
     },
     {
       "file": "water-cooler.png",
-      "width": 22,
+      "width": 16,
       "height": 48,
-      "sha256": "878cef5090fb4a7e649b2244fb8a395ec4f324d581f1937c607cc758b746390a"
+      "sha256": "36c1a1390de0c6a30ac9511119eb03d1b8db9929860fee9c8f2c51ce0d07c8bf"
     },
     {
       "file": "whiteboard.png",
-      "width": 90,
-      "height": 56,
-      "sha256": "b2fb294cd967731cd337748e870605aec9d1c461b778d9317e11e47216538d34"
+      "width": 64,
+      "height": 32,
+      "sha256": "66821952b1e717a46adc521dcb983a7446fc9ca9261f8baeacd3c8e13f1e0888"
     },
     {
       "file": "meeting-table.png",
-      "width": 120,
-      "height": 52,
-      "sha256": "377fb4bec4f7f71589251d9e7bf974ed211072b9ea89f8adccc64ac92de540f1"
+      "width": 96,
+      "height": 48,
+      "sha256": "2b8c8c8211dd9cb6086a61b18ab53b3bca26b336f965a81fc34f5980e3887ca9"
     },
     {
       "file": "table-tennis.png",
-      "width": 110,
-      "height": 76,
-      "sha256": "a9662f5f43cbf2ae7017950a6e4d103be2e3373b03ea419e514e11e8550ccac8"
+      "width": 64,
+      "height": 48,
+      "sha256": "13fd1b35489e412ece1df62191dc9e52c9c1cd2255b8b7fe56f9663726b88b86"
     },
     {
       "file": "window.png",
-      "width": 100,
-      "height": 50,
-      "sha256": "493914a88dfdc9d95bb858585726cd7b0e583ebb2e05fa8821b95dce4d665c01"
+      "width": 48,
+      "height": 32,
+      "sha256": "b129d19bfe5a59122b352b5135b52e39764ad863881768cdac90ee122da125f6"
     },
     {
       "file": "clock.png",

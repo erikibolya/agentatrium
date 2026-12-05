@@ -145,7 +145,7 @@ const FURNITURE: Furniture[] = [
   { name: "whiteboard", x: 1140, y: 150 },
   { name: "meeting-table", x: 1160, y: 290 },
   { name: "plant", x: 1080, y: 290 },
-  { name: "plant", x: 1380, y: 240 }
+  { name: "plant", x: 1370, y: 240 }
 ];
 
 const PALETTE = {
@@ -723,15 +723,16 @@ function drawDesk(scene: Container, current: Session, desk: OfficeDesk, x: numbe
 
   rect(scene, x + 8, y + DESK_HEIGHT + 4, DESK_WIDTH - 16, 8, PALETTE.ink, 0.12);
 
-  // Chair behind the agent.
-  addSprite(scene, current, "chair", x + 92, y - 2);
+  // Chair behind the agent. The pack desk is 96 px wide at 2x and is centred in the
+  // 300 px pod; the character sits on the desk centre line.
+  addSprite(scene, current, "chair", x + 134, y - 22);
 
   if (desk.atDesk && agent) {
     const variant = variantFor(agent.id);
     const frames = stateFrames(desk.state);
-    const sprite = addCharacter(scene, current, variant, frames.frames[0], x + 112, y + 42, false);
+    const sprite = addCharacter(scene, current, variant, frames.frames[0], x + 150, y + 42, false);
     if (sprite) {
-      badge(scene, agent, x + 112, y + 42);
+      badge(scene, agent, x + 150, y + 42);
       current.animations.push((seconds) => {
         const nextFrame = frames[Math.floor(seconds * frames.rate) % frames.frames.length];
         const texture = characterFrame(current, variant, nextFrame);
@@ -743,7 +744,7 @@ function drawDesk(scene: Container, current: Session, desk: OfficeDesk, x: numbe
     }
   }
 
-  addSprite(scene, current, "desk", x, y);
+  addSprite(scene, current, "desk", x + 102, y);
 
   // Desk plaque with the full state, name and role. The canvas may truncate; the HTML roster
   // and the title carry the full persisted text.

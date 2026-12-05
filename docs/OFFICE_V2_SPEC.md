@@ -35,7 +35,10 @@ session that the same snapshot already points at.
 - A general chat product. The live desk has no message input.
 - Meeting orchestration. See `docs/MEETING.md`.
 - A second dashboard read, a demo fallback, or client-invented agent states.
-- External sprite packs in the default build. Every default asset stays original procedural art.
+- Unlicensed or unreviewed external sprite packs. The default build may use a licensed pack only
+  when its commercial-use and distribution terms are recorded in `docs/ASSET_LICENCES.md` and it is
+  credited. The current build uses the purchased Coppercrumb pack for floors, rugs, furniture and
+  windows; characters and state chrome remain AgentAtrium.
 
 ## 2. Art direction
 
@@ -60,15 +63,17 @@ The floor is a **warm retro operations room**, not a game level:
   on a 4 px grid; camera translation is rounded to whole device pixels.
 - PixiJS is created with `antialias: false`, `roundPixels: true` and integer zoom steps for the
   toolbar (+ / -). Wheel zoom may be continuous but must settle on a sharp scale.
-- One scene palette: at most 32 base colours plus the seven state accents. Dither only for rug
-  texture, wall shade and window light. No photographic textures, gradient meshes or blur.
+- The AgentAtrium chrome, characters and state accents keep the existing palette. The licensed
+  Coppercrumb environment art keeps its own palette; it is credited, and the composition stays
+  warm and muted so the room reads as one scene. No photographic textures, gradient meshes or blur.
 - Characters are small chibi sprites, roughly 16 x 24 design pixels, with a 1 px dark outline on
   the silhouette. Skin and hair variants are seeded from the agent id (as in v1); the agent's
   `AgentCard.Color` appears only as a small accent (scarf, mug, desk mat), never as the whole body.
 - Furniture silhouettes are generic office archetypes: desk, monitor, keyboard, chair, sofa,
   bookshelf, coffee table, kitchen counter, fridge, coffee machine, whiteboard, meeting table,
-  plant, rug, water cooler, table-tennis table. Do not reproduce a specific third-party sprite,
-  room layout or character design. See section 3.
+  plant, rug, water cooler, table-tennis table. The current licensed pack supplies the floor,
+  rug, furniture and window sprites; do not reproduce a third-party sprite outside that recorded
+  licence. See section 3.
 - No emoji inside the canvas. State chips, plaques and labels use a pixel-friendly monospace face.
   The default build uses the system monospace stack; a bundled pixel font requires a licence row
   under section 3 first.
@@ -198,6 +203,11 @@ The following are **not allowed**, without exception:
 - AI-generated art with unclear provider terms, or generated in the style of a named living
   artist or a specific commercial game.
 
+The purchased Coppercrumb pack is the recorded exception: the author granted written permission for
+modification, derivative works and public distribution, and the pack licence permits use and
+distribution as part of the project. The raw pack is not redistributed. See
+`docs/ASSET_LICENCES.md` and `docs/OFFICE_ASSETS.md`.
+
 When in doubt, do not add the asset. The default is original procedural art, which has no licence
 question at all.
 
@@ -241,12 +251,14 @@ licence token (`AGPL`, `GPL`, `NC`, `ND`, `SA`, `non-commercial`, `personal use`
 
 | id | file | source | author | licence | attribution |
 |---|---|---|---|---|---|
-| `office-procedural-v2` | `web/src/office-pixel.ts` | original | AgentAtrium contributors | MIT (repository licence) | none |
+| `office-original` | `src/AgentAtrium.Web/wwwroot/office/characters.png`, `clock.png`, `web/src/office-pixel.ts` | original | AgentAtrium contributors | MIT (repository licence) | none |
+| `coppercrumb-office` | `src/AgentAtrium.Web/wwwroot/office/*.png` (composed scene assets) | https://coppercrumb.itch.io/cozy-office-workplace | Coppercrumb | `LicenseRef-Coppercrumb-Purchased` | “Furniture, floors and props: Cozy Office & Workplace by Coppercrumb (https://coppercrumb.itch.io/cozy-office-workplace), used under the purchased licence. Re-composed for AgentAtrium.” |
 | `app-ui` | `src/AgentAtrium.Web/**`, `web/src/app.css` | original | AgentAtrium contributors | MIT | none |
 
-There are **no external art assets** in the office today. Every shape, character, room, rug and
-piece of furniture is drawn with PixiJS `Graphics` in `web/src/office-pixel.ts`. Adding the first
-external asset requires the registry above.
+The office now uses the purchased Coppercrumb pack for floors, rugs, furniture and windows. The
+characters, clock, plaques and state chrome remain AgentAtrium art. The raw pack is not
+redistributed; only the composed scene assets are committed. `docs/ASSET_LICENCES.md` is the
+registry, and `docs/OFFICE_ASSETS.md` carries the per-file hashes and modification record.
 
 ### 3.6 Attribution
 
@@ -254,6 +266,8 @@ external asset requires the registry above.
 - External assets that require attribution get an exact line in `THIRD_PARTY_NOTICES.md` and, when
   the licence requires it, a visible credit in the app (an About/Credits surface; not inside the
   canvas unless the licence demands it).
+- The current Coppercrumb credit is in `THIRD_PARTY_NOTICES.md`, `docs/ASSET_LICENCES.md` and the
+  runtime manifest even though the licence marks credit as appreciated rather than required.
 - Do not bury an attribution in a commit message or a code comment only.
 
 ## 4. Desk layout rule

@@ -4,9 +4,12 @@ Status: **integrated into Home** as the Office tab. `/office-preview` remains a 
 preview of the same component for layout work and for links that already point at it. There is
 only one office implementation.
 
-The floor uses the original **AgentAtrium Office Pack v1**. Its source, licence, attribution and
-file hashes are in [OFFICE_ASSETS.md](OFFICE_ASSETS.md). The meeting room is decoration; see
-[MEETING.md](MEETING.md).
+The floor uses **AgentAtrium Office Pack v2**. The room layout, desks, plaques, state chrome and
+characters are original AgentAtrium work; the floors, rugs, furniture and windows are composed from
+the purchased **Cozy Office & Workplace** pack by Coppercrumb and credited in
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). The source, licence, attribution and file
+hashes are in [OFFICE_ASSETS.md](OFFICE_ASSETS.md) and [ASSET_LICENCES.md](ASSET_LICENCES.md). The
+meeting room is decoration; see [MEETING.md](MEETING.md).
 
 ## Components
 
@@ -32,7 +35,10 @@ file hashes are in [OFFICE_ASSETS.md](OFFICE_ASSETS.md). The meeting room is dec
 - `web/src/office-pixel.ts` — asset scene, sprites, camera, input and JS payload consumption.
   Bundled by `npm run build:js` to `wwwroot/js/office-pixel.js`.
 - `web/src/office-idle.ts` — presentation-only idle slot selection and activity/sprite mapping.
-- `web/tools/generate-office-assets.py` — deterministic generator for every committed sprite.
+- `web/tools/import-coppercrumb-assets.py` — composes the v2 scene assets from the purchased
+  Coppercrumb pack. The raw pack stays outside the repository.
+- `web/tools/generate-office-assets.py` — legacy v1 procedural generator for the characters and the
+  fallback art. Do not run it over the v2 assets; it would revert the pack composition.
 
 The old `OfficeView.razor`, `web/src/office.ts`, `wwwroot/js/office.js` and
 `OfficeViewRenderingTests` are removed. There is no second canvas path.
@@ -63,8 +69,10 @@ evidence separately from `TaskCard.LatestRun`.
 ## Scene and behaviour
 
 - The room shell, floor tiles, rugs, furniture and characters are loaded from
-  `wwwroot/office/*.png` with nearest-neighbour scaling. The canvas still draws only labels,
-  selection rings, chips and the optional empty-state fallback.
+  `wwwroot/office/*.png` with nearest-neighbour scaling. The floors, rugs, furniture and windows
+  are composed from the credited Coppercrumb pack; the characters, clock, plaques and state chrome
+  are AgentAtrium art. The canvas still draws only labels, selection rings, chips and the optional
+  empty-state fallback.
 - The scene contains a lounge (bookshelf, sofa, coffee table, plant), a kitchen (counter, coffee
   machine, fridge, vending machine, water cooler), a recreation corner with a table-tennis table,
   a meeting room and plants. The meeting room is visibly labelled
@@ -144,6 +152,8 @@ refresh reaches the scene without a new snapshot.
   empty states, no invented sections.
 - `OfficePreviewPageTests` — the preview route, real persisted snapshot and run evidence, empty
   database, first read failure and paused last-good update.
+- `OfficeAssetManifestTests` — the v2 pack name, credit, file dimensions and SHA-256 for every
+  committed scene sprite.
 - `UiPolishContractTests` — the palette/typography doc, generated CSS tokens, canvas dimensions,
   split hit regions and the `/office` route.
 - `web/test/office-geometry.test.mjs` — real click resolution per pod row (desk, plaque and bubble),

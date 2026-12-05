@@ -123,6 +123,14 @@ docs/
 
 The interaction idea — an office where agents sit at desks and the room is the status board — is inspired by [My Virtual Office](https://github.com/eliautobot/my-virtual-office). AgentAtrium is an independent implementation; it does not copy My Virtual Office code or assets. My Virtual Office is AGPL-3.0; AgentAtrium is MIT.
 
+## Third-party art
+
+The office floors, rugs, furniture and windows are composed from the purchased **Cozy Office &
+Workplace** pack by **Coppercrumb**. The pack is credited in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and recorded in
+[docs/ASSET_LICENCES.md](docs/ASSET_LICENCES.md); the raw pack is not redistributed.
+
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT for the AgentAtrium code and original art. See [LICENSE](LICENSE). Third-party art is covered by
+the notices above.
