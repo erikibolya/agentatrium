@@ -1081,3 +1081,9 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Delete race guard | Start a run after the delete preflight | A run that starts between the preflight and the row delete is caught by the re-check under the project/task row locks: typed `ActiveRun` refusal, the loop is Stopped, and every row stays |
 | Human-only lifecycle | Call archive, restore or delete with a non-human actor | Typed `HumanOnly` refusal before any read or write; project, loop and rows are unchanged |
 | Project archive migration | Migrate a fresh database and the Initial schema with rows | `Projects.ArchivedAt` is a nullable `timestamp with time zone`, existing rows read `null`, the partial `ix_projects_archived_at` index exists, and the Down migration removes both |
+
+The `/projects` card menu and `/settings/{projectId}` Danger zone in `docs/PROJECT_LIFECYCLE.md`
+are specified but not implemented. Their archive, restore and delete dialogs, last-active guard,
+blocker copy, keyboard/ARIA behaviour and `data-testid` contract will add rendered-page/Playwright
+coverage when the UI ships; the backend rows above prove the persisted states and refusals those
+surfaces will read.

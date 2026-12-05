@@ -361,7 +361,7 @@ WHERE "Id" = (
 RETURNING *;
 ```
 
-`DapperTaskQueue.TryClaimAsync` runs that statement in a transaction and returns a `TaskClaim` with the task, its incremented attempt and the lease. Priority 1 is the highest; equal priorities go to the oldest `CreatedAt`, and `Id` is the final deterministic tie-break. The project id is part of the query so the claim can use `ix_tasks_claim`, whose leading column is `ProjectId`.
+`DapperTaskQueue.TryClaimAsync` runs that statement in a transaction and returns a `TaskClaim` with the task, its incremented attempt and the lease. Priority 1 is the highest; equal priorities go to the oldest `CreatedAt`, and `Id` is the final deterministic tie-break. The project id is part of the query so the claim can use `ix_tasks_claim`, whose leading column is `ProjectId`. The shipped claim, `CountReadyAsync` and `GetNextReadyAtAsync` also carry the archived-project guard `AND EXISTS (SELECT 1 FROM "Projects" AS p WHERE p."Id" = @projectId AND p."ArchivedAt" IS NULL)`, so an archived project hands out no work even when its loop row still says `Running`.
 
 Dependencies and work scope are part of the claim predicate, not a post-claim filter:
 
@@ -396,7 +396,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 
 `Down` reverses only the schema. It does not undo the repair (attempt renumbering, reconciled `Attempts`, superseded statuses/summaries or expired approvals), and the dropped columns lose their values; take a backup before downgrading a real installation.
 
-The M4 project lifecycle adds `LifecycleState` (`Active`, `Archived`, `Deleting`), `LifecycleChangedAt`, `LifecycleChangedBy`, `DeleteRequestedAt`, `DeletePhase`, `DeleteHeartbeatAt` and `DeleteError` to `Projects`, plus an append-only `ProjectLifecycleEvents` table (`Id`, `ProjectId`, `ProjectName`, `Action`, `Actor`, `OccurredAt`, `DetailJson`). Its `ProjectId` deliberately has no foreign key, so a content-free audit receipt survives the permanent delete. `Agents` is the table name; `AgentInstance` is the EF Core entity mapped to it.
+The M4 project lifecycle adds `Projects.ArchivedAt` (nullable `timestamp with time zone`, `null` = active) and the partial index `ix_projects_archived_at` (`WHERE "ArchivedAt" IS NULL`). It adds no other lifecycle columns and no audit table: an archived project is a normal row with a non-null timestamp, and a permanent delete removes the row. `Agents` is the table name; `AgentInstance` is the EF Core entity mapped to it.
 
 ## 11. UI
 
@@ -453,44 +453,53 @@ The M4 project lifecycle adds `LifecycleState` (`Active`, `Archived`, `Deleting`
 
 ### Project lifecycle (M4+)
 
-A project is `Active`, `Archived` or, while a confirmed delete is running, `Deleting`. Archive and
+A project is **active** while `Projects.ArchivedAt IS NULL` and **archived** when it is set. A
+permanent delete removes the row; there is no persisted `Deleting` state. Archive, restore and
 delete are human-only owner actions on the LAN/VPN control surface; agents, the supervisor and API
-clients cannot invoke them. Both are reachable from the `/projects` card menu and the
-`/settings/{projectId}` Danger zone.
+clients cannot invoke them. The backend lives in `ProjectLifecycleService`; the `/projects` card
+menu, the `/settings/{projectId}` Danger zone and their dialogs are specified in
+`docs/PROJECT_LIFECYCLE.md` and are not implemented yet.
 
-- **Archive** stops the loop and hides the project from the switcher and board/office default. It
-  keeps tasks, runs, agents, approvals, evidence, intake files, worktrees and branches as
-  read-only history. It is reversible through `Restore project`; restore leaves the loop stopped
-  until a human presses Start.
-- **Delete** is permanent. It requires typing the exact project name and shows the rows, worktrees,
+- **Archive** refuses the last active project (`LastActiveProject`: at least one project must stay
+  active). Otherwise it stops a Running or Paused loop as a human (`StoppedByHuman`, actor
+  `human`) and sets `ArchivedAt`. It keeps tasks, runs, agents, approvals, evidence, intake files,
+  worktrees and branches as read-only history and hides the project from the switcher and
+  board/office default. It is reversible through `Restore project`; restore clears `ArchivedAt`
+  and leaves the loop stopped until a human presses Start. A run already in flight finishes and
+  stays in the history; archive does not need to be idle because it removes nothing.
+- **Delete** is permanent. It requires typing the exact project name and lists the rows, worktrees,
   local `atrium/<taskId>` branches, `.atrium/evidence/<runId>` and `.atrium/intake/<taskId>` that
-  will be removed. When it is the last active project, a required replacement picker chooses the
-  next board project (restoring an archived choice) or explicitly leaves the atrium empty.
+  will be removed. A live run, live lease or active OpenCode session refuses the default delete
+  before any change; the dialog lists each blocker with recovery copy. When the target is the last
+  active project, a required replacement picker chooses another existing project, which must be
+  archived and is restored in the same transaction. There is no "leave the atrium empty" choice:
+  a sole active project cannot be deleted until another project exists. A sole archived project
+  may be deleted without a replacement.
+- A delete is not one vague "delete everything" call. The service validates the actor, exact name
+  and replacement, stops the loop, validates every recorded path, locks the project and its task
+  rows, re-checks active work under the lock, fails only pending worker commands that name this
+  project, removes the rows child-first (`Approvals`, `RunEvents`, `Runs`, `TaskItems`, `Agents`,
+  `ProjectLoops`, `Projects`), restores the chosen replacement and commits. Only then does it
+  remove the recorded worktrees, `atrium/` branches, evidence and intake folders. A cleanup
+  failure after the row commit is reported with the failed paths; the project rows are already
+  gone and the checkout is untouched.
 - The repository checkout at `Project.RepoPath`, its `.git` directory and files AgentAtrium did not
   create are **never** deleted. Delete removes only recorded project artifacts after path
   containment checks; no `rm -rf` of the repository, `git clean` or `git reset` is allowed.
-- Archive and delete are refused while an active run, a live lease or an active OpenCode session
-  exists. The dialog lists every blocker with recovery copy and never applies a partial action.
-- A delete runs in three idempotent phases. It reports itself through a delete heartbeat, so a half
-  finished delete is either `Deletion in progress` or, once the worker is gone, `Deletion did not
-  finish` with a `Retry deletion` action that resumes from the recorded artifact list. A delete
-  never becomes a silent no-op or a vague "delete everything" step. A delete row with no heartbeat
-  is `Deletion did not finish`, never "in progress", and the retry predicate matches it explicitly.
-  Exact states, timings and copy are in `docs/PROJECT_LIFECYCLE.md` §5.7.
-- Archive and delete must not be able to race a claim into starting work. The lifecycle contract
-  requires a claim to lock the project row (`FOR SHARE`), grant a task only while the project is
-  `Active`, and update `TaskItems` in the same transaction; archive/delete take `FOR UPDATE` on
-  the same row before they read leases and runs. Whichever gets the lock first wins: the other sees
-  the new lease and refuses, or sees the non-`Active` state and claims nothing. Reviewer passes
-  start under the same lock held to commit, so an archive cannot slip between the reviewer's state
-  read and its session creation. The full ordering and its failure cases are in
-  `docs/PROJECT_LIFECYCLE.md` §5.8.
+- Archive exclusion is enforced in the data path, not only in the UI: the queue claim,
+  `CountReadyAsync` and `GetNextReadyAtAsync` carry
+  `EXISTS (SELECT 1 FROM "Projects" … WHERE "ArchivedAt" IS NULL)`, and
+  `SupervisorProjectSelector`, `DashboardService` and `ProjectDirectory` filter archived rows.
+  The delete locks the project's `TaskItems` rows with `FOR UPDATE` and re-checks active runs,
+  leases and sessions under that lock, so a claim that commits after the preflight is caught
+  before any row is removed. The full ordering and its failure cases are in
+  `docs/PROJECT_LIFECYCLE.md` §5.5.
 - Archived projects appear only under the `/projects` Archived filter and read-only routes; they
   are excluded from the switcher, the board/office default and supervisor selection. Their run
   history stays readable at `/runs`.
-- Every action records the explicit human actor in `ProjectLifecycleEvents` (`archived`,
-  `restored`, `delete_requested`, `deleted`). A delete leaves content-free audit receipts after
-  the project rows are gone.
+- The explicit human actor is enforced by the service (the constant `human`) and is observable on
+  the loop row (`UpdatedBy = human`, `StopReason = StoppedByHuman`) and in the structured log. The
+  shipped schema has no separate audit table; a permanent delete leaves no project row.
 
 Exact confirmation copy, blocker copy, the file/branch policy table, keyboard/ARIA rules and the
 `data-testid` contract are in `docs/PROJECT_LIFECYCLE.md`.
