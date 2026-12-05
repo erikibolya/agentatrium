@@ -986,21 +986,6 @@ public sealed class RunExecutor(
                     $"Role '{roleId}' does not exist."));
         }
 
-        var agent = await db.Agents
-            .AsNoTracking()
-            .Where(row => row.ProjectId == claim.ProjectId && row.RoleId == roleId)
-            .OrderBy(row => row.DeskIndex)
-            .ThenBy(row => row.Id)
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (agent is null)
-        {
-            return Resolution.Failed(
-                RunOutcome.NotStarted(
-                    RunFailureReason.AgentMissing,
-                    $"No agent instance exists for project '{claim.ProjectId}' and role '{roleId}'."));
-        }
-
         if (string.IsNullOrWhiteSpace(role.AgentName))
         {
             return Resolution.Failed(
