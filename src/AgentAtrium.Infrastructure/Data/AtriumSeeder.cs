@@ -86,7 +86,9 @@ public static class AtriumSeeder
             SetupCommand = string.IsNullOrEmpty(options.SetupCommand) ? null : options.SetupCommand,
             VerifyCommand = options.VerifyCommand,
             BudgetUsd = 25m,
-            CreatedAt = now.AddDays(-2)
+            CreatedAt = now.AddDays(-2),
+            // A seeded project is active; archive is an explicit human action.
+            ArchivedAt = null
         };
 
         // A fresh database is migrated before it is seeded, so the backfill in M2QueueAndRuns has

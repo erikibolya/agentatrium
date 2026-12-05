@@ -10,6 +10,10 @@ public sealed record ProjectOption(Guid Id, string Name);
 /// Reads the project list for the navigation without loading a full board snapshot. The switcher
 /// is present on every page, so this must stay a cheap two-column query.
 /// </summary>
+/// <remarks>
+/// An archived project is read-only history and is invisible here: it is not offered as a
+/// switcher entry, a board default or a delete replacement. Restore is the only path back.
+/// </remarks>
 public interface IProjectDirectory
 {
     Task<IReadOnlyList<ProjectOption>> ListAsync(CancellationToken cancellationToken = default);
@@ -24,6 +28,7 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
 
         return await db.Projects
             .AsNoTracking()
+            .Where(project => project.ArchivedAt == null)
             .OrderBy(project => project.CreatedAt)
             .ThenBy(project => project.Id)
             .Select(project => new ProjectOption(project.Id, project.Name))

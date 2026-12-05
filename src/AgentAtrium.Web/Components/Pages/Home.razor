@@ -3,12 +3,13 @@
 @using AgentAtrium.Web.Models
 @inject IDashboardService Dashboard
 @inject IRunQueryService RunQuery
+@inject ITaskService Tasks
 @inject ITaskIntakeService Intake
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
-<PageTitle>AgentAtrium — @(_view == "office" ? "Office" : "Board")</PageTitle>
+<PageTitle>AgentAtrium — @(_view switch { "office" => "Office", "desk" => "Desk", _ => "Board" })</PageTitle>
 
 @if (_loading)
 {
@@ -50,7 +51,7 @@ else
             </div>
 
             <div class="order-3 w-full md:order-none md:w-auto">
-                <AppNavigation Current="@_view" OnBoard="ShowBoardAsync" OnOffice="ShowOfficeAsync" />
+                <AppNavigation Current="@(_view == "desk" ? "office" : _view)" OnBoard="ShowBoardAsync" OnOffice="ShowOfficeAsync" />
             </div>
 
             <div class="flex items-center gap-2 sm:gap-3">
@@ -157,12 +158,24 @@ else
                                 <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">@Snapshot.ProjectName</h1>
                                 <p class="mt-2 max-w-2xl text-[14px] leading-6 text-[#94a3b8]">A live operations floor for autonomous agents. Board first, office second, real OpenCode sessions underneath.</p>
                             </div>
-                            <button type="button"
-                                    data-testid="new-task-button"
-                                    class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
-                                    @onclick="OpenNewTaskAsync">
-                                <span class="text-[15px] leading-none">+</span> New task
-                            </button>
+                            <div class="flex shrink-0 flex-wrap items-center gap-2">
+                                <button type="button"
+                                        id="board-search-trigger"
+                                        data-testid="search-button"
+                                        aria-keyshortcuts="Control+K Meta+K"
+                                        title="Search active tasks · Ctrl/Cmd+K"
+                                        class="inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-semibold text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white"
+                                        @onclick="OpenSearch">
+                                    <span aria-hidden="true" class="text-[13px] leading-none">⌕</span> Search
+                                    <span class="hidden rounded border border-[#334155] px-1 py-0.5 font-mono text-[9px] text-[#64748b] sm:inline">Ctrl K</span>
+                                </button>
+                                <button type="button"
+                                        data-testid="new-task-button"
+                                        class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
+                                        @onclick="OpenNewTaskAsync">
+                                    <span class="text-[15px] leading-none">+</span> New task
+                                </button>
+                            </div>
                         </div>
                     </section>
 
@@ -180,6 +193,11 @@ else
                     @if (_taskMessage is not null)
                     {
                         <p data-testid="task-message" role="status" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_taskMessage</p>
+                    }
+
+                    @if (_priorityError is not null)
+                    {
+                        <p data-testid="priority-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_priorityError</p>
                     }
 
                     <section class="mt-4 space-y-2" data-testid="board">
@@ -229,24 +247,46 @@ else
                             {
                                 @if (task.ChildTaskCount > 0)
                                 {
-                                    <GoalRowView Goal="task"
+                                    <GoalRowView @key="task.Id"
+                                                 Goal="task"
                                                  Children="ChildTasksOf(task)"
                                                  Expanded="@_expandedGoalIds.Contains(task.Id)"
                                                  Selected="IsTaskSelected(task)"
                                                  SelectedTaskId="_selectedTaskId"
+                                                 PriorityEditableFor="IsPriorityEditable"
+                                                 PriorityBusyTaskId="_priorityBusyTaskId"
                                                  OnToggle="ToggleGoal"
                                                  OnSelect="SelectTaskAsync"
-                                                 OnSelectChild="SelectTaskAsync" />
+                                                 OnSelectChild="SelectTaskAsync"
+                                                 OnPriorityRequested="ChangePriorityAsync" />
                                 }
                                 else
                                 {
-                                    <TaskRowView Task="task" Selected="IsTaskSelected(task)" OnSelect="SelectTaskAsync" />
+                                    <TaskRowView @key="task.Id"
+                                                 Task="task"
+                                                 Selected="IsTaskSelected(task)"
+                                                 PriorityEditable="IsPriorityEditable(task)"
+                                                 PriorityBusy="@(_priorityBusyTaskId == task.Id)"
+                                                 OnSelect="SelectTaskAsync"
+                                                 OnPriorityRequested="ChangePriorityAsync" />
                                 }
                             }
                         </div>
                     </section>
                 </div>
             </main>
+            }
+            else if (_view == "desk" && DeskAgent is { } deskAgent)
+            {
+                <main data-testid="desk"
+                      data-agent-id="@deskAgent.Id"
+                      class="flex min-w-0 flex-1 overflow-hidden">
+                    <DeskView Agent="deskAgent"
+                              Snapshot="Snapshot"
+                              SnapshotAt="_lastGoodAt"
+                              LiveState="@LiveState"
+                              OnBack="ShowOfficeAsync" />
+                </main>
             }
             else
             {
@@ -256,7 +296,7 @@ else
                                      LiveState="@LiveState"
                                      ProjectId="@Snapshot.ProjectId"
                                      SelectedAgentId="_selectedAgentId"
-                                     OnSelectAgent="SelectAgent"
+                                     OnSelectAgent="SelectAgentFromOffice"
                                      OnBackToBoard="ShowBoardAsync" />
                 </main>
             }
@@ -271,7 +311,16 @@ else
                             <div class="min-w-0">
                                 <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Selected task</p>
                                 <h2 class="mt-1.5 truncate text-[15px] font-semibold text-white" title="@selectedTask.Title">@selectedTask.Title</h2>
-                                <p class="mt-1 truncate text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@selectedTask.Role · P@(selectedTask.Priority) · @DisplayStatus(selectedTask)</p>
+                                <p class="mt-1 truncate text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@selectedTask.Role · @DisplayStatus(selectedTask)</p>
+                                <div data-testid="sidebar-priority" class="mt-2 flex items-center gap-2">
+                                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">Priority</span>
+                                    <TaskPriorityControl Task="selectedTask"
+                                                         Editable="IsPriorityEditable(selectedTask)"
+                                                         Busy="@(_priorityBusyTaskId == selectedTask.Id)"
+                                                         TestIdSuffix="-sidebar"
+                                                         AlignLeft="true"
+                                                         OnRequested="ChangePriorityAsync" />
+                                </div>
                             </div>
                             @if (selectedTask.AgentInitials is not null)
                             {
@@ -534,11 +583,20 @@ else
                 </div>
             </div>
         }
+
+        @if (_showSearch)
+        {
+            <TaskSearchDialog @ref="_searchDialog"
+                              Tasks="Snapshot.Tasks"
+                              OnSelect="SelectTaskFromSearchAsync"
+                              OnClose="CloseSearchAsync" />
+        }
     </div>
 }
 
 @code {
     private const string IntakeComposerElementId = "intake-composer";
+    private const string SearchTriggerElementId = "board-search-trigger";
 
     /// <summary>
     /// How often the page re-reads the board snapshot. Zero or negative disables the loop, which
@@ -551,6 +609,7 @@ else
     private string _view = "board";
     private string _boardTab = "active";
     private Guid? _selectedAgentId;
+    private Guid? _deskAgentId;
     private Guid? _selectedTaskId;
     private RunDetail? _runDetail;
     private Guid? _loadedRunId;
@@ -563,9 +622,13 @@ else
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
     private bool _showNewTask;
+    private bool _showSearch;
+    private TaskSearchDialog? _searchDialog;
     private bool _intakeBusy;
     private string? _taskError;
     private string? _taskMessage;
+    private string? _priorityError;
+    private Guid? _priorityBusyTaskId;
     private string _intakeText = string.Empty;
     private readonly List<IntakeAttachment> _intakeAttachments = [];
     private readonly HashSet<Guid> _expandedGoalIds = [];
@@ -573,12 +636,18 @@ else
     private DotNetObjectReference<Home>? _intakePasteDotNetRef;
     private bool _intakePasteInitialized;
     private bool _intakePasteInitializing;
+    private IJSObjectReference? _searchModule;
+    private DotNetObjectReference<Home>? _searchDotNetRef;
+    private bool _searchShortcutInitialized;
     private bool _disposed;
 
     private DashboardSnapshot Snapshot => _snapshot!;
 
     private AgentCard? SelectedAgent =>
         _snapshot?.Agents.FirstOrDefault(a => a.Id == _selectedAgentId);
+
+    private AgentCard? DeskAgent =>
+        _snapshot?.Agents.FirstOrDefault(a => a.Id == _deskAgentId);
 
     private TaskCard? SelectedTask =>
         _snapshot?.Tasks.FirstOrDefault(t => t.Id == _selectedTaskId);
@@ -667,6 +736,15 @@ else
     /// <summary>Test seam for the intake attachments.</summary>
     public IReadOnlyList<IntakeAttachment> IntakeAttachments => _intakeAttachments;
 
+    /// <summary>Test seam for the rendered search dialog while it is open.</summary>
+    public TaskSearchDialog? SearchDialog => _searchDialog;
+
+    /// <summary>True while the task search modal is open.</summary>
+    public bool SearchOpen => _showSearch;
+
+    /// <summary>The selected task id, exposed so interaction tests can assert the real selection.</summary>
+    public Guid? SelectedTaskId => _selectedTaskId;
+
     protected override async Task OnInitializedAsync()
     {
         if (ProjectId is null)
@@ -696,6 +774,9 @@ else
         // The modal composer is rendered conditionally, so the paste bridge is registered on the
         // first render after the modal opens and released again when it closes.
         await EnsureIntakePasteAsync();
+
+        // Ctrl/Cmd+K is a window-level shortcut; register it once with the live circuit.
+        await EnsureSearchShortcutAsync();
     }
 
     private async Task RunRefreshLoopAsync(CancellationToken cancellationToken)
@@ -795,6 +876,17 @@ else
             _selectedAgentId = DefaultAgentId(snapshot);
         }
 
+        // The close-up is tied to one persisted agent. If that agent disappears, return to the
+        // office instead of keeping a desk for a row the snapshot no longer has.
+        if (_deskAgentId is { } deskAgentId && snapshot.Agents.All(agent => agent.Id != deskAgentId))
+        {
+            _deskAgentId = null;
+            if (_view == "desk")
+            {
+                _view = "office";
+            }
+        }
+
         if (_selectedTaskId is { } taskId && snapshot.Tasks.All(task => task.Id != taskId))
         {
             _selectedTaskId = null;
@@ -885,6 +977,23 @@ else
     }
 
     /// <summary>
+    /// Selects an agent from the office. A click on a working agent opens the close-up desk for
+    /// that same persisted agent; an idle (or any non-working) agent only changes the shared
+    /// selection, so the floor stays in view.
+    /// </summary>
+    public void SelectAgentFromOffice(Guid id)
+    {
+        var agent = _snapshot?.Agents.FirstOrDefault(candidate => candidate.Id == id);
+        SelectAgent(id);
+
+        if (agent is { State: AgentState.Working })
+        {
+            _deskAgentId = id;
+            _view = "desk";
+        }
+    }
+
+    /// <summary>
     /// Selects a task from a card and loads its newest persisted run. This is the same entry point
     /// the card's click uses, so a test can drive the user-visible path without a browser.
     /// </summary>
@@ -914,6 +1023,69 @@ else
     }
 
     /// <summary>
+    /// Persists a priority change from a row, a goal step or the sidebar, then re-reads the
+    /// snapshot so the selected task keeps its place and the row moves to the new priority band.
+    /// The busy id disables that task's controls while the write is in flight.
+    /// </summary>
+    public async Task ChangePriorityAsync(TaskPriorityRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (Snapshot.ProjectId is not { } projectId)
+        {
+            _priorityError = "Priority cannot be saved because the board has no project.";
+            return;
+        }
+
+        _priorityError = null;
+        _taskMessage = null;
+        _priorityBusyTaskId = request.TaskId;
+
+        try
+        {
+            var result = await Tasks.UpdatePriorityAsync(
+                projectId,
+                request.TaskId,
+                request.Priority,
+                CancellationToken.None);
+
+            if (!result.Succeeded)
+            {
+                _priorityError = result.Error ?? "Priority wasn't saved. Try again.";
+            }
+
+            // The persisted snapshot is authoritative, on success and on rejection alike. The
+            // message is written after the read so it never claims a re-read that failed.
+            await RefreshAsync();
+
+            if (result.Succeeded)
+            {
+                _taskMessage = _refreshError is null
+                    ? $"Priority set to P{result.CurrentPriority ?? request.Priority}. The board was re-read."
+                    : $"Priority set to P{result.CurrentPriority ?? request.Priority}. The board could not be re-read.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _priorityError = $"Priority wasn't saved: {Describe(ex)}";
+        }
+        finally
+        {
+            _priorityBusyTaskId = null;
+        }
+
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// Only a non-terminal task is editable, matching <see cref="ITaskService.UpdatePriorityAsync"/>.
+    /// An incomplete goal whose own status is already Done or Cancelled can stay on the Active tab
+    /// as Delegated, but its priority is read-only because the write would be rejected.
+    /// </summary>
+    private bool IsPriorityEditable(TaskCard task) =>
+        task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled;
+
+    /// <summary>
     /// Re-reads the board and the selected run after a review decision. The run id does not change
     /// when the task moves to Done or Ready, so the cached run detail is cleared explicitly.
     /// </summary>
@@ -935,6 +1107,7 @@ else
     {
         _snapshot = null;
         _selectedAgentId = null;
+        _deskAgentId = null;
         _selectedTaskId = null;
         _boardTab = "active";
         ClearRunDetail();
@@ -1056,12 +1229,157 @@ else
     {
         ProjectId = projectId;
         _selectedAgentId = null;
+        _deskAgentId = null;
         _selectedTaskId = null;
         _boardTab = "active";
         ClearRunDetail();
         await ReplaceUrlAsync(projectId);
         await RefreshAsync();
         StateHasChanged();
+    }
+
+    /// <summary>
+    /// Opens the live task search over the current snapshot. The dialog owns its query and results;
+    /// the page only owns visibility, selection and focus return.
+    /// </summary>
+    public void OpenSearch()
+    {
+        if (_snapshot is null)
+        {
+            return;
+        }
+
+        _showSearch = true;
+    }
+
+    public Task OpenSearchAsync()
+    {
+        OpenSearch();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>JS entry point for Ctrl/Cmd+K.</summary>
+    [JSInvokable]
+    public Task OpenSearchFromShortcutAsync()
+    {
+        OpenSearch();
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Applies a search selection: switches back to the Active board, expands the goal that owns the
+    /// step, selects the task and asks the browser to scroll its row into view.
+    /// </summary>
+    public async Task SelectTaskFromSearchAsync(TaskCard task)
+    {
+        if (!string.Equals(_view, "board", StringComparison.Ordinal))
+        {
+            _view = "board";
+            await ReplaceUrlAsync(ProjectId);
+        }
+
+        _boardTab = "active";
+        if (task.ParentTaskId is { } parentId)
+        {
+            _expandedGoalIds.Add(parentId);
+        }
+
+        await SelectTaskAsync(task);
+        StateHasChanged();
+        await ScrollTaskIntoViewAsync(task.Id);
+    }
+
+    /// <summary>Closes the search modal and returns focus to its trigger button.</summary>
+    public async Task CloseSearchAsync()
+    {
+        _showSearch = false;
+        _searchDialog = null;
+        StateHasChanged();
+        await FocusAsync(SearchTriggerElementId);
+    }
+
+    private async Task EnsureSearchShortcutAsync()
+    {
+        if (_searchShortcutInitialized || _disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            var module = _searchModule ??=
+                await JS.InvokeAsync<IJSObjectReference>("import", "./js/task-search.js");
+            _searchDotNetRef ??= DotNetObjectReference.Create(this);
+            await module.InvokeVoidAsync("registerShortcut", _searchDotNetRef);
+            _searchShortcutInitialized = true;
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is already gone; there is nothing left to listen with.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The component was disposed while the import was in flight.
+        }
+        catch (JSException)
+        {
+            // The shortcut is an enhancement; the Search button keeps working without it.
+        }
+        catch (InvalidOperationException)
+        {
+            // Static prerendering has no JS runtime.
+        }
+    }
+
+    private async Task FocusAsync(string elementId)
+    {
+        if (_searchModule is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _searchModule.InvokeVoidAsync("focus", elementId);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (JSException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private async Task ScrollTaskIntoViewAsync(Guid taskId)
+    {
+        if (_searchModule is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _searchModule.InvokeVoidAsync("scrollToTask", taskId.ToString());
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (JSException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
     }
 
     /// <summary>Opens the chat intake; Aria is always the receiving role.</summary>
@@ -1376,6 +1694,7 @@ else
     private async Task SetViewAsync(string view)
     {
         _view = view;
+        _deskAgentId = null;
 
         // The same Home component serves both routes. Replace the history entry instead of
         // navigating so the live circuit, selection and last-good snapshot survive the switch.
@@ -1384,7 +1703,7 @@ else
 
     private async Task ReplaceUrlAsync(Guid? projectId)
     {
-        var path = (_view == "office" ? "/office" : "/") +
+        var path = (_view is "office" or "desk" ? "/office" : "/") +
             (projectId is { } id ? $"?project={id}" : string.Empty);
 
         try
@@ -1479,6 +1798,49 @@ else
         }
 
         await ReleaseIntakePasteAsync();
+        await ReleaseSearchShortcutAsync();
+    }
+
+    private async Task ReleaseSearchShortcutAsync()
+    {
+        var module = _searchModule;
+        var reference = _searchDotNetRef;
+        _searchModule = null;
+        _searchDotNetRef = null;
+        _searchShortcutInitialized = false;
+
+        if (module is not null)
+        {
+            try
+            {
+                await module.InvokeVoidAsync("destroyShortcut");
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (JSException)
+            {
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            try
+            {
+                await module.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        reference?.Dispose();
     }
 
     private static async Task CancelLoopAsync(CancellationTokenSource cts, Task? loopTask)

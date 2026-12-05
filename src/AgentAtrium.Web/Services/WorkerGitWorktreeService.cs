@@ -172,6 +172,39 @@ public sealed class WorkerGitWorktreeService(
                 cancellationToken);
     }
 
+    public Task<WorktreeIntegrationResult> IntegrateDefaultBranchAsync(
+        Project project,
+        WorktreeHandle handle,
+        string expectedCommitSha,
+        WorktreeIntegrationStrategy strategy,
+        CancellationToken cancellationToken = default) =>
+        handle.WorkerId is { } workerId
+            ? RemoteAsync<WorktreeIntegrationResult>(
+                workerId,
+                WorkerCommandKinds.GitIntegrateDefaultBranch,
+                new WorkerIntegrationRequest(ToRef(project), handle, expectedCommitSha, strategy),
+                GitTimeout,
+                cancellationToken)
+            : local.IntegrateDefaultBranchAsync(
+                project,
+                handle,
+                expectedCommitSha,
+                strategy,
+                cancellationToken);
+
+    public Task ResetToCommitAsync(
+        WorktreeHandle handle,
+        string commitSha,
+        CancellationToken cancellationToken = default) =>
+        handle.WorkerId is { } workerId
+            ? RemoteVoidAsync(
+                workerId,
+                WorkerCommandKinds.GitResetToCommit,
+                new WorkerResetRequest(handle, commitSha),
+                GitTimeout,
+                cancellationToken)
+            : local.ResetToCommitAsync(handle, commitSha, cancellationToken);
+
     public Task<bool> DeleteBranchAsync(
         Project project,
         string branch,
@@ -240,7 +273,7 @@ public sealed class WorkerGitWorktreeService(
         }
         catch (WorkerUnavailableException ex)
         {
-            throw new WorktreeException(WorktreeFailureReason.CommandFailed, ex.Message);
+            throw new WorktreeException(WorktreeFailureReason.WorkerUnavailable, ex.Message);
         }
         catch (WorkerCommandFailedException ex)
         {
@@ -272,7 +305,7 @@ public sealed class WorkerGitWorktreeService(
         }
         catch (WorkerUnavailableException ex)
         {
-            throw new WorktreeException(WorktreeFailureReason.CommandFailed, ex.Message);
+            throw new WorktreeException(WorktreeFailureReason.WorkerUnavailable, ex.Message);
         }
         catch (WorkerCommandFailedException ex)
         {

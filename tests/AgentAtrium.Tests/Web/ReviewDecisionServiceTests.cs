@@ -287,7 +287,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
-    public async Task AutonomousApprove_WithAMergeConflict_BlocksTheTaskInsteadOfWaitingForAHuman()
+    public async Task AutonomousApprove_WithAMergeConflict_IntegratesAndLandsInTheDefaultBranch()
     {
         using var repo = new ToyRepoFixture();
         var scenario = await ReviewScenarioFactory.SeedAsync(
@@ -321,6 +321,92 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             scenario.Task.Id,
             review);
 
+        Assert.True(result.Succeeded, result.Message);
+        Assert.True(result.Applied);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, task.Status);
+        Assert.Equal(1, task.Attempts);
+        Assert.Null(task.StopReason);
+
+        var decision = await verify.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+        Assert.Equal(ApprovalStatus.Approved, decision.Status);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+        Assert.Equal(ReviewActors.Supervisor, payload.Actor);
+        Assert.True(payload.Merged);
+        Assert.True(payload.IntegrationRecovered);
+        Assert.Equal(1, payload.IntegrationAttempts);
+        Assert.False(string.IsNullOrWhiteSpace(payload.IntegrationCommitSha));
+        Assert.Null(payload.ErrorCode);
+
+        // The reviewed work won the content conflict and the default branch now contains both the
+        // reviewed change and the conflicting main change.
+        Assert.True(File.Exists(Path.Combine(repo.Path, ReviewScenarioFactory.ChangeFile)));
+        Assert.Equal(
+            "the run branch version\n",
+            await File.ReadAllTextAsync(Path.Combine(repo.Path, ReviewScenarioFactory.ConflictFile)));
+        Assert.False(Directory.Exists(scenario.Handle.Path), "A recovered merge must prune the worktree.");
+        Assert.False(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{scenario.Handle.Branch}").Succeeded,
+            "A recovered merge must delete the branch.");
+
+        var events = await verify.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == scenario.Run.Id)
+            .Select(row => row.Type)
+            .ToListAsync();
+        Assert.Contains("review.merge_failed", events);
+        Assert.Contains("review.integration_attempt", events);
+        Assert.Contains("review.integration_succeeded", events);
+        Assert.Contains("review.merged", events);
+    }
+
+    [Fact]
+    public async Task AutonomousApprove_WithAnUnresolvableConflict_BlocksOnlyAfterTheIntegrationBudget()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            deleteFileOnRun: "README.md");
+
+        // A modify/delete conflict: the reviewed commit deletes README.md while the default branch
+        // changes it. Git's strategy options cannot resolve it, so the automatic recovery must
+        // exhaust its budget and block without touching the agent attempt counter.
+        repo.WriteFile("README.md", "# the main branch version\n");
+        var mainCommit = repo.Commit("test: change readme on the main branch");
+        Assert.True(mainCommit.Succeeded, mainCommit.ToString());
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == scenario.Project.Id);
+            project.ReviewMode = ReviewMode.Autonomous;
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var options = new SupervisorOptions
+        {
+            RetryBackoffSeconds = 0,
+            ReviewerRoleName = "Reviewer",
+            IntegrationAttempts = 2
+        };
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
+        var review = new ReviewGateResult(
+            ReviewGateOutcome.Approved,
+            scenario.ReviewApproval.Id,
+            new ReviewVerdictResult(ReviewVerdict.Approve, "Ship it.", [], "Ship it."),
+            null,
+            null,
+            null);
+
+        var result = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            review);
+
         Assert.False(result.Succeeded);
         Assert.Equal(ReviewDecisionFailure.MergeFailed, result.Failure);
         Assert.True(result.Applied);
@@ -329,8 +415,14 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
         Assert.Equal(WorkItemStatus.Blocked, task.Status);
         Assert.Equal(TaskStopReason.ReviewMergeFailed, task.StopReason);
+        Assert.Contains("2 automatic integration attempt(s)", task.StopDetail);
         Assert.Contains("could not merge", task.StopDetail, StringComparison.OrdinalIgnoreCase);
-        Assert.True(Directory.Exists(scenario.Handle.Path));
+        Assert.Equal(1, task.Attempts);
+
+        Assert.True(Directory.Exists(scenario.Handle.Path), "An unresolved conflict must keep the worktree.");
+        Assert.True(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{scenario.Handle.Branch}").Succeeded,
+            "An unresolved conflict must keep the branch.");
 
         var decision = await verify.Approvals.AsNoTracking().SingleAsync(row =>
             row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
@@ -339,16 +431,20 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         Assert.Equal(ReviewActors.Supervisor, payload.Actor);
         Assert.False(payload.Merged);
         Assert.Equal("AutoMergeFailed", payload.ErrorCode);
-        Assert.Contains(
-            await verify.RunEvents.AsNoTracking()
-                .Where(row => row.RunId == scenario.Run.Id)
-                .Select(row => row.Type)
-                .ToListAsync(),
-            type => type == "review.auto_merge_failed");
+        Assert.Equal(2, payload.IntegrationAttempts);
+        Assert.False(payload.IntegrationRecovered);
+
+        var events = await verify.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == scenario.Run.Id)
+            .Select(row => row.Type)
+            .ToListAsync();
+        Assert.Equal(2, events.Count(type => type == "review.integration_attempt"));
+        Assert.Contains("review.integration_exhausted", events);
+        Assert.Contains("review.auto_merge_failed", events);
     }
 
     [Fact]
-    public async Task Approve_WithAMergeConflict_IsTypedAndLeavesTheTaskInReviewAndTheCheckoutClean()
+    public async Task AutonomousApprove_WhenIntegrationVerifyFails_BlocksAfterTheBudgetAndRestoresTheRunBranch()
     {
         using var repo = new ToyRepoFixture();
         var scenario = await ReviewScenarioFactory.SeedAsync(
@@ -356,15 +452,103 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             repo,
             reviewerVerdict: ReviewVerdict.Approve,
             includeConflictFile: true);
-
-        // Move the default branch after the run branch was created, with a conflicting version.
         repo.WriteFile(ReviewScenarioFactory.ConflictFile, "the main branch version\n");
         var mainCommit = repo.Commit("test: conflicting main change");
+        Assert.True(mainCommit.Succeeded, mainCommit.ToString());
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == scenario.Project.Id);
+            project.ReviewMode = ReviewMode.Autonomous;
+
+            // A verify command that always fails proves the integration is gated on verify, not
+            // just on git's conflict resolution.
+            project.VerifyCommand = OperatingSystem.IsWindows() ? "exit /b 1" : "exit 1";
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var options = new SupervisorOptions
+        {
+            RetryBackoffSeconds = 0,
+            ReviewerRoleName = "Reviewer",
+            IntegrationAttempts = 2
+        };
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
+        var review = new ReviewGateResult(
+            ReviewGateOutcome.Approved,
+            scenario.ReviewApproval.Id,
+            new ReviewVerdictResult(ReviewVerdict.Approve, "Ship it.", [], "Ship it."),
+            null,
+            null,
+            null);
+
+        var result = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            review);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReviewDecisionFailure.MergeFailed, result.Failure);
+        Assert.True(result.Applied);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.ReviewMergeFailed, task.StopReason);
+        Assert.Contains("2 automatic integration attempt(s)", task.StopDetail);
+        Assert.Equal(1, task.Attempts);
+
+        // Every failed verify was reset, so the run branch is still exactly the reviewed commit.
+        Assert.Equal(
+            scenario.CommitSha,
+            repo.RunGit("rev-parse", $"refs/heads/{scenario.Handle.Branch}").StandardOutput.Trim());
+        Assert.True(Directory.Exists(scenario.Handle.Path));
+        Assert.True(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{scenario.Handle.Branch}").Succeeded);
+
+        var events = await verify.RunEvents.AsNoTracking()
+            .Where(row => row.RunId == scenario.Run.Id)
+            .Select(row => new { row.Type, row.PayloadJson })
+            .ToListAsync();
+        Assert.Equal(2, events.Count(row => row.Type == "review.integration_attempt"));
+        foreach (var attempt in events.Where(row => row.Type == "review.integration_attempt"))
+        {
+            using var payload = JsonDocument.Parse(attempt.PayloadJson);
+            var verifyExitCode = payload.RootElement.EnumerateObject()
+                .Single(property => string.Equals(
+                    property.Name,
+                    "verifyExitCode",
+                    StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(1, verifyExitCode.Value.GetInt32());
+        }
+        Assert.Contains("review.integration_exhausted", events.Select(row => row.Type));
+        Assert.Contains("review.auto_merge_failed", events.Select(row => row.Type));
+    }
+
+    [Fact]
+    public async Task Approve_WithAnUnresolvableConflict_IsTypedAndLeavesTheTaskInReviewAndTheCheckoutClean()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            deleteFileOnRun: "README.md");
+
+        repo.WriteFile("README.md", "# the main branch version\n");
+        var mainCommit = repo.Commit("test: change readme on the main branch");
         Assert.True(mainCommit.Succeeded, mainCommit.ToString());
         var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
 
         var clock = new ManualTimeProvider(ClockNow);
-        var service = ReviewScenarioFactory.CreateService(Database, clock);
+        var options = new SupervisorOptions
+        {
+            RetryBackoffSeconds = 0,
+            ReviewerRoleName = "Reviewer",
+            IntegrationAttempts = 2
+        };
+        var service = ReviewScenarioFactory.CreateService(Database, clock, options: options);
 
         var result = await service.DecideAsync(
             scenario.Run.Id,
@@ -374,10 +558,12 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         Assert.False(result.Succeeded);
         Assert.Equal(ReviewDecisionError.MergeFailed, result.Error);
         Assert.Contains("conflict", result.Message!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("2 time(s)", result.Message!);
 
         await using var db = Database.CreateDbContext();
         var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
         Assert.Equal(WorkItemStatus.Review, task.Status);
+        Assert.Equal(1, task.Attempts);
         Assert.Equal(
             0,
             await db.Approvals.CountAsync(row =>
@@ -400,6 +586,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             .Select(row => row.Type)
             .ToListAsync();
         Assert.Contains("review.merge_failed", events);
+        Assert.Equal(2, events.Count(type => type == "review.integration_attempt"));
+        Assert.Contains("review.integration_exhausted", events);
     }
 
     [Fact]
@@ -489,6 +677,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         {
             var task = await db.TaskItems.SingleAsync(row => row.Id == scenario.Task.Id);
             task.Attempts = 2;
+            task.AgentAttempts = 2;
             db.Runs.Add(new Run
             {
                 TaskId = task.Id,
@@ -607,8 +796,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             repo,
             reviewerVerdict: ReviewVerdict.Error,
             reviewerFeedback: string.Empty,
-            reviewerErrorCode: "ReviewTimeout",
-            reviewerError: "The reviewer did not become idle.");
+            reviewerErrorCode: "MalformedVerdict",
+            reviewerError: "The reviewer output was not a valid verdict.");
         var clock = new ManualTimeProvider(ClockNow);
         var options = new SupervisorOptions
         {
@@ -620,8 +809,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             ReviewGateOutcome.Error,
             scenario.ReviewApproval.Id,
             null,
-            "ReviewTimeout",
-            "The reviewer did not become idle.",
+            "MalformedVerdict",
+            "The reviewer output was not a valid verdict.",
             null);
 
         var result = await coordinator.ApplyGateResultAsync(
@@ -639,8 +828,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
         var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
         Assert.Equal(ReviewActors.Supervisor, payload.Actor);
-        Assert.Equal("ReviewTimeout", payload.ReviewerErrorCode);
-        Assert.Equal("The reviewer did not become idle.", payload.ReviewerError);
+        Assert.Equal("MalformedVerdict", payload.ReviewerErrorCode);
+        Assert.Equal("The reviewer output was not a valid verdict.", payload.ReviewerError);
 
         var factory = Database.CreateFactory();
         var queue = new DapperTaskQueue(factory, clock);
@@ -676,7 +865,7 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
         var retryRun = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == retry.RunId!.Value);
         Assert.Contains("the reviewer failed", retryRun.PromptText, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Reviewer verdict: Error", retryRun.PromptText);
-        Assert.Contains("Reviewer error: ReviewTimeout — The reviewer did not become idle.", retryRun.PromptText);
+        Assert.Contains("Reviewer error: MalformedVerdict — The reviewer output was not a valid verdict.", retryRun.PromptText);
     }
 
     [Fact]
@@ -822,6 +1011,71 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task ReviewerReject_AfterInfrastructureRetries_RequeuesInsteadOfBlockingAtTheInflatedClaimCount()
+    {
+        // Infrastructure retries advance the monotonic claim counter (Attempts) but give the normal
+        // agent attempt back. The reviewer rejection must compare the agent budget, not Attempts,
+        // or a task with attempts left is blocked after a couple of infrastructure failures.
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            attempts: 5,
+            agentAttempts: 2,
+            maxAttempts: 3,
+            reviewerVerdict: ReviewVerdict.Reject,
+            reviewerFeedback: "The regression test is missing.");
+        var clock = new ManualTimeProvider(ClockNow);
+        var options = new SupervisorOptions
+        {
+            RetryBackoffSeconds = 0,
+            ReviewerRoleName = "Reviewer"
+        };
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
+        var review = new ReviewGateResult(
+            ReviewGateOutcome.Rejected,
+            scenario.ReviewApproval.Id,
+            new ReviewVerdictResult(
+                ReviewVerdict.Reject,
+                "The change needs another test.",
+                [new ReviewFinding("reviewed-change.txt", 1, ReviewFindingSeverity.Major, "The regression test is missing.")],
+                "The regression test is missing."),
+            null,
+            null,
+            null);
+
+        var result = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            review);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.True(result.Applied);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Null(task.StopReason);
+        Assert.Equal(5, task.Attempts);
+        Assert.Equal(2, task.AgentAttempts);
+        Assert.Equal(clock.GetUtcNow(), task.AvailableAt);
+
+        Assert.Contains(
+            await db.RunEvents.AsNoTracking()
+                .Where(row => row.RunId == scenario.Run.Id)
+                .Select(row => row.Type)
+                .ToListAsync(),
+            type => type == "review.auto_retry");
+
+        // The requeued task is claimable on the agent budget even though Attempts is far above it.
+        var queue = new DapperTaskQueue(Database.CreateFactory(), clock);
+        var claim = await queue.TryClaimAsync(scenario.Project.Id, "retry-worker", TimeSpan.FromMinutes(1));
+        Assert.NotNull(claim);
+        Assert.Equal(6, claim!.Attempt);
+        Assert.Equal(3, claim.Task.AgentAttempts);
+    }
+
+    [Fact]
     public async Task Decide_WhenTheTaskIsNotInReview_IsTypedAndChangesNothing()
     {
         using var repo = new ToyRepoFixture();
@@ -945,6 +1199,20 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
                 cancellationToken);
             return result;
         }
+
+        public Task<WorktreeIntegrationResult> IntegrateDefaultBranchAsync(
+            Project project,
+            WorktreeHandle handle,
+            string expectedCommitSha,
+            WorktreeIntegrationStrategy strategy,
+            CancellationToken cancellationToken = default) =>
+            inner.IntegrateDefaultBranchAsync(project, handle, expectedCommitSha, strategy, cancellationToken);
+
+        public Task ResetToCommitAsync(
+            WorktreeHandle handle,
+            string commitSha,
+            CancellationToken cancellationToken = default) =>
+            inner.ResetToCommitAsync(handle, commitSha, cancellationToken);
 
         public Task<bool> DeleteBranchAsync(Project project, string branch, bool force = false, CancellationToken cancellationToken = default, Guid? workerId = null) =>
             inner.DeleteBranchAsync(project, branch, force, cancellationToken, workerId);

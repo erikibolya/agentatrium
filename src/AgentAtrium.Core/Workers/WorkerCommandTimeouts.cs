@@ -12,8 +12,15 @@ public static class WorkerCommandTimeouts
     /// <summary>All <c>git.*</c> commands, matching the server's worktree bridge.</summary>
     public static readonly TimeSpan Git = TimeSpan.FromMinutes(5);
 
-    /// <summary>Create/set-agent/messages/stats/diff/interrupt on the worker's OpenCode.</summary>
-    public static readonly TimeSpan OpenCode = TimeSpan.FromMinutes(2);
+    /// <summary>
+    /// Fallback deadline for an OpenCode command when the payload carries no
+    /// <c>timeoutMilliseconds</c>. The server sends its configured deadline so a loaded worker can
+    /// create a session without hitting a fixed two-minute limit.
+    /// </summary>
+    public static readonly TimeSpan OpenCode = TimeSpan.FromMinutes(10);
+
+    /// <summary>Extra time the server waits beyond an OpenCode command's deadline.</summary>
+    public static readonly TimeSpan OpenCodeCommandGrace = TimeSpan.FromMinutes(1);
 
     /// <summary>Prompt submission; the model starts work asynchronously.</summary>
     public static readonly TimeSpan OpenCodePrompt = TimeSpan.FromMinutes(5);
@@ -33,6 +40,9 @@ public static class WorkerCommandTimeouts
     /// <summary>Writing an intake attachment to the worker's checkout.</summary>
     public static readonly TimeSpan FileWrite = TimeSpan.FromMinutes(2);
 
+    /// <summary>Preparing or uploading a run's visual evidence folder on the worker.</summary>
+    public static readonly TimeSpan Evidence = TimeSpan.FromMinutes(5);
+
     /// <summary>Fallback for a command kind without a more specific deadline.</summary>
     public static readonly TimeSpan Default = TimeSpan.FromMinutes(5);
 
@@ -49,20 +59,28 @@ public static class WorkerCommandTimeouts
 
         if (kind.StartsWith("opencode.", StringComparison.Ordinal))
         {
-            return kind switch
+            if (kind == WorkerCommandKinds.OpenCodeWait)
             {
-                WorkerCommandKinds.OpenCodePrompt => OpenCodePrompt,
-                WorkerCommandKinds.OpenCodeWait => OpenCodeWait(
+                return OpenCodeWait(
                     ReadDeadline(payloadJson) ?? DateTimeOffset.UtcNow,
-                    DateTimeOffset.UtcNow),
-                _ => OpenCode
-            };
+                    DateTimeOffset.UtcNow);
+            }
+
+            var configured = ReadTimeoutMilliseconds(payloadJson);
+            var command = configured > 0
+                ? TimeSpan.FromMilliseconds(configured)
+                : OpenCode;
+
+            return kind == WorkerCommandKinds.OpenCodePrompt && command < OpenCodePrompt
+                ? OpenCodePrompt
+                : command;
         }
 
         return kind switch
         {
             WorkerCommandKinds.CommandRun => CommandRun(ReadTimeoutMilliseconds(payloadJson)),
             WorkerCommandKinds.FileWrite => FileWrite,
+            WorkerCommandKinds.FilePrepareEvidence or WorkerCommandKinds.FileCaptureEvidence => Evidence,
             _ when kind.StartsWith("git.", StringComparison.Ordinal) => Git,
             _ => Default
         };

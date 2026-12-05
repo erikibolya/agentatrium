@@ -36,6 +36,7 @@ internal static class TestData
             Status = status,
             Priority = priority,
             Attempts = attempts,
+            AgentAttempts = attempts,
             MaxAttempts = maxAttempts,
             CreatedAt = createdAt ?? now,
             AvailableAt = availableAt ?? now.AddMinutes(-1),

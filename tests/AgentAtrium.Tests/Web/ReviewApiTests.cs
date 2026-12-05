@@ -7,6 +7,7 @@ using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
@@ -96,17 +97,21 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
             Database,
             repo,
             reviewerVerdict: ReviewVerdict.Approve);
-        var store = new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance);
-        var source = await store.PrepareAsync(scenario.Handle.Path);
+        var store = new ReviewEvidenceStore(
+            NullLogger<ReviewEvidenceStore>.Instance,
+            Options.Create(new ReviewEvidenceOptions { RootPath = Path.Combine(repo.Path, "server-evidence") }));
+        var source = await store.PrepareAsync(scenario.Handle.Path, workerId: null);
         await File.WriteAllBytesAsync(Path.Combine(source, "office.png"), [137, 80, 78, 71]);
         await File.WriteAllTextAsync(
             Path.Combine(source, ReviewEvidenceStore.ManifestFileName),
             """
             {"items":[{"file":"office.png","title":"Office","caption":"New palette."}]}
             """);
-        await store.CaptureAsync(scenario.Run, scenario.Project);
+        await store.CaptureAsync(scenario.Run);
 
-        await using var host = await ReviewApiHost.StartAsync(Database);
+        await using var host = await ReviewApiHost.StartAsync(
+            Database,
+            Path.Combine(repo.Path, "server-evidence"));
 
         var list = await host.Client.GetFromJsonAsync<ReviewEvidenceListResponse>(
             $"/api/runs/{scenario.Run.Id}/evidence");
@@ -315,15 +320,15 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
     }
 
     [Fact]
-    public async Task MergeConflict_ReturnsConflictAndLeavesTheTaskInReview()
+    public async Task UnresolvableMergeConflict_ReturnsConflictAndLeavesTheTaskInReview()
     {
         using var repo = new ToyRepoFixture();
         var scenario = await ReviewScenarioFactory.SeedAsync(
             Database,
             repo,
             reviewerVerdict: ReviewVerdict.Approve,
-            includeConflictFile: true);
-        repo.WriteFile(ReviewScenarioFactory.ConflictFile, "the main branch version\n");
+            deleteFileOnRun: "README.md");
+        repo.WriteFile("README.md", "# the main branch version\n");
         var conflictingCommit = repo.Commit("test: conflicting main change");
         Assert.True(conflictingCommit.Succeeded, conflictingCommit.ToString());
         var mainHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
@@ -361,7 +366,7 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
 
         public HttpClient Client => _client;
 
-        public static async Task<ReviewApiHost> StartAsync(DatabaseHarness database)
+        public static async Task<ReviewApiHost> StartAsync(DatabaseHarness database, string? evidenceRoot = null)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -390,11 +395,14 @@ public sealed class ReviewApiTests(PostgresFixture fixture) : DatabaseTestBase(f
             builder.Services.AddSingleton<IWorktreeService>(
                 new GitWorktreeService(NullLogger<GitWorktreeService>.Instance));
             builder.Services.AddSingleton<IReviewEvidenceStore>(
-                new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance));
+                new ReviewEvidenceStore(
+                    NullLogger<ReviewEvidenceStore>.Instance,
+                    Options.Create(new ReviewEvidenceOptions { RootPath = evidenceRoot })));
             builder.Services.AddSingleton<IReviewDecisionCoordinator>(
                 new ReviewDecisionCoordinator(
                     factory,
                     new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+                    new ProcessCommandRunner(),
                     new RunEventStore(factory, time),
                     options,
                     signal,

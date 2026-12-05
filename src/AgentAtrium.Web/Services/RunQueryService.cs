@@ -211,11 +211,11 @@ public sealed class RunQueryService(
             .LastOrDefault(evidence => evidence is not null);
 
         IReadOnlyList<ReviewScreenshot> screenshots = [];
-        if (evidence is not null && project is not null)
+        if (evidence is not null)
         {
             try
             {
-                screenshots = await evidence.ListAsync(project.RepoPath, runId, cancellationToken);
+                screenshots = await evidence.ListAsync(runId, cancellationToken);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

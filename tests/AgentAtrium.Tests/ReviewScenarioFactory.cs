@@ -4,6 +4,7 @@ using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Infrastructure.Processes;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
@@ -28,11 +29,13 @@ internal static class ReviewScenarioFactory
         ToyRepoFixture repo,
         WorkItemStatus taskStatus = WorkItemStatus.Review,
         int attempts = 1,
+        int agentAttempts = -1,
         int maxAttempts = 3,
         ReviewVerdict reviewerVerdict = ReviewVerdict.Reject,
         string reviewerFeedback = "Add the missing regression test.",
         string? reviewerSummary = null,
         bool includeConflictFile = false,
+        string? deleteFileOnRun = null,
         string? reviewerErrorCode = null,
         string? reviewerError = null)
     {
@@ -86,6 +89,7 @@ internal static class ReviewScenarioFactory
             Status = taskStatus,
             Priority = 1,
             Attempts = attempts,
+            AgentAttempts = agentAttempts >= 0 ? agentAttempts : attempts,
             MaxAttempts = maxAttempts,
             CreatedAt = now,
             AvailableAt = now.AddMinutes(-1),
@@ -114,6 +118,13 @@ internal static class ReviewScenarioFactory
             await File.WriteAllTextAsync(
                 Path.Combine(handle.Path, ConflictFile),
                 "the run branch version\n");
+        }
+
+        if (!string.IsNullOrWhiteSpace(deleteFileOnRun))
+        {
+            // A reviewed run that deliberately deletes a file produces a modify/delete conflict
+            // when the default branch changes the same file. Git's -X strategy cannot resolve it.
+            File.Delete(Path.Combine(handle.Path, deleteFileOnRun));
         }
 
         var commitSha = await worktrees.CommitAllAsync(handle, "feat: reviewed change");
@@ -232,6 +243,7 @@ internal static class ReviewScenarioFactory
         return new ReviewDecisionCoordinator(
             factory,
             worktrees ?? new GitWorktreeService(NullLogger<GitWorktreeService>.Instance),
+            new ProcessCommandRunner(),
             new AgentAtrium.Infrastructure.Data.RunEventStore(factory, time),
             Options.Create(options ?? new SupervisorOptions
             {

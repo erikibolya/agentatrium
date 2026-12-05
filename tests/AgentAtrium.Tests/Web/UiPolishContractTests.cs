@@ -90,6 +90,24 @@ public sealed class UiPolishContractTests
     }
 
     [Fact]
+    public void GeneratedCss_ContainsThePriorityPickerUtilities()
+    {
+        // The picker is an absolutely positioned popover with a five-column grid. These classes
+        // are only produced by the Tailwind build, so a stale bundle silently breaks the control.
+        var css = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
+
+        foreach (var utility in new[]
+                 {
+                     ".right-0", ".top-full", ".z-30", ".z-40", ".grid-cols-5"
+                 })
+        {
+            Assert.Contains(utility, css, StringComparison.Ordinal);
+        }
+
+        Assert.Contains(".w-\\[208px\\]", css, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void OfficeSidebar_UsesTheSharedCardLanguageAndReadableType()
     {
         var razor = ReadRepoFile("src/AgentAtrium.Web/Components/Office/OfficeSidebar.razor");
@@ -129,16 +147,15 @@ public sealed class UiPolishContractTests
         Assert.Contains("export const PIXEL = 4;", geometry);
         Assert.Contains("export const DESK_WIDTH = 268;", geometry);
         Assert.Contains("export const DESK_HEIGHT = 112;", geometry);
-        Assert.Contains("drawRoomRugs", canvas);
+        Assert.Contains("Assets.load", canvas);
+        Assert.Contains("SPRITE_FILES", canvas);
         Assert.Contains("LOUNGE", canvas);
         Assert.Contains("KITCHEN", canvas);
-        Assert.Contains("MEETING", canvas);
-        Assert.DoesNotContain("drawVending", canvas, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("drawBookshelf", canvas, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("MEETING · DECORATION", canvas);
+        Assert.DoesNotContain("OPEN DESK", canvas, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("drawEmptyRow", canvas);
-        Assert.Contains("fillStyle", canvas);
-        Assert.Contains("deskHitAreaAt", canvas);
-        Assert.Contains("bubbleHitAreaAt", canvas);
+        Assert.Contains("hitTest", canvas);
+        Assert.Contains("deskIndex", canvas);
     }
 
     [Fact]

@@ -655,7 +655,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
-    public async Task Execute_WaitFailure_InterruptsOnceAndFailsOpenCode()
+    public async Task Execute_WaitFailure_InterruptsOnceAndFailsAsInfrastructure()
     {
         using var repo = new ToyRepoFixture();
         await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.WaitFailed);
@@ -670,7 +670,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
 
         Assert.Equal(RunStatus.Failed, outcome.Status);
-        Assert.Equal(RunFailureReason.OpenCodeFailed, outcome.FailureReason);
+        Assert.Equal(RunFailureReason.Infrastructure, outcome.FailureReason);
         Assert.Equal(1, InterruptRequests(server));
 
         var stored = await LoadRunAsync(outcome.RunId!.Value);
@@ -809,6 +809,104 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
 
         using var interrupt = await LoadEventPayloadAsync(outcome.RunId!.Value, "session.interrupt");
         Assert.True(interrupt.RootElement.GetProperty("succeeded").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Execute_WaitTimeoutAtTheAgentBudget_RequeuesWithoutCreatingANewAgentAttempt()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Hang);
+        var seeded = await SeedAsync(repo, attempt: 3);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            settings: Settings(leaseSeconds: 60, runTimeoutSeconds: 1));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.TimedOut, outcome.Status);
+        Assert.Equal(RunFailureReason.Timeout, outcome.FailureReason);
+
+        var lifecycle = CreateLifecycle();
+        var result = await lifecycle.ApplyAsync(outcome, seeded.Claim);
+
+        Assert.Equal(RunLifecycleAction.Retried, result.Action);
+        Assert.Equal(WorkItemStatus.Ready, result.ToStatus);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(3, task.Attempts);
+        Assert.Equal(2, task.AgentAttempts);
+        Assert.Equal(1, task.InfrastructureAttempts);
+        Assert.Null(task.StopReason);
+
+        var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+    }
+
+    [Fact]
+    public async Task Execute_CreateSessionWorkerTimeout_IsInfrastructureAndDoesNotBlockTheLastAttempt()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo, attempt: 3);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new CreateSessionUnavailableRunApi(
+                new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance)));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.Infrastructure, outcome.FailureReason);
+        Assert.Contains("120 seconds", outcome.Feedback, StringComparison.Ordinal);
+
+        var lifecycle = CreateLifecycle();
+        var result = await lifecycle.ApplyAsync(outcome, seeded.Claim);
+
+        // The old path treated this as OpenCodeFailed and blocked attempt 3 of 3. The task now
+        // returns to the queue and the infrastructure counter, not the agent budget, advances.
+        Assert.Equal(RunLifecycleAction.Retried, result.Action);
+        Assert.Equal(WorkItemStatus.Ready, result.ToStatus);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(3, task.Attempts);
+        Assert.Equal(2, task.AgentAttempts);
+        Assert.Equal(1, task.InfrastructureAttempts);
+        Assert.Null(task.StopReason);
+
+        var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+
+        // The task was actually requeued on the normal queue, not just flipped in the row: the next
+        // claim succeeds and the next run executes to completion.
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var retryClaim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "retry-worker",
+            TimeSpan.FromMinutes(5));
+        Assert.NotNull(retryClaim);
+        Assert.Equal(4, retryClaim!.Attempt);
+        Assert.Equal(3, retryClaim.Task.AgentAttempts);
+
+        var retryExecutor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue);
+        using var retryTimeout = new CancellationTokenSource(TestTimeout);
+        var retryOutcome = await retryExecutor.ExecuteAsync(retryClaim, retryTimeout.Token);
+
+        Assert.True(
+            retryOutcome.Succeeded,
+            $"{retryOutcome.Status} {retryOutcome.FailureReason} {retryOutcome.Feedback}");
     }
 
     [Fact]
@@ -1590,6 +1688,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             AcceptanceCriteria = "The verify command exits zero and the change is committed.",
             Status = claimed ? WorkItemStatus.Running : WorkItemStatus.Ready,
             Attempts = claimed ? attempt : attempt - 1,
+            AgentAttempts = claimed ? attempt : attempt - 1,
             MaxAttempts = 3,
             CreatedAt = DateTimeOffset.UtcNow,
             AvailableAt = DateTimeOffset.UtcNow.AddMinutes(-1),
@@ -1831,6 +1930,20 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             CancellationToken cancellationToken = default,
             Guid? workerId = null) =>
             Inner.MergeIntoDefaultBranchAsync(project, sourceBranch, expectedCommitSha, message, cancellationToken, workerId);
+
+        public virtual Task<WorktreeIntegrationResult> IntegrateDefaultBranchAsync(
+            Project project,
+            WorktreeHandle handle,
+            string expectedCommitSha,
+            WorktreeIntegrationStrategy strategy,
+            CancellationToken cancellationToken = default) =>
+            Inner.IntegrateDefaultBranchAsync(project, handle, expectedCommitSha, strategy, cancellationToken);
+
+        public virtual Task ResetToCommitAsync(
+            WorktreeHandle handle,
+            string commitSha,
+            CancellationToken cancellationToken = default) =>
+            Inner.ResetToCommitAsync(handle, commitSha, cancellationToken);
 
         public virtual Task<bool> DeleteBranchAsync(
             Project project,
@@ -2279,6 +2392,12 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<bool> RequeueInfrastructureAsync(
+            TaskClaim claim,
+            DateTimeOffset availableAt,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<bool> BlockAsync(
             TaskClaim claim,
             TaskStopReason reason,
@@ -2299,6 +2418,56 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             DateTimeOffset now,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
+    }
+
+    /// <summary>OpenCode API that fails session creation with the worker command timeout message.</summary>
+    private sealed class CreateSessionUnavailableRunApi(IOpenCodeRunApi inner) : IOpenCodeRunApi
+    {
+        public Task<OpenCodeCreatedSession> CreateSessionAsync(
+            string directory,
+            string title,
+            CancellationToken cancellationToken = default) =>
+            throw new OpenCodeUnavailableException(
+                "The worker did not finish 'opencode.createSession' in 120 seconds.");
+
+        public Task SetAgentAsync(
+            string sessionId,
+            string agent,
+            OpenCodeModelRef? model,
+            CancellationToken cancellationToken = default) =>
+            inner.SetAgentAsync(sessionId, agent, model, cancellationToken);
+
+        public Task PromptAsync(
+            string sessionId,
+            string text,
+            CancellationToken cancellationToken = default) =>
+            inner.PromptAsync(sessionId, text, cancellationToken);
+
+        public Task WaitAsync(
+            string sessionId,
+            DateTimeOffset deadline,
+            CancellationToken cancellationToken = default) =>
+            inner.WaitAsync(sessionId, deadline, cancellationToken);
+
+        public Task<OpenCodeMessages> GetMessagesAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetMessagesAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeStats> GetStatsAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetStatsAsync(sessionId, cancellationToken);
+
+        public Task<OpenCodeDiff> GetDiffAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetDiffAsync(sessionId, cancellationToken);
+
+        public Task InterruptAsync(
+            string sessionId,
+            CancellationToken cancellationToken = default) =>
+            inner.InterruptAsync(sessionId, cancellationToken);
     }
 
     /// <summary>OpenCode API that throws an unexpected exception from session creation.</summary>
@@ -2523,5 +2692,11 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>([]);
+
+        public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
+            string sessionId,
+            int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
+            CancellationToken cancellationToken = default) =>
+            Task.FromException<OpenCodeSessionTranscript>(new OpenCodeSessionNotFoundException(sessionId));
     }
 }

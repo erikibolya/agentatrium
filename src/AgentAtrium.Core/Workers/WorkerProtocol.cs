@@ -83,10 +83,18 @@ public static class WorkerCommandKinds
     public const string GitDiffStatAgainstBase = "git.diffStatAgainstBase";
     public const string GitResolveHead = "git.resolveHead";
     public const string GitMerge = "git.merge";
+    public const string GitIntegrateDefaultBranch = "git.integrateDefaultBranch";
+    public const string GitResetToCommit = "git.resetToCommit";
     public const string GitRemove = "git.remove";
     public const string GitDeleteBranch = "git.deleteBranch";
     public const string CommandRun = "command.run";
     public const string FileWrite = "files.write";
+
+    /// <summary>Creates the builder's ignored evidence folder on the worker and returns its path.</summary>
+    public const string FilePrepareEvidence = "files.prepareEvidence";
+
+    /// <summary>Reads the run's evidence folder on the worker and uploads it to the server.</summary>
+    public const string FileCaptureEvidence = "files.captureEvidence";
 }
 
 /// <summary>Request to create a worker and its one-time token.</summary>

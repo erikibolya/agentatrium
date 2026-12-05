@@ -249,7 +249,9 @@ public sealed class RunExecutor(
                 "The task lease could not be renewed before the OpenCode session started.");
         }
 
-        var evidencePath = await reviewEvidence.PrepareAsync(handle.Path, cancellationToken);
+        // The evidence folder lives in the builder's worktree. For a worker-owned run the worker
+        // creates it; the app container must never create the worker's host path.
+        var evidencePath = await reviewEvidence.PrepareAsync(handle.Path, run.WorkerId, cancellationToken);
         var promptWorktree = await workerPaths.MapAsync(run.WorkerId, handle.Path, cancellationToken);
         var promptRepository = await workerPaths.MapAsync(run.WorkerId, project.RepoPath, cancellationToken);
         var promptEvidence = await workerPaths.MapAsync(run.WorkerId, evidencePath, cancellationToken);
@@ -328,6 +330,12 @@ public sealed class RunExecutor(
                 RunFailureReason.LeaseLost,
                 "The task lease was lost before the prompt was sent.");
         }
+        catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
+        {
+            return await FailAsync(execution,
+                RunFailureReason.Infrastructure,
+                $"The worker or OpenCode lane could not start the run: {ex.Message}");
+        }
         catch (OpenCodeException ex)
         {
             return await FailAsync(execution,
@@ -398,6 +406,12 @@ public sealed class RunExecutor(
                 RunFailureReason.LeaseLost,
                 "The task lease was lost while collecting the OpenCode result.");
         }
+        catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
+        {
+            return await FailAsync(execution,
+                RunFailureReason.Infrastructure,
+                $"The worker or OpenCode lane could not collect the result: {ex.Message}");
+        }
         catch (OpenCodeException ex)
         {
             return await FailAsync(execution,
@@ -407,7 +421,7 @@ public sealed class RunExecutor(
         catch (WorktreeException ex)
         {
             return await FailAsync(execution,
-                RunFailureReason.WorktreeFailed,
+                ClassifyWorktreeFailure(ex),
                 $"The run diff could not be collected: {DescribeWorktreeFailure(ex)}");
         }
 
@@ -449,7 +463,7 @@ public sealed class RunExecutor(
             catch (WorktreeException ex)
             {
                 return await FailAsync(execution,
-                    RunFailureReason.WorktreeFailed,
+                    ClassifyWorktreeFailure(ex),
                     $"Committed-work evidence could not be collected: {DescribeWorktreeFailure(ex)}");
             }
 
@@ -508,7 +522,7 @@ public sealed class RunExecutor(
             catch (WorktreeException headFailure)
             {
                 return await FailAsync(execution,
-                    RunFailureReason.WorktreeFailed,
+                    ClassifyWorktreeFailure(headFailure),
                     $"The run commit could not be resolved: {DescribeWorktreeFailure(headFailure)}");
             }
         }
@@ -521,7 +535,7 @@ public sealed class RunExecutor(
         catch (WorktreeException ex)
         {
             return await FailAsync(execution,
-                RunFailureReason.WorktreeFailed,
+                ClassifyWorktreeFailure(ex),
                 $"The run could not be committed: {DescribeWorktreeFailure(ex)}");
         }
 
@@ -1291,7 +1305,7 @@ public sealed class RunExecutor(
                 null,
                 await FailAsync(
                     execution,
-                    RunFailureReason.WorktreeFailed,
+                    ClassifyWorktreeFailure(ex),
                     DescribeWorktreeFailure(ex)));
         }
 
@@ -1319,7 +1333,7 @@ public sealed class RunExecutor(
                 null,
                 await FailAsync(
                     execution,
-                    RunFailureReason.WorktreeFailed,
+                    ClassifyWorktreeFailure(ex),
                     DescribeWorktreeFailure(ex)));
         }
 
@@ -1404,6 +1418,15 @@ public sealed class RunExecutor(
                 handle.Path,
                 $"{agentDisplayName} · {task.Title}",
                 cancellationToken);
+        }
+        catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
+        {
+            return new SessionResult(
+                null,
+                await FailAsync(
+                    execution,
+                    RunFailureReason.Infrastructure,
+                    $"The worker or OpenCode lane did not create the session: {ex.Message}"));
         }
         catch (OpenCodeException ex)
         {
@@ -1535,9 +1558,13 @@ public sealed class RunExecutor(
             await InterruptOnceAsync(execution);
             await CollectPartialEvidenceAsync(execution.RunId, sessionId, handle);
 
-            return await FailAsync(execution,
-                RunFailureReason.OpenCodeFailed,
-                $"OpenCode stopped responding while the run was active: {failure.Message}");
+            return IsInfrastructureFailure(failure)
+                ? await FailAsync(execution,
+                    RunFailureReason.Infrastructure,
+                    $"The worker or OpenCode lane stopped responding while the run was active: {failure.Message}")
+                : await FailAsync(execution,
+                    RunFailureReason.OpenCodeFailed,
+                    $"OpenCode stopped responding while the run was active: {failure.Message}");
         }
 
         if (timedOut)
@@ -1639,6 +1666,28 @@ public sealed class RunExecutor(
 
         if (!result.Succeeded)
         {
+            if (result.InfrastructureFailure)
+            {
+                await EmitSafeAsync(
+                    runId,
+                    "verify.failed",
+                    new
+                    {
+                        command = commandLine,
+                        failure = "Infrastructure",
+                        exitCode = result.ExitCode,
+                        durationMs,
+                        timedOut = result.TimedOut,
+                        stderr = CapText(result.Stderr, FeedbackCapBytes)
+                    },
+                    CancellationToken.None);
+
+                return await FailAsync(
+                    execution,
+                    RunFailureReason.Infrastructure,
+                    $"The verify command could not run through the worker lane: {result.Stderr}");
+            }
+
             var detail = result.TimedOut
                 ? $"The verify command timed out after {timeout.TotalSeconds:0} seconds."
                 : $"The verify command exited with code {result.ExitCode}.";
@@ -1842,6 +1891,18 @@ public sealed class RunExecutor(
 
         return null;
     }
+
+    private static bool IsInfrastructureFailure(OpenCodeException exception) =>
+        exception is OpenCodeUnavailableException or OpenCodeTimeoutException;
+
+    /// <summary>
+    /// A worktree command that timed out in the worker lane never reached the agent, so it is an
+    /// infrastructure failure. Every other typed worktree failure stays a normal run failure.
+    /// </summary>
+    private static RunFailureReason ClassifyWorktreeFailure(WorktreeException exception) =>
+        exception.Reason is WorktreeFailureReason.Timeout or WorktreeFailureReason.WorkerUnavailable
+            ? RunFailureReason.Infrastructure
+            : RunFailureReason.WorktreeFailed;
 
     private async Task<RunOutcome> FailAsync(
         ExecutionState execution,

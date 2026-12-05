@@ -43,6 +43,29 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task GetSnapshot_MapsAcceptanceCriteriaOntoTheTaskCard()
+    {
+        var project = TestData.NewProject($"dashboard-criteria-{Guid.NewGuid():N}");
+        var task = TestData.NewTask(project, "searchable criteria");
+        task.AcceptanceCriteria = "The endpoint returns 200 and search finds this sentence.";
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Projects.Add(project);
+            db.TaskItems.Add(task);
+            await db.SaveChangesAsync();
+        }
+
+        var snapshot = await CreateService().GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        var card = Assert.Single(snapshot.Tasks);
+        Assert.Equal(
+            "The endpoint returns 200 and search finds this sentence.",
+            card.AcceptanceCriteria);
+    }
+
+    [Fact]
     public async Task GetSnapshot_ProjectsTheLatestReviewVerdictAndHumanDecisionOnTheTaskCard()
     {
         var graph = await SeedGraphAsync();
@@ -457,6 +480,12 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>([]);
+
+        public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
+            string sessionId,
+            int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
+            CancellationToken cancellationToken = default) =>
+            Task.FromException<OpenCodeSessionTranscript>(new OpenCodeSessionNotFoundException(sessionId));
     }
 
     private sealed class ThrowingDbContextFactory(Exception exception) : IDbContextFactory<AtriumDbContext>

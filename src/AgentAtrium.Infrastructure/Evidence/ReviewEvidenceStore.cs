@@ -1,6 +1,7 @@
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Reviews;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Infrastructure.Evidence;
 
@@ -8,33 +9,68 @@ namespace AgentAtrium.Infrastructure.Evidence;
 /// Filesystem implementation of the visual review evidence store.
 /// </summary>
 /// <remarks>
-/// The Builder writes screenshots into <c>&lt;worktree&gt;/.agentatrium/evidence</c>. A self-ignoring
-/// <c>.agentatrium/.gitignore</c> keeps that folder out of <c>git status</c> and out of the run
-/// commit. Before a worktree is pruned, <see cref="CaptureAsync"/> copies the images and the
-/// normalized manifest to <c>&lt;project repo&gt;/.atrium/evidence/&lt;run&gt;</c>; that copy is
-/// what the review page and API read. Only flat, non-symlinked image files are accepted.
+/// The Builder writes screenshots into <c>&lt;worktree&gt;/.agentatrium/evidence</c>. For a
+/// worker-owned run the worker prepares that folder and later uploads its bytes over the command
+/// bridge; the server never mounts or reaches the worker's checkout. Every capture is normalized
+/// and written to a server-managed <c>&lt;root&gt;/&lt;run&gt;</c> folder, which is what the review
+/// page and API read. Only flat, non-symlinked image files are accepted.
 /// </remarks>
-public sealed class ReviewEvidenceStore(ILogger<ReviewEvidenceStore> logger) : IReviewEvidenceStore
+public sealed class ReviewEvidenceStore : IReviewEvidenceStore
 {
     public const string SourceDirectoryName = ".agentatrium";
     public const string EvidenceDirectoryName = "evidence";
-    public const string ManifestFileName = "manifest.json";
-    public const int MaxFiles = 20;
-    public const long MaxFileBytes = 5 * 1024 * 1024;
-    public const long MaxTotalBytes = 25 * 1024 * 1024;
+    public const string ManifestFileName = ReviewEvidenceLimits.ManifestFileName;
+    public const int MaxFiles = ReviewEvidenceLimits.MaxFiles;
+    public const long MaxFileBytes = ReviewEvidenceLimits.MaxFileBytes;
+    public const long MaxTotalBytes = ReviewEvidenceLimits.MaxTotalBytes;
     public const int MaxTitleLength = 300;
     public const int MaxCaptionLength = 1000;
 
-    private static readonly string[] AllowedExtensions = [".png", ".jpg", ".jpeg", ".webp"];
+    private readonly ILogger<ReviewEvidenceStore> _logger;
+    private readonly string _root;
+    private readonly IWorkerEvidenceFiles _workerFiles;
 
-    public Task<string> PrepareAsync(string worktreePath, CancellationToken cancellationToken = default)
+    public ReviewEvidenceStore(
+        ILogger<ReviewEvidenceStore> logger,
+        IOptions<ReviewEvidenceOptions>? options = null,
+        IWorkerEvidenceFiles? workerFiles = null)
+    {
+        _logger = logger;
+        _root = (options?.Value ?? new ReviewEvidenceOptions()).ResolveRootPath();
+        _workerFiles = workerFiles ?? new NullWorkerEvidenceFiles();
+    }
+
+    public async Task<string> PrepareAsync(
+        string worktreePath,
+        Guid? workerId,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(worktreePath);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var atrium = Path.Combine(worktreePath, SourceDirectoryName);
-        var evidence = Path.Combine(atrium, EvidenceDirectoryName);
+        var evidence = ReviewEvidenceLimits.EvidencePathUnder(worktreePath);
 
+        if (workerId is { } id)
+        {
+            // The worktree is on the worker. Ask it to create the folder; never create the
+            // worker's host path on the app container.
+            try
+            {
+                await _workerFiles.PrepareAsync(id, evidence, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "The worker could not prepare the visual evidence folder {Evidence} in {Worktree}. The run continues.",
+                    evidence,
+                    worktreePath);
+            }
+
+            return evidence;
+        }
+
+        var atrium = Path.Combine(worktreePath, SourceDirectoryName);
         try
         {
             Directory.CreateDirectory(evidence);
@@ -46,161 +82,61 @@ public sealed class ReviewEvidenceStore(ILogger<ReviewEvidenceStore> logger) : I
             {
                 File.WriteAllText(ignore, "*\n");
             }
-
-            return Task.FromResult(evidence);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            logger.LogWarning(ex, "Could not prepare the review evidence directory in {Worktree}.", worktreePath);
-            return Task.FromResult(evidence);
+            _logger.LogWarning(ex, "Could not prepare the review evidence directory in {Worktree}.", worktreePath);
         }
+
+        return evidence;
     }
 
-    public async Task<IReadOnlyList<ReviewScreenshot>> CaptureAsync(
+    public async Task<ReviewEvidenceCapture> CaptureAsync(
         Run run,
-        Project project,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(run);
-        ArgumentNullException.ThrowIfNull(project);
 
-        if (string.IsNullOrWhiteSpace(run.WorktreePath) || string.IsNullOrWhiteSpace(project.RepoPath))
+        if (string.IsNullOrWhiteSpace(run.WorktreePath))
         {
-            return [];
+            return await PreviousAsync(run.Id, null, cancellationToken);
         }
 
-        var source = Path.Combine(run.WorktreePath, SourceDirectoryName, EvidenceDirectoryName);
+        var source = ReviewEvidenceLimits.EvidencePathUnder(run.WorktreePath);
+
+        if (run.WorkerId is { } workerId)
+        {
+            return await CaptureFromWorkerAsync(run, workerId, source, cancellationToken);
+        }
+
         if (!Directory.Exists(source))
         {
             // A repeated capture should not erase a good previous copy.
-            return await ListAsync(project.RepoPath, run.Id, cancellationToken);
+            return await PreviousAsync(run.Id, null, cancellationToken);
         }
 
-        var target = GetRunDirectory(project.RepoPath, run.Id);
         IReadOnlyList<SourceImage> images;
         try
         {
-            images = ReadSourceImages(source, cancellationToken);
+            images = ReadLocalSourceImages(source, cancellationToken);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            logger.LogWarning(ex, "Could not read visual evidence from {Source}.", source);
-            return await ListAsync(project.RepoPath, run.Id, cancellationToken);
+            var warning = "The run's visual evidence could not be read: " + ex.Message;
+            _logger.LogWarning(ex, "Could not read visual evidence from {Source}.", source);
+            return await PreviousAsync(run.Id, warning, cancellationToken);
         }
 
-        if (images.Count == 0)
-        {
-            return await ListAsync(project.RepoPath, run.Id, cancellationToken);
-        }
-
-        var manifest = ReadManifest(source);
-        var captions = new Dictionary<string, ReviewEvidenceManifestItem>(StringComparer.OrdinalIgnoreCase);
-        var order = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in manifest?.Items ?? [])
-        {
-            var file = Path.GetFileName(item.File ?? string.Empty);
-            if (file.Length == 0 || captions.ContainsKey(file))
-            {
-                continue;
-            }
-
-            order[file] = order.Count;
-            captions[file] = item;
-        }
-
-        // Follow the builder's manifest order; unlisted images come last in stable name order.
-        images = images
-            .OrderBy(image => order.TryGetValue(image.Name, out var position) ? position : int.MaxValue)
-            .ThenBy(image => image.Name, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-
-        var captured = new List<ReviewScreenshot>(images.Count);
-        try
-        {
-            EnsureAtriumIgnored(project.RepoPath);
-            if (Directory.Exists(target))
-            {
-                Directory.Delete(target, recursive: true);
-            }
-
-            Directory.CreateDirectory(target);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
-        {
-            logger.LogWarning(ex, "Could not prepare the durable evidence directory {Target}.", target);
-            return await ListAsync(project.RepoPath, run.Id, cancellationToken);
-        }
-
-        for (var index = 0; index < images.Count; index++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var image = images[index];
-            captions.TryGetValue(image.Name, out var caption);
-            var title = CleanTitle(caption?.Title, image.Name);
-            var body = CleanCaption(caption?.Caption);
-            var storedName = StoredFileName(index, image.Name);
-            var destination = Path.Combine(target, storedName);
-
-            try
-            {
-                File.Copy(image.Path, destination, overwrite: false);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                logger.LogWarning(ex, "Could not copy review evidence {Source} to {Target}.", image.Path, destination);
-                continue;
-            }
-
-            captured.Add(new ReviewScreenshot(
-                storedName,
-                title,
-                body,
-                ContentTypeFor(storedName),
-                image.Length));
-        }
-
-        var normalized = new ReviewEvidenceManifest
-        {
-            Items = captured
-                .Select(item => new ReviewEvidenceManifestItem
-                {
-                    File = item.FileName,
-                    Title = item.Title,
-                    Caption = item.Caption.Length == 0 ? null : item.Caption
-                })
-                .ToArray()
-        };
-
-        try
-        {
-            await File.WriteAllTextAsync(
-                Path.Combine(target, ManifestFileName),
-                ReviewJson.Serialize(normalized),
-                cancellationToken);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            logger.LogWarning(ex, "Could not write the normalized evidence manifest to {Target}.", target);
-        }
-
-        logger.LogInformation(
-            "Captured {Count} review screenshot(s) for run {RunId} into {Target}.",
-            captured.Count,
-            run.Id,
-            target);
-
-        return captured;
+        return await StoreAsync(run.Id, images, ReadManifestText(source), null, cancellationToken);
     }
 
     public Task<IReadOnlyList<ReviewScreenshot>> ListAsync(
-        string repoPath,
         Guid runId,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(repoPath);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var directory = GetRunDirectory(repoPath, runId);
+        var directory = GetRunDirectory(runId);
         if (!Directory.Exists(directory))
         {
             return Task.FromResult<IReadOnlyList<ReviewScreenshot>>([]);
@@ -250,12 +186,10 @@ public sealed class ReviewEvidenceStore(ILogger<ReviewEvidenceStore> logger) : I
     }
 
     public Task<ReviewScreenshotFile?> OpenAsync(
-        string repoPath,
         Guid runId,
         string fileName,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(repoPath);
         cancellationToken.ThrowIfCancellationRequested();
 
         if (string.IsNullOrWhiteSpace(fileName) ||
@@ -265,7 +199,7 @@ public sealed class ReviewEvidenceStore(ILogger<ReviewEvidenceStore> logger) : I
             return Task.FromResult<ReviewScreenshotFile?>(null);
         }
 
-        var directory = GetRunDirectory(repoPath, runId);
+        var directory = GetRunDirectory(runId);
         var path = Path.GetFullPath(Path.Combine(directory, fileName));
         if (!IsInside(directory, path) || !IsAllowedFile(path))
         {
@@ -277,21 +211,171 @@ public sealed class ReviewEvidenceStore(ILogger<ReviewEvidenceStore> logger) : I
             new ReviewScreenshotFile(path, ContentTypeFor(fileName), info.Length));
     }
 
-    private static string GetRunDirectory(string repoPath, Guid runId) =>
-        Path.Combine(repoPath, ".atrium", EvidenceDirectoryName, runId.ToString("N"));
-
-    private static void EnsureAtriumIgnored(string repoPath)
+    private async Task<ReviewEvidenceCapture> CaptureFromWorkerAsync(
+        Run run,
+        Guid workerId,
+        string source,
+        CancellationToken cancellationToken)
     {
-        var atrium = Path.Combine(repoPath, ".atrium");
-        Directory.CreateDirectory(atrium);
-        var ignore = Path.Combine(atrium, ".gitignore");
+        try
+        {
+            var snapshot = await _workerFiles.CaptureAsync(workerId, source, cancellationToken);
+            if (snapshot is null || snapshot.Files.Count == 0)
+            {
+                return await PreviousAsync(run.Id, null, cancellationToken);
+            }
+
+            var images = ReadSnapshotImages(snapshot, out var readWarning);
+            return await StoreAsync(run.Id, images, snapshot.ManifestJson, readWarning, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            var warning =
+                "The worker could not provide visual evidence for this run: " + ex.Message;
+            _logger.LogWarning(
+                ex,
+                "The worker could not provide visual evidence for run {RunId} from {Source}. The review continues without a new capture.",
+                run.Id,
+                source);
+            return await PreviousAsync(run.Id, warning, cancellationToken);
+        }
+    }
+
+    private async Task<ReviewEvidenceCapture> PreviousAsync(
+        Guid runId,
+        string? warning,
+        CancellationToken cancellationToken) =>
+        new(await ListAsync(runId, cancellationToken), warning);
+
+    private async Task<ReviewEvidenceCapture> StoreAsync(
+        Guid runId,
+        IReadOnlyList<SourceImage> images,
+        string? manifestJson,
+        string? warning,
+        CancellationToken cancellationToken)
+    {
+        if (images.Count == 0)
+        {
+            return await PreviousAsync(runId, warning, cancellationToken);
+        }
+
+        var manifest = ParseManifest(manifestJson);
+        var captions = new Dictionary<string, ReviewEvidenceManifestItem>(StringComparer.OrdinalIgnoreCase);
+        var order = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in manifest?.Items ?? [])
+        {
+            var file = Path.GetFileName(item.File ?? string.Empty);
+            if (file.Length == 0 || captions.ContainsKey(file))
+            {
+                continue;
+            }
+
+            order[file] = order.Count;
+            captions[file] = item;
+        }
+
+        // Follow the builder's manifest order; unlisted images come last in stable name order.
+        images = images
+            .OrderBy(image => order.TryGetValue(image.Name, out var position) ? position : int.MaxValue)
+            .ThenBy(image => image.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var target = GetRunDirectory(runId);
+        try
+        {
+            EnsureRoot();
+            if (Directory.Exists(target))
+            {
+                Directory.Delete(target, recursive: true);
+            }
+
+            Directory.CreateDirectory(target);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            _logger.LogWarning(ex, "Could not prepare the durable evidence directory {Target}.", target);
+            return await PreviousAsync(
+                runId,
+                "The server could not store the run's visual evidence: " + ex.Message,
+                cancellationToken);
+        }
+
+        var captured = new List<ReviewScreenshot>(images.Count);
+        for (var index = 0; index < images.Count; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var image = images[index];
+            captions.TryGetValue(image.Name, out var caption);
+            var title = CleanTitle(caption?.Title, image.Name);
+            var body = CleanCaption(caption?.Caption);
+            var storedName = StoredFileName(index, image.Name);
+            var destination = Path.Combine(target, storedName);
+
+            try
+            {
+                await File.WriteAllBytesAsync(destination, image.Bytes, cancellationToken);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Could not store review evidence {Name} in {Target}.", image.Name, target);
+                continue;
+            }
+
+            captured.Add(new ReviewScreenshot(
+                storedName,
+                title,
+                body,
+                ContentTypeFor(storedName),
+                image.Bytes.Length));
+        }
+
+        var normalized = new ReviewEvidenceManifest
+        {
+            Items = captured
+                .Select(item => new ReviewEvidenceManifestItem
+                {
+                    File = item.FileName,
+                    Title = item.Title,
+                    Caption = item.Caption.Length == 0 ? null : item.Caption
+                })
+                .ToArray()
+        };
+
+        try
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(target, ManifestFileName),
+                ReviewJson.Serialize(normalized),
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not write the normalized evidence manifest to {Target}.", target);
+        }
+
+        _logger.LogInformation(
+            "Captured {Count} review screenshot(s) for run {RunId} into {Target}.",
+            captured.Count,
+            runId,
+            target);
+
+        return new ReviewEvidenceCapture(captured, warning);
+    }
+
+    private string GetRunDirectory(Guid runId) =>
+        Path.Combine(_root, runId.ToString("N"));
+
+    private void EnsureRoot()
+    {
+        Directory.CreateDirectory(_root);
+        var ignore = Path.Combine(_root, ".gitignore");
         if (!File.Exists(ignore))
         {
             File.WriteAllText(ignore, "*\n");
         }
     }
 
-    private static IReadOnlyList<SourceImage> ReadSourceImages(
+    private static IReadOnlyList<SourceImage> ReadLocalSourceImages(
         string source,
         CancellationToken cancellationToken)
     {
@@ -318,8 +402,65 @@ public sealed class ReviewEvidenceStore(ILogger<ReviewEvidenceStore> logger) : I
                 continue;
             }
 
-            total += info.Length;
-            result.Add(new SourceImage(info.Name, info.FullName, info.Length));
+            try
+            {
+                var bytes = File.ReadAllBytes(path);
+                total += bytes.Length;
+                result.Add(new SourceImage(info.Name, bytes));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // One unreadable image must not hide the rest.
+            }
+        }
+
+        return result;
+    }
+
+    private static IReadOnlyList<SourceImage> ReadSnapshotImages(
+        AgentAtrium.Core.Workers.WorkerEvidenceSnapshot snapshot,
+        out string? warning)
+    {
+        warning = null;
+        var result = new List<SourceImage>();
+        long total = 0;
+
+        foreach (var file in snapshot.Files)
+        {
+            if (result.Count >= MaxFiles)
+            {
+                warning = $"Only the first {MaxFiles} visual evidence files were stored.";
+                break;
+            }
+
+            var name = Path.GetFileName(file.FileName);
+            if (name.Length == 0 ||
+                !string.Equals(name, file.FileName, StringComparison.Ordinal) ||
+                !IsAllowedExtension(name) ||
+                file.ByteLength <= 0 ||
+                file.ByteLength > MaxFileBytes ||
+                total + file.ByteLength > MaxTotalBytes)
+            {
+                continue;
+            }
+
+            byte[] bytes;
+            try
+            {
+                bytes = Convert.FromBase64String(file.Base64);
+            }
+            catch (FormatException)
+            {
+                continue;
+            }
+
+            if (bytes.Length == 0 || bytes.Length > MaxFileBytes || total + bytes.Length > MaxTotalBytes)
+            {
+                continue;
+            }
+
+            total += bytes.Length;
+            result.Add(new SourceImage(name, bytes));
         }
 
         return result;
@@ -359,13 +500,36 @@ public sealed class ReviewEvidenceStore(ILogger<ReviewEvidenceStore> logger) : I
 
         try
         {
-            return ReviewJson.Deserialize<ReviewEvidenceManifest>(File.ReadAllText(path));
+            return ParseManifest(File.ReadAllText(path));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return null;
         }
     }
+
+    private static string? ReadManifestText(string directory)
+    {
+        var path = Path.Combine(directory, ManifestFileName);
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            return File.ReadAllText(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static ReviewEvidenceManifest? ParseManifest(string? json) =>
+        string.IsNullOrWhiteSpace(json)
+            ? null
+            : ReviewJson.Deserialize<ReviewEvidenceManifest>(json);
 
     private static bool IsAllowedFile(string path)
     {
@@ -384,11 +548,7 @@ public sealed class ReviewEvidenceStore(ILogger<ReviewEvidenceStore> logger) : I
         }
     }
 
-    private static bool IsAllowedExtension(string path)
-    {
-        var extension = Path.GetExtension(path);
-        return AllowedExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase);
-    }
+    private static bool IsAllowedExtension(string path) => ReviewEvidenceLimits.IsAllowedExtension(path);
 
     private static bool IsInside(string directory, string path)
     {
@@ -452,5 +612,5 @@ public sealed class ReviewEvidenceStore(ILogger<ReviewEvidenceStore> logger) : I
             _ => "application/octet-stream"
         };
 
-    private sealed record SourceImage(string Name, string Path, long Length);
+    private sealed record SourceImage(string Name, byte[] Bytes);
 }

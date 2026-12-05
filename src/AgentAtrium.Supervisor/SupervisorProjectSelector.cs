@@ -23,8 +23,11 @@ internal static class SupervisorProjectSelector
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
+        // Archived projects are read-only history: the supervisor must never select one, even
+        // when it is the oldest row. With no active project the loop has nothing to run.
         return await db.Projects
             .AsNoTracking()
+            .Where(project => project.ArchivedAt == null)
             .OrderBy(project => project.CreatedAt)
             .ThenBy(project => project.Id)
             .Select(project => (Guid?)project.Id)
@@ -42,7 +45,7 @@ internal static class SupervisorProjectSelector
             .AsNoTracking()
             .Where(loop => loop.Status == LoopStatus.Running)
             .Join(
-                db.Projects.AsNoTracking(),
+                db.Projects.AsNoTracking().Where(project => project.ArchivedAt == null),
                 loop => loop.ProjectId,
                 project => project.Id,
                 (loop, project) => new { ProjectId = loop.ProjectId, project.CreatedAt })
@@ -61,6 +64,7 @@ internal static class SupervisorProjectSelector
 
         return await db.Projects
             .AsNoTracking()
+            .Where(project => project.ArchivedAt == null)
             .OrderBy(project => project.CreatedAt)
             .ThenBy(project => project.Id)
             .Select(project => project.Id)
