@@ -8,11 +8,16 @@ using Microsoft.Extensions.Logging;
 namespace AgentAtrium.Web.Services;
 
 /// <summary>The durable result of a human retry request for one blocked task.</summary>
-public sealed record TaskRetryResult(bool Succeeded, Guid? TaskId, string? Error)
+/// <param name="LoopRestarted">
+/// True when the retry also lifted a repeated-failure gate that had stopped the project loop, so
+/// the retried task can run without a separate Start.
+/// </param>
+public sealed record TaskRetryResult(bool Succeeded, Guid? TaskId, string? Error, bool LoopRestarted)
 {
-    public static TaskRetryResult Retried(Guid taskId) => new(true, taskId, null);
+    public static TaskRetryResult Retried(Guid taskId, bool loopRestarted = false) =>
+        new(true, taskId, null, loopRestarted);
 
-    public static TaskRetryResult Failed(Guid? taskId, string error) => new(false, taskId, error);
+    public static TaskRetryResult Failed(Guid? taskId, string error) => new(false, taskId, error, false);
 }
 
 /// <summary>
@@ -23,7 +28,8 @@ public interface ITaskRetryService
     /// <summary>
     /// Moves a <see cref="WorkItemStatus.Blocked"/> task to <see cref="WorkItemStatus.Ready"/> with
     /// a fresh attempt budget and no retry backoff. The blocked task keeps its prior stop reason in
-    /// the emitted <c>task.retried</c> event; the row itself no longer shows a stop reason.
+    /// the emitted <c>task.retried</c> event; the row itself no longer shows a stop reason. A retry
+    /// by a human also restarts a loop that the repeated-failure gate stopped.
     /// </summary>
     Task<TaskRetryResult> RetryBlockedAsync(
         Guid taskId,
@@ -45,14 +51,17 @@ public static class TaskRetryActors
 /// The task returns to <see cref="WorkItemStatus.Ready"/> with <c>Attempts = 0</c>: a human asking
 /// for a retry is granting a fresh budget, otherwise a task blocked at <c>MaxAttempts</c> could
 /// never be claimed. The agent is deliberately untouched; a blocked run already left it
-/// <see cref="AgentState.Idle"/> and the retry does not start a run. The supervisor signal wakes the
-/// worker, and its keep-alive restarts a loop that stopped only because the queue was empty.
+/// <see cref="AgentState.Idle"/> and the retry does not start a run. The retry is a human decision
+/// to continue, so a loop that the repeated-failure gate stopped is started again as the human;
+/// a budget, deadline or deliberate human stop is never overridden. The supervisor signal wakes
+/// the worker, and its keep-alive restarts a loop that stopped only because the queue was empty.
 /// </remarks>
 public sealed class TaskRetryService(
     IDbContextFactory<AtriumDbContext> factory,
     IRunEventSink events,
     SupervisorSignal signal,
     SupervisorEvents supervisorEvents,
+    ProjectLoopStore loops,
     TimeProvider time,
     ILogger<TaskRetryService> logger) : ITaskRetryService
 {
@@ -70,6 +79,7 @@ public sealed class TaskRetryService(
         var blocked = WorkItemStatus.Blocked.ToString();
         var ready = WorkItemStatus.Ready.ToString();
 
+        Guid? projectId = null;
         Guid? latestRunId = null;
         TaskStopReason? previousStopReason = null;
         string? previousStopDetail = null;
@@ -83,6 +93,7 @@ public sealed class TaskRetryService(
                 .Select(candidate => new
                 {
                     candidate.Id,
+                    candidate.ProjectId,
                     candidate.Status,
                     candidate.Title,
                     candidate.StopReason,
@@ -111,6 +122,7 @@ public sealed class TaskRetryService(
             // so the retry can never invent an illegal move.
             TaskStateMachine.Transition(WorkItemStatus.Blocked, WorkItemStatus.Ready);
 
+            projectId = task.ProjectId;
             latestRunId = task.LatestRunId;
             previousStopReason = task.StopReason;
             previousStopDetail = task.StopDetail;
@@ -141,6 +153,13 @@ public sealed class TaskRetryService(
             }
         }
 
+        var loopRestarted = await RestartRepeatedFailureLoopAsync(
+            projectId,
+            taskId,
+            actor,
+            now,
+            cancellationToken);
+
         if (latestRunId is { } runId)
         {
             try
@@ -156,6 +175,7 @@ public sealed class TaskRetryService(
                         actor,
                         previousStopReason = previousStopReason?.ToString(),
                         previousStopDetail,
+                        loopRestarted,
                         retriedAt = now
                     },
                     CancellationToken.None);
@@ -176,11 +196,72 @@ public sealed class TaskRetryService(
         supervisorEvents.NotifyChanged();
 
         logger.LogInformation(
-            "Task {TaskId} ({Title}) was retried by {Actor}; it is Ready with a fresh attempt budget.",
+            "Task {TaskId} ({Title}) was retried by {Actor}; it is Ready with a fresh attempt budget. Loop restarted: {LoopRestarted}.",
             taskId,
             title,
-            actor);
+            actor,
+            loopRestarted);
 
-        return TaskRetryResult.Retried(taskId);
+        return TaskRetryResult.Retried(taskId, loopRestarted);
+    }
+
+    /// <summary>
+    /// A human retry grants a fresh attempt budget, so a loop the repeated-failure gate stopped may
+    /// run again. The start is the ordinary human transition: it resets <c>StartedAt</c> (the gate
+    /// only considers runs after that marker) and clears the stop reason. Budget, deadline and a
+    /// deliberate human stop remain untouched, and a failed start is logged without undoing the
+    /// retry.
+    /// </summary>
+    private async Task<bool> RestartRepeatedFailureLoopAsync(
+        Guid? projectId,
+        Guid taskId,
+        string actor,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (projectId is not { } id || !string.Equals(actor, TaskRetryActors.Human, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            var loop = await loops.GetOrCreateAsync(id, cancellationToken);
+            if (loop.Status != LoopStatus.Stopped || loop.StopReason != LoopStopReason.RepeatedFailure)
+            {
+                return false;
+            }
+
+            var result = await loops.StartAsync(id, ProjectLoopActors.Human, now, cancellationToken);
+            if (result.Outcome == ProjectLoopTransitionOutcome.Changed)
+            {
+                logger.LogInformation(
+                    "Restarted project {ProjectId} loop because task {TaskId} was retried past a repeated-failure gate.",
+                    id,
+                    taskId);
+                return true;
+            }
+
+            // Another actor moved the loop between the read and the start. The retry is still
+            // durable; the next tick or the human can start the loop.
+            logger.LogInformation(
+                "Project {ProjectId} loop changed before the retry could restart it ({Outcome}).",
+                id,
+                result.Outcome);
+            return false;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Task {TaskId} was retried but its project {ProjectId} loop could not be restarted.",
+                taskId,
+                id);
+            return false;
+        }
     }
 }

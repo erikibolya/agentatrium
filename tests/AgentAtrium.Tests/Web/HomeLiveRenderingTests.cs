@@ -1347,6 +1347,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("Attempt 2 of 3 ended Failed", rendered);
         Assert.Contains("data-testid=\"needs-attention-retry\"", html);
         Assert.Contains("Retry", rendered);
+        Assert.Contains("A blocked task needs a human", rendered);
 
         // The blocked row also explains itself inside the board list.
         Assert.Contains("data-testid=\"task-stop-reason\"", html);

@@ -1402,7 +1402,9 @@ else
                 return;
             }
 
-            _taskMessage = $"Retrying \"{task.Title}\" · the task is back in the ready queue.";
+            _taskMessage = result.LoopRestarted
+                ? $"Retrying \"{task.Title}\" · the task is back in the ready queue and the project loop restarted."
+                : $"Retrying \"{task.Title}\" · the task is back in the ready queue.";
             await RefreshAsync();
         }
         catch (Exception ex)

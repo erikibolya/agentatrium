@@ -65,6 +65,7 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(TaskRetryActors.Human, payload.RootElement.GetProperty("actor").GetString());
         Assert.Equal("VerifyFailed", payload.RootElement.GetProperty("previousStopReason").GetString());
         Assert.Contains("needs a human", payload.RootElement.GetProperty("previousStopDetail").GetString()!);
+        Assert.False(payload.RootElement.GetProperty("loopRestarted").GetBoolean());
     }
 
     [Fact]
@@ -132,6 +133,82 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("no longer exists", result.Error, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task RetryBlocked_StartsALoopStoppedByTheRepeatedFailureGate()
+    {
+        var graph = await SeedGraphAsync();
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                task.Status = WorkItemStatus.Blocked;
+                task.Attempts = 3;
+                task.StopReason = TaskStopReason.MaxAttempts;
+                task.StopDetail = "The last 3 terminal runs for the project all failed.";
+            });
+        await SeedLoopAsync(graph.Project.Id, LoopStopReason.RepeatedFailure);
+
+        var result = await CreateService().RetryBlockedAsync(graph.Task.Id);
+
+        Assert.True(result.Succeeded);
+        Assert.True(result.LoopRestarted);
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(graph.Task.Id)).Status);
+
+        var loop = await ReadLoopAsync(graph.Project.Id);
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Null(loop.StopReason);
+        Assert.Null(loop.StopDetail);
+        Assert.Equal(Now, loop.StartedAt);
+        Assert.Equal(ProjectLoopActors.Human, loop.UpdatedBy);
+    }
+
+    [Fact]
+    public async Task RetryBlocked_RespectsAHumanStopOnTheLoop()
+    {
+        var graph = await SeedGraphAsync();
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                task.Status = WorkItemStatus.Blocked;
+                task.StopReason = TaskStopReason.MaxAttempts;
+            });
+        await SeedLoopAsync(graph.Project.Id, LoopStopReason.StoppedByHuman);
+
+        var result = await CreateService().RetryBlockedAsync(graph.Task.Id);
+
+        Assert.True(result.Succeeded);
+        Assert.False(result.LoopRestarted);
+        Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(graph.Task.Id)).Status);
+
+        var loop = await ReadLoopAsync(graph.Project.Id);
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+        Assert.Equal(LoopStopReason.StoppedByHuman, loop.StopReason);
+    }
+
+    [Fact]
+    public async Task RetryBlocked_DoesNotLiftABudgetGate()
+    {
+        var graph = await SeedGraphAsync();
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                task.Status = WorkItemStatus.Blocked;
+                task.StopReason = TaskStopReason.MaxAttempts;
+            });
+        await SeedLoopAsync(graph.Project.Id, LoopStopReason.BudgetExhausted);
+
+        var result = await CreateService().RetryBlockedAsync(graph.Task.Id);
+
+        Assert.True(result.Succeeded);
+        Assert.False(result.LoopRestarted);
+
+        var loop = await ReadLoopAsync(graph.Project.Id);
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+        Assert.Equal(LoopStopReason.BudgetExhausted, loop.StopReason);
+    }
+
     private TaskRetryService CreateService()
     {
         var factory = Database.CreateFactory();
@@ -141,6 +218,7 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
             new RunEventStore(factory, time),
             new SupervisorSignal(time),
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+            new ProjectLoopStore(factory, time),
             time,
             NullLogger<TaskRetryService>.Instance);
     }
@@ -197,5 +275,26 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
     {
         await using var db = Database.CreateDbContext();
         return await db.Agents.AsNoTracking().SingleAsync(agent => agent.Id == agentId);
+    }
+
+    private async Task SeedLoopAsync(Guid projectId, LoopStopReason stopReason)
+    {
+        await using var db = Database.CreateDbContext();
+        db.ProjectLoops.Add(new ProjectLoop
+        {
+            ProjectId = projectId,
+            Status = LoopStatus.Stopped,
+            StopReason = stopReason,
+            StopDetail = "Seeded by TaskRetryServiceTests.",
+            UpdatedAt = Now.AddMinutes(-5),
+            UpdatedBy = ProjectLoopActors.Supervisor
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private async Task<ProjectLoop> ReadLoopAsync(Guid projectId)
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.ProjectLoops.AsNoTracking().SingleAsync(loop => loop.ProjectId == projectId);
     }
 }
