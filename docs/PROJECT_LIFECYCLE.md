@@ -610,7 +610,7 @@ sentence case, punctuation and capitalisation exactly as written.
 | `COPY_DELETE_REMOVED_1` | `The project row, its settings, budget and loop state.` |
 | `COPY_DELETE_REMOVED_2` | `{agentCount} agents and their desks.` |
 | `COPY_DELETE_REMOVED_3` | `{taskCount} tasks, {runCount} runs, {eventCount} run events and {approvalCount} review approvals.` |
-| `COPY_DELETE_REMOVED_4` | `{worktreeCount} worktrees under {worktreeRoot}.` |
+| `COPY_DELETE_REMOVED_4` | `{worktreeCount} worktrees under the project worktree root.` |
 | `COPY_DELETE_REMOVED_5` | `{branchCount} local branches named atrium/<taskId>.` |
 | `COPY_DELETE_REMOVED_6` | `Evidence in .atrium/evidence/<runId> ({evidenceCount} run folders).` |
 | `COPY_DELETE_REMOVED_7` | `Intake files in .atrium/intake/<taskId> ({intakeCount} task folders).` |
@@ -713,7 +713,10 @@ and the `ProjectLifecycleError` enum. The UI maps errors, not free text:
 The delete dialog needs a read-only preview before the destructive call. The UI change must expose
 the service's existing `CountArtifactsAsync` as a public read-only `GetArtifactCountsAsync` returning
 `ProjectArtifactCounts` (no writes). It is the same inventory the delete recomputes under its lock;
-the preview is never the authority.
+the preview is never the authority. The preview must use the delete's filters, not a looser count:
+worktrees and branches only for recorded non-empty names, branches only when they start with
+`atrium/` and are not the default/`main`/`master`, and evidence/intake only when the child folder
+still exists. A count that includes a path the delete would keep is a contract violation.
 
 `ProjectCleanupOptions.Default` removes worktrees, branches, evidence and intake and refuses live
 work. `ProjectCleanupOptions.Full` / `CleanupActiveWork = true` is an explicit operator override
