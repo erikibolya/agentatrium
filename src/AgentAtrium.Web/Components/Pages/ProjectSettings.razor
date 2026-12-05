@@ -372,7 +372,7 @@
                             @if (_replacementRequired)
                             {
                                 <label class="mt-4 block">
-                                    <span class="@LabelClass">This is the last active project. Choose a replacement or leave the atrium empty.</span>
+                                    <span class="@LabelClass">This is the last active project. A replacement is required; choose the project that takes over before this one is deleted.</span>
                                     <select data-testid="project-delete-replacement" class="@InputClass" @bind="_replacementProjectId">
                                         <option value="">Choose a replacement…</option>
                                         @foreach (var candidate in _replacementCandidates)
