@@ -1723,6 +1723,90 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_WhenEveryAgentIsBusy_ReusesTheLeastBusyAgent()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+
+        var graph = await SeedTwoTaskGraphAsync(repo, agentCount: 2);
+        Guid busierAgentId;
+        Guid lessBusyAgentId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var agents = await db.Agents
+                .AsNoTracking()
+                .Where(row => row.ProjectId == graph.Project.Id)
+                .OrderBy(row => row.DeskIndex)
+                .ToListAsync();
+            busierAgentId = agents[0].Id;
+            lessBusyAgentId = agents[1].Id;
+
+            // Every eligible agent is busy: Milo owns two active runs, Sol one. A new task must
+            // still start (reuse) and it must pick the least busy agent, not the first by desk.
+            var now = DateTimeOffset.UtcNow;
+            for (var index = 0; index < 3; index++)
+            {
+                var busyTask = new TaskItem
+                {
+                    ProjectId = graph.Project.Id,
+                    RoleId = graph.Role.Id,
+                    Title = $"An unrelated active task {index}",
+                    Description = "Already running.",
+                    AcceptanceCriteria = "Already running.",
+                    Status = WorkItemStatus.Running,
+                    Priority = 1,
+                    Attempts = 1,
+                    MaxAttempts = 3,
+                    CreatedAt = now.AddMinutes(-10 - index),
+                    AvailableAt = now.AddMinutes(-10 - index),
+                    StartedAt = now,
+                    LeaseOwner = "other-worker",
+                    LeaseUntil = now.AddMinutes(10)
+                };
+                db.Add(busyTask);
+                db.Add(new Run
+                {
+                    TaskId = busyTask.Id,
+                    AgentInstanceId = index < 2 ? busierAgentId : lessBusyAgentId,
+                    Status = RunStatus.Running,
+                    Attempt = 1,
+                    StartedAt = now
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        using var client = CreateClient(server);
+        var gated = new GatedWaitRunApi(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+        var executor = CreateExecutor(gated);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var runTask = executor.ExecuteAsync(graph.FirstClaim, timeout.Token);
+        await gated.WaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = await db.Runs.AsNoTracking().SingleAsync(
+                row => row.TaskId == graph.FirstTask.Id);
+
+            // Reuse is allowed only because no agent was idle; the least busy one wins even
+            // though it has the higher desk index.
+            Assert.Equal(lessBusyAgentId, run.AgentInstanceId);
+            Assert.NotEqual(busierAgentId, run.AgentInstanceId);
+        }
+
+        gated.Release();
+        var outcome = await runTask.WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.True(
+            outcome.Succeeded,
+            $"The run failed: {outcome.Status} {outcome.FailureReason} {outcome.Feedback}");
+    }
+
+    [Fact]
     public async Task Execute_SingleAgentRole_ReusesTheOnlyAgentSafely()
     {
         using var repo = new ToyRepoFixture();

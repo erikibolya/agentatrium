@@ -336,6 +336,7 @@ Live-board interaction tests use `ComponentTestRenderer` (a real `Renderer`) wit
 | A retry replaces the older agent Working state and ends Idle | `RunExecutorTests.Execute_RetryOnTheSameAgent_ReplacesTheOlderWorkingStateAndEndsIdle` | ✅ |
 | Two same-role tasks that start together run on two distinct idle agents; the board/office snapshot shows each run with its own task | `RunExecutorTests.Execute_TwoSameRoleTasks_StartOnTwoIdleAgents` | ✅ |
 | A busy role member is skipped while another agent of the role is idle | `RunExecutorTests.Execute_WhenOneAgentIsBusyTheIdleAgentTakesTheRun` | ✅ |
+| When every role member is busy, the least busy agent is reused instead of the first by desk | `RunExecutorTests.Execute_WhenEveryAgentIsBusy_ReusesTheLeastBusyAgent` | ✅ |
 | A single-agent role reuses its only agent safely without clobbering the other active run's Working state | `RunExecutorTests.Execute_SingleAgentRole_ReusesTheOnlyAgentSafely` | ✅ |
 | Pre-session failures (worktree, session create, wrong directory, initial lease) never publish Working | `RunExecutorTests.Execute_WorktreeCreateFailure_PersistsTheResolvedHandleAndFails` / `Execute_UnexpectedException_MarksFailedUnexpectedAndKeepsTheWorktree` / `Execute_WrongSessionDirectory_FailsBeforePromptingAndKeepsTheWorktree` / `Execute_InitialLeaseLoss_FailsWithoutStartingASession` | ✅ |
 | Run executor heartbeat lease loss | `RunExecutorTests.Execute_HeartbeatLeaseLoss_AbortsTheHangingSession` | ✅ |
