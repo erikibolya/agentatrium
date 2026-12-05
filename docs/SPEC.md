@@ -438,7 +438,7 @@ The M4 project lifecycle adds `Projects.ArchivedAt` (nullable `timestamp with ti
 
 ### Runs (M2.15 read-only history, M3 review actions)
 
-- Read-only history at `/runs`: every persisted run newest first, with status, task, agent, attempt, started/ended, duration, cost, failure reason and the reviewer verdict/human decision badge. An empty database shows an empty state; no demo rows are invented.
+- Read-only history at `/runs`: every persisted run newest first, with status, task, agent, attempt, started/ended, duration, cost, failure reason and the reviewer verdict/human decision badge. `/runs?project={id}` applies the same read-only list to one project and renders the `runs-project-filter` chip with `All runs`; that filtered address is the archived card's primary link and stays readable after archive. An empty database shows an empty state; no demo rows are invented.
 - Detail at `/runs/{id:guid}`: task description and acceptance criteria, project, agent, attempt, session id, prompt, summary, diff stat, commit, worktree/branch, verify command/exit/stdout/stderr/duration, failure/feedback, reviewer verdict with findings and its verify/diff snapshot, the human decision with merge/prune evidence and the persisted `RunEvents` timeline ordered by `(CreatedAt, Id)`. Missing values render as `—`; an unknown run id uses the NotFound page.
 - Review panel: reviewer verdict, summary, findings (`file:line`, severity, message), reviewer feedback, reviewer/session/commit and error code when the reviewer failed; the screenshot gallery with titles and captions; the decision with actor/time, merged commit/default branch, worktree pruned and branch deleted states, and a visible prune error. Approve/Reject controls appear only while the task is `Review`, the run is `Succeeded`, the reviewer approved it and no decision exists; rejected/failed reviews explain the automatic retry instead. The panel re-reads after every action and never shows an optimistic success.
 - The board Review column and card show the reviewer verdict and decision badge with the finding count; the office sidebar shows the same persisted review state. Selecting a card opens the review panel in the run-detail sidebar.
@@ -456,9 +456,10 @@ The M4 project lifecycle adds `Projects.ArchivedAt` (nullable `timestamp with ti
 A project is **active** while `Projects.ArchivedAt IS NULL` and **archived** when it is set. A
 permanent delete removes the row; there is no persisted `Deleting` state. Archive, restore and
 delete are human-only owner actions on the LAN/VPN control surface; agents, the supervisor and API
-clients cannot invoke them. The backend lives in `ProjectLifecycleService`; the `/projects` card
-menu, the `/settings/{projectId}` Danger zone and their dialogs are specified in
-`docs/PROJECT_LIFECYCLE.md` and are not implemented yet.
+clients cannot invoke them. The backend lives in `ProjectLifecycleService`; its read-only preview
+helpers (`GetArtifactCountsAsync`, `PreviewDeleteAsync`), the `/projects` card menu, the
+`/settings/{projectId}` Danger zone, their dialogs and the project-filtered `/runs` view are
+specified in `docs/PROJECT_LIFECYCLE.md` and are not implemented yet.
 
 - **Archive** refuses the last active project (`LastActiveProject`: at least one project must stay
   active). Otherwise it stops a Running or Paused loop as a human (`StoppedByHuman`, actor
@@ -470,7 +471,9 @@ menu, the `/settings/{projectId}` Danger zone and their dialogs are specified in
 - **Delete** is permanent. It requires typing the exact project name and lists the rows, worktrees,
   local `atrium/<taskId>` branches, `.atrium/evidence/<runId>` and `.atrium/intake/<taskId>` that
   will be removed. A live run, live lease or active OpenCode session refuses the default delete
-  before any change; the dialog lists each blocker with recovery copy. When the target is the last
+  before any change. The dialog reads a read-only `PreviewDeleteAsync` preview that lists every
+  current blocker with recovery copy; the delete re-checks under its row lock and returns the
+  first remaining refusal, which replaces the preview list. When the target is the last
   active project, a required replacement picker chooses another existing project, which must be
   archived and is restored in the same transaction. There is no "leave the atrium empty" choice:
   a sole active project cannot be deleted until another project exists. A sole archived project
@@ -496,7 +499,8 @@ menu, the `/settings/{projectId}` Danger zone and their dialogs are specified in
   `docs/PROJECT_LIFECYCLE.md` §5.5.
 - Archived projects appear only under the `/projects` Archived filter and read-only routes; they
   are excluded from the switcher, the board/office default and supervisor selection. Their run
-  history stays readable at `/runs`.
+  history stays readable at `/runs?project={projectId}`, and `/runs` remains the all-project
+  history.
 - The explicit human actor is enforced by the service (the constant `human`) and is observable on
   the loop row (`UpdatedBy = human`, `StopReason = StoppedByHuman`) and in the structured log. The
   shipped schema has no separate audit table; a permanent delete leaves no project row.

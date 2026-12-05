@@ -1,10 +1,11 @@
 # AgentAtrium — project archive and delete lifecycle
 
-Status: the backend is implemented; the UI is specified here and not yet implemented. This
-document is the contract for the `/projects` cards and the `/settings/{projectId}` Danger zone. It
-describes the shipped `ProjectLifecycleService`, `ProjectLifecycleModels`, the `Projects.ArchivedAt`
-column and the `AddProjectArchivedAt` migration, and it specifies the Blazor surface that must call
-them. It adds no runtime behaviour by itself and adds no schema of its own.
+Status: the backend lifecycle is implemented; the read-only delete preview helpers and the UI are
+specified here and not yet implemented. This document is the contract for the `/projects` cards,
+the `/settings/{projectId}` Danger zone and the project-filtered `/runs` history. It describes the
+shipped `ProjectLifecycleService`, `ProjectLifecycleModels`, the `Projects.ArchivedAt` column and
+the `AddProjectArchivedAt` migration, and it specifies the Blazor surface that must call them. It
+adds no runtime behaviour by itself and adds no schema of its own.
 
 Related reading: `docs/SPEC.md` §4 (core concepts), §10 (data model), §11 (UI) and §12 (safety);
 `docs/ARCHITECTURE.md` for the worktree, branch, queue and supervisor implementation;
@@ -54,6 +55,8 @@ dialog, not a database flag, is the only place a delete is "in progress".
 | `Projects.ArchivedAt` (nullable `timestamp with time zone`) and partial index `ix_projects_archived_at` | Implemented | `AddProjectArchivedAt` migration |
 | Archive, restore and permanent delete, including exact-name confirmation, last-active replacement, active-work refusals, row removal and workspace cleanup | Implemented | `ProjectLifecycleService`, `ProjectLifecycleModels` |
 | Archive exclusion in the claim, the project selector and the dashboard default | Implemented | `DapperTaskQueue`, `SupervisorProjectSelector`, `DashboardService` |
+| Read-only delete preview: `GetArtifactCountsAsync` (public counts) and `PreviewDeleteAsync` (all blockers) | Specified, not implemented; the service keeps `CountArtifactsAsync` private and `DeleteAsync` returns one refusal at a time | this document §6.1, §12.2 |
+| `RunHistory` `?project=` filter, `GetProjectAsync` lookup, chip and archived badge | Specified, not implemented; `RunQuery.ListAsync(projectId:)` already supports the filter, the page still passes `null` and `ProjectDirectory.ListAsync` is active-only | `RunHistory.razor`, `RunQueryService`, §3.1, §9 |
 | Human-only actor guard (`ProjectLifecycleActors.Human`) | Implemented | `ProjectLifecycleService` |
 | `/projects` card menu, `/settings/{projectId}` Danger zone, dialogs, copy and `data-testid` contract | Specified, not implemented | this document, §3–§10 |
 | Automated tests of the UI contract | Planned | the UI note after the lifecycle rows in `docs/TESTING.md` |
@@ -70,10 +73,10 @@ Every goal in the task card maps to a decision, exact copy and automation handle
 | 1 | Entry points on `/projects` cards and `/settings/{projectId}` Danger zone | Card overflow menu and Danger zone buttons; archived cards expose Restore instead of Archive | `COPY_MENU_*`, `COPY_DANGER_*` | `project-card-menu`, `project-danger-zone`, `danger-archive-project`, `danger-delete-project` |
 | 2 | Archive versus permanent delete in user language | §4 table: archive is reversible and keeps all history; delete removes the project row and named artifacts, but never the repository checkout | `COPY_ARCHIVE_*`, `COPY_DELETE_*` | `project-archive-dialog`, `project-delete-dialog` |
 | 3 | Confirmation flow, exact name, replacement picker | One confirm for archive and restore; case-sensitive name for delete; a required replacement choice only when deleting the last active project (archived project only, no empty option) | `COPY_DELETE_NAME_*`, `COPY_DELETE_REPLACEMENT_*` | `project-delete-name`, `project-delete-confirm`, `project-delete-replacement` |
-| 4 | Refusal states for active runs, live leases and OpenCode sessions | §6: delete collects all blockers and shows exact copy; no partial action. Archive does not use these blockers; it is reversible and stops new claims | `COPY_BLOCKER_*` | `project-lifecycle-blocker` |
+| 4 | Refusal states for active runs, live leases and OpenCode sessions | §6 + §12.2: the read-only preview lists every current blocker; the delete re-checks under its lock and returns the first refusal; no partial action. Archive does not use these blockers; it is reversible and stops new claims | `COPY_BLOCKER_*` | `project-lifecycle-blocker` |
 | 5 | File and branch policy | §8 table; delete removes only recorded project paths; repository checkout is never deleted | `COPY_DELETE_REMOVED_*`, `COPY_DELETE_KEPT_*` | `project-delete-removed`, `project-delete-kept` |
 | 6 | Owner/human-only rule and explicit human actor | §7: UI-only actions; the service accepts only the constant `human`; no agent, supervisor or API path | `COPY_HUMAN_ONLY_*` | `danger-human-only` |
-| 7 | Archived visibility and restore path | §9: archived filter, badge and read-only banner; Restore from card or Danger zone; loop stays stopped | `COPY_ARCHIVED_*`, `COPY_RESTORE_*` | `project-card-archived-badge`, `project-card-restore`, `project-archived-banner` |
+| 7 | Archived visibility and restore path | §9: archived filter, badge, read-only banner and a project-filtered `/runs?project=` history; Restore from card or Danger zone; loop stays stopped | `COPY_ARCHIVED_*`, `COPY_RESTORE_*` | `project-card-archived-badge`, `project-card-restore`, `project-archived-banner`, `runs-project-filter`, `runs-project-archived-badge` |
 | 8 | Keyboard, ARIA and `data-testid` contract | §10: native controls, roving menu focus, modal focus trap, live regions and stable test IDs | `COPY_ARCHIVE_CONFIRM`, `COPY_DELETE_CONFIRM`, `COPY_RESTORE_CONFIRM` | `project-archive-confirm`, `project-delete-confirm`, `project-restore-confirm`, §10.3 list |
 
 Every test ID named in this document appears verbatim in the §10.3 table; the table is the single
@@ -97,9 +100,22 @@ run counts.
   `COPY_MENU_DELETE` (`project-card-delete`); it does not offer `COPY_MENU_ARCHIVE`.
 - Menu actions open the dialogs from §5. They never act immediately, even when the project is
   already stopped.
-- The card itself opens the active project board. An archived card never opens the live board: its
-  primary link opens the read-only run history (`/runs?project={projectId}`), and its Settings
-  link opens `/settings/{projectId}`.
+- The card itself opens the active project board. An archived card never opens the live board: it
+  renders no `Open` or `Office` action, its runs link is relabelled `COPY_ARCHIVED_RUNS_LINK`
+  (`project-card-runs`) and opens the read-only run history filtered to this project
+  (`/runs?project={projectId}`), and its Settings link opens `/settings/{projectId}`. Active cards
+  keep their existing Runs link under the same `project-card-runs` test id, so every card already
+  emits the query. `RunHistory` must read the `project` query string into
+  `RunQuery.ListAsync(projectId:)` (the service already filters by it), render
+  `runs-project-filter` with the project name and `COPY_ARCHIVED_RUNS_ALL` pointing at `/runs`, and
+  show `runs-project-archived-badge` with `COPY_ARCHIVED_BADGE` / `COPY_ARCHIVED_SINCE` when the
+  project is archived. The name and archive date come from a new read-only
+  `RunQueryService.GetProjectAsync(Guid projectId, CancellationToken)` returning
+  `RunHistoryProject(Guid Id, string Name, DateTimeOffset? ArchivedAt)` or `null`; it queries
+  `Projects` by id and therefore includes archived rows. `IProjectDirectory.ListAsync` is
+  active-only and must not be used for this header. An unknown project id keeps the filter applied,
+  shows the ordinary empty history and renders no filter chip; it never falls back to another
+  project's runs. This new filter is UI work listed in §1.2, not an existing behaviour.
 - An **archived** card shows the archived badge (`project-card-archived-badge`,
   `data-archived-at`) with `COPY_ARCHIVED_BADGE` and `COPY_ARCHIVED_SINCE`; an active card shows
   `COPY_STATUS_ACTIVE` and an archived card also carries `COPY_STATUS_ARCHIVED`. Status is always
@@ -112,15 +128,18 @@ run counts.
 Cards use `data-testid="project-card"` plus `data-project-id` and `data-state` (`active`,
 `archived`). There is no `deleting` card: a delete removes the row before the page can render it.
 
-**Styling** follows the existing dark UI and adds no new palette. Cards and the Danger zone panel
-use the board's card surface (`rounded-2xl border border-white/10 bg-white/[0.02]`; inner rows
-`rounded-xl border border-white/10 bg-white/[0.03]`). Dialogs use the same surface family on the
-app background (`rounded-2xl border border-white/10 bg-[#0b0f17] shadow-2xl`) over a
-`bg-black/60` backdrop. The destructive confirm and the Danger zone's delete button use the
-existing Stop tone (`border-red-300/30 bg-red-300/10 text-red-100`, hover `bg-red-300/20`);
-archive/restore use the ordinary `border-white/10 bg-white/[0.02]` tone. Body text is
-`text-slate-300`/`text-slate-400`, headings `text-white`, and archived state is always also text,
-never colour alone.
+**Styling** follows the existing dark UI and adds no new palette. Cards keep the `/projects` card
+surface from `docs/SPEC.md` §11 that `Projects.razor` already renders:
+`rounded-2xl border border-[#334155] bg-[#172033] p-4`. The Danger zone is a settings section
+(`rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6`, the same as the neighbouring
+settings sections) with inner rows `rounded-xl border border-[#334155] bg-[#0b1120]`. Dialogs use
+the existing modal surface (`rounded-2xl border border-[#334155] bg-[#111827] shadow-2xl`) over a
+`bg-black/70 backdrop-blur-sm` backdrop. The destructive confirm and the Danger zone's delete
+button use the existing danger tone (`border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]`, hover
+`hover:bg-[#f87171]/20`); archive/restore use the ordinary settings tone (`border-[#334155]
+bg-[#172033] text-[#cbd5e1]`, hover `hover:border-[#475569] hover:text-white`). Body text is
+`text-[#e2e8f0]`/`text-[#94a3b8]`, headings `text-white`, and archived state is always also text,
+never colour alone. No Tailwind class here introduces a colour outside the SPEC §11 palette.
 
 ### 3.2 `/settings/{projectId}` Danger zone
 
@@ -194,8 +213,12 @@ rows and files, so it refuses live work. Archive never needs the blocker list in
 - A blocker, name mismatch, replacement error or request failure is never a silent no-op; it is
   visible text with `role="alert"` (`project-lifecycle-error`) except for an open blocker list,
   which uses `project-lifecycle-blockers`.
-- A failed action changes nothing. The UI re-reads the persisted project state after every request
-  and never shows an optimistic archived/deleted state.
+- A pre-commit refusal changes nothing. That covers every typed refusal in §12.2 up to and
+  including the row transaction: no project row, task, run, approval, agent, worktree, branch,
+  evidence or intake change. The one documented exception is `CleanupFailed` (§5.5 step 10), which
+  happens after the row commit and therefore reports leftovers rather than pretending the delete
+  did not happen. The UI re-reads the persisted project state after every request and never shows
+  an optimistic archived/deleted state.
 
 ### 5.2 Archive dialog
 
@@ -239,7 +262,9 @@ archived state is shown.
 
 The dialog is ordered: blockers, last-active replacement, `What will be removed`, `What will be
 kept`, name input, buttons. It is scrollable on small screens; the name input and the buttons stay
-reachable at 360 px width.
+reachable at 360 px width. The blocker section reads `PreviewDeleteAsync` (§12.2) once at open and
+again on `COPY_BLOCKER_CHECK_AGAIN`; its rows are rendered, never inferred from the service's
+free-text refusal.
 
 - Title (`project-delete-title`, `COPY_DELETE_TITLE`) and body (`project-delete-description`,
   `COPY_DELETE_BODY`).
@@ -372,11 +397,19 @@ current board default is unchanged.
 
 ### 6.1 Delete blockers
 
-Blockers are collected, not short-circuited: if three things are live, the dialog lists three items
-and one `COPY_BLOCKER_CLOSE` button. The delete confirm button is not rendered while any blocker
-exists, and the service refuses before any change. The dialog title is
-`COPY_BLOCKER_DELETE_HEADING`; the intro is `COPY_BLOCKER_DELETE_INTRO`. The list is
-`project-lifecycle-blockers`; each item is `project-lifecycle-blocker`.
+The dialog's blocker list comes from the read-only `PreviewDeleteAsync` (§12.2), which collects
+instead of short-circuiting: if three things are live, it returns three blockers, and the dialog
+lists three items with one `COPY_BLOCKER_CLOSE` button and a `COPY_BLOCKER_CHECK_AGAIN` action. The
+delete confirm button is not rendered while the preview has any blocker.
+
+The preview is a snapshot, not an authorization. On confirm the shipped `DeleteAsync` re-checks
+under its row locks and returns only the first refusal in the fixed order `ActiveRun` →
+`LiveLease` → `ActiveSession` → `OpenCodeUnreachable`. The dialog then replaces the preview list
+with that one blocker (same `data-reason`, same copy) and keeps the confirm hidden; it must not
+claim that the confirm enumerated every blocker. A preview with zero blockers never bypasses the
+confirm-time check. The dialog title is `COPY_BLOCKER_DELETE_HEADING`; the intro is
+`COPY_BLOCKER_DELETE_INTRO`. The list is `project-lifecycle-blockers`; each item is
+`project-lifecycle-blocker`.
 
 | Reason (`data-reason`) | Exact copy | Recovery |
 |---|---|---|
@@ -413,8 +446,9 @@ the M5 auth boundary; the app still must not be exposed publicly before M5.
 Rules:
 
 - The only callers are the two Blazor routes. The component calls the lifecycle service with the
-  constant `ProjectLifecycleActors.Human` for archive, restore and delete; there is no request
-  parameter, query string, hidden field or agent role that can set another actor.
+  constant `ProjectLifecycleActors.Human` for the delete preview, archive, restore and delete;
+  there is no request parameter, query string, hidden field or agent role that can set another
+  actor.
 - The supervisor, run executor, reviewer gate, task queue, scheduler, OpenCode adapter, MCP tools
   and subagents have no lifecycle method and no permission that grants one.
 - The service rejects any actor other than `human` before it reads or writes project state. The
@@ -467,11 +501,14 @@ While archived:
 - The archived card, the `/settings/{projectId}` page and the `/runs?project={projectId}` history
   convey the archived state with `COPY_ARCHIVED_BADGE` and `COPY_ARCHIVED_SINCE`; the settings page
   shows the banner (`project-archived-banner`, `COPY_ARCHIVED_BANNER`) and
-  `project-readonly-history` (`COPY_READONLY_HISTORY`). The board, office and review controls are
+  `project-readonly-history` (`COPY_READONLY_HISTORY`). The filtered history renders
+  `runs-project-filter` (`data-project-id`) with the project name and `COPY_ARCHIVED_RUNS_ALL`, and
+  `runs-project-archived-badge` (`data-archived-at`). The board, office and review controls are
   not live: no Start/Pause/Resume/Stop, no approve/reject, no Retry prune, no task edits. The
   read-only region is `project-readonly`.
-- Run history and run detail remain readable at `/runs` and `/runs/{id}`; the runs are not hidden
-  from the history. The archived project's runs appear with the normal persisted evidence.
+- Run history and run detail remain readable at `/runs?project={projectId}` and `/runs/{id}`; the
+  runs are not hidden from the history. `/runs` without a query stays the all-project history. The
+  archived project's runs appear with the normal persisted evidence.
 - The current board selection falls back to the most recently opened other active project, else the
   oldest active project by `CreatedAt`; if there is none, the empty-atrium screen is shown.
 - The supervisor never selects an archived project, even when it is the oldest project. Lease
@@ -505,6 +542,9 @@ switcher and is eligible for the board default; if the atrium was empty, it beco
 - `Enter` in the name input sends the request only when the name and replacement rules pass.
   Otherwise it shows the inline error and sends nothing.
 - Busy state disables both buttons, sets `aria-busy="true"`, and swallows `Escape`.
+- The run history filter is ordinary page content: the project name is text, `COPY_ARCHIVED_RUNS_ALL`
+  is a native link reachable by `Tab`, and the run table keeps its native table navigation. No
+  keyboard trap and no custom role.
 
 ### 10.2 ARIA
 
@@ -525,6 +565,9 @@ switcher and is eligible for the board default; if the atrium was empty, it beco
   `aria-invalid` only for a non-empty mismatch.
 - Replacement group: `role="radiogroup"`, `aria-labelledby`, `aria-describedby` for the required
   helper. The selected choice's result is announced in `project-lifecycle-status-message`.
+- `runs-project-filter` is a labelled group (`aria-label` naming the project) containing the
+  project name, the `All runs` link and the archived badge as text; the filtered table keeps its
+  column headers.
 
 ### 10.3 `data-testid` contract
 
@@ -532,9 +575,10 @@ These names are part of the automation contract and must not be renamed or local
 
 | Area | Test IDs |
 |---|---|
-| Projects page | `projects-page`, `projects-filter-active`, `projects-filter-archived`, `project-card`, `project-card-menu`, `project-card-archive`, `project-card-delete`, `project-card-restore`, `project-card-archived-badge`, `project-empty-active`, `project-empty-archived` |
+| Projects page | `projects-page`, `projects-filter-active`, `projects-filter-archived`, `project-card`, `project-card-menu`, `project-card-archive`, `project-card-delete`, `project-card-restore`, `project-card-runs`, `project-card-archived-badge`, `project-empty-active`, `project-empty-archived` |
 | Settings | `project-settings-page`, `project-danger-zone`, `danger-archive-project`, `danger-delete-project`, `danger-restore-project`, `danger-human-only` |
 | Shared blockers and states | `project-lifecycle-blockers`, `project-lifecycle-blocker`, `project-lifecycle-error`, `project-lifecycle-status-message`, `project-lifecycle-busy` |
+| Run history (project filter) | `runs-project-filter`, `runs-project-archived-badge` |
 | Archive dialog | `project-archive-dialog`, `project-archive-title`, `project-archive-description`, `project-archive-kept`, `project-archive-last-active`, `project-archive-cancel`, `project-archive-confirm` |
 | Delete dialog | `project-delete-dialog`, `project-delete-title`, `project-delete-description`, `project-delete-removed`, `project-delete-kept`, `project-delete-replacement`, `project-delete-replacement-option`, `project-delete-replacement-required`, `project-delete-name`, `project-delete-name-hint`, `project-delete-name-error`, `project-delete-cancel`, `project-delete-confirm` |
 | Restore dialog | `project-restore-dialog`, `project-restore-confirm`, `project-restore-cancel` |
@@ -544,6 +588,8 @@ Required data attributes:
 
 - `project-card`: `data-project-id`, `data-state` (`active` or `archived`).
 - `project-card-archived-badge`: `data-archived-at`.
+- `runs-project-filter`: `data-project-id`.
+- `runs-project-archived-badge`: `data-archived-at`.
 - `project-delete-removed` list items: `data-count` for `tasks`, `runs`, `run-events`,
   `approvals`, `agents`, `worktrees`, `branches`, `evidence`, `intake`.
 - `project-lifecycle-blocker`: `data-reason` (`active_run`, `live_lease`, `active_session`,
@@ -580,6 +626,8 @@ sentence case, punctuation and capitalisation exactly as written.
 | `COPY_ARCHIVED_BADGE` | `Archived` |
 | `COPY_ARCHIVED_SINCE` | `Archived {date}` |
 | `COPY_ARCHIVED_BANNER` | `Archived project. This is read-only history. Restore the project to run work again.` |
+| `COPY_ARCHIVED_RUNS_LINK` | `View run history` |
+| `COPY_ARCHIVED_RUNS_ALL` | `All runs` |
 | `COPY_READONLY_HISTORY` | `The loop is stopped and all controls are read-only while this project is archived.` |
 | `COPY_PATH_ERROR` | `Nothing was deleted. AgentAtrium refused a path that is not a recorded worktree of this project. The repository checkout is untouched.` |
 
@@ -713,12 +761,72 @@ and the `ProjectLifecycleError` enum. The UI maps errors, not free text:
 | `CleanupFailed` | post-delete warning | `COPY_DELETE_CLEANUP_FAILURE` |
 
 The delete dialog needs a read-only preview before the destructive call. The UI change must expose
-the service's existing `CountArtifactsAsync` as a public read-only `GetArtifactCountsAsync` returning
-`ProjectArtifactCounts` (no writes). It is the same inventory the delete recomputes under its lock;
-the preview is never the authority. The preview must use the delete's filters, not a looser count:
-worktrees and branches only for recorded non-empty names, branches only when they start with
-`atrium/` and are not the default/`main`/`master`, and evidence/intake only when the child folder
-still exists. A count that includes a path the delete would keep is a contract violation.
+two public read-only members on `ProjectLifecycleService`; neither starts a transaction, writes a
+row, stops the loop or interrupts a session.
+
+**Counts.** `GetArtifactCountsAsync(Guid projectId, CancellationToken)` returns
+`ProjectArtifactCounts` and is the public wrapper over the existing private `CountArtifactsAsync`.
+It is the same inventory the delete recomputes under its lock; the preview is never the authority.
+The preview must use the delete's filters, not a looser count: worktrees and branches only for
+recorded non-empty names, branches only when they start with `atrium/` and are not the
+default/`main`/`master`, and evidence/intake only when the child folder still exists. A count that
+includes a path the delete would keep is a contract violation.
+
+**Blockers.** `PreviewDeleteAsync(Guid projectId, string actor, CancellationToken)` returns
+`ProjectDeletePreviewResult`:
+
+```csharp
+public sealed record ProjectDeleteBlocker(
+    ProjectLifecycleError Reason,          // ActiveRun, LiveLease, ActiveSession, OpenCodeUnreachable
+    Guid? RunId = null,
+    RunStatus? RunStatus = null,
+    Guid? TaskId = null,
+    string? TaskTitle = null,
+    DateTimeOffset? LeaseUntil = null,
+    string? SessionId = null);
+
+public sealed record ProjectDeleteBlockerPreview(
+    IReadOnlyList<ProjectDeleteBlocker> Blockers,
+    bool OpenCodeReachable);
+
+public sealed record ProjectDeletePreviewResult(
+    ProjectLifecycleError Error,
+    string? Message,
+    ProjectDeleteBlockerPreview? Preview);
+```
+
+The three records live in `ProjectLifecycleModels.cs` next to `ProjectArtifactCounts`. No schema
+change is involved.
+
+`PreviewDeleteAsync` behaves exactly as follows:
+
+- It rejects any actor other than `human` with `HumanOnly` before reading (`COPY_HUMAN_ONLY_REFUSAL`)
+  and returns `ProjectNotFound` for an unknown id. Those are the only errors; blockers are a
+  successful preview with a non-empty list.
+- Active runs: every `Runs` row in `Starting`, `Running` or `WaitingForApproval` for this project,
+  ordered by `StartedAt` then `Id`, one `ActiveRun` blocker each, with run id, status, task id and
+  task title.
+- Live leases: every `TaskItems` row with `Status = Running`, `LeaseOwner IS NOT NULL` and
+  `LeaseUntil > now`, ordered by `LeaseUntil` then `Id`, one `LiveLease` blocker each with task id,
+  title and lease expiry. Listing every lease is intentional: `DeleteAsync` reports only the first,
+  but the human should see all of them.
+- OpenCode sessions: the distinct non-empty `Runs.OpenCodeSessionId` values are checked against
+  `IOpenCodeClient.GetActiveSessionsAsync`. Each active match is one `ActiveSession` blocker,
+  ordered by session id (`Ordinal`), carrying the session id and the task of its earliest recorded
+  run (`StartedAt`, then `Id`). When the call fails, the preview adds one `OpenCodeUnreachable`
+  blocker and sets `OpenCodeReachable = false`; run and lease blockers found before the call are
+  still returned. With no recorded session ids the client is not called and `OpenCodeReachable`
+  is `true`.
+- The list order is always `ActiveRun`, then `LiveLease`, then `ActiveSession`, then
+  `OpenCodeUnreachable`, matching the order in which `DeleteAsync` refuses.
+- It never returns blockers for another project, never reads a path from browser input and never
+  removes anything. It is read-only but still human-guarded, so §7 holds for every lifecycle read
+  and write.
+
+A preview with zero blockers does not authorize the delete. `DeleteAsync` re-runs the same checks,
+including the authoritative pass under the `FOR UPDATE` locks, and can return a single
+`ActiveRun`/`LiveLease`/`ActiveSession`/`OpenCodeUnreachable` that appeared after the dialog
+opened; the dialog then shows that one blocker as described in §6.1.
 
 `ProjectCleanupOptions.Default` removes worktrees, branches, evidence and intake and refuses live
 work. `ProjectCleanupOptions.Full` / `CleanupActiveWork = true` is an explicit operator override
@@ -748,8 +856,20 @@ UI / component:
   disabled.
 - Blockers: each reason renders its exact copy and `data-reason`; multiple blockers render
   together; `Check again` re-reads; race shows no optimistic state.
-- Archived view: banner, badge, hidden switcher/default, read-only controls, `/runs` still
-  readable, restore dialog and restored state.
+- Preview service: `PreviewDeleteAsync` rejects a non-human actor, returns `ProjectNotFound` for an
+  unknown id, lists every active run, every live lease and every active session in the fixed order
+  with the correct ids, statuses, titles and expiry, returns `opencode_unreachable` while keeping
+  the run/lease blockers it already found, and changes no row, file or loop state. It does not call
+  OpenCode when no session id is recorded. A zero-blocker preview still does not authorize the
+  delete: a blocker that appears afterwards is refused by the confirm and replaces the list.
+- Run history filter: `/runs?project={id}` passes the id to `RunQuery.ListAsync(projectId:)` and
+  renders only that project's runs and `runs-project-filter`; `/runs` stays all-project; an
+  archived project shows `runs-project-archived-badge` and `COPY_ARCHIVED_RUNS_ALL` links back to
+  `/runs`; an unknown id shows the empty history, never another project's runs.
+  `RunQuery.GetProjectAsync` resolves an archived project's name and `ArchivedAt` (the active-only
+  `IProjectDirectory` is not used) and returns `null` for an unknown id.
+- Archived view: banner, badge, hidden switcher/default, read-only controls, the filtered `/runs`
+  history, restore dialog and restored state.
 - Human-only note renders; a non-human service call is rejected with copy and no state change.
 
 Integration (Postgres + a temporary git repository), already shipped:

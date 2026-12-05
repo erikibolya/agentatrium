@@ -1086,4 +1086,9 @@ The `/projects` card menu and `/settings/{projectId}` Danger zone in `docs/PROJE
 are specified but not implemented. Their archive, restore and delete dialogs, last-active guard,
 blocker copy, keyboard/ARIA behaviour and `data-testid` contract will add rendered-page/Playwright
 coverage when the UI ships; the backend rows above prove the persisted states and refusals those
-surfaces will read.
+surfaces will read. That work also adds the read-only `GetArtifactCountsAsync` and
+`PreviewDeleteAsync` service methods, the `RunHistory` `?project=` filter and its
+`RunQuery.GetProjectAsync` lookup (which must include archived rows, unlike the active-only
+`IProjectDirectory`). They need their own tests: a preview that lists every live run, lease and
+session without changing state, and a filtered history that shows only the selected project's
+runs.
