@@ -272,8 +272,12 @@ A project is the **last active project** when it is the only project with
   fallback applies. The dialog does not live-refresh its option list, so these changes are handled
   by that server re-check rather than by a new option appearing while it is open.
 - No option is preselected. `COPY_DELETE_CONFIRM` stays disabled until the human picks one; the
-  helper text `COPY_DELETE_REPLACEMENT_REQUIRED` explains why. The chosen project is announced as
-  `COPY_DELETE_REPLACEMENT_RESULT`.
+  helper text `COPY_DELETE_REPLACEMENT_REQUIRED` explains why. Selecting an archived project
+  announces `COPY_DELETE_REPLACEMENT_RESULT` (`The board will open {replacement} after the
+  delete.`); selecting the explicit empty option announces `COPY_DELETE_REPLACEMENT_EMPTY_RESULT`
+  (`The board will show the empty-atrium screen after the delete.`) in the same `role="status"`
+  region. The two announcements are exhaustive, so every picker choice produces exactly one
+  announced result and no choice is silent.
 - If the target is the last active project and the only option is `Leave the atrium empty`, that
   option still requires an explicit click. Deleting the only project is allowed; the product does
   not fabricate a replacement.
@@ -649,7 +653,9 @@ switcher and is eligible for the board default; if the atrium was empty, it beco
 - Name input: labelled `COPY_DELETE_NAME_LABEL`, described by hint and error; `aria-invalid` only
   for a non-empty mismatch.
 - Replacement group: `role="radiogroup"`, `aria-labelledby`, `aria-describedby` for the required
-  helper.
+  helper. The selected choice's result is announced in a `role="status"`, `aria-live="polite"`
+  region: `COPY_DELETE_REPLACEMENT_RESULT` for an archived replacement and
+  `COPY_DELETE_REPLACEMENT_EMPTY_RESULT` for the empty option.
 - Archived status is conveyed by text (`Archived`), not colour alone.
 - The Danger zone uses a heading and `aria-describedby` for the reversible/permanent distinction.
 - Buttons have accessible names that include the project when the surrounding context is not
@@ -884,8 +890,9 @@ UI / component:
 - Last-active picker: absent when another active project exists, present when it is the last,
   required, offers archived projects only (`data-archived="true"`, never an "(active)" option),
   archived choice restores and becomes the board default, empty choice shows the
-  empty-atrium screen; a replacement that became active before submit is accepted without a
-  restore.
+  empty-atrium screen, and each choice announces its result (`COPY_DELETE_REPLACEMENT_RESULT` or
+  `COPY_DELETE_REPLACEMENT_EMPTY_RESULT`); a replacement that became active before submit is
+  accepted without a restore.
 - Blockers: each reason renders its exact copy and `data-reason`; multiple blockers render
   together; `Check again` re-reads; race shows no optimistic state.
 - Archived view: banner, badge, hidden switcher/default, read-only controls, `/runs` still
