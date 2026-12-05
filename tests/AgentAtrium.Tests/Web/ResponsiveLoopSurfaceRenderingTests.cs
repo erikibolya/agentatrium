@@ -165,6 +165,14 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
                 (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
         }
 
+        // The desktop panel reads the same project row after the narrow toggle, so the two
+        // surfaces cannot drift into separate review-gate state.
+        await using (var desktop = await LoopPanelHost.StartAsync(Database, graph.Project.Id))
+        {
+            Assert.Contains("data-review-mode=\"Autonomous\"", desktop.Html);
+            Assert.Contains("Full autonomy", desktop.Html);
+        }
+
         await narrow.ClickTestIdAsync("loop-drawer-close");
 
         Assert.Contains("aria-expanded=\"false\"", narrow.Html);
@@ -248,6 +256,11 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
         Assert.Contains("data-testid=\"loop-panel\"", refreshed.Html);
         Assert.Contains("0 / 6 active", refreshed.Html);
         Assert.Contains("value=\"6\"", refreshed.Html);
+
+        // A key that is not Escape leaves the dialog open for further interaction.
+        await home.KeyDownAsync("loop-drawer-panel", "Tab");
+        Assert.Contains("data-testid=\"loop-panel-narrow\"", home.Html);
+        Assert.Contains("aria-expanded=\"true\"", home.Html);
 
         // Escape closes the dialog and returns to the trigger.
         await home.KeyDownAsync("loop-drawer-panel", "Escape");

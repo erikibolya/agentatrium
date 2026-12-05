@@ -358,6 +358,8 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | The narrow drawer's rendered bindings open it, edit the limit, save and toggle the review gate | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_OpensWithTheSameLiveControlsAndPersistsAConcurrencyChange` / `NarrowDrawer_TogglesTheReviewGateAndClosesBackToTheTrigger` | ✅ |
 | Escape closes the narrow dialog and returns to the trigger | `ResponsiveLoopSurfaceRenderingTests.HomePage_NarrowViewport_ExposesTheLoopControlsAndPersistsAConcurrencyChange` | ✅ |
 | The narrow drawer persists a concurrency change and the desktop panel reads the same row | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_OpensWithTheSameLiveControlsAndPersistsAConcurrencyChange` / `HomePage_NarrowViewport_ExposesTheLoopControlsAndPersistsAConcurrencyChange` | ✅ |
+| A review-gate change made on the narrow surface is visible to a fresh desktop panel | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_TogglesTheReviewGateAndClosesBackToTheTrigger` | ✅ |
+| A key that is not Escape leaves the narrow dialog open | `ResponsiveLoopSurfaceRenderingTests.HomePage_NarrowViewport_ExposesTheLoopControlsAndPersistsAConcurrencyChange` | ✅ |
 | The narrow drawer starts, pauses and resumes a loop from the rendered buttons | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_StartsAStoppedLoopAndExposesPauseAndStopOnceRunning` | ✅ |
 | The narrow surface uses prefixed selectors and is `lg:hidden` from 360-1023 px | `UiPolishContractTests.NarrowScreens_ExposeTheLoopDrawerWithoutChangingTheDesktopSidebar` / `NarrowScreens_AreHiddenFromLgUpByTheGeneratedUtility` | ✅ |
 | Loop HTTP endpoints return the same state as the persisted row | `LoopApiTests.StartPauseResumeStop_ReturnsTheSameStateAsTheDatabase` | ✅ |
