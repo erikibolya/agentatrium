@@ -80,6 +80,27 @@ is used for identifiers, timestamps, badges and labels; sans is used for prose a
 - The office stacks the sidebar under a 70 vh canvas below `xl` (sidebar 50 vh) instead of hiding
   it. This keeps the canvas readable at 1024 and 1200 and the panel one scroll away.
 
+## Responsive loop controls
+
+The board's project sidebar is `hidden ... lg:flex`; below `lg` it is not rendered as a column, so
+the supervisor loop would otherwise be unreachable. `LoopPanelDrawer` adds a narrow-screen doorway
+for both Board and Office:
+
+- A `lg:hidden` "Loop controls" pill sits at the bottom-right of the page and opens a bottom sheet
+  (`sm` and up: a 420 px right-side drawer). `lg` is 1024 px, so the doorway is present from 360 px
+  up to 1023 px and disappears when the desktop sidebar appears.
+- The drawer embeds the real `LoopPanel`, so Start/Pause/Stop, the review gate and the concurrency
+  input are the same controls and the same `LoopControlService` commands as the desktop panel.
+- The dialog moves focus to its Close button when it opens, returns focus to the pill when it
+  closes, and Escape closes it. It is `role="dialog"` with `aria-modal` and a description, so a
+  keyboard or screen-reader user never has to tab through the page behind the overlay.
+- The narrow surface uses `loop-panel-narrow` / `loop-limit-input-narrow` ids and passes
+  `IdPrefix="narrow-"` and `ActionPrefix="narrow-"`. Every inner `data-testid` and
+  `data-loop-action` therefore reads `narrow-loop-concurrency`, `narrow-pause`, and so on while the
+  desktop keeps the unprefixed values, so a page that still has the CSS-hidden desktop panel in the
+  DOM never has a duplicate selector.
+- The desktop 320 px right-hand project panel and its loop card are unchanged at `lg` and above.
+
 ## Navigation
 
 `Components/Layout/AppNavigation.razor` renders **Board / Office / Runs** on every page:
