@@ -2,48 +2,43 @@
   "items": [
     {
       "file": "projects-active-1440.png",
-      "title": "Projects page at 1440 px with an active card menu",
-      "caption": "Active cards expose the keyboard-driven Project actions menu with Archive project and Delete project permanently. The card keeps its Open, Settings, Office and Runs links."
+      "title": "Projects page at 1440 px with active cards",
+      "caption": "Every active card now renders the green Active status badge next to its name. The keyboard-driven Project actions menu exposes Archive project and Delete project permanently."
+    },
+    {
+      "file": "delete-dialog-1440.png",
+      "title": "Delete confirmation with the resolved worktree root",
+      "caption": "For a project with no WorktreeRoot the dialog now names the same resolved path the service uses, D:/dev/demo/kitchen/.atrium/worktrees, instead of the repository checkout. A wrong or empty name keeps Delete project permanently disabled and renders the inline case-sensitive error."
     },
     {
       "file": "archive-dialog-1440.png",
       "title": "Archive confirmation at 1440 px",
-      "caption": "The shared archive dialog explains that the loop stops and the project disappears from the switcher and board default, lists what is kept, and includes the full note that a run already in flight finishes and stays in the history."
-    },
-    {
-      "file": "delete-dialog-1440.png",
-      "title": "Delete confirmation at 1440 px before the name is typed",
-      "caption": "The delete dialog lists the live removed/kept inventory, including the unmerged-branch count. Delete project permanently stays disabled until the exact, case-sensitive project name is typed."
-    },
-    {
-      "file": "delete-replacement-1440.png",
-      "title": "Last-active delete replacement picker at 1440 px",
-      "caption": "When the target is the last active project the delete dialog requires an archived replacement project, offers it as native radios, and keeps Delete project permanently disabled until both the replacement and the exact name are supplied."
+      "caption": "The shared archive dialog explains that the loop stops, the project leaves the switcher and board default, and lists what is kept. A run already in flight finishes and stays in the history."
     },
     {
       "file": "projects-archived-1440.png",
-      "title": "Archived filter at 1440 px with the card menu open",
-      "caption": "Archived cards show the Archived badge, date and View run history link. Their menu exposes Restore project and Delete project permanently, so an archived project can be deleted without restoring it first."
+      "title": "Archived filter with the card menu open",
+      "caption": "Archving AgentAtrium through the dialog moved its card to the Archived filter with the Archived badge and date. Archived cards expose Restore project plus Delete project permanently, and link to read-only history."
+    },
+    {
+      "file": "delete-replacement-1440.png",
+      "title": "Last-active delete requires an archived replacement",
+      "caption": "With Kitchen Renovation as the only active project the delete dialog requires a replacement from the archived projects, keeps the resolved .atrium/worktrees path in the removed inventory, and keeps Delete project permanently disabled until both the replacement and the exact name are supplied."
     },
     {
       "file": "settings-danger-zone-1440.png",
-      "title": "Project settings Danger zone at 1440 px for an active project",
-      "caption": "The Danger zone explains that archive is reversible and delete is permanent, shows the human-only note and status, and offers Archive project and Delete project permanently."
+      "title": "Project settings Danger zone at 1440 px",
+      "caption": "The Danger zone explains that archive is reversible while delete is permanent, shows the human-only rule and the lifecycle status, and offers Archive project and Delete project permanently for an active project."
     },
     {
       "file": "settings-archived-banner-1440.png",
-      "title": "Archived project settings banner at 1440 px",
-      "caption": "An archived project opens read-only history with the archived banner and read-only notice above the persisted settings form."
+      "title": "Archived project settings banner",
+      "caption": "An archived project opens read-only history with the archived banner and read-only notice above the inert settings form."
     },
     {
       "file": "settings-archived-1440.png",
-      "title": "Archived project Danger zone at 1440 px",
-      "caption": "The archived project's Danger zone explains the lifecycle rule and offers only Restore project, matching the task's read-only policy for project settings."
-    },
-    {
-      "file": "runs-project-1440.png",
-      "title": "Project-filtered run history at 1440 px",
-      "caption": "The archived card's View run history link now really filters /runs by project. The header shows the project name, the archived badge and date, and an All runs link back to the unfiltered history."
+      "title": "Archived project Danger zone is Restore only",
+      "caption": "Once archived, the Danger zone shows the archived timestamp and offers only Restore project; archive and delete are not available until the project is restored."
     }
   ]
 }
