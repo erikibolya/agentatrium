@@ -47,6 +47,7 @@ public sealed class ProjectLifecycleDialogTests
             Assert.Contains("taskId", html);
             Assert.Contains("What will be kept", html);
             Assert.Contains("D:/repos/Alpha", html);
+            Assert.Contains("Every other project and every path outside this project's recorded worktrees, evidence and intake folders.", html);
             Assert.Contains("data-testid=\"project-delete-name\"", html);
             Assert.Contains("data-testid=\"project-delete-name-hint\"", html);
             Assert.Contains("The project name is case-sensitive.", html);
@@ -55,6 +56,8 @@ public sealed class ProjectLifecycleDialogTests
             Assert.Contains("<li data-count=\"agents\">", html);
             Assert.Contains("<li data-count=\"tasks\">", html);
             Assert.Contains("<span data-count=\"runs\"", html);
+            Assert.Contains("<span data-count=\"run-events\"", html);
+            Assert.Contains("<span data-count=\"approvals\"", html);
             Assert.Contains("<li data-count=\"worktrees\">", html);
             Assert.Contains("<li data-count=\"branches\">", html);
             Assert.Contains("<span data-count=\"unmerged-branches\"", html);
@@ -73,8 +76,9 @@ public sealed class ProjectLifecycleDialogTests
             Assert.DoesNotContain("(active)", html);
             Assert.DoesNotContain("data-testid=\"project-delete-replacement-empty\"", html);
             Assert.DoesNotContain("Leave the atrium empty", html);
+            Assert.Contains("This is the last active project. Choose the project the board should open after Alpha is deleted. Only archived projects are available; the chosen project is restored when you confirm.", html);
             Assert.Contains("data-testid=\"project-delete-replacement-required\"", html);
-            Assert.Contains("Choose a replacement project before deleting.", html);
+            Assert.Contains("Choose a replacement project before deleting. At least one project must stay active.", html);
             Assert.Contains("data-testid=\"project-delete-confirm\" disabled", html);
             Assert.Contains("data-testid=\"project-delete-cancel\"", html);
 
@@ -95,6 +99,7 @@ public sealed class ProjectLifecycleDialogTests
             html = renderer.GetHtml(component.ComponentId);
             Assert.DoesNotContain("data-testid=\"project-delete-confirm\" disabled", html);
             Assert.Contains("The board will open Beta after the delete.", html);
+            Assert.Contains("data-testid=\"project-lifecycle-status-message\"", html);
             Assert.True(component.Component.CanConfirm);
 
             await component.Component.ConfirmAsync();
@@ -166,7 +171,7 @@ public sealed class ProjectLifecycleDialogTests
 
             var html = renderer.GetHtml(component.ComponentId);
             Assert.Contains("data-testid=\"project-delete-replacement-none\"", html);
-            Assert.Contains("No archived project is available as a replacement.", html);
+            Assert.Contains("There is no other project to choose as the replacement.", html);
             Assert.Contains("data-testid=\"project-delete-confirm\" disabled", html);
 
             await component.Component.ConfirmAsync();
@@ -256,19 +261,24 @@ public sealed class ProjectLifecycleDialogTests
     }
 
     [Fact]
-    public async Task DeleteDialog_RendersTheFilesystemCleanupFailureAsATypedError()
+    public async Task DeleteDialog_RendersThePostCommitCleanupFailureAsAWarningWithoutRetry()
     {
-        const string detail = "Nothing was deleted from the database. Workspace cleanup reported: access denied.";
+        const string detail = "The project row and its dependent rows were deleted, but some workspace artifacts could not be removed: worktree 'D:/worktrees/Alpha': access denied. The repository checkout was kept.";
         var service = new RecordingLifecycleService
         {
-            DeleteResult = ProjectDeleteResult.Failure(ProjectLifecycleError.CleanupFailed, detail)
+            DeleteResult = new ProjectDeleteResult(
+                ProjectLifecycleError.CleanupFailed,
+                detail,
+                Counts(1, 1, 0, 0, 0, 1, 0, 0, 0),
+                null)
         };
+        var completed = new List<ProjectLifecycleDialogOutcome>();
         var (provider, renderer) = CreateRenderer(service);
 
         await using (provider)
         await using (renderer)
         {
-            var component = await RenderDeleteAsync(renderer, [], requiresReplacement: false);
+            var component = await RenderDeleteAsync(renderer, completed, requiresReplacement: false);
             await component.Component.SetNameAsync("Alpha");
             await component.Component.ConfirmAsync();
 
@@ -276,6 +286,21 @@ public sealed class ProjectLifecycleDialogTests
             Assert.Contains("data-testid=\"project-lifecycle-error\"", html);
             Assert.Contains("data-reason=\"cleanup_failed\"", html);
             Assert.Contains(detail, html);
+            Assert.DoesNotContain("Nothing was deleted", html);
+
+            // The rows are gone, so there is no retry and no confirm button; only Close remains.
+            Assert.DoesNotContain("data-testid=\"project-delete-confirm\"", html);
+            Assert.Contains("data-testid=\"project-delete-cancel\"", html);
+            Assert.Contains(">Close<", html);
+            Assert.Empty(completed);
+
+            // Closing the terminal warning reports the completed delete, so the page can reload
+            // the directory and navigate away from the deleted project.
+            await component.Component.CloseAsync();
+            var outcome = Assert.Single(completed);
+            Assert.Equal(ProjectLifecycleDialogAction.Delete, outcome.Action);
+            Assert.Equal(ProjectLifecycleError.CleanupFailed, outcome.Error);
+            Assert.Equal(detail, outcome.Message);
         }
     }
 
@@ -299,6 +324,7 @@ public sealed class ProjectLifecycleDialogTests
             Assert.Contains("data-testid=\"project-archive-dialog\"", html);
             Assert.Contains("Archive \"Alpha\"?", html);
             Assert.Contains("What will be kept", html);
+            Assert.Contains("Tasks, runs, agents, approvals, evidence, intake files, worktrees and branches are kept as read-only history.", html);
             Assert.Contains("The loop is stopped and no new work starts while the project is archived.", html);
             Assert.Contains("Keep project active", html);
             Assert.Contains("Archive project", html);

@@ -77,7 +77,7 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         Assert.Contains($"data-project-id=\"{beta.Id}\"", html);
         Assert.Contains($"data-project-id=\"{gamma.Id}\"", html);
         Assert.DoesNotContain(">Alpha</option>", html);
-        Assert.Contains("data-testid=\"projects-message\"", html);
+        Assert.Contains("data-testid=\"project-lifecycle-status-message\"", html);
         Assert.Contains("Project \"Alpha\" archived.", html);
 
         await using (var db = Database.CreateDbContext())
@@ -101,6 +101,8 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         Assert.Contains("Restore project", html);
         Assert.DoesNotContain("data-testid=\"project-card-archive\"", html);
         Assert.DoesNotContain("data-testid=\"project-card-delete\"", html);
+        Assert.Contains("data-testid=\"project-card-runs\"", html);
+        Assert.Contains("View run history", html);
         Assert.Contains("Archived", html);
     }
 
@@ -145,7 +147,7 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         html = renderer.GetHtml(page.ComponentId);
         Assert.DoesNotContain($"data-project-id=\"{alpha.Id}\"", html);
         Assert.Contains($"data-project-id=\"{beta.Id}\"", html);
-        Assert.Contains("data-testid=\"projects-message\"", html);
+        Assert.Contains("data-testid=\"project-lifecycle-status-message\"", html);
         Assert.Contains("Project \"Alpha\" deleted.", html);
 
         await using var db = Database.CreateDbContext();
@@ -238,6 +240,163 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
 
         await using var db = Database.CreateDbContext();
         Assert.True(await db.Projects.AnyAsync(project => project.Id == only.Id));
+    }
+
+    [Fact]
+    public async Task ProjectsPage_CleanupFailureWarnsReloadsAndNavigatesOnClose()
+    {
+        var alpha = await SeedProjectAsync("Alpha", DateTimeOffset.UtcNow.AddDays(-2));
+        var beta = await SeedProjectAsync("Beta", DateTimeOffset.UtcNow.AddDays(-1));
+        var navigation = new StubNavigationManager();
+        await using var provider = CreateProvider(navigation, cleanupFailure: true);
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var page = await renderer.RenderAsync<Projects>(ParameterView.Empty);
+        await WaitForActiveAsync(page.Component, 2);
+        await page.Component.RefreshUiAsync();
+
+        page.Component.OpenDelete(page.Component.ActiveProjects.Single(project => project.Id == alpha.Id));
+        await page.Component.RefreshUiAsync();
+        await page.Component.Dialog!.SetNameAsync("Alpha");
+        await page.Component.Dialog!.ConfirmAsync();
+        await page.Component.RefreshUiAsync();
+
+        // The row transaction committed before the workspace cleanup failed. The dialog warns,
+        // offers no retry against the vanished project, and keeps the page behind it refreshed
+        // only after the human closes the terminal warning.
+        var html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-reason=\"cleanup_failed\"", html);
+        Assert.Contains("some workspace artifacts could not be removed", html);
+        Assert.Contains("The repository checkout was kept.", html);
+        Assert.DoesNotContain("data-testid=\"project-delete-confirm\"", html);
+        Assert.Contains(">Close<", html);
+        Assert.Empty(navigation.Navigations);
+
+        await page.Component.Dialog!.CloseAsync();
+        await page.Component.RefreshUiAsync();
+
+        await BoundedWait.UntilAsync(
+            () => page.Component.ActiveProjects.All(project => project.Id != alpha.Id),
+            "the deleted card to leave the active list");
+        await page.Component.RefreshUiAsync();
+
+        Assert.Contains("/projects", navigation.Navigations);
+        html = renderer.GetHtml(page.ComponentId);
+        Assert.DoesNotContain($"data-project-id=\"{alpha.Id}\"", html);
+        Assert.Contains($"data-project-id=\"{beta.Id}\"", html);
+
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.Projects.AnyAsync(project => project.Id == alpha.Id));
+    }
+
+    [Fact]
+    public async Task SettingsPage_CleanupFailureWarnsAndNavigatesAwayFromTheDeletedProject()
+    {
+        var alpha = await SeedProjectAsync("Alpha", DateTimeOffset.UtcNow.AddDays(-2));
+        await SeedProjectAsync("Beta", DateTimeOffset.UtcNow.AddDays(-1));
+        var navigation = new StubNavigationManager();
+        await using var provider = CreateProvider(navigation, cleanupFailure: true);
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var page = await renderer.RenderAsync<ProjectSettings>(Parameters(alpha.Id));
+        await BoundedWait.UntilAsync(() => page.Component.CurrentSettings is not null, "settings to load");
+        await page.Component.RefreshUiAsync();
+
+        await page.Component.OpenDeleteAsync();
+        await page.Component.RefreshUiAsync();
+        await page.Component.Dialog!.SetNameAsync("Alpha");
+        await page.Component.Dialog!.ConfirmAsync();
+        await page.Component.RefreshUiAsync();
+
+        var html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-reason=\"cleanup_failed\"", html);
+        Assert.DoesNotContain("data-testid=\"project-delete-confirm\"", html);
+
+        await page.Component.Dialog!.CloseAsync();
+        await page.Component.RefreshUiAsync();
+
+        await BoundedWait.UntilAsync(
+            () => page.Component.CurrentSettings is null,
+            "settings to re-read the deleted project");
+        Assert.Contains("/projects", navigation.Navigations);
+
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.Projects.AnyAsync(project => project.Id == alpha.Id));
+    }
+
+    [Fact]
+    public async Task ProjectsPage_LastActiveArchiveMenuIsDisabledWithTheReason()
+    {
+        var only = await SeedProjectAsync("Only project", DateTimeOffset.UtcNow.AddDays(-2));
+        var navigation = new StubNavigationManager();
+        await using var provider = CreateProvider(navigation);
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var page = await renderer.RenderAsync<Projects>(ParameterView.Empty);
+        await WaitForActiveAsync(page.Component, 1);
+        await page.Component.RefreshUiAsync();
+
+        var project = page.Component.ActiveProjects.Single();
+        await page.Component.OpenMenuAsync(project, 0);
+        await page.Component.RefreshUiAsync();
+
+        var html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-testid=\"project-card-archive\"", html);
+        Assert.Contains("aria-disabled=\"true\"", html);
+        Assert.Contains("data-testid=\"project-archive-last-active\"", html);
+        Assert.Contains("This is the only active project.", html);
+
+        page.Component.OpenArchive(project);
+        await page.Component.RefreshUiAsync();
+        Assert.DoesNotContain("data-testid=\"project-archive-dialog\"", renderer.GetHtml(page.ComponentId));
+
+        await using var db = Database.CreateDbContext();
+        Assert.Null((await db.Projects.AsNoTracking().SingleAsync(candidate => candidate.Id == only.Id)).ArchivedAt);
+    }
+
+    [Fact]
+    public async Task SettingsPage_LastActiveArchiveIsDisabledWithTheDocumentedReason()
+    {
+        var only = await SeedProjectAsync("Only project", DateTimeOffset.UtcNow.AddDays(-2));
+        var navigation = new StubNavigationManager();
+        await using var provider = CreateProvider(navigation);
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var page = await renderer.RenderAsync<ProjectSettings>(Parameters(only.Id));
+        await BoundedWait.UntilAsync(() => page.Component.CurrentSettings is not null, "settings to load");
+        await page.Component.RefreshUiAsync();
+
+        var html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-testid=\"danger-archive-project\" aria-label=\"Archive project Only project\" aria-disabled=\"true\" aria-describedby=\"project-archive-last-active\" disabled", html);
+        Assert.Contains("data-testid=\"project-archive-last-active\"", html);
+        Assert.Contains("This is the only active project. At least one project must stay active, so archive is unavailable. Delete it with a replacement instead.", html);
+
+        await page.Component.OpenArchiveAsync();
+        await page.Component.RefreshUiAsync();
+        Assert.DoesNotContain("data-testid=\"project-archive-dialog\"", renderer.GetHtml(page.ComponentId));
+    }
+
+    [Fact]
+    public async Task SettingsPage_ArchivedProjectShowsRestoreOnly()
+    {
+        var archived = await SeedProjectAsync(
+            "Archived project",
+            DateTimeOffset.UtcNow.AddDays(-2),
+            DateTimeOffset.UtcNow.AddDays(-1));
+        await SeedProjectAsync("Active project", DateTimeOffset.UtcNow.AddDays(-3));
+        var navigation = new StubNavigationManager();
+        await using var provider = CreateProvider(navigation);
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var page = await renderer.RenderAsync<ProjectSettings>(Parameters(archived.Id));
+        await BoundedWait.UntilAsync(() => page.Component.CurrentSettings is not null, "settings to load");
+        await page.Component.RefreshUiAsync();
+
+        var html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-testid=\"project-archived-banner\"", html);
+        Assert.Contains("data-testid=\"danger-restore-project\"", html);
+        Assert.DoesNotContain("data-testid=\"danger-archive-project\"", html);
+        Assert.DoesNotContain("data-testid=\"danger-delete-project\"", html);
     }
 
     [Fact]
@@ -417,7 +576,10 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         Assert.Null((await db.Projects.AsNoTracking().SingleAsync(project => project.Id == archived.Id)).ArchivedAt);
     }
 
-    private ServiceProvider CreateProvider(StubNavigationManager navigation, FakeJSRuntime? js = null)
+    private ServiceProvider CreateProvider(
+        StubNavigationManager navigation,
+        FakeJSRuntime? js = null,
+        bool cleanupFailure = false)
     {
         var factory = Database.CreateFactory();
         var services = new ServiceCollection();
@@ -432,8 +594,10 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         services.AddSingleton<IOpenCodeClient, NoOpenCodeClient>();
         services.AddSingleton<IOpenCodeRunApi, NoOpenCodeRunApi>();
         services.AddSingleton<ProjectLifecycleService>();
-        services.AddSingleton<IProjectLifecycleService>(
-            services => services.GetRequiredService<ProjectLifecycleService>());
+        services.AddSingleton<IProjectLifecycleService>(provider =>
+            cleanupFailure
+                ? new CleanupFailedLifecycleService(provider.GetRequiredService<ProjectLifecycleService>())
+                : provider.GetRequiredService<ProjectLifecycleService>());
         services.AddSingleton<IProjectDirectory, ProjectDirectory>();
         services.AddSingleton<WorkerRegistryService>();
         services.AddSingleton<IProjectService, ProjectService>();
@@ -471,6 +635,52 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         BoundedWait.UntilAsync(
             () => page.ActiveProjects.Count == count,
             $"the page to load {count} active project(s)");
+
+    private sealed class CleanupFailedLifecycleService(IProjectLifecycleService inner) : IProjectLifecycleService
+    {
+        public Task<ProjectArchiveResult> ArchiveAsync(
+            Guid projectId,
+            string actor,
+            CancellationToken cancellationToken = default) =>
+            inner.ArchiveAsync(projectId, actor, cancellationToken);
+
+        public Task<ProjectRestoreResult> RestoreAsync(
+            Guid projectId,
+            string actor,
+            CancellationToken cancellationToken = default) =>
+            inner.RestoreAsync(projectId, actor, cancellationToken);
+
+        public async Task<ProjectDeleteResult> DeleteAsync(
+            Guid projectId,
+            string actor,
+            string confirmation,
+            Guid? replacementProjectId = null,
+            ProjectCleanupOptions? cleanupOptions = null,
+            CancellationToken cancellationToken = default)
+        {
+            var result = await inner.DeleteAsync(
+                projectId,
+                actor,
+                confirmation,
+                replacementProjectId,
+                cleanupOptions,
+                cancellationToken);
+
+            if (!result.Succeeded)
+            {
+                return result;
+            }
+
+            // The real delete has committed. Model one leftover worktree so the UI sees the
+            // documented post-commit warning instead of a pre-commit refusal.
+            return new ProjectDeleteResult(
+                ProjectLifecycleError.CleanupFailed,
+                "The project row and its dependent rows were deleted, but some workspace artifacts could not be removed: "
+                    + "worktree 'D:/worktrees/leftover': access denied. The repository checkout was kept.",
+                result.Removed,
+                result.ReplacementProjectId);
+        }
+    }
 
     private sealed class NoOpenCodeClient : IOpenCodeClient
     {

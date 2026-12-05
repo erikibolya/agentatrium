@@ -56,7 +56,7 @@
         }
         @if (_message is not null)
         {
-            <p data-testid="projects-message" role="status" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_message</p>
+            <p data-testid="project-lifecycle-status-message" role="status" aria-live="polite" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_message</p>
         }
 
         <div class="mt-4 grid gap-3 md:grid-cols-2" data-testid="projects-list">
@@ -119,8 +119,16 @@
                                                 tabindex="@MenuItemTabIndex(project, 0)"
                                                 data-testid="project-card-archive"
                                                 aria-label="@($"Archive project {project.Name}")"
+                                                aria-disabled="@(IsLastActive(project) ? "true" : null)"
+                                                aria-describedby="@(IsLastActive(project) ? LastActiveReasonId(project) : null)"
                                                 class="@MenuItemClass"
                                                 @onclick="() => OpenArchive(project)">Archive project</button>
+                                        @if (IsLastActive(project))
+                                        {
+                                            <p id="@LastActiveReasonId(project)" data-testid="project-archive-last-active" class="px-3 pb-2 text-[10px] leading-4 text-[#fca5a5]">
+                                                This is the only active project. At least one project must stay active, so archive is unavailable. Delete it with a replacement instead.
+                                            </p>
+                                        }
                                         <button type="button"
                                                 id="@MenuItemId(project, 1)"
                                                 role="menuitem"
@@ -180,7 +188,7 @@
                             <a href="/settings/@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Settings</a>
                             <a href="/office?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Office</a>
                         }
-                        <a href="/runs?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Runs</a>
+                        <a data-testid="project-card-runs" href="/runs?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">@(project.IsArchived ? "View run history" : "Runs")</a>
                     </div>
                 </article>
             }
@@ -383,7 +391,17 @@
     }
 
     /// <summary>Open the archive confirmation for one active project.</summary>
-    public void OpenArchive(ProjectOption project) => OpenDialog(project, ProjectLifecycleDialogAction.Archive);
+    public void OpenArchive(ProjectOption project)
+    {
+        // The last active project cannot be archived; the reason is rendered inline and the
+        // service re-checks the rule under its lock.
+        if (IsLastActive(project))
+        {
+            return;
+        }
+
+        OpenDialog(project, ProjectLifecycleDialogAction.Archive);
+    }
 
     /// <summary>Open the delete confirmation for one project.</summary>
     public void OpenDelete(ProjectOption project) => OpenDialog(project, ProjectLifecycleDialogAction.Delete);
@@ -419,6 +437,11 @@
     private string MenuListId(ProjectOption project) => $"project-card-menu-list-{project.Id}";
 
     private string MenuItemId(ProjectOption project, int index) => $"project-card-menu-item-{project.Id}-{index}";
+
+    private string LastActiveReasonId(ProjectOption project) => $"project-archive-last-active-{project.Id}";
+
+    private bool IsLastActive(ProjectOption project) =>
+        !project.IsArchived && _activeProjects.Count(active => active.Id != project.Id) == 0;
 
     private bool IsMenuOpen(ProjectOption project) => _openMenuId == project.Id;
 

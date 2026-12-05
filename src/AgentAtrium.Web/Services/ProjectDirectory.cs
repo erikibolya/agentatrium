@@ -88,12 +88,11 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
 
         var projectIds = projects.Select(project => project.Id).ToArray();
 
-        var taskCounts = await db.TaskItems
+        var taskRows = await db.TaskItems
             .AsNoTracking()
             .Where(task => projectIds.Contains(task.ProjectId))
-            .GroupBy(task => task.ProjectId)
-            .Select(group => new { ProjectId = group.Key, Count = group.Count() })
-            .ToDictionaryAsync(row => row.ProjectId, row => row.Count, cancellationToken);
+            .Select(task => new { task.Id, task.ProjectId })
+            .ToListAsync(cancellationToken);
 
         var agentCounts = await db.Agents
             .AsNoTracking()
@@ -136,20 +135,30 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
         return projects.Select(project =>
         {
             var runs = runGroups.GetValueOrDefault(project.Id) ?? [];
+            var tasks = taskRows
+                .Where(task => task.ProjectId == project.Id)
+                .Select(task => task.Id)
+                .ToArray();
             var branches = runs
                 .Where(run => !string.IsNullOrWhiteSpace(run.BranchName))
                 .GroupBy(run => run.BranchName!, StringComparer.Ordinal)
                 .ToArray();
+
+            // The delete dialog must describe the same inventory the service removes. An evidence
+            // or intake folder that is already gone is not reported as a removal target.
+            var evidenceRoot = ChildRoot(project.RepoPath, "evidence");
+            var intakeRoot = ChildRoot(project.RepoPath, "intake");
+
             var counts = new ProjectArtifactCounts(
-                taskCounts.GetValueOrDefault(project.Id),
+                tasks.Length,
                 runs.Length,
                 runEventCounts.GetValueOrDefault(project.Id),
                 approvalCounts.GetValueOrDefault(project.Id),
                 agentCounts.GetValueOrDefault(project.Id),
                 runs.Count(run => !string.IsNullOrWhiteSpace(run.WorktreePath)),
                 branches.Length,
-                runs.Length,
-                taskCounts.GetValueOrDefault(project.Id),
+                runs.Count(run => ChildDirectoryExists(evidenceRoot, run.Id.ToString())),
+                tasks.Count(taskId => ChildDirectoryExists(intakeRoot, taskId.ToString())),
                 branches.Count(branch => branch.All(run => run.TaskStatus != WorkItemStatus.Done)));
 
             return new ProjectOption(
@@ -162,5 +171,28 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
                 project.ArchivedAt,
                 counts);
         }).ToArray();
+    }
+
+    private static string ChildRoot(string repoPath, string child) =>
+        string.IsNullOrWhiteSpace(repoPath)
+            ? string.Empty
+            : Path.Combine(repoPath.Trim(), ".atrium", child);
+
+    private static bool ChildDirectoryExists(string root, string name)
+    {
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            return false;
+        }
+
+        try
+        {
+            return Directory.Exists(Path.Combine(root, name));
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+        {
+            // A malformed configured path cannot name a real folder, so it is not a removal target.
+            return false;
+        }
     }
 }

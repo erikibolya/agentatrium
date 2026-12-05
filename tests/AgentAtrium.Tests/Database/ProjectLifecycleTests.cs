@@ -95,6 +95,40 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task Directory_CountsOnlyEvidenceAndIntakeFoldersThatStillExist()
+    {
+        var now = new DateTimeOffset(2026, 12, 3, 9, 0, 0, TimeSpan.Zero);
+        using var repo = new ToyRepoFixture();
+        SeededProject project;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            project = await SeedProjectAsync(db, "count-target", now.AddDays(-2), repoPath: repo.Path);
+        }
+
+        var directory = new ProjectDirectory(Database.CreateFactory());
+        var before = Assert.Single(await directory.ListAsync());
+        Assert.Equal(0, before.Counts!.EvidenceDirectories);
+        Assert.Equal(0, before.Counts.IntakeDirectories);
+
+        var evidenceDirectory = Path.Combine(repo.Path, ".atrium", "evidence", project.Run!.Id.ToString());
+        var intakeDirectory = Path.Combine(repo.Path, ".atrium", "intake", project.Task.Id.ToString());
+        Directory.CreateDirectory(evidenceDirectory);
+        Directory.CreateDirectory(intakeDirectory);
+
+        var withFolders = Assert.Single(await directory.ListAsync());
+        Assert.Equal(1, withFolders.Counts!.EvidenceDirectories);
+        Assert.Equal(1, withFolders.Counts.IntakeDirectories);
+
+        Directory.Delete(evidenceDirectory, recursive: true);
+        Directory.Delete(intakeDirectory, recursive: true);
+
+        var after = Assert.Single(await directory.ListAsync());
+        Assert.Equal(0, after.Counts!.EvidenceDirectories);
+        Assert.Equal(0, after.Counts.IntakeDirectories);
+    }
+
+    [Fact]
     public async Task Archive_WhenTheProjectHasNoLoopRow_CreatesAStoppedLoopWithTheHumanActor()
     {
         var now = new DateTimeOffset(2026, 12, 3, 10, 30, 0, TimeSpan.Zero);

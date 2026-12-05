@@ -40,7 +40,7 @@
         {
             @if (_message is not null)
             {
-                <p data-testid="settings-message" role="status" class="mb-4 rounded-xl border border-lime-300/20 bg-lime-300/[0.06] px-3 py-2 text-[11px] text-lime-100">@_message</p>
+                <p data-testid="project-lifecycle-status-message" role="status" aria-live="polite" class="mb-4 rounded-xl border border-lime-300/20 bg-lime-300/[0.06] px-3 py-2 text-[11px] text-lime-100">@_message</p>
             }
             @if (_error is not null)
             {
@@ -331,8 +331,6 @@
                 <h2 class="mt-1 text-xl font-semibold text-white">Danger zone</h2>
                 <p id="project-danger-description" class="mt-2 max-w-3xl text-[11px] leading-5 text-red-100/80">
                     Archive is reversible. Delete is permanent. Both actions are recorded with the human actor.
-                    Archive keeps every task, run, worktree and file as read-only history; delete removes the project
-                    row and the recorded workspace artifacts but never the repository checkout.
                 </p>
 
                 <div data-testid="project-lifecycle-status"
@@ -354,7 +352,7 @@
                 </div>
 
                 <p data-testid="danger-human-only" class="mt-3 text-[10px] leading-5 text-red-200/70">
-                    Only a human can archive or delete a project. Agents, the supervisor and API clients cannot.
+                    Only a human can archive, restore or delete a project. Agents, the supervisor and API clients cannot.
                 </p>
 
                 <div class="mt-4 flex flex-wrap gap-2">
@@ -369,10 +367,14 @@
                     }
                     else
                     {
+                        var lastActive = _activeProjectCount <= 1;
                         <button type="button"
                                 id="danger-archive-project"
                                 data-testid="danger-archive-project"
                                 aria-label="@($"Archive project {_settings.Name}")"
+                                aria-disabled="@(lastActive ? "true" : null)"
+                                aria-describedby="@(lastActive ? "project-archive-last-active" : null)"
+                                disabled="@lastActive"
                                 class="@LifecycleButtonClass"
                                 @onclick="OpenArchiveAsync">Archive project</button>
                         <button type="button"
@@ -381,6 +383,12 @@
                                 aria-label="@($"Delete project {_settings.Name} permanently")"
                                 class="@DangerButtonClass"
                                 @onclick="OpenDeleteAsync">Delete project permanently</button>
+                        @if (lastActive)
+                        {
+                            <p id="project-archive-last-active" data-testid="project-archive-last-active" class="w-full text-[10px] leading-5 text-red-100/80">
+                                This is the only active project. At least one project must stay active, so archive is unavailable. Delete it with a replacement instead.
+                            </p>
+                        }
                     }
                 </div>
             </section>
@@ -431,6 +439,7 @@
     private bool _dialogOpen;
     private string? _returnFocusId;
     private int _directoryVersion;
+    private int _activeProjectCount;
 
     /// <summary>The lifecycle dialog instance, exposed so tests drive the real confirmation path.</summary>
     public ProjectLifecycleDialog? Dialog => _dialog;
@@ -461,6 +470,18 @@
         {
             Logger.LogError(ex, "Project settings could not be read.");
             _error = "Project settings could not be read from the database.";
+        }
+
+        try
+        {
+            _activeProjectCount = (await Directory.ListAsync()).Count;
+        }
+        catch (Exception ex)
+        {
+            // The lifecycle cards read the same directory. A failed count must not hide the
+            // settings form; it only means the archive-last-active hint cannot be trusted.
+            Logger.LogWarning(ex, "The active project count could not be read for settings.");
+            _activeProjectCount = int.MaxValue;
         }
     }
 
@@ -512,7 +533,7 @@
     /// <summary>Open the archive confirmation for the active project.</summary>
     public async Task OpenArchiveAsync()
     {
-        if (_settings is null)
+        if (_settings is null || (!_settings.IsArchived && _activeProjectCount <= 1))
         {
             return;
         }

@@ -27,6 +27,10 @@
             </div>
 
             <div class="max-h-[65vh] space-y-4 overflow-y-auto px-5 py-4">
+                @if (Busy)
+                {
+                    <p data-testid="project-lifecycle-busy" role="status" aria-live="polite" class="text-[12px] leading-5 text-[#7dd3fc]">@ConfirmText</p>
+                }
                 @if (_error is not null)
                 {
                     @if (IsBlocker)
@@ -72,6 +76,8 @@
                             <li data-count="tasks">
                                 @($"{Counts.Tasks} tasks, {Counts.Runs} runs, {Counts.RunEvents} run events and {Counts.Approvals} review approvals.")
                                 <span data-count="runs" class="sr-only" aria-hidden="true">@Counts.Runs</span>
+                                <span data-count="run-events" class="sr-only" aria-hidden="true">@Counts.RunEvents</span>
+                                <span data-count="approvals" class="sr-only" aria-hidden="true">@Counts.Approvals</span>
                             </li>
                             <li data-count="worktrees">@($"{Counts.Worktrees} worktrees under {WorktreeRoot}.")</li>
                             <li data-count="branches">
@@ -88,7 +94,7 @@
                         <ul class="mt-2 space-y-1 text-[11px] leading-5 text-[#cbd5e1]">
                             <li>@($"The repository checkout at {Project.RepoPath}, including its .git directory and every file AgentAtrium did not create.")</li>
                             <li>OpenCode session history on the OpenCode server. AgentAtrium removes only its stored session ids.</li>
-                            <li>Audit receipts with the project name, id, time, counts and actor. They contain no task, run or evidence content.</li>
+                            <li>Every other project and every path outside this project's recorded worktrees, evidence and intake folders.</li>
                         </ul>
                     </section>
 
@@ -101,12 +107,12 @@
                                  class="rounded-xl border border-[#fbbf24]/30 bg-[#fbbf24]/[0.06] px-3 py-3">
                             <p id="@ReplacementLabelId" class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fcd34d]">Replacement project</p>
                             <p class="mt-1 text-[11px] leading-5 text-[#fde68a]">
-                                This is the last active project. Choose the project the board should open after @Project.Name is deleted. Archived projects are restored when you choose them.
+                                This is the last active project. Choose the project the board should open after @Project.Name is deleted. Only archived projects are available; the chosen project is restored when you confirm.
                             </p>
                             @if (ArchivedReplacementOptions.Count == 0)
                             {
                                 <p data-testid="project-delete-replacement-none" class="mt-2 text-[11px] leading-5 text-[#fecaca]">
-                                    No archived project is available as a replacement. Archive another project first, then delete this one.
+                                    There is no other project to choose as the replacement. Create or restore another project before deleting this one.
                                 </p>
                             }
                             else
@@ -130,11 +136,11 @@
                                 </div>
                             }
                             <p id="@ReplacementRequiredId" data-testid="project-delete-replacement-required" class="mt-1 text-[10px] leading-5 text-[#fcd34d]">
-                                Choose a replacement project before deleting.
+                                Choose a replacement project before deleting. At least one project must stay active.
                             </p>
                             @if (SelectedReplacementName is { } selectedName)
                             {
-                                <p role="status" data-testid="project-delete-replacement-result" class="mt-1 text-[10px] leading-5 text-[#d9f99d]">
+                                <p role="status" aria-live="polite" data-testid="project-lifecycle-status-message" class="mt-1 text-[10px] leading-5 text-[#d9f99d]">
                                     @($"The board will open {selectedName} after the delete.")
                                 </p>
                             }
@@ -177,7 +183,7 @@
                         disabled="@Busy"
                         class="rounded-xl border border-[#334155] px-3.5 py-2 text-[11px] font-semibold text-[#cbd5e1] transition hover:border-[#475569] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
                         @onclick="CloseAsync">@CancelText</button>
-                @if (!IsBlocker)
+                @if (!IsBlocker && !_cleanupFailed)
                 {
                     <button type="button"
                             data-testid="@ConfirmTestId"
@@ -216,6 +222,9 @@
     private string _replacementInput = string.Empty;
     private bool _nameTouched;
     private bool _busy;
+    private bool _cleanupFailed;
+    private string? _cleanupMessage;
+    private Guid? _cleanupReplacementId;
     private string? _error;
     private string? _errorReason;
     private bool _wasOpen;
@@ -279,21 +288,23 @@
     private string Description => Action switch
     {
         ProjectLifecycleDialogAction.Archive =>
-            $"Archiving stops the project loop and hides {Project.Name} from the project switcher and the board default. Tasks, runs, agents, evidence, intake files and worktrees are kept as read-only history. You can restore {Project.Name} at any time.",
+            $"Archiving stops the project loop and hides {Project.Name} from the project switcher and the board default. Tasks, runs, agents, approvals, evidence, intake files, worktrees and branches are kept as read-only history. You can restore {Project.Name} at any time.",
         ProjectLifecycleDialogAction.Delete =>
             $"This cannot be undone. Deleting {Project.Name} removes the project row and the workspace artifacts listed below. The repository checkout is never deleted.",
         _ =>
             $"Restoring makes {Project.Name} active again and puts it back in the project switcher. The loop stays stopped, so no work starts until you press Start. Tasks, runs, agents, evidence, intake files, worktrees and branches are unchanged."
     };
 
-    private string CancelText => IsBlocker
+    private string CancelText => _cleanupFailed
         ? "Close"
-        : Action switch
-        {
-            ProjectLifecycleDialogAction.Archive => "Keep project active",
-            ProjectLifecycleDialogAction.Delete => "Cancel",
-            _ => "Keep project archived"
-        };
+        : IsBlocker
+            ? "Close"
+            : Action switch
+            {
+                ProjectLifecycleDialogAction.Archive => "Keep project active",
+                ProjectLifecycleDialogAction.Delete => "Cancel",
+                _ => "Keep project archived"
+            };
 
     private string ConfirmText => Busy
         ? Action switch
@@ -358,6 +369,7 @@
 
     public bool CanConfirm =>
         !_busy &&
+        !_cleanupFailed &&
         (Action != ProjectLifecycleDialogAction.Delete || (NameMatches && ReplacementChosen));
 
     private bool IsBlocker => Action is ProjectLifecycleDialogAction.Archive or ProjectLifecycleDialogAction.Delete &&
@@ -378,12 +390,12 @@
         ProjectLifecycleError.ActiveSession => "active_session",
         ProjectLifecycleError.OpenCodeUnreachable => "opencode_unreachable",
         ProjectLifecycleError.Conflict => "race",
-        ProjectLifecycleError.LastActiveProject => "last_project",
+        ProjectLifecycleError.LastActiveProject => "last_active_project",
         ProjectLifecycleError.ReplacementRequired => "replacement_required",
         ProjectLifecycleError.ReplacementInvalid => "replacement_invalid",
         ProjectLifecycleError.NameMismatch => "name_mismatch",
         ProjectLifecycleError.CleanupFailed => "cleanup_failed",
-        ProjectLifecycleError.InvalidWorktreePath => "cleanup_failed",
+        ProjectLifecycleError.InvalidWorktreePath => "invalid_worktree_path",
         ProjectLifecycleError.HumanOnly => "human_only",
         _ => "request_failed"
     };
@@ -407,7 +419,9 @@
         ProjectLifecycleError.NameMismatch =>
             "The project name does not match. Type the exact project name to confirm.",
         ProjectLifecycleError.CleanupFailed =>
-            "The workspace cleanup could not finish, so nothing was deleted from the database. Retry when the path is available.",
+            "The project row and its dependent rows were deleted, but some workspace artifacts could not be removed. The repository checkout was kept.",
+        ProjectLifecycleError.InvalidWorktreePath =>
+            "Nothing was deleted. AgentAtrium refused a path that is not a recorded worktree of this project. The repository checkout is untouched.",
         ProjectLifecycleError.HumanOnly =>
             "Project archive and delete are human-only actions. No change was made.",
         ProjectLifecycleError.ProjectNotFound => "The project no longer exists.",
@@ -484,6 +498,9 @@
         _replacementInput = string.Empty;
         _nameTouched = false;
         _busy = false;
+        _cleanupFailed = false;
+        _cleanupMessage = null;
+        _cleanupReplacementId = null;
         _error = null;
         _errorReason = null;
     }
@@ -505,7 +522,7 @@
     /// <summary>Test seam and the native Enter target; invalid input never sends a request.</summary>
     public async Task ConfirmAsync()
     {
-        if (_busy || !Open)
+        if (_busy || _cleanupFailed || !Open)
         {
             return;
         }
@@ -558,7 +575,7 @@
             _busy = false;
         }
 
-        if (_error is null)
+        if (_error is null && !_cleanupFailed)
         {
             await OnClose.InvokeAsync();
         }
@@ -597,6 +614,22 @@
 
         if (!result.Succeeded)
         {
+            if (result.Error == ProjectLifecycleError.CleanupFailed)
+            {
+                // The row transaction committed, so the project is gone even though some files
+                // could not be removed. Keep the dialog open with a terminal warning and no
+                // retry; closing it reports the completed delete so the page re-reads and
+                // navigates away from the vanished project.
+                _cleanupFailed = true;
+                _cleanupMessage = string.IsNullOrWhiteSpace(result.Message)
+                    ? FallbackFor(ProjectLifecycleError.CleanupFailed)
+                    : result.Message;
+                _cleanupReplacementId = result.ReplacementProjectId;
+                _errorReason = ReasonFor(result.Error);
+                _error = _cleanupMessage;
+                return;
+            }
+
             Fail(result.Error, result.Message);
             return;
         }
@@ -626,6 +659,9 @@
 
     private void Fail(ProjectLifecycleError error, string? message)
     {
+        _cleanupFailed = false;
+        _cleanupMessage = null;
+        _cleanupReplacementId = null;
         _errorReason = ReasonFor(error);
         _error = string.IsNullOrWhiteSpace(message) ? FallbackFor(error) : message;
     }
@@ -634,6 +670,18 @@
     {
         if (_busy)
         {
+            return;
+        }
+
+        if (_cleanupFailed)
+        {
+            var outcome = new ProjectLifecycleDialogOutcome(
+                Action,
+                ProjectLifecycleError.CleanupFailed,
+                _cleanupMessage,
+                _cleanupReplacementId);
+            Reset();
+            await InvokeAsync(() => OnCompleted.InvokeAsync(outcome));
             return;
         }
 
