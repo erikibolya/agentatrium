@@ -99,4 +99,156 @@ public sealed class TaskServiceTests(PostgresFixture fixture) : DatabaseTestBase
         await using var verify = Database.CreateDbContext();
         Assert.False(await verify.TaskItems.AnyAsync(task => task.Title == "No agent"));
     }
+
+    [Fact]
+    public async Task UpdatePriorityAsync_PersistsTheNewPriorityForAnActiveTask()
+    {
+        await Database.SeedAsync();
+        var (projectId, taskId) = await AddTaskAsync(WorkItemStatus.Ready, priority: 3);
+
+        var service = new TaskService(Database.CreateFactory(), TimeProvider.System);
+        var result = await service.UpdatePriorityAsync(projectId, taskId, 1);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(1, result.CurrentPriority);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == taskId);
+        Assert.Equal(1, task.Priority);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+    }
+
+    [Fact]
+    public async Task UpdatePriorityAsync_AcceptsEveryActiveStatus()
+    {
+        await Database.SeedAsync();
+
+        foreach (var status in new[]
+                 {
+                     WorkItemStatus.Backlog,
+                     WorkItemStatus.Ready,
+                     WorkItemStatus.Running,
+                     WorkItemStatus.Review,
+                     WorkItemStatus.Blocked
+                 })
+        {
+            var (projectId, taskId) = await AddTaskAsync(status, priority: 4);
+            var service = new TaskService(Database.CreateFactory(), TimeProvider.System);
+
+            var result = await service.UpdatePriorityAsync(projectId, taskId, 2);
+
+            Assert.True(result.Succeeded, $"{status}: {result.Error}");
+            await using var verify = Database.CreateDbContext();
+            Assert.Equal(2, (await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == taskId)).Priority);
+        }
+    }
+
+    [Fact]
+    public async Task UpdatePriorityAsync_RejectsPriorityOutsideOneToFive()
+    {
+        await Database.SeedAsync();
+        var (projectId, taskId) = await AddTaskAsync(WorkItemStatus.Ready, priority: 2);
+        var service = new TaskService(Database.CreateFactory(), TimeProvider.System);
+
+        foreach (var invalid in new[] { 0, 6, -1, 99 })
+        {
+            var result = await service.UpdatePriorityAsync(projectId, taskId, invalid);
+
+            Assert.Equal(TaskPriorityOutcome.Invalid, result.Outcome);
+            Assert.Contains("between 1", result.Error);
+        }
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == taskId);
+        Assert.Equal(2, task.Priority);
+    }
+
+    [Fact]
+    public async Task UpdatePriorityAsync_RejectsAnUnknownTaskOrOneFromAnotherProject()
+    {
+        await Database.SeedAsync();
+        Guid seededProjectId;
+        Guid otherProjectId;
+        Guid otherTaskId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            seededProjectId = await db.Projects.Select(project => project.Id).SingleAsync();
+            var otherProject = new Project
+            {
+                Name = $"other-{Guid.NewGuid():N}",
+                RepoPath = "/tmp/other"
+            };
+            db.Projects.Add(otherProject);
+            var otherTask = new TaskItem
+            {
+                ProjectId = otherProject.Id,
+                Title = "Another project's task",
+                Description = "desc",
+                AcceptanceCriteria = "done",
+                Status = WorkItemStatus.Ready,
+                Priority = 3,
+                MaxAttempts = 3
+            };
+            db.TaskItems.Add(otherTask);
+            await db.SaveChangesAsync();
+            otherProjectId = otherProject.Id;
+            otherTaskId = otherTask.Id;
+        }
+
+        var service = new TaskService(Database.CreateFactory(), TimeProvider.System);
+
+        var unknown = await service.UpdatePriorityAsync(seededProjectId, Guid.NewGuid(), 1);
+        Assert.Equal(TaskPriorityOutcome.NotFound, unknown.Outcome);
+        Assert.Null(unknown.CurrentPriority);
+
+        // The task exists, but the caller's project does not own it.
+        var crossProject = await service.UpdatePriorityAsync(seededProjectId, otherTaskId, 1);
+        Assert.Equal(TaskPriorityOutcome.NotFound, crossProject.Outcome);
+
+        await using var verify = Database.CreateDbContext();
+        var stillOther = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == otherTaskId);
+        Assert.Equal(otherProjectId, stillOther.ProjectId);
+        Assert.Equal(3, stillOther.Priority);
+    }
+
+    [Theory]
+    [InlineData(WorkItemStatus.Done)]
+    [InlineData(WorkItemStatus.Cancelled)]
+    public async Task UpdatePriorityAsync_RejectsATerminalTask(WorkItemStatus status)
+    {
+        await Database.SeedAsync();
+        var (projectId, taskId) = await AddTaskAsync(status, priority: 2);
+        var service = new TaskService(Database.CreateFactory(), TimeProvider.System);
+
+        var result = await service.UpdatePriorityAsync(projectId, taskId, 5);
+
+        Assert.Equal(TaskPriorityOutcome.Terminal, result.Outcome);
+        Assert.Equal(2, result.CurrentPriority);
+        Assert.Contains("cannot be reprioritised", result.Error);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == taskId);
+        Assert.Equal(2, task.Priority);
+        Assert.Equal(status, task.Status);
+    }
+
+    private async Task<(Guid ProjectId, Guid TaskId)> AddTaskAsync(WorkItemStatus status, int priority)
+    {
+        await using var db = Database.CreateDbContext();
+        var projectId = await db.Projects.Select(project => project.Id).SingleAsync();
+        var task = new TaskItem
+        {
+            ProjectId = projectId,
+            Title = $"Priority task {status} {Guid.NewGuid():N}",
+            Description = "A task for the priority edit tests.",
+            AcceptanceCriteria = "The persisted priority changes.",
+            Status = status,
+            Priority = priority,
+            MaxAttempts = 3
+        };
+        db.TaskItems.Add(task);
+        await db.SaveChangesAsync();
+        return (projectId, task.Id);
+    }
 }

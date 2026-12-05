@@ -98,6 +98,7 @@ public sealed class DashboardService(
                 t.Priority,
                 t.StartedAt,
                 t.Description,
+                t.AcceptanceCriteria,
                 t.CreatedAt,
                 t.ParentTaskId,
                 ParentTitle = t.ParentTask != null ? t.ParentTask.Title : null,
@@ -210,7 +211,8 @@ public sealed class DashboardService(
                 t.ParentTitle,
                 childStats.TryGetValue(t.Id, out var child) ? child.Total : 0,
                 childStats.TryGetValue(t.Id, out var childDone) ? childDone.Done : 0,
-                childStats.TryGetValue(t.Id, out var childRunning) ? childRunning.Running : 0)));
+                childStats.TryGetValue(t.Id, out var childRunning) ? childRunning.Running : 0,
+                t.AcceptanceCriteria)));
 
         return new DashboardSnapshot(
             project.Id,

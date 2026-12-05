@@ -1,0 +1,191 @@
+@using AgentAtrium.Web.Models
+
+@* A compact P1–P5 picker plus one-step arrows. It is a sibling of the row's selection button,
+   never inside it, so changing priority cannot select the task and the markup stays valid. *@
+@if (!Editable)
+{
+    <span data-testid="@($"priority-readonly{TestIdSuffix}")"
+          data-priority="@Task.Priority"
+          title="Priority P@(Task.Priority)"
+          class="shrink-0 rounded-md border border-[#334155] bg-[#0f172a] px-1.5 py-1 font-mono text-[10px] @ReadOnlyTone">P@(Task.Priority)</span>
+}
+else
+{
+    <div data-testid="@($"task-priority-control{TestIdSuffix}")"
+         data-task-id="@Task.Id"
+         data-priority="@Task.Priority"
+         data-priority-state="@(Busy ? "pending" : "idle")"
+         class="relative shrink-0">
+        <button type="button"
+                data-testid="@($"task-priority-button{TestIdSuffix}")"
+                data-task-id="@Task.Id"
+                data-priority="@Task.Priority"
+                data-priority-state="@(Busy ? "pending" : "idle")"
+                aria-haspopup="dialog"
+                aria-expanded="@(_open ? "true" : "false")"
+                aria-controls="@(_open ? PopoverId : null)"
+                aria-label="Priority P@(Task.Priority) for @Task.Title. Change priority."
+                aria-busy="@(Busy ? "true" : null)"
+                disabled="@Busy"
+                class="inline-flex items-center gap-1 rounded-md border border-[#334155] bg-[#0f172a] px-1.5 py-1 font-mono text-[10px] transition hover:border-[#38bdf8]/50 hover:text-white focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/70 disabled:cursor-not-allowed disabled:opacity-50 @ChipTone"
+                @onclick="Toggle">
+            P@(Task.Priority)
+            <span aria-hidden="true" class="text-[8px] text-[#64748b]">▾</span>
+            @if (Busy)
+            {
+                <span data-testid="priority-pending" class="h-1 w-1 animate-pulse rounded-full bg-[#38bdf8]"></span>
+            }
+        </button>
+
+        @if (_open)
+        {
+            <div class="fixed inset-0 z-30" aria-hidden="true" @onclick="Close"></div>
+            <div id="@PopoverId"
+                 role="dialog"
+                 aria-modal="false"
+                 aria-labelledby="@PopoverTitleId"
+                 data-testid="@($"priority-popover{TestIdSuffix}")"
+                 data-task-id="@Task.Id"
+                 class="absolute top-full z-40 mt-1 w-[208px] rounded-xl border border-[#334155] bg-[#111827] p-3 text-left shadow-2xl @(AlignLeft ? "left-0" : "right-0")">
+                <p id="@PopoverTitleId" class="truncate font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]" title="@Task.Title">Priority · @Task.Title</p>
+                <div role="group" aria-label="Priority levels" class="mt-2 grid grid-cols-5 gap-1">
+                    @for (var level = 1; level <= 5; level++)
+                    {
+                        var value = level;
+                        <button type="button"
+                                data-testid="@($"priority-option-{value}{TestIdSuffix}")"
+                                data-priority="@value"
+                                aria-pressed="@(Task.Priority == value ? "true" : "false")"
+                                aria-label="@($"Set priority P{value}{LevelHint(value)}")"
+                                class="rounded-md border px-1 py-1 font-mono text-[10px] transition @OptionTone(value)"
+                                @onclick="() => ChooseAsync(value)">P@(value)</button>
+                    }
+                </div>
+                <div class="mt-2 space-y-1 border-t border-[#243044] pt-2">
+                    <button type="button"
+                            data-testid="@($"priority-move-up{TestIdSuffix}")"
+                            aria-label="Move @Task.Title up one priority level"
+                            disabled="@(Busy || Task.Priority <= 1)"
+                            class="flex w-full items-center justify-between rounded-md px-1.5 py-1 text-left font-mono text-[10px] text-[#cbd5e1] transition hover:bg-[#1e293b] hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                            @onclick="MoveUpAsync">
+                        <span>↑ Move up</span>
+                        <span class="text-[#64748b]">P@(Math.Max(1, Task.Priority - 1))</span>
+                    </button>
+                    <button type="button"
+                            data-testid="@($"priority-move-down{TestIdSuffix}")"
+                            aria-label="Move @Task.Title down one priority level"
+                            disabled="@(Busy || Task.Priority >= 5)"
+                            class="flex w-full items-center justify-between rounded-md px-1.5 py-1 text-left font-mono text-[10px] text-[#cbd5e1] transition hover:bg-[#1e293b] hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                            @onclick="MoveDownAsync">
+                        <span>↓ Move down</span>
+                        <span class="text-[#64748b]">P@(Math.Min(5, Task.Priority + 1))</span>
+                    </button>
+                </div>
+                <p class="mt-2 text-[10px] leading-4 text-[#64748b]">P1 runs first. Equal priorities keep the oldest task first.</p>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public TaskCard Task { get; set; } = null!;
+
+    /// <summary>False on the Done tab and for terminal child steps: the row renders a plain badge.</summary>
+    [Parameter] public bool Editable { get; set; } = true;
+
+    /// <summary>True while the page is persisting a change for this task.</summary>
+    [Parameter] public bool Busy { get; set; }
+
+    /// <summary>
+    /// A unique suffix for the element ids, so the row and the detail sidebar can both host a
+    /// control for the same task and a test can address the one it means.
+    /// </summary>
+    [Parameter] public string TestIdSuffix { get; set; } = string.Empty;
+
+    /// <summary>
+    /// True where the right edge is a clipping boundary (the detail sidebar), so the panel opens
+    /// to the right of the chip instead of being cut off by the sidebar's scroll container.
+    /// </summary>
+    [Parameter] public bool AlignLeft { get; set; }
+
+    [Parameter] public EventCallback<TaskPriorityRequest> OnRequested { get; set; }
+
+    private bool _open;
+
+    private string PopoverId => $"priority-popover-{Task.Id:N}{TestIdSuffix}";
+
+    private string PopoverTitleId => $"priority-popover-title-{Task.Id:N}{TestIdSuffix}";
+
+    protected override void OnParametersSet()
+    {
+        if (!Editable || Busy)
+        {
+            _open = false;
+        }
+    }
+
+    private string ChipTone => Task.Priority switch
+    {
+        1 => "text-[#fbbf24]",
+        2 => "text-[#38bdf8]",
+        3 => "text-[#e2e8f0]",
+        _ => "text-[#94a3b8]"
+    };
+
+    private string ReadOnlyTone => Task.Priority switch
+    {
+        1 => "text-[#fbbf24]/80",
+        2 => "text-[#38bdf8]/80",
+        _ => "text-[#94a3b8]"
+    };
+
+    private string OptionTone(int level) => Task.Priority == level
+        ? "border-[#38bdf8]/60 bg-[#38bdf8]/15 text-white"
+        : "border-[#334155] bg-[#0f172a] text-[#94a3b8] hover:border-[#38bdf8]/40 hover:text-white";
+
+    private static string LevelHint(int level) => level switch
+    {
+        1 => " (highest)",
+        5 => " (lowest)",
+        _ => string.Empty
+    };
+
+    private void Toggle()
+    {
+        if (Busy)
+        {
+            return;
+        }
+
+        _open = !_open;
+    }
+
+    private void Close() => _open = false;
+
+    private async Task ChooseAsync(int level)
+    {
+        _open = false;
+
+        // Choosing the level that is already applied is a close-only no-op.
+        if (level == Task.Priority)
+        {
+            return;
+        }
+
+        await OnRequested.InvokeAsync(new TaskPriorityRequest(Task.Id, level));
+    }
+
+    private Task MoveUpAsync() => Task.Priority <= 1
+        ? System.Threading.Tasks.Task.CompletedTask
+        : RequestAsync(Task.Priority - 1);
+
+    private Task MoveDownAsync() => Task.Priority >= 5
+        ? System.Threading.Tasks.Task.CompletedTask
+        : RequestAsync(Task.Priority + 1);
+
+    private async Task RequestAsync(int level)
+    {
+        _open = false;
+        await OnRequested.InvokeAsync(new TaskPriorityRequest(Task.Id, level));
+    }
+}
