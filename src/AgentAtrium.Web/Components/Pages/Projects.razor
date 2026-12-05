@@ -148,6 +148,14 @@
                                                 aria-label="@($"Restore project {project.Name}")"
                                                 class="@MenuItemClass"
                                                 @onclick="() => OpenRestore(project)">Restore project</button>
+                                        <button type="button"
+                                                id="@MenuItemId(project, 1)"
+                                                role="menuitem"
+                                                tabindex="@MenuItemTabIndex(project, 1)"
+                                                data-testid="project-card-delete"
+                                                aria-label="@($"Delete project {project.Name} permanently")"
+                                                class="@DangerMenuItemClass"
+                                                @onclick="() => OpenDelete(project)">Delete project permanently</button>
                                     }
                                 </div>
                             }
@@ -331,13 +339,13 @@
     {
         try
         {
-            var activeTask = Directory.ListAsync();
-            var archivedTask = Directory.ListArchivedAsync();
-            await Task.WhenAll(activeTask, archivedTask);
-
-            _activeProjects = activeTask.Result;
-            _archivedProjects = archivedTask.Result;
-            _allProjects = _activeProjects.Concat(_archivedProjects).ToArray();
+            // The cards need the recorded inventory for the delete and archive dialogs. The
+            // global switcher still reads the lightweight ListAsync, so opening a page does not
+            // load runs or touch the filesystem.
+            var all = await Directory.ListWithCountsAsync();
+            _activeProjects = all.Where(project => !project.IsArchived).ToArray();
+            _archivedProjects = all.Where(project => project.IsArchived).ToArray();
+            _allProjects = all;
             _error = null;
         }
         catch (Exception)
@@ -445,7 +453,7 @@
 
     private bool IsMenuOpen(ProjectOption project) => _openMenuId == project.Id;
 
-    private int MenuItemCount(ProjectOption project) => project.IsArchived ? 1 : 2;
+    private int MenuItemCount(ProjectOption project) => 2;
 
     private string MenuItemTabIndex(ProjectOption project, int index) =>
         IsMenuOpen(project) && _menuFocusIndex == index ? "0" : "-1";

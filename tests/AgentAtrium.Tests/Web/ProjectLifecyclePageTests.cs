@@ -58,7 +58,7 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         html = renderer.GetHtml(page.ComponentId);
         Assert.Contains("data-testid=\"project-archive-dialog\"", html);
         Assert.Contains("Archive \"Alpha\"?", html);
-        Assert.Contains("The loop is stopped and no new work starts while the project is archived.", html);
+        Assert.Contains("The loop is stopped and no new work starts while the project is archived. A run already in flight finishes and stays in the history.", html);
 
         await page.Component.Dialog!.ConfirmAsync();
         await page.Component.RefreshAsync();
@@ -99,11 +99,60 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         Assert.Contains("data-archived-at=", html);
         Assert.Contains("data-testid=\"project-card-restore\"", html);
         Assert.Contains("Restore project", html);
+        Assert.Contains("data-testid=\"project-card-delete\"", html);
+        Assert.Contains("Delete project permanently", html);
         Assert.DoesNotContain("data-testid=\"project-card-archive\"", html);
-        Assert.DoesNotContain("data-testid=\"project-card-delete\"", html);
         Assert.Contains("data-testid=\"project-card-runs\"", html);
         Assert.Contains("View run history", html);
         Assert.Contains("Archived", html);
+    }
+
+    [Fact]
+    public async Task ProjectsPage_ArchivedCardCanBeDeletedWithoutRestoringItFirst()
+    {
+        var archived = await SeedProjectAsync(
+            "Archived target",
+            DateTimeOffset.UtcNow.AddDays(-2),
+            DateTimeOffset.UtcNow.AddDays(-1));
+        await SeedProjectAsync("Active project", DateTimeOffset.UtcNow.AddDays(-3));
+        var navigation = new StubNavigationManager();
+        await using var provider = CreateProvider(navigation);
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var page = await renderer.RenderAsync<Projects>(ParameterView.Empty);
+        await WaitForActiveAsync(page.Component, 1);
+        page.Component.Filter = "archived";
+        await page.Component.LoadAsync();
+        await page.Component.RefreshUiAsync();
+
+        var card = page.Component.ArchivedProjects.Single(project => project.Id == archived.Id);
+        await page.Component.OpenMenuAsync(card, 1);
+        await page.Component.RefreshUiAsync();
+
+        var html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-testid=\"project-card-restore\"", html);
+        Assert.Contains("data-testid=\"project-card-delete\"", html);
+        Assert.Contains($"id=\"project-card-menu-item-{archived.Id}-1\" role=\"menuitem\" tabindex=\"0\" data-testid=\"project-card-delete\"", html);
+
+        page.Component.OpenDelete(card);
+        await page.Component.RefreshUiAsync();
+        html = renderer.GetHtml(page.ComponentId);
+        Assert.Contains("data-testid=\"project-delete-dialog\"", html);
+        Assert.DoesNotContain("data-testid=\"project-delete-replacement\"", html);
+
+        await page.Component.Dialog!.SetNameAsync("Archived target");
+        await page.Component.Dialog!.ConfirmAsync();
+        await page.Component.RefreshUiAsync();
+
+        await BoundedWait.UntilAsync(
+            () => navigation.Navigations.Contains("/projects"),
+            "the archived delete to navigate back to Projects");
+        await BoundedWait.UntilAsync(
+            () => page.Component.ArchivedProjects.All(project => project.Id != archived.Id),
+            "the archived card to disappear");
+
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.Projects.AnyAsync(project => project.Id == archived.Id));
     }
 
     [Fact]
@@ -138,6 +187,9 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         await page.Component.Dialog!.ConfirmAsync();
         await page.Component.RefreshUiAsync();
 
+        await BoundedWait.UntilAsync(
+            () => navigation.Navigations.Contains("/projects"),
+            "the delete to navigate back to Projects");
         await BoundedWait.UntilAsync(
             () => page.Component.ActiveProjects.All(project => project.Id != alpha.Id),
             "the deleted card to disappear");
@@ -201,6 +253,10 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
 
         await page.Component.Dialog!.ConfirmAsync();
         await page.Component.RefreshUiAsync();
+
+        await BoundedWait.UntilAsync(
+            () => navigation.Navigations.Contains($"/?project={archived.Id}"),
+            "the delete to navigate to the replacement board");
 
         await BoundedWait.UntilAsync(
             () => page.Component.ActiveProjects.Count == 1 && page.Component.ActiveProjects[0].Id == archived.Id,
@@ -275,6 +331,9 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         await page.Component.Dialog!.CloseAsync();
         await page.Component.RefreshUiAsync();
 
+        await BoundedWait.UntilAsync(
+            () => navigation.Navigations.Contains("/projects"),
+            "the completed delete to navigate back to Projects");
         await BoundedWait.UntilAsync(
             () => page.Component.ActiveProjects.All(project => project.Id != alpha.Id),
             "the deleted card to leave the active list");

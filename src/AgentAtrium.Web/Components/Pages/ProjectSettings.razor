@@ -575,7 +575,8 @@
             var active = await Directory.ListAsync();
             var archived = await Directory.ListArchivedAsync();
             var all = active.Concat(archived).ToArray();
-            var project = all.FirstOrDefault(candidate => candidate.Id == _settings.ProjectId) ??
+            var project = await Directory.GetAsync(_settings.ProjectId) ??
+                          all.FirstOrDefault(candidate => candidate.Id == _settings.ProjectId) ??
                           new ProjectOption(
                               _settings.ProjectId,
                               _settings.Name,

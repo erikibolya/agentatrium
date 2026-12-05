@@ -2,6 +2,7 @@
 @using AgentAtrium.Web.Models
 @using AgentAtrium.Web.Services
 @using Microsoft.JSInterop
+@using System.Text.RegularExpressions
 @implements IAsyncDisposable
 @inject IProjectLifecycleService Lifecycle
 @inject IJSRuntime JS
@@ -64,7 +65,7 @@
                             <li>@($"The repository checkout at {Project.RepoPath}; it is never deleted.")</li>
                         </ul>
                     </section>
-                    <p class="text-[11px] leading-5 text-[#94a3b8]">The loop is stopped and no new work starts while the project is archived.</p>
+                    <p data-testid="project-archive-note" class="text-[11px] leading-5 text-[#94a3b8]">The loop is stopped and no new work starts while the project is archived. A run already in flight finishes and stays in the history.</p>
                 }
                 else if (Action == ProjectLifecycleDialogAction.Delete)
                 {
@@ -372,8 +373,8 @@
         !_cleanupFailed &&
         (Action != ProjectLifecycleDialogAction.Delete || (NameMatches && ReplacementChosen));
 
-    private bool IsBlocker => Action is ProjectLifecycleDialogAction.Archive or ProjectLifecycleDialogAction.Delete &&
-        _errorReason is "active_run" or "live_lease" or "active_session" or "opencode_unreachable" or "race";
+    private bool IsBlocker => Action == ProjectLifecycleDialogAction.Delete &&
+        _errorReason is "active_run" or "live_lease" or "active_session" or "opencode_unreachable";
 
     private string BlockerHeading => Action == ProjectLifecycleDialogAction.Archive ? "Archive is blocked" : "Delete is blocked";
 
@@ -400,33 +401,130 @@
         _ => "request_failed"
     };
 
-    private static string FallbackFor(ProjectLifecycleError error) => error switch
+    private const string HumanOnlyCopy =
+        "Project archive and delete are human-only actions. No change was made.";
+
+    private const string RaceCopy =
+        "The project changed while this confirmation was open. Nothing was archived or deleted. Review the current state and try again.";
+
+    private const string ArchiveLastActiveCopy =
+        "This is the only active project. At least one project must stay active, so archive is unavailable. Delete it with a replacement instead.";
+
+    private const string ReplacementRequiredCopy =
+        "Choose a replacement project before deleting. At least one project must stay active.";
+
+    private const string ReplacementInvalidCopy =
+        "The replacement project is no longer valid. Nothing was deleted. Re-read the project list and choose again.";
+
+    private const string PathErrorCopy =
+        "Nothing was deleted. AgentAtrium refused a path that is not a recorded worktree of this project. The repository checkout is untouched.";
+
+    private const string OpenCodeUnreachableCopy =
+        "AgentAtrium cannot reach OpenCode, so it cannot prove that no session is active. Restore the OpenCode connection and try again.";
+
+    /// <summary>
+    /// Maps a typed service refusal to the documented copy. The service message is never rendered
+    /// verbatim: the delete API also serves non-UI callers and its active-work messages mention
+    /// the explicit cleanup override, which this surface does not expose.
+    /// </summary>
+    private string DescribeFailure(ProjectLifecycleError error, string? message)
     {
-        ProjectLifecycleError.ActiveRun =>
-            "The project has an active run. Stop the run and wait until it ends before archiving or deleting the project.",
-        ProjectLifecycleError.LiveLease =>
-            "The supervisor holds a live lease on a task. Stop the loop or wait for the lease to expire, then try again.",
-        ProjectLifecycleError.ActiveSession =>
-            "OpenCode reports a recorded session as active. Interrupt it and wait until it is idle before archiving or deleting the project.",
-        ProjectLifecycleError.OpenCodeUnreachable =>
-            "AgentAtrium cannot reach OpenCode, so it cannot prove that no session is active. Restore the OpenCode connection and try again.",
-        ProjectLifecycleError.LastActiveProject =>
-            "This is the only non-archived project; at least one project must stay active. Delete it with a replacement instead.",
-        ProjectLifecycleError.ReplacementRequired =>
-            "This is the last non-archived project. Choose a replacement project before deleting it.",
-        ProjectLifecycleError.ReplacementInvalid =>
-            "The replacement project is not available. Choose another project.",
-        ProjectLifecycleError.NameMismatch =>
-            "The project name does not match. Type the exact project name to confirm.",
-        ProjectLifecycleError.CleanupFailed =>
-            "The project row and its dependent rows were deleted, but some workspace artifacts could not be removed. The repository checkout was kept.",
-        ProjectLifecycleError.InvalidWorktreePath =>
-            "Nothing was deleted. AgentAtrium refused a path that is not a recorded worktree of this project. The repository checkout is untouched.",
-        ProjectLifecycleError.HumanOnly =>
-            "Project archive and delete are human-only actions. No change was made.",
-        ProjectLifecycleError.ProjectNotFound => "The project no longer exists.",
-        _ => "The request was refused. Nothing was changed."
-    };
+        if (Action == ProjectLifecycleDialogAction.Delete)
+        {
+            return error switch
+            {
+                ProjectLifecycleError.NameMismatch =>
+                    $"The project name does not match. Type \"{Project.Name}\" exactly to enable Delete project permanently.",
+                ProjectLifecycleError.HumanOnly => HumanOnlyCopy,
+                ProjectLifecycleError.ReplacementRequired => ReplacementRequiredCopy,
+                ProjectLifecycleError.ReplacementInvalid => ReplacementInvalidCopy,
+                ProjectLifecycleError.LastActiveProject => ArchiveLastActiveCopy,
+                ProjectLifecycleError.ActiveRun => ActiveRunBlocker(message),
+                ProjectLifecycleError.LiveLease => LiveLeaseBlocker(message),
+                ProjectLifecycleError.ActiveSession => ActiveSessionBlocker(message),
+                ProjectLifecycleError.OpenCodeUnreachable => OpenCodeUnreachableCopy,
+                ProjectLifecycleError.InvalidWorktreePath => PathErrorCopy,
+                ProjectLifecycleError.CleanupFailed => CleanupFailureCopy(message),
+                _ => $"Nothing was deleted. {RaceCopy} The project is unchanged."
+            };
+        }
+
+        if (Action == ProjectLifecycleDialogAction.Archive)
+        {
+            return error switch
+            {
+                ProjectLifecycleError.HumanOnly => HumanOnlyCopy,
+                ProjectLifecycleError.LastActiveProject => ArchiveLastActiveCopy,
+                ProjectLifecycleError.CleanupFailed => CleanupFailureCopy(message),
+                _ => $"Nothing was archived. {RaceCopy} The project is unchanged."
+            };
+        }
+
+        return error switch
+        {
+            ProjectLifecycleError.HumanOnly => HumanOnlyCopy,
+            _ => $"The project could not be restored. {RaceCopy}"
+        };
+    }
+
+    private string ActiveRunBlocker(string? message)
+    {
+        var match = Regex.Match(
+            message ?? string.Empty,
+            "^Run (?<id>\\S+) is (?<status>\\S+) for \"(?<title>.+?)\"\\.\\s*Stop the run",
+            RegexOptions.Singleline);
+
+        return match.Success
+            ? $"Run {match.Groups["id"].Value} is {match.Groups["status"].Value} for \"{match.Groups["title"].Value}\". Stop the run and wait until it ends before deleting \"{Project.Name}\"."
+            : $"The project has an active run. Stop the run and wait until it ends before deleting \"{Project.Name}\".";
+    }
+
+    private string LiveLeaseBlocker(string? message)
+    {
+        var match = Regex.Match(
+            message ?? string.Empty,
+            "^The supervisor holds a live lease on \"(?<title>.+?)\" until (?<until>.+?)\\.\\s*Stop the loop",
+            RegexOptions.Singleline);
+
+        return match.Success
+            ? $"The supervisor holds a live lease on \"{match.Groups["title"].Value}\" until {match.Groups["until"].Value}. Stop the loop or wait for the lease to expire, then try again."
+            : $"The supervisor holds a live lease on a task in \"{Project.Name}\". Stop the loop or wait for the lease to expire, then try again.";
+    }
+
+    private string ActiveSessionBlocker(string? message)
+    {
+        var match = Regex.Match(
+            message ?? string.Empty,
+            "^OpenCode reports session (?<id>\\S+) as active",
+            RegexOptions.Singleline);
+
+        return match.Success
+            ? $"OpenCode reports session {match.Groups["id"].Value} as active for \"{Project.Name}\". Interrupt it and wait until it is idle before deleting \"{Project.Name}\"."
+            : $"OpenCode reports an active session for \"{Project.Name}\". Interrupt it and wait until it is idle before deleting \"{Project.Name}\".";
+    }
+
+    private static string CleanupFailureCopy(string? message)
+    {
+        const string prefix = "could not be removed: ";
+        const string suffix = ". The repository checkout was kept.";
+        var errors = "some workspace artifacts";
+
+        if (!string.IsNullOrWhiteSpace(message))
+        {
+            var start = message.IndexOf(prefix, StringComparison.Ordinal);
+            if (start >= 0)
+            {
+                start += prefix.Length;
+                var end = message.IndexOf(suffix, start, StringComparison.Ordinal);
+                if (end > start)
+                {
+                    errors = message[start..end].Trim();
+                }
+            }
+        }
+
+        return $"The project row and its dependent rows were deleted, but some workspace artifacts could not be removed: {errors}. The repository checkout was kept.";
+    }
 
     protected override void OnParametersSet()
     {
@@ -542,7 +640,7 @@
         if (Action == ProjectLifecycleDialogAction.Delete && !ReplacementChosen)
         {
             _errorReason = ReasonFor(ProjectLifecycleError.ReplacementRequired);
-            _error = FallbackFor(ProjectLifecycleError.ReplacementRequired);
+            _error = ReplacementRequiredCopy;
             await InvokeAsync(StateHasChanged);
             return;
         }
@@ -621,9 +719,7 @@
                 // retry; closing it reports the completed delete so the page re-reads and
                 // navigates away from the vanished project.
                 _cleanupFailed = true;
-                _cleanupMessage = string.IsNullOrWhiteSpace(result.Message)
-                    ? FallbackFor(ProjectLifecycleError.CleanupFailed)
-                    : result.Message;
+                _cleanupMessage = CleanupFailureCopy(result.Message);
                 _cleanupReplacementId = result.ReplacementProjectId;
                 _errorReason = ReasonFor(result.Error);
                 _error = _cleanupMessage;
@@ -663,7 +759,7 @@
         _cleanupMessage = null;
         _cleanupReplacementId = null;
         _errorReason = ReasonFor(error);
-        _error = string.IsNullOrWhiteSpace(message) ? FallbackFor(error) : message;
+        _error = DescribeFailure(error, message);
     }
 
     public async Task CloseAsync()

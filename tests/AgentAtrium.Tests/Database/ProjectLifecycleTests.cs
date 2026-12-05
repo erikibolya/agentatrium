@@ -107,7 +107,11 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
         }
 
         var directory = new ProjectDirectory(Database.CreateFactory());
-        var before = Assert.Single(await directory.ListAsync());
+        var switcher = await directory.ListAsync();
+        var switcherOption = Assert.Single(switcher);
+        Assert.Null(switcherOption.Counts);
+
+        var before = Assert.Single(await directory.ListWithCountsAsync());
         Assert.Equal(0, before.Counts!.EvidenceDirectories);
         Assert.Equal(0, before.Counts.IntakeDirectories);
 
@@ -116,14 +120,14 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
         Directory.CreateDirectory(evidenceDirectory);
         Directory.CreateDirectory(intakeDirectory);
 
-        var withFolders = Assert.Single(await directory.ListAsync());
+        var withFolders = Assert.Single(await directory.ListWithCountsAsync());
         Assert.Equal(1, withFolders.Counts!.EvidenceDirectories);
         Assert.Equal(1, withFolders.Counts.IntakeDirectories);
 
         Directory.Delete(evidenceDirectory, recursive: true);
         Directory.Delete(intakeDirectory, recursive: true);
 
-        var after = Assert.Single(await directory.ListAsync());
+        var after = Assert.Single(await directory.ListWithCountsAsync());
         Assert.Equal(0, after.Counts!.EvidenceDirectories);
         Assert.Equal(0, after.Counts.IntakeDirectories);
     }

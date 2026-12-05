@@ -208,10 +208,10 @@ public sealed class ProjectLifecycleDialogTests
     [Fact]
     public async Task DeleteDialog_RendersTheActiveRunRefusalFromTheServiceResult()
     {
-        const string detail = "Run 019a1b2c is Running for \"Fix login\". Stop the run and wait until it ends before archiving or deleting \"Alpha\".";
+        const string serviceDetail = "Run 019a1b2c is Running for \"Fix login\". Stop the run and wait until it ends, or explicitly select cleanup.";
         var service = new RecordingLifecycleService
         {
-            DeleteResult = ProjectDeleteResult.Failure(ProjectLifecycleError.ActiveRun, detail)
+            DeleteResult = ProjectDeleteResult.Failure(ProjectLifecycleError.ActiveRun, serviceDetail)
         };
         var completed = new List<ProjectLifecycleDialogOutcome>();
         var (provider, renderer) = CreateRenderer(service);
@@ -228,10 +228,82 @@ public sealed class ProjectLifecycleDialogTests
             Assert.Contains("data-testid=\"project-lifecycle-blocker\"", html);
             Assert.Contains("data-reason=\"active_run\"", html);
             Assert.Contains("Delete is blocked", html);
-            Assert.Contains(detail, html);
+            Assert.Contains("Run 019a1b2c is Running for \"Fix login\". Stop the run and wait until it ends before deleting \"Alpha\".", html);
+            Assert.DoesNotContain("or explicitly select cleanup", html);
             Assert.Contains(">Close<", html);
             Assert.DoesNotContain("data-testid=\"project-delete-confirm\"", html);
             Assert.Empty(completed);
+        }
+    }
+
+    [Theory]
+    [InlineData(
+        ProjectLifecycleError.LiveLease,
+        "live_lease",
+        "The supervisor holds a live lease on \"Fix login\" until 2026-12-05T10:00:00.0000000+00:00. Stop the loop or wait for the lease to expire, or explicitly select cleanup.",
+        "The supervisor holds a live lease on \"Fix login\" until 2026-12-05T10:00:00.0000000+00:00. Stop the loop or wait for the lease to expire, then try again.")]
+    [InlineData(
+        ProjectLifecycleError.ActiveSession,
+        "active_session",
+        "OpenCode reports session ses_123 as active. Interrupt it and wait until it is idle, or explicitly select cleanup.",
+        "OpenCode reports session ses_123 as active for \"Alpha\". Interrupt it and wait until it is idle before deleting \"Alpha\".")]
+    [InlineData(
+        ProjectLifecycleError.OpenCodeUnreachable,
+        "opencode_unreachable",
+        "AgentAtrium cannot reach OpenCode, so it cannot prove that no session is active. Restore the connection or explicitly select cleanup.",
+        "AgentAtrium cannot reach OpenCode, so it cannot prove that no session is active. Restore the OpenCode connection and try again.")]
+    public async Task DeleteDialog_MapsEveryBlockerToDocumentedCopyWithoutTheCleanupClause(
+        ProjectLifecycleError error,
+        string reason,
+        string serviceMessage,
+        string expected)
+    {
+        var service = new RecordingLifecycleService
+        {
+            DeleteResult = ProjectDeleteResult.Failure(error, serviceMessage)
+        };
+        var (provider, renderer) = CreateRenderer(service);
+
+        await using (provider)
+        await using (renderer)
+        {
+            var component = await RenderDeleteAsync(renderer, [], requiresReplacement: false);
+            await component.Component.SetNameAsync("Alpha");
+            await component.Component.ConfirmAsync();
+
+            var html = renderer.GetHtml(component.ComponentId);
+            Assert.Contains($"data-reason=\"{reason}\"", html);
+            Assert.Contains(expected, html);
+            Assert.DoesNotContain("explicitly select cleanup", html);
+            Assert.DoesNotContain(serviceMessage, html);
+        }
+    }
+
+    [Fact]
+    public async Task DeleteDialog_MapsAPreCommitConflictToTheDocumentedNoChangeCopy()
+    {
+        var service = new RecordingLifecycleService
+        {
+            DeleteResult = ProjectDeleteResult.Failure(
+                ProjectLifecycleError.Conflict,
+                "The project loop was started while the delete was being prepared. Nothing was deleted; reload and try again.")
+        };
+        var (provider, renderer) = CreateRenderer(service);
+
+        await using (provider)
+        await using (renderer)
+        {
+            var component = await RenderDeleteAsync(renderer, [], requiresReplacement: false);
+            await component.Component.SetNameAsync("Alpha");
+            await component.Component.ConfirmAsync();
+
+            var html = renderer.GetHtml(component.ComponentId);
+            Assert.Contains("data-testid=\"project-lifecycle-error\"", html);
+            Assert.Contains("data-reason=\"race\"", html);
+            Assert.Contains("Nothing was deleted.", html);
+            Assert.Contains("The project is unchanged.", html);
+            Assert.DoesNotContain("Nothing was deleted; reload and try again.", html);
+            Assert.DoesNotContain("data-testid=\"project-lifecycle-blockers\"", html);
         }
     }
 
@@ -325,7 +397,7 @@ public sealed class ProjectLifecycleDialogTests
             Assert.Contains("Archive \"Alpha\"?", html);
             Assert.Contains("What will be kept", html);
             Assert.Contains("Tasks, runs, agents, approvals, evidence, intake files, worktrees and branches are kept as read-only history.", html);
-            Assert.Contains("The loop is stopped and no new work starts while the project is archived.", html);
+            Assert.Contains("The loop is stopped and no new work starts while the project is archived. A run already in flight finishes and stays in the history.", html);
             Assert.Contains("Keep project active", html);
             Assert.Contains("Archive project", html);
             Assert.DoesNotContain("data-testid=\"project-delete-name\"", html);

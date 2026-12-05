@@ -46,6 +46,13 @@ public interface IProjectDirectory
     Task<IReadOnlyList<ProjectOption>> ListArchivedAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<ProjectOption>>([]);
 
+    /// <summary>
+    /// Every project with its recorded inventory, used only by the cards that open a lifecycle
+    /// dialog. The global switcher must keep calling <see cref="ListAsync"/>.
+    /// </summary>
+    Task<IReadOnlyList<ProjectOption>> ListWithCountsAsync(CancellationToken cancellationToken = default) =>
+        ListAsync(cancellationToken);
+
     /// <summary>One project with its recorded inventory, including an archived project.</summary>
     Task<ProjectOption?> GetAsync(Guid projectId, CancellationToken cancellationToken = default) =>
         Task.FromResult<ProjectOption?>(null);
@@ -55,28 +62,43 @@ public interface IProjectDirectory
 public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory) : IProjectDirectory
 {
     public Task<IReadOnlyList<ProjectOption>> ListAsync(CancellationToken cancellationToken = default) =>
-        ListCoreAsync(project => project.ArchivedAt == null, cancellationToken);
+        ListCoreAsync(project => project.ArchivedAt == null, includeCounts: false, cancellationToken);
 
     public Task<IReadOnlyList<ProjectOption>> ListArchivedAsync(CancellationToken cancellationToken = default) =>
-        ListCoreAsync(project => project.ArchivedAt != null, cancellationToken);
+        ListCoreAsync(project => project.ArchivedAt != null, includeCounts: false, cancellationToken);
+
+    /// <summary>
+    /// The cards read their counts from this explicit inventory query. It is not used by the
+    /// switcher, so opening any page stays a cheap two-column read.
+    /// </summary>
+    public Task<IReadOnlyList<ProjectOption>> ListWithCountsAsync(CancellationToken cancellationToken = default) =>
+        ListCoreAsync(predicate: null, includeCounts: true, cancellationToken);
 
     public async Task<ProjectOption?> GetAsync(
         Guid projectId,
         CancellationToken cancellationToken = default)
     {
-        var projects = await ListCoreAsync(project => project.Id == projectId, cancellationToken);
+        var projects = await ListCoreAsync(
+            project => project.Id == projectId,
+            includeCounts: true,
+            cancellationToken);
         return projects.Count == 0 ? null : projects[0];
     }
 
     private async Task<IReadOnlyList<ProjectOption>> ListCoreAsync(
-        Expression<Func<Project, bool>> predicate,
+        Expression<Func<Project, bool>>? predicate,
+        bool includeCounts,
         CancellationToken cancellationToken)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
-        var projects = await db.Projects
-            .AsNoTracking()
-            .Where(predicate)
+        var projectsQuery = db.Projects.AsNoTracking();
+        if (predicate is not null)
+        {
+            projectsQuery = projectsQuery.Where(predicate);
+        }
+
+        var projects = await projectsQuery
             .OrderBy(project => project.CreatedAt)
             .ThenBy(project => project.Id)
             .ToListAsync(cancellationToken);
@@ -84,6 +106,13 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
         if (projects.Count == 0)
         {
             return [];
+        }
+
+        if (!includeCounts)
+        {
+            // The switcher and board default only need the project columns. Keep this path free of
+            // task, run, event and approval reads, and never touch the filesystem from it.
+            return projects.Select(project => ToOption(project)).ToArray();
         }
 
         var projectIds = projects.Select(project => project.Id).ToArray();
@@ -161,17 +190,20 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
                 tasks.Count(taskId => ChildDirectoryExists(intakeRoot, taskId.ToString())),
                 branches.Count(branch => branch.All(run => run.TaskStatus != WorkItemStatus.Done)));
 
-            return new ProjectOption(
-                project.Id,
-                project.Name,
-                project.RepoPath,
-                project.DefaultBranch,
-                project.WorktreeRoot,
-                project.BudgetUsd,
-                project.ArchivedAt,
-                counts);
+            return ToOption(project, counts);
         }).ToArray();
     }
+
+    private static ProjectOption ToOption(Project project, ProjectArtifactCounts? counts = null) =>
+        new(
+            project.Id,
+            project.Name,
+            project.RepoPath,
+            project.DefaultBranch,
+            project.WorktreeRoot,
+            project.BudgetUsd,
+            project.ArchivedAt,
+            counts);
 
     private static string ChildRoot(string repoPath, string child) =>
         string.IsNullOrWhiteSpace(repoPath)

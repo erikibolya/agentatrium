@@ -125,6 +125,69 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task RunHistory_ProjectFilterLimitsRunsAndRendersTheArchivedHeader()
+    {
+        var first = await SeedGraphAsync();
+        var second = await SeedGraphAsync();
+        var archivedAt = new DateTimeOffset(2026, 5, 2, 9, 0, 0, TimeSpan.Zero);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var firstTask = await db.TaskItems.SingleAsync(task => task.Id == first.Task.Id);
+            firstTask.Title = "First project task";
+            var secondTask = await db.TaskItems.SingleAsync(task => task.Id == second.Task.Id);
+            secondTask.Title = "Second project task";
+
+            db.Runs.AddRange(
+                new Run
+                {
+                    TaskId = first.Task.Id,
+                    AgentInstanceId = first.Agent.Id,
+                    Status = RunStatus.Succeeded,
+                    Attempt = 1,
+                    StartedAt = archivedAt.AddHours(-2),
+                    EndedAt = archivedAt.AddHours(-1)
+                },
+                new Run
+                {
+                    TaskId = second.Task.Id,
+                    AgentInstanceId = second.Agent.Id,
+                    Status = RunStatus.Succeeded,
+                    Attempt = 1,
+                    StartedAt = archivedAt.AddHours(-4),
+                    EndedAt = archivedAt.AddHours(-3)
+                });
+
+            var project = await db.Projects.SingleAsync(candidate => candidate.Id == first.Project.Id);
+            project.ArchivedAt = archivedAt;
+            await db.SaveChangesAsync();
+        }
+
+        var html = await RenderAsync<RunHistory>(
+            new RecordingNavigationManager($"http://localhost/runs?project={first.Project.Id}"));
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"runs-project-filter\"", html);
+        Assert.Contains($"data-project-id=\"{first.Project.Id}\"", html);
+        Assert.Contains($"aria-label=\"Run history for {first.Project.Name}\"", html);
+        Assert.Contains("data-testid=\"runs-project-archived-badge\"", html);
+        Assert.Contains("data-archived-at=", html);
+        Assert.Contains("Archived", rendered);
+        Assert.Contains("All runs", rendered);
+        Assert.Contains("First project task", rendered);
+        Assert.DoesNotContain("Second project task", rendered);
+
+        var unknownId = Guid.NewGuid();
+        var unknown = await RenderAsync<RunHistory>(
+            new RecordingNavigationManager($"http://localhost/runs?project={unknownId}"));
+
+        Assert.DoesNotContain("runs-project-filter", unknown);
+        Assert.Contains("No runs recorded yet", unknown);
+        Assert.DoesNotContain("First project task", unknown);
+        Assert.DoesNotContain("Second project task", unknown);
+    }
+
+    [Fact]
     public async Task RunDetail_RendersTaskEvidenceExitCodeStderrAndEventOrder()
     {
         var startedAt = new DateTimeOffset(2026, 4, 5, 8, 0, 0, TimeSpan.Zero);
@@ -769,7 +832,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
 
     private sealed class RecordingNavigationManager : NavigationManager
     {
-        public RecordingNavigationManager() => Initialize("http://localhost/", "http://localhost/");
+        public RecordingNavigationManager(string uri = "http://localhost/") => Initialize(uri, uri);
 
         public List<string> Navigations { get; } = [];
 
