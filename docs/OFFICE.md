@@ -11,6 +11,13 @@ the purchased **Cozy Office & Workplace** pack by Coppercrumb and credited in
 hashes are in [OFFICE_ASSETS.md](OFFICE_ASSETS.md) and [ASSET_LICENCES.md](ASSET_LICENCES.md). The
 meeting room is decoration; see [MEETING.md](MEETING.md).
 
+The first floor's coordinates are frozen in [OFFICE_LAYOUT.md](OFFICE_LAYOUT.md): the 1440 x 810
+canvas, the six desk slots, the meeting room, the shared approval desk for the human review gate,
+the status rings, the hit targets, the responsive/accessibility rules and the tests that pin them.
+Where an older document disagrees with it about geometry, the layout contract wins for the
+implemented floor; the one-desk-per-agent invariant in
+[OFFICE_V2_SPEC.md](OFFICE_V2_SPEC.md) section 4.1 always wins over a layout wording.
+
 ## Components
 
 - `Components/Pages/Home.razor` — owns the board/office mode, `IDashboardService` reads, the
