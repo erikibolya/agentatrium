@@ -123,6 +123,239 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("Approvals");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.AutonomyDecision", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid?>("ProposalId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Rationale")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProposalId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_autonomy_decisions_proposal")
+                        .HasFilter("\"ProposalId\" IS NOT NULL");
+
+                    b.HasIndex("SessionId", "CreatedAt");
+
+                    b.ToTable("AutonomyDecisions");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.AutonomyProposal", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("DecidedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Rationale")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Summary")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_autonomy_proposals_session");
+
+                    b.HasIndex("Status", "CreatedAt")
+                        .HasDatabaseName("ix_autonomy_proposals_status_created");
+
+                    b.ToTable("AutonomyProposals");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.AutonomyReport", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Body")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionId", "CreatedAt");
+
+                    b.ToTable("AutonomyReports");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.AutonomySchedule", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("DaysOfWeek")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("Enabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
+                    b.Property<DateTimeOffset?>("EndAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("IntervalMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Objective")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Recurrence")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset>("StartAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("TimeZoneId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProjectId", "Name")
+                        .IsUnique();
+
+                    b.ToTable("AutonomySchedules");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.AutonomySession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("EndedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Error")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<string>("Objective")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("OccurrenceKey")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ScheduleId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ScheduledFor")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Summary")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ScheduleId", "OccurrenceKey")
+                        .IsUnique()
+                        .HasDatabaseName("ux_autonomy_sessions_schedule_occurrence");
+
+                    b.HasIndex("ProjectId", "Status", "ScheduledFor")
+                        .HasDatabaseName("ix_autonomy_sessions_project_status_scheduled");
+
+                    b.ToTable("AutonomySessions");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.Project", b =>
                 {
                     b.Property<Guid>("Id")
@@ -448,6 +681,12 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<int>("Attempts")
                         .HasColumnType("integer");
 
+                    b.Property<Guid?>("AutonomyProposalId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AutonomySessionId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTimeOffset>("AvailableAt")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("timestamp with time zone")
@@ -521,6 +760,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasColumnType("character varying(120)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("AutonomyProposalId");
+
+                    b.HasIndex("AutonomySessionId");
 
                     b.HasIndex("ParentTaskId");
 
@@ -677,6 +920,75 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Run");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.AutonomyDecision", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.AutonomyProposal", "Proposal")
+                        .WithMany("Decisions")
+                        .HasForeignKey("ProposalId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("AgentAtrium.Core.Domain.AutonomySession", "Session")
+                        .WithMany("Decisions")
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Proposal");
+
+                    b.Navigation("Session");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.AutonomyProposal", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.AutonomySession", "Session")
+                        .WithMany("Proposals")
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Session");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.AutonomyReport", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.AutonomySession", "Session")
+                        .WithMany("Reports")
+                        .HasForeignKey("SessionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Session");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.AutonomySchedule", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Project");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.AutonomySession", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AgentAtrium.Core.Domain.AutonomySchedule", "Schedule")
+                        .WithMany("Sessions")
+                        .HasForeignKey("ScheduleId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Project");
+
+                    b.Navigation("Schedule");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.Project", b =>
                 {
                     b.HasOne("AgentAtrium.Core.Domain.WorkerNode", "DefaultWorker")
@@ -737,6 +1049,16 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.TaskItem", b =>
                 {
+                    b.HasOne("AgentAtrium.Core.Domain.AutonomyProposal", "AutonomyProposal")
+                        .WithMany("Tasks")
+                        .HasForeignKey("AutonomyProposalId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("AgentAtrium.Core.Domain.AutonomySession", "AutonomySession")
+                        .WithMany("Tasks")
+                        .HasForeignKey("AutonomySessionId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("AgentAtrium.Core.Domain.TaskItem", "ParentTask")
                         .WithMany()
                         .HasForeignKey("ParentTaskId")
@@ -752,6 +1074,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .WithMany()
                         .HasForeignKey("RoleId")
                         .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("AutonomyProposal");
+
+                    b.Navigation("AutonomySession");
 
                     b.Navigation("ParentTask");
 
@@ -774,6 +1100,29 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
             modelBuilder.Entity("AgentAtrium.Core.Domain.AgentInstance", b =>
                 {
                     b.Navigation("Runs");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.AutonomyProposal", b =>
+                {
+                    b.Navigation("Decisions");
+
+                    b.Navigation("Tasks");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.AutonomySchedule", b =>
+                {
+                    b.Navigation("Sessions");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.AutonomySession", b =>
+                {
+                    b.Navigation("Decisions");
+
+                    b.Navigation("Proposals");
+
+                    b.Navigation("Reports");
+
+                    b.Navigation("Tasks");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.Project", b =>

@@ -421,6 +421,16 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | Task lifecycle rejects invalid transitions | `TaskStateMachineTests.CanTransition_RejectsInvalidTransitions` | ✅ |
 | Invalid task transition throws with context | `TaskStateMachineTests.Transition_ThrowsForInvalidTransition` | ✅ |
 | Terminal task states | `TaskStateMachineTests.IsTerminal_MatchesExpectedStates` | ✅ |
+| Autonomy schedule math resolves one-off, daily, weekly and interval occurrences in an IANA timezone and rejects invalid windows/caps | `AutonomyScheduleCalculatorTests.*` | ✅ |
+| Autonomy daily/weekly occurrences shift a spring-forward gap forward and take the first autumn overlap instant | `AutonomyScheduleCalculatorTests.Resolve_Daily_AcrossTheSpringGap_ShiftsTheMissingLocalTimeForward` / `Resolve_Daily_AcrossTheAutumnOverlap_TakesTheFirstAmbiguousInstant` | ✅ |
+| Autonomy occurrence keys are deterministic, unique per schedule instant and capped | `AutonomyScheduleCalculatorTests.Resolve_IsIdempotent_AndKeysAreStableAndUnique` / `Resolve_UsesAHalfOpenWindowAndCapsTheResult` | ✅ |
+| Every allowed and forbidden autonomy session and proposal transition is enforced | `AutonomyStateMachineTests.SessionTransitions_MatchTheFullTable` / `ProposalTransitions_MatchTheFullTable` | ✅ |
+| The autonomy-session work scope round-trips and rejects every other scope | `AutonomyWorkScopeTests.*` | ✅ |
+| Autonomy migration applies to a fresh database with no pending migrations and keeps the earlier migrations | `AutonomySchemaTests.MigrateAsync_OnAFreshDatabase_AppliesAutonomyWithoutPendingMigrations` | ✅ |
+| Autonomy occurrence, proposal and decision unique indexes reject duplicates | `AutonomySchemaTests.OccurrenceIndex_RejectsASecondSessionForTheSameScheduleOccurrence` / `ProposalIndex_RejectsASecondProposalForTheSameSession` / `DecisionIndex_RejectsASecondDecisionForTheSameProposal` | ✅ |
+| `TaskItems` store the autonomy session/proposal links and the session work scope | `AutonomySchemaTests.TaskItems_StoreTheAutonomyLinksAndTheSessionWorkScope` | ✅ |
+| Deleting an autonomy session clears task links without deleting its tasks | `AutonomySchemaTests.DeletingASession_ClearsTheTaskLinksWithoutDeletingTheTask` | ✅ |
+| The autonomy Down migration removes only its tables, columns and indexes | `AutonomySchemaTests.DownMigration_RemovesOnlyTheAutonomyDelta` | ✅ |
 | Run lifecycle allows valid transitions | `RunStateMachineTests.CanTransition_AllowsExpectedTransitions` | ✅ |
 | Run lifecycle rejects invalid transitions | `RunStateMachineTests.CanTransition_RejectsInvalidTransitions` | ✅ |
 | Invalid run transition throws | `RunStateMachineTests.Transition_ThrowsForInvalidTransition` | ✅ |
@@ -1016,6 +1026,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Feature | User path | Assertion |
 |---|---|---|
 | Task state machine | Supervisor transition | Persisted status + timestamp |
+| Autonomy domain and schedule | Resolve a project's autonomy schedule | One-off/daily/weekly/interval math in the IANA timezone; deterministic DST gap/overlap policy; stable occurrence keys; invalid windows and caps rejected; session and proposal transitions enforced; `TaskItems.AutonomySessionId`/`AutonomyProposalId` and the `autonomy-session:{id:N}` work scope persist; schedule-occurrence, per-session proposal and per-proposal decision unique indexes reject duplicates |
 | Queue schema | Migrate an existing database | Rows preserved; attempts renumbered and `TaskItems.Attempts` reconciled; superseded approvals expired; one loop per project; indexes in `pg_indexes` |
 | Queue indexes | Two active runs for one task | Second active run is rejected; duplicate attempt is rejected; claim/lease indexes exist |
 | Task queue | Supervisor claims work | Priority order (1 first, `CreatedAt` tie-break), attempt increment, lease owner/until, stale owner or attempt rejected, release/requeue/block, exhausted attempt blocks, expired lease recovered with orphan run failed (with a `run.failed` event) and pending approvals expired, deterministic `SKIP LOCKED`, demo Running rows without a lease untouched |
