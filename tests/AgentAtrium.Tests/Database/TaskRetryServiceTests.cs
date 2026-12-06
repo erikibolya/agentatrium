@@ -1,6 +1,7 @@
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Supervisor;
@@ -23,13 +24,17 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
     public async Task RetryBlocked_MovesTheTaskToReadyResetsTheBudgetAndEmitsTheEvent()
     {
         var graph = await SeedGraphAsync();
-        var run = await AddFailedRunAsync(graph, attempt: 3);
+        var runs = await AddFailedRunsAsync(graph, 1, 2, 3);
+        var run = runs[^1];
         await UpdateTaskAsync(
             graph.Task.Id,
             task =>
             {
+                // A genuinely exhausted task: the claim sequence and the agent budget both reached
+                // MaxAttempts, which is the state the queue blocks from.
                 task.Status = WorkItemStatus.Blocked;
                 task.Attempts = 3;
+                task.AgentAttempts = 3;
                 task.StopReason = TaskStopReason.VerifyFailed;
                 task.StopDetail = "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.";
             });
@@ -42,7 +47,10 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
 
         var task = await ReadTaskAsync(graph.Task.Id);
         Assert.Equal(WorkItemStatus.Ready, task.Status);
-        Assert.Equal(0, task.Attempts);
+        // The claim sequence (and therefore the run attempt) is monotonic: the retry grants a fresh
+        // agent budget without rewinding the attempt number the next run will use.
+        Assert.Equal(3, task.Attempts);
+        Assert.Equal(0, task.AgentAttempts);
         Assert.Equal(3, task.MaxAttempts);
         Assert.Equal(Now, task.AvailableAt);
         Assert.Null(task.StopReason);
@@ -53,7 +61,7 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
 
         // The retry itself starts no run and does not move the agent: it is availability state.
         await using var db = Database.CreateDbContext();
-        Assert.Equal(1, await db.Runs.CountAsync(candidate => candidate.TaskId == graph.Task.Id));
+        Assert.Equal(3, await db.Runs.CountAsync(candidate => candidate.TaskId == graph.Task.Id));
         Assert.Equal(graph.Task.Id, run.TaskId);
 
         var retried = await db.RunEvents.AsNoTracking()
@@ -67,6 +75,77 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("needs a human", payload.RootElement.GetProperty("previousStopDetail").GetString()!);
         Assert.False(payload.RootElement.GetProperty("loopRestarted").GetBoolean());
     }
+
+    [Fact]
+    public async Task RetryBlocked_MakesAnExhaustedTaskClaimableAtTheNextAttempt()
+    {
+        var graph = await SeedGraphAsync();
+        await AddFailedRunsAsync(graph, 1, 2, 3);
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                task.Status = WorkItemStatus.Blocked;
+                task.Attempts = 3;
+                task.AgentAttempts = 3;
+                task.StopReason = TaskStopReason.MaxAttempts;
+                task.StopDetail = "The attempt budget is exhausted after 3 of 3 attempts.";
+            });
+
+        Assert.True((await CreateService().RetryBlockedAsync(graph.Task.Id)).Succeeded);
+
+        // The claim gate reads AgentAttempts, so the retried task must be immediately claimable and
+        // the claim must advance the monotonic sequence to attempt 4. Rewinding Attempts instead
+        // would either leave the task unclaimable (agent budget still spent) or reuse attempt 1,
+        // which collides with ux_runs_task_attempt when the next run row is written.
+        var queue = new DapperTaskQueue(Database.CreateFactory(), new ManualTimeProvider(Now));
+        var claim = await queue.TryClaimAsync(graph.Project.Id, "retry-test", TimeSpan.FromMinutes(5));
+
+        Assert.NotNull(claim);
+        Assert.Equal(graph.Task.Id, claim.TaskId);
+        Assert.Equal(4, claim.Attempt);
+        Assert.Equal(4, (await ReadTaskAsync(graph.Task.Id)).Attempts);
+        Assert.Equal(1, (await ReadTaskAsync(graph.Task.Id)).AgentAttempts);
+
+        await using var db = Database.CreateDbContext();
+        db.Runs.Add(new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Running,
+            Attempt = claim.Attempt,
+            StartedAt = Now
+        });
+        await db.SaveChangesAsync();
+
+        Assert.Equal(
+            4,
+            await db.Runs.CountAsync(candidate => candidate.TaskId == graph.Task.Id));
+    }
+
+    [Fact]
+    public async Task RetryBlocked_ClearsTheInfrastructureBudgetOnlyForAnInfrastructureBlock()
+    {
+        var graph = await SeedGraphAsync();
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                task.Status = WorkItemStatus.Blocked;
+                task.Attempts = 5;
+                task.AgentAttempts = 1;
+                task.InfrastructureAttempts = 5;
+                task.StopReason = TaskStopReason.InfrastructureFailed;
+            });
+
+        Assert.True((await CreateService().RetryBlockedAsync(graph.Task.Id)).Succeeded);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(0, task.AgentAttempts);
+        Assert.Equal(0, task.InfrastructureAttempts);
+        Assert.Equal(5, task.Attempts);
+    }
+
 
     [Fact]
     public async Task RetryBlocked_LeavesTheIdleAgentUntouched()
@@ -252,23 +331,29 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         return await TestData.SeedTaskGraphAsync(db);
     }
 
-    private async Task<Run> AddFailedRunAsync(TaskGraph graph, int attempt)
+    private async Task<List<Run>> AddFailedRunsAsync(TaskGraph graph, params int[] attempts)
     {
         await using var db = Database.CreateDbContext();
-        var run = new Run
+        var runs = new List<Run>();
+        foreach (var attempt in attempts)
         {
-            TaskId = graph.Task.Id,
-            AgentInstanceId = graph.Agent.Id,
-            Status = RunStatus.Failed,
-            Attempt = attempt,
-            StartedAt = Now.AddMinutes(-10),
-            EndedAt = Now.AddMinutes(-5),
-            FailureReason = RunFailureReason.VerifyFailed.ToString(),
-            CostUsd = 0.4m
-        };
-        db.Runs.Add(run);
+            var run = new Run
+            {
+                TaskId = graph.Task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Failed,
+                Attempt = attempt,
+                StartedAt = Now.AddMinutes(-20 + attempt),
+                EndedAt = Now.AddMinutes(-20 + attempt).AddMinutes(4),
+                FailureReason = RunFailureReason.VerifyFailed.ToString(),
+                CostUsd = 0.4m
+            };
+            db.Runs.Add(run);
+            runs.Add(run);
+        }
+
         await db.SaveChangesAsync();
-        return run;
+        return runs;
     }
 
     private async Task UpdateTaskAsync(Guid taskId, Action<TaskItem> update)

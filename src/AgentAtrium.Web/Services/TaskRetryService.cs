@@ -27,9 +27,12 @@ public interface ITaskRetryService
 {
     /// <summary>
     /// Moves a <see cref="WorkItemStatus.Blocked"/> task to <see cref="WorkItemStatus.Ready"/> with
-    /// a fresh attempt budget and no retry backoff. The blocked task keeps its prior stop reason in
-    /// the emitted <c>task.retried</c> event; the row itself no longer shows a stop reason. A retry
-    /// by a human also restarts a loop that the repeated-failure gate stopped.
+    /// a fresh agent attempt budget and no retry backoff. The monotonic claim sequence
+    /// (<see cref="TaskItem.Attempts"/>, the run's attempt and lease guard) is never rewound, so the
+    /// next claim gets a new run attempt. An infrastructure block also clears the separate
+    /// infrastructure budget. The blocked task keeps its prior stop reason in the emitted
+    /// <c>task.retried</c> event; the row itself no longer shows a stop reason. A retry by a human
+    /// also restarts a loop that the repeated-failure gate stopped.
     /// </summary>
     Task<TaskRetryResult> RetryBlockedAsync(
         Guid taskId,
@@ -48,13 +51,18 @@ public static class TaskRetryActors
 /// that another writer already moved cannot double-retry or overwrite a newer decision.
 /// </summary>
 /// <remarks>
-/// The task returns to <see cref="WorkItemStatus.Ready"/> with <c>Attempts = 0</c>: a human asking
-/// for a retry is granting a fresh budget, otherwise a task blocked at <c>MaxAttempts</c> could
-/// never be claimed. The agent is deliberately untouched; a blocked run already left it
-/// <see cref="AgentState.Idle"/> and the retry does not start a run. The retry is a human decision
-/// to continue, so a loop that the repeated-failure gate stopped is started again as the human;
-/// a budget, deadline or deliberate human stop is never overridden. The supervisor signal wakes
-/// the worker, and its keep-alive restarts a loop that stopped only because the queue was empty.
+/// The task returns to <see cref="WorkItemStatus.Ready"/> with <c>AgentAttempts = 0</c>: a human
+/// asking for a retry is granting a fresh agent budget, otherwise a task blocked at
+/// <c>MaxAttempts</c> could never be claimed. The monotonic <c>Attempts</c> sequence is left alone —
+/// it is the claim sequence and the run's attempt, so the next claim produces attempt N+1 instead
+/// of reusing an attempt number that already exists. A block caused by infrastructure failure also
+/// clears <c>InfrastructureAttempts</c>, so the next infrastructure failure starts a new budget
+/// rather than re-blocking on the first one. The agent is deliberately untouched; a blocked run
+/// already left it <see cref="AgentState.Idle"/> and the retry does not start a run. The retry is a
+/// human decision to continue, so a loop that the repeated-failure gate stopped is started again as
+/// the human; a budget, deadline or deliberate human stop is never overridden. The supervisor
+/// signal wakes the worker, and its keep-alive restarts a loop that stopped only because the queue
+/// was empty.
 /// </remarks>
 public sealed class TaskRetryService(
     IDbContextFactory<AtriumDbContext> factory,
@@ -78,6 +86,7 @@ public sealed class TaskRetryService(
         var now = time.GetUtcNow();
         var blocked = WorkItemStatus.Blocked.ToString();
         var ready = WorkItemStatus.Ready.ToString();
+        var infrastructureFailed = TaskStopReason.InfrastructureFailed.ToString();
 
         Guid? projectId = null;
         Guid? latestRunId = null;
@@ -132,7 +141,11 @@ public sealed class TaskRetryService(
                 $"""
                 UPDATE "TaskItems"
                 SET "Status" = {ready},
-                    "Attempts" = 0,
+                    "AgentAttempts" = 0,
+                    "InfrastructureAttempts" = CASE
+                        WHEN "StopReason" = {infrastructureFailed} THEN 0
+                        ELSE "InfrastructureAttempts"
+                    END,
                     "AvailableAt" = {now},
                     "StartedAt" = NULL,
                     "CompletedAt" = NULL,
