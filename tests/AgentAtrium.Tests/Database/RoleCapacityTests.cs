@@ -104,7 +104,7 @@ public sealed class RoleCapacityTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Null(await Queue.TryClaimAsync(seed.Project.Id, "worker-c", TimeSpan.FromMinutes(10)));
     }
 
-    private async Task<SeedResult> SeedAsync(params (string Role, int Agents)[] roles)
+    private async Task<SeedResult> SeedAsync(params (string Role, int agents)[] roles)
     {
         await using var db = Database.CreateDbContext();
         var suffix = Guid.NewGuid().ToString("N");

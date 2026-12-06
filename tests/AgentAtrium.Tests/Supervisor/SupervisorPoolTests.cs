@@ -11,12 +11,10 @@ using Microsoft.Extensions.Options;
 namespace AgentAtrium.Tests.Supervisor;
 
 /// <summary>
-/// The bounded supervisor pool. A blocking executor proves that limit 2 lets two distinct ready
-/// tasks into the pipeline at once, limit 1 serialises them, the in-flight count never exceeds the
-/// limit, each task is claimed once, and a QueueEmpty stop is never written while a pipeline is
-/// still in flight. Reviewer sessions are serialized by the reserved lane and the rest are drained
-/// by the review scheduler (covered in <see cref="SupervisorLoopTests"/>). The worker reads the
-/// durable limit on each pool pass.
+/// The bounded supervisor pool. A blocking executor proves that two roster agents let two distinct
+/// ready tasks into the pipeline at once, one agent serialises them, the in-flight count never
+/// exceeds the roster capacity, each task is claimed once with one review, and a QueueEmpty stop is
+/// never written while a pipeline is still in flight. The worker reads the roster on each pool pass.
 /// </summary>
 [Collection(DatabaseCollection.Name)]
 public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
@@ -26,7 +24,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(10);
 
     [Fact]
-    public async Task LimitTwo_StartsTwoDistinctTasksBeforeEitherReturns()
+    public async Task TwoAgents_StartTwoDistinctTasksBeforeEitherReturns()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);
         var source = new SwitchableWorkSource();
@@ -85,7 +83,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
-    public async Task LimitTwo_WithTwoReadyTasks_ClaimsEachOnceBeforeEitherReturns()
+    public async Task TwoSameRoleIdleAgents_ClaimEachTaskOnceBeforeEitherReturns()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);
         var ready = await AddReadyTasksAsync(graph, count: 2);
@@ -148,7 +146,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
-    public async Task LimitTwo_WithAReviewCandidate_StartsTheReviewerWhileBothBuildersRun()
+    public async Task TwoAgents_WithAReviewCandidate_StartsTheReviewerWhileBothBuildersRun()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);
         await AddReadyTasksAsync(graph, count: 2);
@@ -156,7 +154,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
 
         var time = new ManualTimeProvider(Now);
         var state = new SupervisorState(time);
-        var options = new SupervisorOptions { WorkerId = WorkerId, MaxConcurrentRuns = 2 };
+        var options = new SupervisorOptions { WorkerId = WorkerId };
         var factory = Database.CreateFactory();
         var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
         var executor = new GatedRunExecutor();
@@ -169,7 +167,8 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             executor,
             lifecycle,
             review,
-            options);
+            options,
+            capacity: 2);
 
         var pool = worker.RunPoolOnceAsync();
         await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
@@ -184,7 +183,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
-    public async Task LimitOne_SerialisesTwoReadyTasks()
+    public async Task SingleAgent_SerialisesTwoReadyTasks()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);
         var source = new SwitchableWorkSource();
@@ -224,7 +223,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
-    public async Task ThreeReadyTasks_NeverExceedTheLimit_AndEachRunsOnce()
+    public async Task ThreeReadyTasks_NeverExceedTheTwoAgentCapacity_AndEachRunsOnce()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);
         var source = new SwitchableWorkSource();

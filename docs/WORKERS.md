@@ -56,7 +56,9 @@ The worker never waits for a command to finish inside the poll loop. The loop cl
 command as soon as the previous claim is handed to a lane, and each kind family executes on its own
 bounded lane:
 
-- `opencode.*` — one serial slot, so session calls keep their order.
+- `opencode.*` — up to eight parallel slots by default (`OpenCodeConcurrency`), so a role with
+  several agents can run several sessions at once. Session calls for one agent remain ordered by
+  the supervisor; separate agents do not queue behind each other.
 - `git.*` — one serial slot; a hung git operation cannot hold the OpenCode or verify lane.
 - `command.run` — one slot for verify/setup; a long build only occupies this lane.
 - `files.write` — one slot for intake attachments.
@@ -64,6 +66,13 @@ bounded lane:
 Each lane has its own bounded queue (16 commands by default) and its own consumer tasks. The
 heartbeat and the server's command-lease extension run independently of every lane, so a hung
 command cannot stop presence or lease renewal.
+
+The `opencode.*` width is a worker-side ceiling, not a second supervisor limit. The supervisor
+still decides how many agents may run in parallel; the lane only has to be wide enough not to
+serialize them. The default of eight covers a normal atrium roster. A floor with more than eight
+simultaneously running agents should register another worker rather than raise the lane past the
+worker's local OpenCode capacity. A worker with a smaller OpenCode box can lower the value with
+`WorkerCommandRuntimeOptions.OpenCodeConcurrency` in its own host.
 
 Every command also has an explicit deadline. `WorkerCommandTimeouts` in `AgentAtrium.Core` is the
 single source of truth used by both the server waiters and the worker:
