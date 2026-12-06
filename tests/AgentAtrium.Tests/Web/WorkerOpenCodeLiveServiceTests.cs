@@ -83,7 +83,7 @@ public sealed class WorkerOpenCodeLiveServiceTests
 
     private sealed class RecordingBridge : IWorkerCommandBridge
     {
-        private readonly string _json;
+        private readonly string? _json;
         private readonly Exception? _failure;
 
         public RecordingBridge(string json) => _json = json;
@@ -107,7 +107,7 @@ public sealed class WorkerOpenCodeLiveServiceTests
             Kind = kind;
             Payload = payload;
             return _failure is null
-                ? Task.FromResult(_json)
+                ? Task.FromResult(_json!)
                 : Task.FromException<string>(_failure);
         }
     }
