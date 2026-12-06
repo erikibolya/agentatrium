@@ -45,6 +45,12 @@ public sealed record RunOutcome
     /// <summary>The validated child tasks a successful orchestrator run delegates.</summary>
     public IReadOnlyList<DelegatedTaskSpec>? DelegatedTasks { get; init; }
 
+    /// <summary>What the orchestrator decided to do with the goal.</summary>
+    public DelegationDisposition DelegationDisposition { get; init; } = DelegationDisposition.Work;
+
+    /// <summary>Files, tests or commands the orchestrator used for a non-work disposition.</summary>
+    public string? DelegationEvidence { get; init; }
+
     public bool Succeeded => Status == RunStatus.Succeeded;
 
     /// <summary>An outcome for a request that never produced a run row.</summary>
