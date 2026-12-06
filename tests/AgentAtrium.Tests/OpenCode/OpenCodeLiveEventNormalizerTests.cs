@@ -64,6 +64,29 @@ public sealed class OpenCodeLiveEventNormalizerTests
         Assert.Equal("ses_1", live.SessionId);
     }
 
+    [Theory]
+    [InlineData("""{"type":"session.status","properties":{"sessionID":"ses_1","status":"running"}}""", "running")]
+    [InlineData("""{"type":"session.status","properties":{"sessionID":"ses_1","status":{"type":"busy"}}}""", "busy")]
+    public void SessionStatus_MapsTheReportedStatus(string payload, string expected)
+    {
+        var live = OpenCodeLiveEventNormalizer.Normalize(Raw("session.status", payload));
+
+        Assert.Equal(OpenCodeLiveSignal.SessionStatus, live.Signal);
+        Assert.Equal("ses_1", live.SessionId);
+        Assert.Equal(expected, live.Status);
+    }
+
+    [Fact]
+    public void SessionError_MapsToIdleForTheSession()
+    {
+        var live = OpenCodeLiveEventNormalizer.Normalize(Raw(
+            "session.error",
+            """{"type":"session.error","properties":{"sessionID":"ses_1","error":{"message":"provider failed"}}}"""));
+
+        Assert.Equal(OpenCodeLiveSignal.Idle, live.Signal);
+        Assert.Equal("ses_1", live.SessionId);
+    }
+
     [Fact]
     public void MessageTextPart_MapsTheTextAndIds()
     {
@@ -151,6 +174,23 @@ public sealed class OpenCodeLiveEventNormalizerTests
         Assert.Equal(0.42m, live.CostUsd);
         Assert.Equal(1200, live.InputTokens);
         Assert.Equal(340, live.OutputTokens);
+    }
+
+    [Theory]
+    [InlineData("usage")]
+    [InlineData("session.usage")]
+    [InlineData("message.usage")]
+    public void StandaloneUsageEnvelopes_MapCostAndTokens(string type)
+    {
+        var payload =
+            "{\"type\":\"" + type + "\",\"properties\":{\"sessionID\":\"ses_1\",\"cost\":0.07,\"tokens\":{\"input\":64,\"output\":8}}}";
+        var live = OpenCodeLiveEventNormalizer.Normalize(Raw(type, payload));
+
+        Assert.Equal(OpenCodeLiveSignal.Usage, live.Signal);
+        Assert.Equal("ses_1", live.SessionId);
+        Assert.Equal(0.07m, live.CostUsd);
+        Assert.Equal(64, live.InputTokens);
+        Assert.Equal(8, live.OutputTokens);
     }
 
     [Fact]

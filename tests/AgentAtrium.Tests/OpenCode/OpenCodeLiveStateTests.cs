@@ -117,6 +117,75 @@ public sealed class OpenCodeLiveStateTests
     }
 
     [Fact]
+    public void Apply_SessionUpdatedAndStatus_UpdateTheTitleAndStatus()
+    {
+        var state = NewState();
+        state.Apply(Session("ses_1"), Now);
+        state.Apply(
+            new OpenCodeLiveEvent(
+                OpenCodeLiveSignal.SessionUpdated,
+                SessionId: "ses_1",
+                Title: "Renamed session",
+                Directory: "/srv/renamed",
+                Status: "busy"),
+            Now.AddSeconds(1));
+        state.Apply(
+            new OpenCodeLiveEvent(OpenCodeLiveSignal.SessionStatus, SessionId: "ses_1", Status: "running"),
+            Now.AddSeconds(2));
+
+        var session = Assert.Single(state.Snapshot().Sessions);
+        Assert.Equal("Renamed session", session.Title);
+        Assert.Equal("/srv/renamed", session.Directory);
+        Assert.Equal("running", session.Status);
+    }
+
+    [Fact]
+    public void Apply_MessageText_ClearsReasoningAndKeepsTheSessionActive()
+    {
+        var state = NewState();
+        state.Apply(Session("ses_1"), Now);
+        state.Apply(new OpenCodeLiveEvent(OpenCodeLiveSignal.Reasoning, SessionId: "ses_1"), Now.AddSeconds(1));
+
+        state.Apply(
+            new OpenCodeLiveEvent(OpenCodeLiveSignal.MessageText, SessionId: "ses_1", Text: "Writing the migration."),
+            Now.AddSeconds(2));
+
+        var session = Assert.Single(state.Snapshot().Sessions);
+        Assert.False(session.IsReasoning);
+        Assert.Equal("running", session.Status);
+    }
+
+    [Fact]
+    public void Apply_ToolError_MarksTheCurrentToolAndTimelineAsFailed()
+    {
+        var state = NewState();
+        state.Apply(Session("ses_1"), Now);
+        state.Apply(Tool("ses_1", "bash", "running", callId: "call_1"), Now.AddSeconds(1));
+
+        state.Apply(Tool("ses_1", "bash", "error", callId: "call_1"), Now.AddSeconds(2));
+
+        var session = Assert.Single(state.Snapshot().Sessions);
+        Assert.Equal("bash", session.CurrentTool);
+        Assert.Equal("error", session.CurrentToolStatus);
+        Assert.Equal("error", Assert.Single(session.Tools).Status);
+    }
+
+    [Fact]
+    public void Apply_SessionDeleted_RemovesTheSession()
+    {
+        var state = NewState();
+        state.Apply(Session("ses_1"), Now);
+        state.Apply(Session("ses_2", "Other session"), Now.AddSeconds(1));
+
+        state.Apply(
+            new OpenCodeLiveEvent(OpenCodeLiveSignal.SessionDeleted, SessionId: "ses_1"),
+            Now.AddSeconds(2));
+
+        var session = Assert.Single(state.Snapshot().Sessions);
+        Assert.Equal("ses_2", session.SessionId);
+    }
+
+    [Fact]
     public void Apply_ReplayedToolEvent_DoesNotDuplicateTheTimeline()
     {
         var state = NewState();
@@ -190,6 +259,25 @@ public sealed class OpenCodeLiveStateTests
         Assert.Equal("ses_stays", session.SessionId);
         Assert.Equal("bash", session.CurrentTool);
         Assert.Equal("running", session.CurrentToolStatus);
+    }
+
+    [Fact]
+    public void Reconcile_AnIdleStatusHealsAToolAndReasoningMissedDuringADrop()
+    {
+        var state = NewState();
+        state.Apply(Session("ses_1"), Now);
+        state.Apply(new OpenCodeLiveEvent(OpenCodeLiveSignal.Reasoning, SessionId: "ses_1"), Now.AddSeconds(1));
+        state.Apply(Tool("ses_1", "bash", "running"), Now.AddSeconds(2));
+
+        state.Reconcile(
+            [new OpenCodeSessionInfo("ses_1", "Fix the build", "/srv/repo", "idle")],
+            Now.AddSeconds(3));
+
+        var session = Assert.Single(state.Snapshot().Sessions);
+        Assert.Equal("idle", session.Status);
+        Assert.Null(session.CurrentTool);
+        Assert.Null(session.CurrentToolStatus);
+        Assert.False(session.IsReasoning);
     }
 
     [Fact]

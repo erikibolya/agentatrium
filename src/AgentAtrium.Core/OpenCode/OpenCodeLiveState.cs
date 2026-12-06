@@ -243,6 +243,13 @@ public sealed class OpenCodeLiveState : IOpenCodeLiveState
                 if (!string.IsNullOrWhiteSpace(info.Status))
                 {
                     session.Status = info.Status;
+                    // An idle event missed while the stream was down is healed here: the
+                    // authoritative API says the session is idle, so its tool cannot still be
+                    // the current one.
+                    if (string.Equals(info.Status, "idle", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ApplyIdle(session);
+                    }
                 }
             }
 

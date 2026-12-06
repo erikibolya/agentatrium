@@ -32,6 +32,8 @@ public sealed class OpenCodeLiveProjection(
     IOptions<OpenCodeLiveProjectionOptions> options,
     ILogger<OpenCodeLiveProjection> logger)
 {
+    private readonly SemaphoreSlim ReconcileGate = new(1, 1);
+
     public async Task RunAsync(CancellationToken cancellationToken)
     {
         await ReconcileSafeAsync("startup", cancellationToken).ConfigureAwait(false);
@@ -70,11 +72,36 @@ public sealed class OpenCodeLiveProjection(
             var delivered = false;
             try
             {
-                await foreach (var raw in stream.ReadAsync(cancellationToken).ConfigureAwait(false))
+                await foreach (var signal in stream.ReadSignalsAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    delivered = true;
-                    state.SetConnection(true, time.GetUtcNow());
-                    Apply(raw);
+                    switch (signal.Kind)
+                    {
+                        case OpenCodeStreamSignalKind.Connected:
+                            // The adapter reports every subscription (including each reconnect),
+                            // so "live" never depends on the first event arriving.
+                            state.SetConnection(true, time.GetUtcNow());
+                            await ReconcileSafeAsync("stream connected", cancellationToken)
+                                .ConfigureAwait(false);
+                            break;
+
+                        case OpenCodeStreamSignalKind.Disconnected:
+                            // A transient drop keeps the enumeration open while the adapter
+                            // reconnects; this signal is the only honest offline transition.
+                            state.SetConnection(false, time.GetUtcNow());
+                            await ReconcileSafeAsync("stream disconnected", cancellationToken)
+                                .ConfigureAwait(false);
+                            break;
+
+                        case OpenCodeStreamSignalKind.Event:
+                            if (signal.Event is { } raw)
+                            {
+                                delivered = true;
+                                state.SetConnection(true, time.GetUtcNow());
+                                Apply(raw);
+                            }
+
+                            break;
+                    }
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -96,7 +123,7 @@ public sealed class OpenCodeLiveProjection(
             }
 
             state.SetConnection(false, time.GetUtcNow());
-            await ReconcileSafeAsync("stream interruption", cancellationToken).ConfigureAwait(false);
+            await ReconcileSafeAsync("stream ended", cancellationToken).ConfigureAwait(false);
 
             if (!delivered)
             {
@@ -137,6 +164,22 @@ public sealed class OpenCodeLiveProjection(
     }
 
     private async Task ReconcileSafeAsync(string reason, CancellationToken cancellationToken)
+    {
+        // The reconnect path and the periodic tick can reconcile at the same time. Fetching and
+        // applying under one gate keeps an older API read from re-adding a session the newer
+        // read already removed.
+        await ReconcileGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await ReconcileCoreAsync(reason, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            ReconcileGate.Release();
+        }
+    }
+
+    private async Task ReconcileCoreAsync(string reason, CancellationToken cancellationToken)
     {
         try
         {
