@@ -3,10 +3,10 @@
 @using AgentAtrium.Web.Models
 @inject IJSRuntime JS
 
-<div class="flex h-full min-h-0 w-full flex-col overflow-y-auto bg-[#0b1120] xl:flex-row xl:overflow-hidden"
+<div class="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#0b1120]"
      data-testid="pixel-office"
-     data-layout="canvas-sidebar">
-    <div class="relative flex h-[70vh] min-h-[520px] min-w-0 flex-1 flex-col xl:h-full xl:min-h-0" data-testid="office-canvas-panel">
+     data-layout="canvas">
+    <div class="relative flex h-full min-h-0 min-w-0 flex-1 flex-col" data-testid="office-canvas-panel">
         <div class="relative min-h-0 flex-1 overflow-hidden">
             <div id="pixel-office-canvas"
                  data-testid="pixel-office-canvas"
@@ -79,31 +79,6 @@
         </div>
 
         <div class="flex min-h-[58px] shrink-0 items-center gap-2 overflow-x-auto border-t border-[#334155] bg-[#111827] px-4 py-2">
-            @if (OnBackToBoard.HasDelegate)
-            {
-                <button type="button"
-                        class="atrium-button shrink-0"
-                        data-office-action="back-to-board"
-                        @onclick="BackToBoardAsync">Back to board</button>
-            }
-            else
-            {
-                <a href="/"
-                   class="atrium-button shrink-0"
-                   data-office-action="back-to-board">Back to board</a>
-            }
-            <a href="/runs"
-               class="atrium-button shrink-0"
-               data-office-action="runs">Runs</a>
-            <a href="/settings"
-               class="shrink-0 border border-white/10 bg-white/[0.03] px-3 py-2 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-300 transition hover:border-white/25 hover:text-white"
-               data-office-action="settings">Settings</a>
-            <a href="/workers"
-               class="shrink-0 border border-white/10 bg-white/[0.03] px-3 py-2 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-300 transition hover:border-white/25 hover:text-white"
-               data-office-action="workers">Workers</a>
-
-            <span class="mx-1 h-6 w-px shrink-0 bg-[#334155]"></span>
-
             <button type="button"
                     data-office-action="fit"
                     class="atrium-button shrink-0"
@@ -130,16 +105,6 @@
                 <span class="text-[#64748b]">@LiveTime</span>
             </span>
         </div>
-    </div>
-
-    <div data-testid="office-sidebar-panel"
-         class="h-[50vh] min-h-[380px] w-full shrink-0 bg-[#0b1120] p-2 xl:h-full xl:min-h-0 xl:w-[360px] xl:p-3 2xl:w-[380px]">
-        <OfficeSidebar Snapshot="Snapshot"
-                       ProjectId="ProjectId"
-                       SelectedAgentId="SelectedAgentId"
-                       LiveState="@EffectiveLiveState"
-                       SnapshotAt="SnapshotAt"
-                       OnSelectAgent="OnSelectAgent" />
     </div>
 </div>
 
@@ -169,10 +134,8 @@
     /// </summary>
     [Parameter] public string LiveState { get; set; } = "unknown";
 
-    [Parameter] public Guid? ProjectId { get; set; }
     [Parameter] public Guid? SelectedAgentId { get; set; }
     [Parameter] public EventCallback<Guid> OnSelectAgent { get; set; }
-    [Parameter] public EventCallback OnBackToBoard { get; set; }
 
     private string EffectiveLiveState => _disconnected
         ? "offline"
@@ -306,8 +269,6 @@
     public Task ZoomInAsync() => InvokeModuleAsync("zoomIn");
 
     public Task ZoomOutAsync() => InvokeModuleAsync("zoomOut");
-
-    public Task BackToBoardAsync() => OnBackToBoard.InvokeAsync();
 
     private bool NeedsUpdate() =>
         !ReferenceEquals(_drawnSnapshot, Snapshot) ||

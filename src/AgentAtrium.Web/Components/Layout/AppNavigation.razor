@@ -1,39 +1,25 @@
 @using Microsoft.AspNetCore.Components
 
+@* The primary navigation is always the same anchor markup on every page. When the host owns an
+   in-place switch (Board/Office on Home) it passes a callback; the link keeps its real href and
+   only the default navigation is prevented. Runs, Projects, Settings and Workers keep the href
+   and navigate normally, so the rendered navigation DOM and geometry never change with the view. *@
 <nav data-testid="app-nav"
      aria-label="Primary"
      class="flex w-full items-center gap-1 rounded-xl border border-[#334155] bg-[#0f172a] p-1 md:w-auto">
-    @if (OnBoard.HasDelegate)
-    {
-        <button type="button"
-                data-testid="nav-board"
-                aria-current="@(Current == "board" ? "page" : null)"
-                class="@ItemClass(Current == "board")"
-                @onclick="OnBoard">Board</button>
-    }
-    else
-    {
-        <a href="/"
-           data-testid="nav-board"
-           aria-current="@(Current == "board" ? "page" : null)"
-           class="@ItemClass(Current == "board")">Board</a>
-    }
+    <a href="/"
+       data-testid="nav-board"
+       aria-current="@(Current == "board" ? "page" : null)"
+       class="@ItemClass(Current == "board")"
+       @onclick="OnBoard"
+       @onclick:preventDefault="OnBoard.HasDelegate">Board</a>
 
-    @if (OnOffice.HasDelegate)
-    {
-        <button type="button"
-                data-testid="nav-office"
-                aria-current="@(Current == "office" ? "page" : null)"
-                class="@ItemClass(Current == "office")"
-                @onclick="OnOffice">Office</button>
-    }
-    else
-    {
-        <a href="/office"
-           data-testid="nav-office"
-           aria-current="@(Current == "office" ? "page" : null)"
-           class="@ItemClass(Current == "office")">Office</a>
-    }
+    <a href="/office"
+       data-testid="nav-office"
+       aria-current="@(Current == "office" ? "page" : null)"
+       class="@ItemClass(Current == "office")"
+       @onclick="OnOffice"
+       @onclick:preventDefault="OnOffice.HasDelegate">Office</a>
 
     <a href="/runs"
        data-testid="nav-runs"
@@ -62,7 +48,7 @@
     /// <summary>Which primary link is the current page: <c>board</c>, <c>office</c> or <c>runs</c>.</summary>
     [Parameter] public string Current { get; set; } = "board";
 
-    /// <summary>When set, Board switches the current page in place instead of reloading it.</summary>
+    /// <summary>When set, Board switches the current page in place instead of navigating.</summary>
     [Parameter] public EventCallback OnBoard { get; set; }
 
     /// <summary>When set, Office switches the current page in place instead of navigating.</summary>

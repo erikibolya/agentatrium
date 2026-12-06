@@ -1,4 +1,4 @@
-#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+﻿#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
@@ -121,7 +121,6 @@ public sealed class OfficeV2DeskAcceptanceTests
                     ["Snapshot"] = snapshot,
                     ["SnapshotAt"] = OfficeTestSupport.Now,
                     ["LiveState"] = "live",
-                    ["ProjectId"] = snapshot.ProjectId,
                     ["SelectedAgentId"] = snapshot.Agents.FirstOrDefault()?.Id
                 }));
             return output.ToHtmlString();
@@ -776,7 +775,6 @@ public sealed class OfficeV2MeetingAcceptanceTests
                     ["Snapshot"] = snapshot,
                     ["SnapshotAt"] = OfficeTestSupport.Now,
                     ["LiveState"] = "live",
-                    ["ProjectId"] = snapshot.ProjectId
                 }));
             return output.ToHtmlString();
         });

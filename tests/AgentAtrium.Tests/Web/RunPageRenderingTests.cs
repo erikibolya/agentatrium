@@ -533,6 +533,70 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task RunHistory_WithAProjectQuery_ListsOnlyThatProjectsRuns()
+    {
+        var graph = await SeedGraphAsync();
+        var now = new DateTimeOffset(2026, 8, 2, 9, 0, 0, TimeSpan.Zero);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var ownTask = await db.TaskItems.SingleAsync(task => task.Id == graph.Task.Id);
+            ownTask.Title = "Own project run";
+
+            var otherProject = new Project
+            {
+                Name = $"other-project-{Guid.NewGuid():N}",
+                RepoPath = "/tmp/agentatrium-other",
+                DefaultBranch = "dev",
+                CreatedAt = now
+            };
+            var otherTask = new TaskItem
+            {
+                Project = otherProject,
+                RoleId = graph.Role.Id,
+                Title = "Other project run",
+                Description = "other",
+                AcceptanceCriteria = "other",
+                Status = WorkItemStatus.Ready
+            };
+
+            db.Runs.AddRange(
+                new Run
+                {
+                    TaskId = ownTask.Id,
+                    AgentInstanceId = graph.Agent.Id,
+                    Status = RunStatus.Succeeded,
+                    Attempt = 1,
+                    StartedAt = now.AddMinutes(-5),
+                    EndedAt = now
+                },
+                new Run
+                {
+                    Task = otherTask,
+                    AgentInstanceId = graph.Agent.Id,
+                    Status = RunStatus.Succeeded,
+                    Attempt = 1,
+                    StartedAt = now.AddMinutes(-4),
+                    EndedAt = now
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var filtered = await RenderAsync<RunHistory>(
+            new RecordingNavigationManager(),
+            new Dictionary<string, object?> { ["Project"] = graph.Project.Id });
+        var all = await RenderAsync<RunHistory>(new RecordingNavigationManager());
+
+        var filteredText = WebUtility.HtmlDecode(filtered);
+        Assert.Contains("Own project run", filteredText);
+        Assert.DoesNotContain("Other project run", filteredText);
+
+        var allText = WebUtility.HtmlDecode(all);
+        Assert.Contains("Own project run", allText);
+        Assert.Contains("Other project run", allText);
+    }
+
+    [Fact]
     public async Task RunDetail_WithBlankOptionalFields_RendersTheMissingMarkerAndNeutralFailureTone()
     {
         var graph = await SeedGraphAsync();
@@ -672,7 +736,8 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("data-responsive=\"narrow\"", board);
         Assert.Contains("lg:hidden", board);
         Assert.Contains("data-testid=\"loop-drawer-toggle\"", board);
-        Assert.Contains("hidden w-[320px] shrink-0 flex-col border-r border-[#334155] bg-[#0f172a]/70 lg:flex", board);
+        Assert.Contains("hidden h-full w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]/70 lg:flex", board);
+        Assert.Contains("data-testid=\"project-panel\"", board);
         Assert.Contains("data-testid=\"loop-panel\"", board);
 
         var office = await RenderAsync<Home>(
@@ -682,7 +747,9 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("data-testid=\"office\"", office);
         Assert.Contains("data-testid=\"loop-drawer\"", office);
         Assert.Contains("data-testid=\"loop-drawer-toggle\"", office);
-        Assert.Contains("data-testid=\"office-loop-panel\"", office);
+        Assert.Contains("data-testid=\"project-panel\"", office);
+        Assert.Contains("data-testid=\"loop-panel\"", office);
+        Assert.DoesNotContain("data-testid=\"office-sidebar-panel\"", office);
     }
 
     [Fact]

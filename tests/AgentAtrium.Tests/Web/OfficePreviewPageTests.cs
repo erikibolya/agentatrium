@@ -41,7 +41,7 @@ public sealed class OfficePreviewPageTests(PostgresFixture fixture) : DatabaseTe
     [Fact]
     public async Task Page_RendersThePixelOfficeWithThePersistedSnapshotAndRunEvidence()
     {
-        var graph = await SeedProjectAsync();
+        await SeedProjectAsync();
         var dashboard = new DashboardService(
             Database.CreateFactory(),
             new OnlineOpenCodeClient(),
@@ -54,31 +54,14 @@ public sealed class OfficePreviewPageTests(PostgresFixture fixture) : DatabaseTe
         Assert.Contains("data-testid=\"pixel-office\"", html);
         Assert.Contains("data-testid=\"pixel-office-canvas\"", html);
         Assert.Contains("Floor 01 · Operations", html);
-        Assert.Contains("data-office-action=\"back-to-board\"", html);
         Assert.Contains("data-office-action=\"fit\"", html);
         Assert.Contains("data-live=\"live\"", html);
         Assert.Contains("Live", rendered);
 
-        Assert.Contains("AGENT ATRIUM", rendered);
-        Assert.Contains("OPERATIONS FLOOR", rendered);
-        Assert.Contains(graph.Project.Name, rendered);
-        Assert.Contains("dev", rendered);
-        Assert.Contains("/srv/dev/agentatrium", rendered);
-        Assert.Contains("Milo", rendered);
-        Assert.Contains("MI", rendered);
-        Assert.Contains("Working", rendered);
-        Assert.Contains("Draw the pixel office preview", rendered);
-        Assert.Contains("2 active session(s)", rendered);
-        Assert.Contains("OpenCode API reachable", rendered);
-        Assert.Contains("data-testid=\"office-loop-panel\"", rendered);
-        Assert.Contains("data-loop-action=\"start\"", html);
-
-        Assert.Contains("data-testid=\"office-latest-run\"", html);
-        Assert.Contains("data-verify=\"verified\"", html);
-        Assert.Contains(">verified<", rendered);
-        Assert.Contains("atrium/pixel-office", rendered);
-        Assert.Contains("0123456", rendered);
-        Assert.Contains($"href=\"/runs/{graph.Run.Id}\"", html);
+        // The preview uses the same canvas-only office body as the shared office route: the
+        // project/team/loop panel belongs to the page shell, not to the canvas component.
+        Assert.DoesNotContain("data-testid=\"office-sidebar-panel\"", html);
+        Assert.DoesNotContain("data-testid=\"office-sidebar\"", html);
 
         Assert.DoesNotContain("Demo", rendered, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Leaderboard", rendered, StringComparison.OrdinalIgnoreCase);
