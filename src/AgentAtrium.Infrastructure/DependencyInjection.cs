@@ -1,9 +1,11 @@
+using AgentAtrium.Core.Autonomy;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
+using AgentAtrium.Infrastructure.Autonomy;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Infrastructure.Evidence;
@@ -62,6 +64,7 @@ public static class DependencyInjection
         services.Configure<ReviewEvidenceOptions>(configuration.GetSection(ReviewEvidenceOptions.SectionName));
         services.TryAddSingleton<IWorkerEvidenceFiles, NullWorkerEvidenceFiles>();
         services.AddSingleton<IReviewEvidenceStore, ReviewEvidenceStore>();
+        services.AddScoped<IAutonomyReportService, AutonomyReportService>();
 
         services.Configure<OpenCodeOptions>(configuration.GetSection("OpenCode"));
         services.AddHttpClient<IOpenCodeClient, OpenCodeClient>((sp, client) =>

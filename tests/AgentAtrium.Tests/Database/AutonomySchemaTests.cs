@@ -27,6 +27,9 @@ public sealed class AutonomySchemaTests(PostgresFixture fixture) : DatabaseTestB
                 migration => migration.EndsWith("_AddAutonomyDomain", StringComparison.Ordinal));
             Assert.Contains(
                 migrations,
+                migration => migration.EndsWith("_AddAutonomyReportPayload", StringComparison.Ordinal));
+            Assert.Contains(
+                migrations,
                 migration => migration.EndsWith("_Initial", StringComparison.Ordinal));
             Assert.Contains(
                 migrations,
@@ -39,6 +42,9 @@ public sealed class AutonomySchemaTests(PostgresFixture fixture) : DatabaseTestB
             Assert.True(
                 migrations.FindIndex(m => m.EndsWith("_AddAutonomyDomain", StringComparison.Ordinal))
                 > migrations.FindIndex(m => m.EndsWith("_AddProjectArchivedAt", StringComparison.Ordinal)));
+            Assert.True(
+                migrations.FindIndex(m => m.EndsWith("_AddAutonomyReportPayload", StringComparison.Ordinal))
+                > migrations.FindIndex(m => m.EndsWith("_AddAutonomyDomain", StringComparison.Ordinal)));
         }
 
         foreach (var table in new[]
@@ -67,6 +73,78 @@ public sealed class AutonomySchemaTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(
             "uuid",
             await SchemaCatalog.ColumnDataTypeAsync(temp.ConnectionString, "TaskItems", "AutonomyProposalId"));
+    }
+
+    [Fact]
+    public async Task ReportPayloadColumns_AndTheVersionIndex_ArePresent()
+    {
+        foreach (var column in new[]
+                 {
+                     "SchemaVersion",
+                     "Version",
+                     "ContentHash",
+                     "Trigger",
+                     "WindowStart",
+                     "WindowEnd",
+                     "GeneratedAt",
+                     "PayloadJson"
+                 })
+        {
+            Assert.True(
+                await SchemaCatalog.ColumnExistsAsync(Fixture.ConnectionString, "AutonomyReports", column),
+                $"AutonomyReports.{column} was not created.");
+        }
+
+        Assert.Equal(
+            "jsonb",
+            await SchemaCatalog.ColumnDataTypeAsync(Fixture.ConnectionString, "AutonomyReports", "PayloadJson"));
+        Assert.Equal(
+            "integer",
+            await SchemaCatalog.ColumnDataTypeAsync(Fixture.ConnectionString, "AutonomyReports", "Version"));
+        Assert.True(
+            await SchemaCatalog.ColumnIsNullableAsync(Fixture.ConnectionString, "AutonomyReports", "WindowStart"));
+        Assert.True(
+            await SchemaCatalog.ColumnIsNullableAsync(Fixture.ConnectionString, "AutonomyReports", "WindowEnd"));
+
+        var indexes = await SchemaCatalog.IndexesAsync(Fixture.ConnectionString, "AutonomyReports");
+        Assert.Contains("ux_autonomy_reports_session_version", indexes.Keys);
+        Assert.Contains("UNIQUE", indexes["ux_autonomy_reports_session_version"], StringComparison.Ordinal);
+        Assert.Contains("IX_AutonomyReports_SessionId_CreatedAt", indexes.Keys);
+    }
+
+    [Fact]
+    public async Task ReportVersionIndex_RejectsADuplicateVersionForTheSession()
+    {
+        var project = TestData.NewProject($"autonomy-report-{Guid.NewGuid():N}");
+        var session = NewSession(
+            project,
+            schedule: null,
+            $"manual:{Guid.NewGuid():N}",
+            DateTimeOffset.UtcNow);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.AddRange(project, session);
+            db.Add(NewReport(session, version: 1));
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Add(NewReportById(session.Id, version: 1));
+
+            var violation = await AssertUniqueViolationAsync(() => db.SaveChangesAsync());
+            Assert.Equal("ux_autonomy_reports_session_version", violation.ConstraintName);
+        }
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Add(NewReportById(session.Id, version: 2));
+            await db.SaveChangesAsync();
+        }
+
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(2, await verify.AutonomyReports.CountAsync());
     }
 
     [Fact]
@@ -356,6 +434,34 @@ public sealed class AutonomySchemaTests(PostgresFixture fixture) : DatabaseTestB
         Assert.True(await SchemaCatalog.TableExistsAsync(temp.ConnectionString, "TaskItems"));
         Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "Projects", "ArchivedAt"));
     }
+
+    private static AutonomyReport NewReport(AutonomySession session, int version) => new()
+    {
+        Session = session,
+        Kind = AutonomyReportKind.Outcome,
+        Title = $"Autonomy report v{version}",
+        Body = "report",
+        SchemaVersion = "autonomy-report/v1",
+        Version = version,
+        ContentHash = new string('a', 64),
+        Trigger = "window_end",
+        GeneratedAt = DateTimeOffset.UtcNow,
+        PayloadJson = "{}"
+    };
+
+    private static AutonomyReport NewReportById(Guid sessionId, int version) => new()
+    {
+        SessionId = sessionId,
+        Kind = AutonomyReportKind.Outcome,
+        Title = $"Autonomy report v{version}",
+        Body = "report",
+        SchemaVersion = "autonomy-report/v1",
+        Version = version,
+        ContentHash = new string('a', 64),
+        Trigger = "window_end",
+        GeneratedAt = DateTimeOffset.UtcNow,
+        PayloadJson = "{}"
+    };
 
     private static AutonomySchedule NewSchedule(Project project, string? name = null)
     {
