@@ -35,6 +35,7 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
                 task.Status = WorkItemStatus.Blocked;
                 task.Attempts = 3;
                 task.AgentAttempts = 3;
+                task.InfrastructureAttempts = 2;
                 task.StopReason = TaskStopReason.VerifyFailed;
                 task.StopDetail = "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.";
             });
@@ -51,6 +52,9 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         // agent budget without rewinding the attempt number the next run will use.
         Assert.Equal(3, task.Attempts);
         Assert.Equal(0, task.AgentAttempts);
+        // A non-infrastructure block keeps the separate infrastructure count; only an
+        // InfrastructureFailed block clears it.
+        Assert.Equal(2, task.InfrastructureAttempts);
         Assert.Equal(3, task.MaxAttempts);
         Assert.Equal(Now, task.AvailableAt);
         Assert.Null(task.StopReason);
@@ -104,8 +108,9 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.NotNull(claim);
         Assert.Equal(graph.Task.Id, claim.TaskId);
         Assert.Equal(4, claim.Attempt);
-        Assert.Equal(4, (await ReadTaskAsync(graph.Task.Id)).Attempts);
-        Assert.Equal(1, (await ReadTaskAsync(graph.Task.Id)).AgentAttempts);
+        var claimedTask = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(4, claimedTask.Attempts);
+        Assert.Equal(1, claimedTask.AgentAttempts);
 
         await using var db = Database.CreateDbContext();
         db.Runs.Add(new Run
@@ -145,7 +150,6 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(0, task.InfrastructureAttempts);
         Assert.Equal(5, task.Attempts);
     }
-
 
     [Fact]
     public async Task RetryBlocked_LeavesTheIdleAgentUntouched()
