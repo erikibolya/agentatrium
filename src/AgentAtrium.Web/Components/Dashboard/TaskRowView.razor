@@ -84,10 +84,12 @@
                 </span>
             }
         </span>
-        <span data-task-status="@Task.Status"
-              data-display-status="@DisplayStatus"
-              class="shrink-0 rounded-full border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] @StatusTone">@StatusLabel</span>
-        <span class="hidden shrink-0 font-mono text-[10px] text-[#94a3b8] sm:block">@Elapsed(Task.StartedAt)</span>
+        <span class="flex shrink-0 flex-col items-end gap-1">
+            <span data-task-status="@Task.Status"
+                  data-display-status="@DisplayStatus"
+                  class="shrink-0 rounded-full border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] @StatusTone">@StatusLabel</span>
+            <TaskTimingView Task="Task" Clock="Clock" LiveTickInterval="LiveTickInterval" />
+        </span>
     </button>
 
     <TaskPriorityControl Task="Task"
@@ -111,6 +113,18 @@
     [Parameter] public bool PriorityBusy { get; set; }
 
     [Parameter] public EventCallback<TaskPriorityRequest> OnPriorityRequested { get; set; }
+
+    /// <summary>
+    /// The clock behind the assigned stamp and the live work timer. Tests pass a fixed clock; the
+    /// board uses the system clock.
+    /// </summary>
+    [Parameter] public TimeProvider Clock { get; set; } = TimeProvider.System;
+
+    /// <summary>
+    /// How often a running row re-renders its work timer. Zero disables the ticker (static renders
+    /// and tests); the value still refreshes on every board snapshot.
+    /// </summary>
+    [Parameter] public TimeSpan LiveTickInterval { get; set; } = TimeSpan.FromSeconds(30);
 
     private string CardClass => Selected
         ? "border-[#38bdf8]/55 bg-[#38bdf8]/[0.08] shadow-[0_0_0_1px_rgba(56,189,248,0.16)]"
@@ -186,25 +200,4 @@
 
     private static string CommitShort(TaskRunEvidence run) =>
         run.CommitSha is { Length: > 0 } sha ? sha[..Math.Min(7, sha.Length)] : RunDisplay.Missing;
-
-    private static string Elapsed(DateTimeOffset? startedAt)
-    {
-        if (startedAt is null)
-        {
-            return string.Empty;
-        }
-
-        var span = DateTimeOffset.UtcNow - startedAt.Value;
-        if (span.TotalMinutes < 1)
-        {
-            return "now";
-        }
-
-        if (span.TotalHours < 1)
-        {
-            return $"{(int)span.TotalMinutes}m";
-        }
-
-        return $"{(int)span.TotalHours}h {span.Minutes}m";
-    }
 }
