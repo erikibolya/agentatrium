@@ -54,6 +54,11 @@ The read path never mutates agent state and never invents one.
 
 ### 3.2 Supervisor loop (M2)
 
+> The authoritative, code-derived companion to this section is
+> [`SUPERVISOR_LOOP.md`](SUPERVISOR_LOOP.md): task/run/loop/review transitions and owners, the
+> claim -> run -> verify -> review pipeline and its durable artifacts, stop precedence, budgets
+> and safety gates. Where this section and the implementation differ, that document wins.
+
 The supervisor is a deterministic tick, not a prompt. `SupervisorWorker` is a `BackgroundService` that waits on the poll interval (`Supervisor:PollIntervalSeconds`, 2 s by default) or on a `SupervisorSignal`, then runs one bounded pool pass. On each pass it reads `Supervisor:MaxConcurrentRuns` from the durable `SupervisorSettings` row and starts up to that many `SupervisorLoop.ExecuteOnceAsync` pipelines. Start/Pause/Resume/Stop actions raise the signal after the row is durable, so they take effect on the next pass instead of after the interval. The worker projects each result into the in-memory `SupervisorState` (`IsAlive`, `WorkerId`, `Status`, `LastTick`, `ActiveTaskId`, `ActiveTaskIds`, `ActiveCount`, `MaxConcurrentRuns`, `LastRecoveryAt`, `LastRecoveredCount`, `LastRecoveryError`) and raises `SupervisorEvents.Changed`; the board subscribes to that event and keeps a five-second poll as a fallback. A tick that throws is logged, reported as `error` and retried on the next poll or signal; shutdown marks the worker stopped.
 
 Before its first tick the worker runs `SupervisorRecovery`, which calls `ITaskQueue.RecoverExpiredAsync` for every project. It then repeats on the independent `Supervisor:RecoveryIntervalSeconds` timer (60 s by default), whether a project loop is Running, Paused or Stopped. Recovery never claims work. Its `recovering` status, last count/time and latest error are process state in `SupervisorState`; a failed attempt is logged and retried on the next interval instead of stopping the worker. The recovery timer runs between ticks, so a long-running claim delays the next recovery pass but never blocks the startup reclaim.

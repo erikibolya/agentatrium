@@ -132,6 +132,11 @@ A run is terminal when it is `Succeeded` or `Cancelled`. `Failed` and `TimedOut`
 
 ## 8. Supervisor loop
 
+> This section is the product summary. The authoritative, code-derived state machines, pipeline
+> artifacts, stop-gate precedence, budget rules and safety gates are in
+> [`SUPERVISOR_LOOP.md`](SUPERVISOR_LOOP.md); where this short summary and the implementation
+> differ, that document wins.
+
 The supervisor is a deterministic `BackgroundService`. It does not ask a model to keep going.
 
 `SupervisorWorker` runs a bounded pool of pipelines. Each wake reads the durable `Supervisor:MaxConcurrentRuns` setting (default 2, valid 1..32), starts up to that many `SupervisorLoop.ExecuteOnceAsync` calls and refills a freed slot after a pipeline that ran a task. Each `ExecuteOnceAsync` is still the single-claim unit: one claim through `IWorkSource`/`ITaskQueue` and one executor → lifecycle → reviewer pipeline. `SupervisorRunCoordinator` serialises only the claim decision, registers the claimed task in flight before releasing the gate, and lets all pipelines execute concurrently. That is what makes a QueueEmpty stop safe: it is never written while one of the worker's pipelines is in flight, and a Pause/Stop lets the in-flight runs finish instead of cancelling them. The claim itself still guarantees one active run per task, a distinct worktree per task and the normal lease heartbeat.
