@@ -1,5 +1,6 @@
 @using AgentAtrium.Web.Components.Office
 @using AgentAtrium.Core.Domain
+@using AgentAtrium.Core.OpenCode
 @using AgentAtrium.Core.Reviews
 @using AgentAtrium.Web.Models
 
@@ -217,7 +218,61 @@
                         </span>
                     </div>
                     <p class="mt-2 text-[12px] leading-5 text-[#cbd5e1]">@OpenCodeMessage</p>
-                    <p class="mt-1 font-mono text-[10px] uppercase tracking-[0.06em] text-[#64748b]">@Snapshot.SessionCount active session(s)</p>
+                    <p class="mt-1 font-mono text-[10px] uppercase tracking-[0.06em] text-[#64748b]">
+                        @Snapshot.SessionCount active session(s) · @OpenCodeStreamLabel
+                    </p>
+
+                    @if (LiveSessions.Count == 0)
+                    {
+                        <p data-testid="office-opencode-offline"
+                           class="mt-2 rounded-lg border border-dashed border-[#334155] px-2.5 py-2 text-[11px] leading-4 text-[#94a3b8]">
+                            @OpenCodeEmptyText
+                        </p>
+                    }
+                    else
+                    {
+                        <div data-testid="office-opencode-sessions" class="mt-2 space-y-1.5">
+                            @foreach (var session in LiveSessions)
+                            {
+                                <div data-testid="office-opencode-session"
+                                     data-session-id="@session.SessionId"
+                                     data-connected="@(session.Connected ? "true" : "false")"
+                                     class="rounded-lg border border-[#334155] bg-[#0b1120]/60 px-2.5 py-2">
+                                    <div class="flex items-start justify-between gap-2">
+                                        <p data-testid="office-opencode-session-title" class="min-w-0 truncate text-[11px] font-medium text-[#e2e8f0]" title="@session.Title">@session.Title</p>
+                                        <span class="shrink-0 font-mono text-[9px] uppercase tracking-[0.08em] text-[#94a3b8]">@session.Status</span>
+                                    </div>
+                                    <p data-testid="office-opencode-current-tool"
+                                       data-tool-status="@(session.CurrentToolStatus ?? "none")"
+                                       class="mt-1 truncate font-mono text-[10px] text-[#cbd5e1]">
+                                        @(session.CurrentTool is null ? "No tool running" : $"{session.CurrentTool} · {session.CurrentToolStatus ?? "running"}")
+                                    </p>
+                                    <div class="mt-1 flex flex-wrap items-center gap-1">
+                                        @if (session.WaitingForApproval)
+                                        {
+                                            <span data-testid="office-opencode-waiting" class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.06em] text-[#fbbf24]">Needs approval</span>
+                                        }
+                                        @if (session.IsReasoning)
+                                        {
+                                            <span data-testid="office-opencode-reasoning" class="rounded-full border border-[#a78bfa]/30 bg-[#a78bfa]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.06em] text-[#c4b5fd]">Reasoning</span>
+                                        }
+                                    </div>
+                                    @if (session.Tools.Count > 0)
+                                    {
+                                        <ol data-testid="office-opencode-tool-timeline" class="mt-1 space-y-0.5">
+                                            @foreach (var tool in session.Tools.TakeLast(3))
+                                            {
+                                                <li data-tool-name="@tool.Name" data-tool-status="@tool.Status" class="flex items-center justify-between gap-2 font-mono text-[9px] text-[#94a3b8]">
+                                                    <span class="min-w-0 truncate">@tool.Name</span>
+                                                    <span class="shrink-0 uppercase tracking-[0.06em] text-[#64748b]">@tool.Status</span>
+                                                </li>
+                                            }
+                                        </ol>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
                 </div>
 
                 <div class="rounded-xl border border-[#334155] bg-[#172033] p-4" data-system="supervisor">
@@ -308,6 +363,20 @@
         : "None";
 
     private string OnlineDotClass => OnlineCount > 0 ? "bg-[#a3e635]" : "bg-[#475569]";
+
+    private IReadOnlyList<OpenCodeLiveSession> LiveSessions => Snapshot.LiveSessions ?? [];
+
+    private string OpenCodeStreamLabel => Snapshot.OpenCodeStreamConnected
+        ? "stream live"
+        : Snapshot.OpenCode.IsOnline
+            ? "stream offline"
+            : "offline";
+
+    private string OpenCodeEmptyText => Snapshot.OpenCode.IsOnline
+        ? Snapshot.OpenCodeStreamConnected
+            ? "The stream is connected; no session is active."
+            : "The stream is offline. No live session is known right now."
+        : "OpenCode is offline. No live session is known right now.";
 
     private string OpenCodeTone => Snapshot.OpenCode.IsOnline ? "text-[#a3e635]" : "text-[#fbbf24]";
 

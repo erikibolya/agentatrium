@@ -16,7 +16,8 @@ namespace AgentAtrium.Web.Services;
 public sealed class DashboardService(
     IDbContextFactory<AtriumDbContext> factory,
     IOpenCodeClient openCode,
-    SupervisorState supervisor) : IDashboardService
+    SupervisorState supervisor,
+    IOpenCodeLiveState? liveState = null) : IDashboardService
 {
     public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
         GetSnapshotAsync(null, cancellationToken);
@@ -29,6 +30,8 @@ public sealed class DashboardService(
         var sessions = health.IsOnline
             ? await openCode.GetActiveSessionsAsync(cancellationToken)
             : [];
+        var live = liveState?.Snapshot();
+        var liveSessions = live?.Sessions ?? [];
 
         // No catch here on purpose. A failing or cancelled read is a failed read; the page owns
         // the last-good-snapshot policy and the honest paused indicator.
@@ -39,7 +42,11 @@ public sealed class DashboardService(
             : snapshot with
             {
                 OpenCode = health,
-                SessionCount = sessions.Count,
+                // The live projection is the primary count; the API count is only a fallback for
+                // the window before the first event or when the projection is empty.
+                SessionCount = liveSessions.Count > 0 ? liveSessions.Count : sessions.Count,
+                LiveSessions = liveSessions,
+                OpenCodeStreamConnected = live?.IsConnected ?? false,
                 Supervisor = supervisor.Snapshot()
             };
     }

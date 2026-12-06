@@ -104,6 +104,96 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_OpenCodeCard_RendersLiveSessionTitleToolStatusReasoningAndTimeline()
+    {
+        var session = new OpenCodeLiveSession(
+            "ses_live_board",
+            "Fix the flaky supervisor test",
+            "/srv/dev/agentatrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: true,
+            IsReasoning: true,
+            LastEventAt: Now,
+            Connected: true,
+            CostUsd: 0.31m,
+            InputTokens: 900,
+            OutputTokens: 120,
+            Tools:
+            [
+                new OpenCodeLiveTool("read", "completed", "call_read", Now.AddSeconds(-3)),
+                new OpenCodeLiveTool("bash", "running", "call_bash", Now)
+            ],
+            EventCount: 12);
+
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Persisted board task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Plan the loop")],
+            latestRun: null) with
+        {
+            OpenCode = new OpenCodeHealth(true, "1.4.2", "OpenCode API reachable"),
+            SessionCount = 1,
+            LiveSessions = [session],
+            OpenCodeStreamConnected = true
+        };
+
+        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"opencode-session\"", html);
+        Assert.Contains("data-session-id=\"ses_live_board\"", html);
+        Assert.Contains("Fix the flaky supervisor test", rendered);
+        Assert.Contains("/srv/dev/agentatrium", rendered);
+
+        // Current tool and its reported status, plus the bounded timeline.
+        Assert.Contains("data-testid=\"opencode-current-tool\"", html);
+        Assert.Contains("data-tool-status=\"running\"", html);
+        Assert.Contains("bash · running", rendered);
+        Assert.Contains("data-testid=\"opencode-tool-timeline\"", html);
+        Assert.Contains("data-tool-name=\"read\"", html);
+        Assert.Contains("data-tool-name=\"bash\"", html);
+
+        // A reasoning indicator, never the raw reasoning text.
+        Assert.Contains("data-testid=\"opencode-reasoning\"", html);
+        Assert.Contains(">Reasoning<", rendered);
+        Assert.Contains("data-testid=\"opencode-waiting\"", html);
+        Assert.Contains(">Needs approval<", rendered);
+        Assert.Contains("data-testid=\"opencode-stream-state\"", html);
+        Assert.Contains("data-connected=\"true\"", html);
+        Assert.Contains("stream live", rendered);
+        Assert.DoesNotContain("chain of thought", rendered);
+    }
+
+    [Fact]
+    public async Task Home_OpenCodeCard_OfflineStateIsHonestAndInventsNoSession()
+    {
+        var snapshot = BuildSnapshot(
+            "Offline project",
+            "Persisted board task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null) with
+        {
+            OpenCode = new OpenCodeHealth(false, null, "OpenCode API unreachable"),
+            SessionCount = 0,
+            LiveSessions = [],
+            OpenCodeStreamConnected = false
+        };
+
+        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"opencode-offline\"", html);
+        Assert.Contains("data-connected=\"false\"", html);
+        Assert.Contains("OpenCode is offline", rendered);
+        Assert.Contains("OpenCode offline", rendered);
+        Assert.DoesNotContain("data-testid=\"opencode-session\"", html);
+        Assert.DoesNotContain("data-testid=\"opencode-tool-timeline\"", html);
+        Assert.DoesNotContain(">Reasoning<", rendered);
+    }
+
+    [Fact]
     public async Task Home_ProjectSwitcher_ListsEveryProjectAndLoadsTheSelectedBoard()
     {
         var projectA = Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");

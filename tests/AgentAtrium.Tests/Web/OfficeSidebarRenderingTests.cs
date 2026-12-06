@@ -223,6 +223,66 @@ public sealed class OfficeSidebarRenderingTests
     }
 
     [Fact]
+    public async Task LiveOpenCodeSessions_RenderTitleToolWaitingReasoningAndTheOfflineState()
+    {
+        var session = new OpenCodeLiveSession(
+            "ses_office",
+            "Wire the event pipeline",
+            "/srv/dev/agentatrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: true,
+            IsReasoning: true,
+            LastEventAt: OfficeTestSupport.Now,
+            Connected: true,
+            CostUsd: 0.2m,
+            InputTokens: 400,
+            OutputTokens: 30,
+            Tools: [new OpenCodeLiveTool("bash", "running", "call_bash", OfficeTestSupport.Now)],
+            EventCount: 4);
+        var snapshot = OfficeTestSupport.CreateSnapshot() with
+        {
+            SessionCount = 1,
+            LiveSessions = [session],
+            OpenCodeStreamConnected = true
+        };
+
+        await using var host = await OfficeSidebarHost.StartAsync(
+            snapshot,
+            snapshot.Agents[0].Id,
+            liveState: "live",
+            snapshotAt: OfficeTestSupport.Now);
+        var html = host.Html;
+
+        Assert.Contains("data-testid=\"office-opencode-session\"", html);
+        Assert.Contains("Wire the event pipeline", html);
+        Assert.Contains("data-testid=\"office-opencode-current-tool\"", html);
+        Assert.Contains("data-tool-status=\"running\"", html);
+        Assert.Contains("bash · running", html);
+        Assert.Contains("data-testid=\"office-opencode-reasoning\"", html);
+        Assert.Contains("data-testid=\"office-opencode-waiting\"", html);
+        Assert.Contains("stream live", html);
+
+        await using var offlineHost = await OfficeSidebarHost.StartAsync(
+            OfficeTestSupport.CreateSnapshot() with
+            {
+                OpenCode = new OpenCodeHealth(false, null, "OpenCode is not running."),
+                SessionCount = 0,
+                LiveSessions = [],
+                OpenCodeStreamConnected = false
+            },
+            selectedAgentId: null,
+            liveState: "paused",
+            snapshotAt: OfficeTestSupport.Now);
+        var offlineHtml = offlineHost.Html;
+
+        Assert.Contains("data-testid=\"office-opencode-offline\"", offlineHtml);
+        Assert.Contains("OpenCode is offline", offlineHtml);
+        Assert.DoesNotContain("data-testid=\"office-opencode-session\"", offlineHtml);
+    }
+
+    [Fact]
     public async Task PausedReadState_NeverRendersTheSidebarAsLive()
     {
         var snapshot = OfficeTestSupport.CreateSnapshot();
