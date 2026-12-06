@@ -283,6 +283,38 @@ public sealed class OfficeSidebarRenderingTests
     }
 
     [Fact]
+    public async Task WorkerConnectedWithoutAnActiveSession_ShowsTheWorkerAndAnHonestEmptyState()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot() with
+        {
+            OpenCode = new OpenCodeHealth(
+                true,
+                "1.4.2",
+                "Worker 'erik-pc' OpenCode is connected; no session is active."),
+            SessionCount = 0,
+            LiveSessions = [],
+            OpenCodeStreamConnected = true,
+            OpenCodeWorkerId = Guid.Parse("88888888-8888-4888-8888-888888888888"),
+            OpenCodeWorkerName = "erik-pc"
+        };
+
+        await using var host = await OfficeSidebarHost.StartAsync(
+            snapshot,
+            selectedAgentId: null,
+            liveState: "live",
+            snapshotAt: OfficeTestSupport.Now);
+        var html = host.Html;
+
+        Assert.Contains("data-testid=\"office-opencode-worker\"", html);
+        Assert.Contains("worker erik-pc", html);
+        Assert.Contains("data-testid=\"office-opencode-offline\"", html);
+        Assert.Contains("no session is active", html);
+        Assert.Contains("stream live", html);
+        Assert.DoesNotContain("stream offline", html);
+        Assert.DoesNotContain("data-testid=\"office-opencode-session\"", html);
+    }
+
+    [Fact]
     public async Task StreamFailure_MarksTheOfficeSessionOfflineAndNeverClaimsLive()
     {
         var staleSession = new OpenCodeLiveSession(

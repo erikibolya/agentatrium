@@ -144,6 +144,13 @@ else
                                       class="ml-auto font-mono text-[10px] uppercase tracking-[0.1em] @OpenCodeStreamTone">@OpenCodeStreamLabel</span>
                             </div>
                             <p class="mt-2 text-[13px] leading-5 text-[#94a3b8]">@Snapshot.OpenCode.Message</p>
+                            @if (Snapshot.OpenCodeWorkerName is { } workerName)
+                            {
+                                <p data-testid="opencode-worker"
+                                   data-worker="@workerName"
+                                   class="mt-1 truncate font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]"
+                                   title="The active run's OpenCode is read from this worker">worker @workerName</p>
+                            }
                             <p class="mt-1 text-[11px] uppercase tracking-[0.14em] text-[#64748b]">@Snapshot.SessionCount active session(s)</p>
 
                             @if (LiveSessions.Count == 0)
@@ -737,11 +744,17 @@ else
             ? "text-[#fbbf24]"
             : "text-[#94a3b8]";
 
-    private string OpenCodeEmptyText => Snapshot.OpenCode.IsOnline
-        ? Snapshot.OpenCodeStreamConnected
-            ? "The stream is connected; no session is active."
-            : "The stream is offline. No live session is known right now."
-        : "OpenCode is offline. The board shows the last known state only when one exists.";
+    private string OpenCodeEmptyText => Snapshot.OpenCodeWorkerName is { } worker
+        ? Snapshot.OpenCode.IsOnline
+            ? Snapshot.OpenCodeStreamConnected
+                ? $"Worker '{worker}' OpenCode is connected; no session is active."
+                : $"Worker '{worker}' OpenCode is reachable but its live stream is offline. No live session is known right now."
+            : $"Worker '{worker}' OpenCode is offline. No live session is known right now."
+        : Snapshot.OpenCode.IsOnline
+            ? Snapshot.OpenCodeStreamConnected
+                ? "The stream is connected; no session is active."
+                : "The stream is offline. No live session is known right now."
+            : "OpenCode is offline. The board shows the last known state only when one exists.";
 
     private string LiveState => _refreshError is not null
         ? "paused"

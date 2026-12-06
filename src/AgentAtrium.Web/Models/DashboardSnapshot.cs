@@ -16,7 +16,9 @@ public sealed record DashboardSnapshot(
     SupervisorSnapshot Supervisor,
     IReadOnlyList<ProjectSummary>? Projects = null,
     IReadOnlyList<OpenCodeLiveSession>? LiveSessions = null,
-    bool OpenCodeStreamConnected = false);
+    bool OpenCodeStreamConnected = false,
+    Guid? OpenCodeWorkerId = null,
+    string? OpenCodeWorkerName = null);
 
 /// <summary>One project option in the board switcher.</summary>
 public sealed record ProjectSummary(Guid Id, string Name);

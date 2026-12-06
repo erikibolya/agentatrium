@@ -74,6 +74,12 @@ public static class WorkerCommandKinds
     public const string OpenCodeDiff = "opencode.diff";
     public const string OpenCodeInterrupt = "opencode.interrupt";
 
+    /// <summary>
+    /// Reads the worker's live OpenCode state (health, active sessions and current tools) so the
+    /// board can show the worker's sessions instead of the app container's idle server.
+    /// </summary>
+    public const string OpenCodeLive = "opencode.live";
+
     public const string GitResolveHandle = "git.resolveHandle";
     public const string GitCreate = "git.create";
     public const string GitEnsure = "git.ensure";

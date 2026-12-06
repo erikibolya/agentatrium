@@ -16,13 +16,27 @@ public sealed class WorkerCommandTimeoutException(string message) : Exception(me
 public sealed class WorkerCommandFailedException(string message) : Exception(message);
 
 /// <summary>
+/// The narrow bridge seam used by read models that need one worker round trip. The durable
+/// implementation is <see cref="WorkerCommandService"/>; tests substitute it directly.
+/// </summary>
+public interface IWorkerCommandBridge
+{
+    Task<string> EnqueueAndWaitAsync(
+        Guid workerId,
+        string kind,
+        object payload,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// Durable reverse-RPC bridge to a worker. The server enqueues a command, the worker polls and
 /// executes it locally, and the server waits for the persisted result. No inbound connection to
 /// the worker is required.
 /// </summary>
 public sealed class WorkerCommandService(
     IDbContextFactory<AtriumDbContext> factory,
-    TimeProvider time)
+    TimeProvider time) : IWorkerCommandBridge
 {
     private static readonly TimeSpan CommandLease = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(200);
