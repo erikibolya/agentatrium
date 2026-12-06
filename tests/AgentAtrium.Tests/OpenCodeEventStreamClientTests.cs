@@ -169,6 +169,51 @@ public sealed class OpenCodeEventStreamClientTests
     }
 
     [Fact]
+    public async Task ReadSignalsAsync_ReportsConnectedAndDisconnectedAroundEachSubscription()
+    {
+        var requests = 0;
+        await using var server = await FakeSseServer.StartAsync(async context =>
+        {
+            var request = Interlocked.Increment(ref requests);
+            if (request == 1)
+            {
+                await WriteAsync(context, "event: first\ndata: one\n\n");
+                // Returning ends the response; the adapter must report the drop and reconnect.
+                return;
+            }
+
+            await WriteAsync(context, "event: second\ndata: two\n\n");
+            await HoldUntilAbortedAsync(context);
+        });
+
+        using var http = CreateHttpClient(server);
+        var client = CreateClient(http);
+        using var cancellation = new CancellationTokenSource(TestTimeout);
+        var signals = new List<OpenCodeStreamSignal>();
+
+        await foreach (var signal in client.ReadSignalsAsync(cancellation.Token))
+        {
+            signals.Add(signal);
+            if (signals.Count(item => item.Kind == OpenCodeStreamSignalKind.Event) == 2)
+            {
+                break;
+            }
+        }
+
+        Assert.Equal(
+            [
+                OpenCodeStreamSignalKind.Connected,
+                OpenCodeStreamSignalKind.Event,
+                OpenCodeStreamSignalKind.Disconnected,
+                OpenCodeStreamSignalKind.Connected,
+                OpenCodeStreamSignalKind.Event
+            ],
+            signals.Select(signal => signal.Kind));
+        Assert.Equal("one", signals[1].Event!.PayloadJson);
+        Assert.Equal("two", signals[4].Event!.PayloadJson);
+    }
+
+    [Fact]
     public async Task ReadAsync_ReconnectsAfterServerError()
     {
         var requests = 0;
