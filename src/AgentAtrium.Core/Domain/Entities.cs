@@ -196,6 +196,18 @@ public sealed class TaskItem
     /// </summary>
     public string? WorkScope { get; set; }
 
+    /// <summary>
+    /// The autonomy session that created this task, when it came from an autonomy proposal. The
+    /// task's <see cref="WorkScope"/> should be <see cref="AutonomyWorkScope.ForSession"/> so the
+    /// session's tasks are serialized oldest-first without blocking unrelated work.
+    /// </summary>
+    public Guid? AutonomySessionId { get; set; }
+    public AutonomySession? AutonomySession { get; set; }
+
+    /// <summary>The autonomy proposal that created this task, when it came from one.</summary>
+    public Guid? AutonomyProposalId { get; set; }
+    public AutonomyProposal? AutonomyProposal { get; set; }
+
     public List<Run> Runs { get; set; } = [];
 }
 
