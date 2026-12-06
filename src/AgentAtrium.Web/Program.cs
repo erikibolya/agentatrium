@@ -33,6 +33,7 @@ builder.Services.AddScoped<IReviewService>(services => services.GetRequiredServi
 builder.Services.AddScoped<ProjectSettingsService>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
 builder.Services.AddScoped<ITaskService, TaskService>();
+builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
 builder.Services.AddScoped<ITaskIntakeService, TaskIntakeService>();
 builder.Services.AddScoped<IProjectService, ProjectService>();
 builder.Services.AddScoped<WorkerRegistryService>();

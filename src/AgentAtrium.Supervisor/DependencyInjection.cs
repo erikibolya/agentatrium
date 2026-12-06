@@ -80,6 +80,7 @@ public static class DependencyInjection
         services.AddSingleton<SupervisorRunCoordinator>();
         services.AddSingleton<SupervisorSettingsStore>();
         services.AddSingleton<SupervisorRecovery>();
+        services.AddSingleton<AgentStateReconciler>();
         services.AddSingleton<SupervisorKeepAlive>();
         services.AddSingleton<SupervisorLoop>();
 

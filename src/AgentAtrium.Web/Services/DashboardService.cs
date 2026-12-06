@@ -101,6 +101,8 @@ public sealed class DashboardService(
                 t.AcceptanceCriteria,
                 t.CreatedAt,
                 t.ParentTaskId,
+                t.StopReason,
+                t.StopDetail,
                 ParentTitle = t.ParentTask != null ? t.ParentTask.Title : null,
                 LatestRun = t.Runs
                     .Where(r => r.Task.ProjectId == project.Id)
@@ -212,7 +214,9 @@ public sealed class DashboardService(
                 childStats.TryGetValue(t.Id, out var child) ? child.Total : 0,
                 childStats.TryGetValue(t.Id, out var childDone) ? childDone.Done : 0,
                 childStats.TryGetValue(t.Id, out var childRunning) ? childRunning.Running : 0,
-                t.AcceptanceCriteria)));
+                t.AcceptanceCriteria,
+                t.StopReason,
+                t.StopDetail)));
 
         return new DashboardSnapshot(
             project.Id,

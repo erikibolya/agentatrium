@@ -74,6 +74,7 @@ public sealed class SupervisorPoolQueueOrderingTests(PostgresFixture fixture) : 
             new SupervisorSignal(time),
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             factory,
+            new AgentStateReconciler(factory, time, NullLogger<AgentStateReconciler>.Instance),
             Options.Create(options),
             time,
             NullLogger<SupervisorWorker>.Instance);

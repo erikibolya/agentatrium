@@ -5,6 +5,7 @@
 @inject IRunQueryService RunQuery
 @inject ITaskService Tasks
 @inject ITaskIntakeService Intake
+@inject ITaskRetryService TaskRetry
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @implements IAsyncDisposable
@@ -198,6 +199,20 @@ else
                     @if (_priorityError is not null)
                     {
                         <p data-testid="priority-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_priorityError</p>
+                    }
+
+                    @if (_boardError is not null)
+                    {
+                        <p data-testid="board-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_boardError</p>
+                    }
+
+                    @if (AttentionTasks.Count > 0)
+                    {
+                        <div class="mt-4">
+                            <NeedsAttentionView Tasks="AttentionTasks"
+                                                 Busy="_retryBusy"
+                                                 OnRetry="RetryBlockedTaskAsync" />
+                        </div>
                     }
 
                     <section class="mt-4 space-y-2" data-testid="board">
@@ -629,6 +644,8 @@ else
     private string? _taskMessage;
     private string? _priorityError;
     private Guid? _priorityBusyTaskId;
+    private string? _boardError;
+    private bool _retryBusy;
     private string _intakeText = string.Empty;
     private readonly List<IntakeAttachment> _intakeAttachments = [];
     private readonly HashSet<Guid> _expandedGoalIds = [];
@@ -658,7 +675,8 @@ else
     private int InFlight => _snapshot?.Tasks.Count(t =>
         t.Status is WorkItemStatus.Running or WorkItemStatus.Review) ?? 0;
 
-    private int InReview => _snapshot?.Tasks.Count(t => t.Status == WorkItemStatus.Review) ?? 0;
+    private int NeedsYou => _snapshot?.Tasks.Count(t =>
+        t.Status is WorkItemStatus.Review or WorkItemStatus.Blocked) ?? 0;
 
     private decimal SpendToday => _snapshot?.Agents.Sum(a => a.CostToday) ?? 0m;
 
@@ -711,7 +729,7 @@ else
         {
             new Stat("Active agents", ActiveAgents.ToString(), "thinking or working"),
             new Stat("In flight", InFlight.ToString(), "running + review"),
-            new Stat("Needs you", InReview.ToString(), "waiting on a human"),
+            new Stat("Needs you", NeedsYou.ToString(), "review or blocked"),
             new Stat("Spend today", $"${SpendToday:0.00}", "sum of agent cost today")
         };
 
@@ -1146,6 +1164,19 @@ else
     /// <summary>The one list the tab panel draws; the other tab's tasks stay out of the DOM.</summary>
     private IReadOnlyList<TaskCard> BoardTasks => IsBoardTab("active") ? ActiveTasks : DoneTasks;
 
+    /// <summary>
+    /// Every blocked task, child steps included. The panel is intentionally independent of the
+    /// selected board tab: a stopped queue is visible even while a human browses Done work.
+    /// </summary>
+    private IReadOnlyList<TaskCard> AttentionTasks =>
+        _snapshot is null
+            ? []
+            : _snapshot.Tasks
+                .Where(task => task.Status == WorkItemStatus.Blocked)
+                .OrderBy(task => task.Priority)
+                .ThenBy(task => task.CreatedAt)
+                .ToArray();
+
     private string BoardEmptyText => IsBoardTab("active") ? "No active tasks." : "Nothing has shipped yet.";
 
     private bool IsBoardTab(string tab) => string.Equals(_boardTab, tab, StringComparison.Ordinal);
@@ -1232,6 +1263,8 @@ else
         _deskAgentId = null;
         _selectedTaskId = null;
         _boardTab = "active";
+        _boardError = null;
+        _taskMessage = null;
         ClearRunDetail();
         await ReplaceUrlAsync(projectId);
         await RefreshAsync();
@@ -1387,6 +1420,7 @@ else
     {
         _taskError = null;
         _taskMessage = null;
+        _boardError = null;
         _intakeText = string.Empty;
         _intakeAttachments.Clear();
         _showNewTask = true;
@@ -1661,6 +1695,47 @@ else
         finally
         {
             _intakeBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>
+    /// Retries one blocked task through the durable retry service, then re-reads the board. The
+    /// message is only shown after the persisted update; a failure leaves the task untouched and
+    /// reports the real reason.
+    /// </summary>
+    public async Task RetryBlockedTaskAsync(TaskCard task)
+    {
+        if (_retryBusy)
+        {
+            return;
+        }
+
+        _retryBusy = true;
+        _boardError = null;
+        _taskMessage = null;
+
+        try
+        {
+            var result = await TaskRetry.RetryBlockedAsync(task.Id);
+            if (!result.Succeeded)
+            {
+                _boardError = result.Error ?? "The task could not be retried.";
+                return;
+            }
+
+            _taskMessage = result.LoopRestarted
+                ? $"Retrying \"{task.Title}\" · the task is back in the ready queue and the project loop restarted."
+                : $"Retrying \"{task.Title}\" · the task is back in the ready queue.";
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _boardError = $"The task could not be retried: {Describe(ex)}";
+        }
+        finally
+        {
+            _retryBusy = false;
             StateHasChanged();
         }
     }

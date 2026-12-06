@@ -20,9 +20,11 @@ namespace AgentAtrium.Supervisor;
 /// <see cref="WorkItemStatus.Review"/> transaction and the live <see cref="AgentState.Working"/>
 /// start state. This class owns everything after that on a normal completion: leaving the task in
 /// Review for the M3 reviewer gate (the default), the explicit legacy auto-complete policy, failure
-/// retry/block, the terminal agent state and cost, and the transition evidence. Lease recovery
-/// writes the same terminal agent state when a crash left the run terminal but the lifecycle never
-/// ran. This class never changes the executor, the queue schema or the run row.
+/// retry/block, the terminal agent state and cost, and the transition evidence. A run that ends
+/// leaves its agent <see cref="AgentState.Idle"/> whether the task completed, retried or blocked:
+/// the blocked task, not the agent, carries the stop reason. Lease recovery writes the same Idle
+/// state when a crash left the run terminal but the lifecycle never ran. This class never changes
+/// the executor, the queue schema or the run row.
 /// </para>
 /// <para>
 /// Every durable decision is guarded first: a successful task completes only while it is still
@@ -791,6 +793,11 @@ public sealed class RunLifecycle(
     /// configuration. Every other failure retries until the attempt budget is exhausted, then
     /// blocks with the mapped <see cref="TaskStopReason"/>.
     /// </summary>
+    /// <remarks>
+    /// A block is a decision about the task, not about the agent: the run is over, so the agent
+    /// returns to <see cref="AgentState.Idle"/> and can take the next task. The blocked task keeps
+    /// its <see cref="TaskStopReason"/> and detail for the board's needs-attention surface.
+    /// </remarks>
     private async Task<RunLifecycleResult> ApplyFailureAsync(
         RunOutcome outcome,
         TaskClaim claim,
@@ -822,7 +829,7 @@ public sealed class RunLifecycle(
                 return await GuardRejected(outcome, claim, "block");
             }
 
-            var agent = await UpdateAgentForFailureAsync(run, AgentState.Error, now, CancellationToken.None);
+            var agent = await UpdateAgentForFailureAsync(run, AgentState.Idle, now, CancellationToken.None);
 
             await EmitSafeAsync(
                 outcome.RunId,
@@ -958,7 +965,9 @@ public sealed class RunLifecycle(
                 return await GuardRejected(outcome, claim, "block");
             }
 
-            var agent = await UpdateAgentForFailureAsync(run, AgentState.Error, now, CancellationToken.None);
+            // The task is blocked; the run is over, so the agent is free for another task. The
+            // stop reason lives on the task row and the needs-attention surface, not on the agent.
+            var agent = await UpdateAgentForFailureAsync(run, AgentState.Idle, now, CancellationToken.None);
 
             await EmitSafeAsync(
                 outcome.RunId,
