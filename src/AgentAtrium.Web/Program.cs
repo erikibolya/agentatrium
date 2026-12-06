@@ -22,6 +22,7 @@ builder.Services.AddAtriumSupervisor(builder.Configuration);
 builder.Services.AddScoped<DashboardService>();
 builder.Services.AddScoped<IDashboardService>(services => services.GetRequiredService<DashboardService>());
 builder.Services.AddScoped<ProjectLifecycleService>();
+builder.Services.AddScoped<IProjectLifecycleService>(services => services.GetRequiredService<ProjectLifecycleService>());
 builder.Services.AddScoped<RunQueryService>();
 builder.Services.AddScoped<IRunQueryService>(services => services.GetRequiredService<RunQueryService>());
 builder.Services.AddScoped<DeskTranscriptService>();

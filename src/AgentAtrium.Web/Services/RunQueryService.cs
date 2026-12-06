@@ -130,6 +130,23 @@ public sealed class RunQueryService(
         }).ToArray();
     }
 
+    /// <summary>
+    /// Resolves the project filter header for <c>/runs?project=</c>. It queries <c>Projects</c>
+    /// directly so an archived project still resolves; an unknown id returns null.
+    /// </summary>
+    public async Task<RunHistoryProject?> GetProjectAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        return await db.Projects
+            .AsNoTracking()
+            .Where(project => project.Id == projectId)
+            .Select(project => new RunHistoryProject(project.Id, project.Name, project.ArchivedAt))
+            .SingleOrDefaultAsync(cancellationToken);
+    }
+
     public async Task<RunDetail?> GetAsync(Guid runId, CancellationToken cancellationToken = default)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);

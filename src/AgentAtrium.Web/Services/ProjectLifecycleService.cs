@@ -44,7 +44,7 @@ public sealed class ProjectLifecycleService(
     SupervisorSignal signal,
     SupervisorEvents events,
     TimeProvider time,
-    ILogger<ProjectLifecycleService> logger)
+    ILogger<ProjectLifecycleService> logger) : IProjectLifecycleService
 {
     private static readonly RunStatus[] ActiveRunStatuses =
     [
@@ -1102,7 +1102,7 @@ public sealed class ProjectLifecycleService(
         var runRows = await db.Runs
             .AsNoTracking()
             .Where(run => run.Task.ProjectId == project.Id)
-            .Select(run => new { run.Id, run.WorktreePath, run.BranchName })
+            .Select(run => new { run.Id, run.WorktreePath, run.BranchName, TaskStatus = run.Task.Status })
             .ToListAsync(cancellationToken);
 
         var approvalCount = await db.Approvals
@@ -1120,6 +1120,11 @@ public sealed class ProjectLifecycleService(
         var evidenceRoot = EvidenceRoot(project);
         var intakeRoot = IntakeRoot(project);
 
+        var branches = runRows
+            .Where(run => !string.IsNullOrWhiteSpace(run.BranchName))
+            .GroupBy(run => run.BranchName!, StringComparer.Ordinal)
+            .ToArray();
+
         return new ProjectArtifactCounts(
             Tasks: taskIds.Count,
             Runs: runRows.Count,
@@ -1127,9 +1132,10 @@ public sealed class ProjectLifecycleService(
             Approvals: approvalCount,
             Agents: agentCount,
             Worktrees: runRows.Count(run => !string.IsNullOrWhiteSpace(run.WorktreePath)),
-            Branches: runRows.Count(run => !string.IsNullOrWhiteSpace(run.BranchName)),
+            Branches: branches.Length,
             EvidenceDirectories: runRows.Count(run => Directory.Exists(Path.Combine(evidenceRoot, run.Id.ToString()))),
-            IntakeDirectories: taskIds.Count(taskId => Directory.Exists(Path.Combine(intakeRoot, taskId.ToString()))));
+            IntakeDirectories: taskIds.Count(taskId => Directory.Exists(Path.Combine(intakeRoot, taskId.ToString()))),
+            UnmergedBranches: branches.Count(branch => branch.All(run => run.TaskStatus != WorkItemStatus.Done)));
     }
 
     private async Task<List<string>> RemoveWorkspaceArtifactsAsync(
