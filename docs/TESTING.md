@@ -316,6 +316,8 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | Zoom, Fit and Back to board forward correctly; dispose destroys and releases the canvas once | `PixelOfficeViewRenderingTests.ZoomAndFit_ForwardToTheModule_AndDisposeDestroysOnce` / `BackToBoard_InvokesThePageCallback` | ✅ |
 | The toolbar and sidebar share the effective live state; a disconnected update shows offline; dispose during init releases one canvas | `PixelOfficeViewRenderingTests.StaticRender_PassesTheLiveStateToTheOfficeSidebar` / `DisconnectedUpdate_MarksTheCanvasOfflineAndStopsFurtherInterop` / `DisposeDuringInit_DestroysTheCanvasAfterInitReturns` | ✅ |
 | Office sidebar renders real counts, agents, project, OpenCode, supervisor and loop rows | `OfficeSidebarRenderingTests.RendersRealCountsAgentsProjectTaskAndSystemValues` | ✅ |
+| The office sidebar shows two same-role active runs with both agents and their own tasks | `OfficeSidebarRenderingTests.Sidebar_TwoProgrammersWithActiveRuns_RendersEachRunWithItsTask` | ✅ |
+| The board renders two same-role active runs with both task cards and agents | `HomeLiveRenderingTests.Home_TwoSameRoleActiveRuns_RenderBothTasksWithTheirAgents` | ✅ |
 | Office sidebar latest tasks show persisted run evidence, verify badges, failure, branch/commit and run links | `OfficeSidebarRenderingTests.LatestRuns_UseThePersistedRunEvidenceAndLinkToTheRunPage` | ✅ |
 | Office sidebar selection highlights the row and invokes the shared selection callback | `OfficeSidebarRenderingTests.SelectedAgent_RendersTheHighlightOnItsRowAndTheCallbackFires` | ✅ |
 | A paused board never renders the sidebar as live; empty data has explicit states | `OfficeSidebarRenderingTests.PausedReadState_NeverRendersTheSidebarAsLive` / `EmptySnapshot_RendersExplicitEmptyStatesAndNoDemoFallback` | ✅ |
@@ -388,6 +390,10 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | Run executor initial lease loss | `RunExecutorTests.Execute_InitialLeaseLoss_FailsWithoutStartingASession` | ✅ |
 | Run executor publishes Working + task title while the run is active; the lifecycle completes it to Idle once | `RunExecutorTests.ExecuteAndApply_HappyPath_ShowsTheActiveRunThenReturnsToIdle` | ✅ |
 | A retry replaces the older agent Working state and ends Idle | `RunExecutorTests.Execute_RetryOnTheSameAgent_ReplacesTheOlderWorkingStateAndEndsIdle` | ✅ |
+| Two same-role tasks that start together run on two distinct idle agents; the board/office snapshot shows each run with its own task | `RunExecutorTests.Execute_TwoSameRoleTasks_StartOnTwoIdleAgents` | ✅ |
+| A busy role member is skipped while another agent of the role is idle | `RunExecutorTests.Execute_WhenOneAgentIsBusyTheIdleAgentTakesTheRun` | ✅ |
+| When every role member is busy, the least busy agent is reused instead of the first by desk | `RunExecutorTests.Execute_WhenEveryAgentIsBusy_ReusesTheLeastBusyAgent` | ✅ |
+| A single-agent role reuses its only agent safely without clobbering the other active run's Working state | `RunExecutorTests.Execute_SingleAgentRole_ReusesTheOnlyAgentSafely` | ✅ |
 | Pre-session failures (worktree, session create, wrong directory, initial lease) never publish Working | `RunExecutorTests.Execute_WorktreeCreateFailure_PersistsTheResolvedHandleAndFails` / `Execute_UnexpectedException_MarksFailedUnexpectedAndKeepsTheWorktree` / `Execute_WrongSessionDirectory_FailsBeforePromptingAndKeepsTheWorktree` / `Execute_InitialLeaseLoss_FailsWithoutStartingASession` | ✅ |
 | Run executor heartbeat lease loss | `RunExecutorTests.Execute_HeartbeatLeaseLoss_AbortsTheHangingSession` | ✅ |
 | Run executor rejects a second active run | `RunExecutorTests.Execute_ActiveRunExists_ReturnsTypedOutcomeWithoutASecondRun` | ✅ |
