@@ -424,9 +424,10 @@ check uses the recorded run session ids (`Runs.OpenCodeSessionId`) against the O
 session endpoint. A health failure is an `opencode_unreachable` blocker because the product cannot
 prove that no agent is still writing.
 
-The shipped service messages add "or explicitly select cleanup" to these refusals. The UI maps the
-typed `ProjectLifecycleError` to the copy above and never renders that clause, because this surface
-has no cleanup switch (§5.5 step 7). The service message remains the fallback for a non-UI caller.
+The shipped service messages never invite an explicit-cleanup switch: they tell the caller to stop
+the run, loop or session and try again, because this surface has none (§5.5 step 7). The UI still
+maps the typed `ProjectLifecycleError` to the copy above so the rendered wording stays stable; the
+service message remains the fallback for a non-UI caller.
 
 ### 6.2 Archive refusal
 
