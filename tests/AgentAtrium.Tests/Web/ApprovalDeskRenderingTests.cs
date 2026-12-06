@@ -140,6 +140,25 @@ public sealed class ApprovalDeskRenderingTests
     }
 
     [Fact]
+    public async Task BeforeTheFirstRead_TheApprovalDeskCarriesTheNoReadCopyAndNoCountClaim()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+
+        await using var host = await ApprovalHost.StartAsync(snapshot, "unknown", null);
+        await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
+
+        var approval = OfficeTestSupport.Parse(Assert.Single(host.Js.Module.CallsFor("init")).Args?[1])
+            .GetProperty("approval");
+        Assert.False(approval.GetProperty("hasRead").GetBoolean());
+        Assert.Equal("unknown", approval.GetProperty("liveState").GetString());
+        Assert.Equal("Review gate — no read yet.", approval.GetProperty("copy").GetString());
+
+        Assert.Contains("Review gate — no read yet.", host.Html);
+        Assert.DoesNotContain("0 in review", host.Html, StringComparison.Ordinal);
+        Assert.DoesNotContain("data-live=\"live\"", host.Html);
+    }
+
+    [Fact]
     public async Task PausedSnapshot_KeepsTheLastGoodCountAndNeverClaimsLive()
     {
         var snapshot = OfficeTestSupport.CreateSnapshot();

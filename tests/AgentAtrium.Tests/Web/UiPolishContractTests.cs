@@ -153,7 +153,9 @@ public sealed class UiPolishContractTests
         Assert.Contains("export const DESK_WIDTH = 300;", geometry);
         Assert.Contains("export const DESK_HEIGHT = 108;", geometry);
         Assert.Contains("export const DESK_COLUMNS = 4;", geometry);
-        Assert.Contains("export const APPROVAL_HIT", geometry);
+        Assert.Contains("export const APPROVAL_MIN_Y = 680;", geometry);
+        Assert.Contains("export function approvalHitRect", geometry);
+        Assert.Contains("export function worldHeight", geometry);
         Assert.Contains("export const STATE_RINGS", geometry);
         Assert.Contains("officeHitAreas", geometry);
         Assert.Contains("Assets.load", canvas);

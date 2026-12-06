@@ -1,11 +1,12 @@
 import { Application, Assets, Container, Graphics, Rectangle, Sprite, Text, TextStyle, Texture } from "pixi.js";
 import {
-  APPROVAL_HIT,
   DESIGN_HEIGHT,
   DESIGN_WIDTH,
   DESK_HEIGHT,
   DESK_WIDTH,
   SELECTION_RING,
+  approvalCounterText,
+  approvalHitRect,
   approvalRect,
   bubbleRectAt,
   characterRectAt,
@@ -18,6 +19,7 @@ import {
   officeHitAreas,
   plaqueRectAt,
   ringFor,
+  worldHeight as worldHeightFor,
   type HitArea
 } from "./office-geometry";
 import {
@@ -104,6 +106,7 @@ type Session = {
   dotNet: DotNetLike | null;
   camera: Camera;
   fitScale: number;
+  worldHeight: number;
   hits: HitArea[];
   animations: Array<(seconds: number) => void>;
   elapsed: number;
@@ -229,6 +232,7 @@ export async function init(
     dotNet: dotNetRef ?? null,
     camera: { x: 0, y: 0, scale: 1 },
     fitScale: 1,
+    worldHeight: DESIGN_HEIGHT,
     hits: [],
     animations: [],
     elapsed: 0,
@@ -280,7 +284,15 @@ export function update(state: OfficeState): void {
   }
 
   session.state = state;
+  const nextHeight = worldHeightFor(desksOf(state).length);
+  const grew = nextHeight !== session.worldHeight;
+  if (grew) {
+    session.worldHeight = nextHeight;
+  }
   buildScene(session);
+  if (grew) {
+    fitCamera(session);
+  }
   applyCamera(session);
 }
 
@@ -515,12 +527,14 @@ function canvasPoint(canvas: HTMLCanvasElement, event: MouseEvent): { x: number;
 function fitCamera(current: Session): void {
   const width = current.app.screen.width;
   const height = current.app.screen.height;
-  const scale = fitScale(width, height);
+  const contentHeight = worldHeightFor(desksOf(current.state).length);
+  const scale = fitScale(width, height, 24, contentHeight);
 
   current.fitScale = scale;
+  current.worldHeight = contentHeight;
   current.camera.scale = scale;
   current.camera.x = (width - DESIGN_WIDTH * scale) / 2;
-  current.camera.y = (height - DESIGN_HEIGHT * scale) / 2;
+  current.camera.y = (height - contentHeight * scale) / 2;
 }
 
 function zoomAt(current: Session, screenX: number, screenY: number, factor: number): void {
@@ -544,6 +558,12 @@ function applyCamera(current: Session): void {
 function hitTest(current: Session, screenX: number, screenY: number): HitArea | null {
   const worldX = (screenX - current.camera.x) / current.camera.scale;
   const worldY = (screenY - current.camera.y) / current.camera.scale;
+  const height = worldHeightFor(desksOf(current.state).length);
+
+  if (worldX < 0 || worldX >= DESIGN_WIDTH || worldY < 0 || worldY >= height) {
+    return null;
+  }
+
   return geometryHitTest(current.hits, worldX, worldY);
 }
 
@@ -579,6 +599,12 @@ function buildScene(current: Session): void {
 }
 
 function drawShell(scene: Container, current: Session): void {
+  const height = worldHeightFor(desksOf(current.state).length);
+
+  // The base floor fills the whole grown world, so a taller roster never exposes the page
+  // background below the 1440 x 810 pack shell.
+  rect(scene, 0, 0, DESIGN_WIDTH, height, PALETTE.floorA);
+
   const shell = current.textures.get("room-shell");
   if (shell) {
     const sprite = new Sprite(shell);
@@ -587,7 +613,6 @@ function drawShell(scene: Container, current: Session): void {
     return;
   }
 
-  rect(scene, 0, 0, DESIGN_WIDTH, DESIGN_HEIGHT, PALETTE.floorA);
   rect(scene, 0, 0, DESIGN_WIDTH, 128, PALETTE.wall);
 }
 
@@ -697,11 +722,12 @@ function drawDesks(scene: Container, current: Session): void {
   const selectedSeat = selectedDesk
     ? deskSeatAt(selectedDesk.seat, desks.length)
     : null;
+  const approvalHit = approvalHitRect(desks.length);
   const bubbleFits =
     selectedDesk !== null &&
     selectedSeat !== null &&
     bubbleTextFor(selectedDesk) !== null &&
-    !intersects(bubbleRectAt(selectedSeat.x, selectedSeat.y, true), APPROVAL_HIT);
+    !intersects(bubbleRectAt(selectedSeat.x, selectedSeat.y, true), approvalHit);
   const bubbleDesk = bubbleFits ? selectedDesk : null;
 
   // Body pass first: every character, chair and desk. Plaques are a separate top layer so a
@@ -727,7 +753,7 @@ function drawDesks(scene: Container, current: Session): void {
 
   const approvalSelected = selectedTarget === "approval";
   if (current.state.approval) {
-    drawApprovalDesk(scene, current, current.state.approval, approvalSelected);
+    drawApprovalDesk(scene, current, current.state.approval, approvalSelected, desks.length);
   }
 
   const hits = officeHitAreas(
@@ -818,36 +844,75 @@ function drawStateRing(
 ): void {
   const ring = ringFor(state);
   const rect = characterRectAt(x, y);
+  const startedAt = current.elapsed / 1000;
 
   if (ring.shape === "dashed") {
-    dashedRoundedRect(scene, rect, ring.color, ring.width, ring.alpha);
+    dashedRoundedRect(scene, rect, ring.color, ring.outerWidth, ring.outerAlpha);
     return;
   }
 
   const outline = new Graphics();
   outline
     .roundRect(rect.x, rect.y, rect.width, rect.height, 6)
-    .stroke({ width: ring.width, color: ring.color, alpha: ring.alpha });
+    .stroke({ width: ring.outerWidth, color: ring.color, alpha: ring.outerAlpha });
   scene.addChild(outline);
 
-  if (ring.shape === "double") {
+  if (ring.shape === "double" && ring.innerWidth > 0) {
+    const inset = ring.outerWidth + 1;
     const inner = new Graphics();
     inner
-      .roundRect(rect.x + 3, rect.y + 3, rect.width - 6, rect.height - 6, 4)
-      .stroke({ width: 1, color: ring.color, alpha: 0.5 });
+      .roundRect(rect.x + inset, rect.y + inset, rect.width - inset * 2, rect.height - inset * 2, 4)
+      .stroke({ width: ring.innerWidth, color: ring.color, alpha: ring.innerAlpha });
     scene.addChild(inner);
+  }
 
-    if (ring.pulse === "waiting" && !current.reducedMotion) {
+  // WaitingForApproval breathes between 0.55 and 0.95 over two seconds; reduced motion keeps the
+  // resting alpha and never walks.
+  if (ring.pulse === "waiting" && !current.reducedMotion) {
+    current.animations.push((seconds) => {
+      outline.alpha = 0.55 + (Math.sin((seconds / (ring.pulseSeconds || 2)) * Math.PI * 2 - Math.PI / 2) + 1) * 0.2;
+    });
+  }
+
+  // Error: one 300 ms entry flash, then the steady 1 px outer / 2 px inner double line.
+  if (ring.pulse === "error" && ring.flashMs > 0) {
+    if (current.reducedMotion) {
+      outline.alpha = ring.outerAlpha;
+    } else {
       current.animations.push((seconds) => {
-        outline.alpha = 0.55 + (Math.sin((seconds / 2) * Math.PI * 2 - Math.PI / 2) + 1) * 0.2;
+        const progress = Math.min(1, Math.max(0, (seconds - startedAt) * 1000 / ring.flashMs));
+        outline.alpha = 1 - (1 - ring.outerAlpha) * progress;
       });
     }
   }
 
-  if (ring.shape === "dots") {
-    for (let index = 0; index < 3; index += 1) {
+  // Done: one 400 ms check draw on entry, then steady. Reduced motion draws it immediately.
+  if (ring.pulse === "done" && ring.checkMs > 0) {
+    const check = new Graphics();
+    const checkX = rect.x + rect.width - 18;
+    const checkY = rect.y + rect.height - 16;
+    check
+      .moveTo(checkX, checkY)
+      .lineTo(checkX + 4, checkY + 5)
+      .moveTo(checkX + 4, checkY + 5)
+      .lineTo(checkX + 12, checkY - 6)
+      .stroke({ width: 2, color: ring.color, alpha: 1 });
+    check.alpha = current.reducedMotion ? 1 : 0;
+    scene.addChild(check);
+
+    if (!current.reducedMotion) {
+      current.animations.push((seconds) => {
+        check.alpha = Math.min(1, Math.max(0, (seconds - startedAt) * 1000 / ring.checkMs));
+      });
+    }
+  }
+
+  // Thinking: three staggered dots above the head; the ring itself stays solid.
+  if (ring.dots > 0) {
+    for (let index = 0; index < ring.dots; index += 1) {
       const dot = new Graphics();
       dot.circle(rect.x + rect.width / 2 - 9 + index * 9, rect.y - 8, 2).fill(ring.color, 0.9);
+      dot.alpha = current.reducedMotion ? 0.8 : 1;
       scene.addChild(dot);
       if (!current.reducedMotion) {
         current.animations.push((seconds) => {
@@ -966,9 +1031,11 @@ function drawApprovalDesk(
   scene: Container,
   current: Session,
   approval: OfficeApprovalDesk,
-  selected: boolean
+  selected: boolean,
+  deskCount: number
 ): void {
-  const slot = approvalRect();
+  const slot = approvalRect(deskCount);
+  const hit = approvalHitRect(deskCount);
   const { x, y, width, height } = slot;
   const count = approval.count;
   const accent = approval.paused ? PALETTE.amber : count > 0 ? PALETTE.amber : PALETTE.slate;
@@ -998,7 +1065,10 @@ function drawApprovalDesk(
 
   label(scene, approval.label.toUpperCase(), x + width / 2, y + 50, 10, PALETTE.paper, "700", 0.5);
   label(scene, approval.subtitle.toUpperCase(), x + width / 2, y + 64, 7, "#cbd5e1", "700", 0.5);
-  label(scene, `${count}`, x + 46, y + 21, 8, "#3b2a16", "700", 0.5);
+  const counter = approvalCounterText(approval.hasRead, count);
+  if (counter !== null) {
+    label(scene, counter, x + 46, y + 21, 8, "#3b2a16", "700", 0.5);
+  }
   label(
     scene,
     truncate(approval.copy, 28),
@@ -1014,7 +1084,7 @@ function drawApprovalDesk(
     const ring = new Graphics();
     ring.name = "selection-approval";
     ring
-      .rect(APPROVAL_HIT.x, APPROVAL_HIT.y, APPROVAL_HIT.width, APPROVAL_HIT.height)
+      .rect(hit.x, hit.y, hit.width, hit.height)
       .stroke({
         width: SELECTION_RING.deskWidth,
         color: SELECTION_RING.color,

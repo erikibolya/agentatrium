@@ -57,9 +57,37 @@ export const BUBBLE_SELECTED_HEIGHT = 96;
 export const BUBBLE_NORMAL_HEIGHT = 68;
 export const BUBBLE_TAIL = 12;
 
-export const APPROVAL_SLOT: Rect = { x: 1080, y: 680, width: 300, height: 108 };
-export const APPROVAL_HIT: Rect = { x: 1072, y: 672, width: 316, height: 124 };
+// The approval desk is anchored to the bottom-right review nook. Its y is derived from the desk
+// field, never hard-coded, so a third or fourth row pushes it down instead of drawing over it
+// (docs/OFFICE_LAYOUT.md 3.1 and 7).
+export const APPROVAL_X = 1080;
+export const APPROVAL_WIDTH = 300;
+export const APPROVAL_HEIGHT = 108;
+export const APPROVAL_MIN_Y = 680;
+export const APPROVAL_GAP = 32;
+export const APPROVAL_BOTTOM_MARGIN = 130;
+
 export const MEETING_ROOM: Rect = { x: 1040, y: 128, width: 400, height: 292 };
+
+/** Bottom edge of the last desk row; 0 when the roster is empty. */
+export function deskFieldBottom(count: number): number {
+  const layout = deskLayout(count);
+  if (layout.rows === 0) {
+    return 0;
+  }
+
+  return layout.y + (layout.rows - 1) * DESK_ROW_STEP + DESK_HEIGHT;
+}
+
+/** The approval desk's y: 680 at six agents, then 32 px below the grown desk field. */
+export function approvalY(count: number): number {
+  return Math.max(APPROVAL_MIN_Y, deskFieldBottom(count) + APPROVAL_GAP);
+}
+
+/** The world height the camera must fit; 810 at six agents, taller as the desk field grows. */
+export function worldHeight(count: number): number {
+  return Math.max(DESIGN_HEIGHT, approvalY(count) + APPROVAL_BOTTOM_MARGIN);
+}
 
 export type DeskLayout = {
   x: number;
@@ -180,12 +208,20 @@ export function bubbleHitRectAt(x: number, y: number, selected: boolean): Rect {
     : { ...body, y: body.y - BUBBLE_TAIL, height: body.height + BUBBLE_TAIL };
 }
 
-export function approvalRect(): Rect {
-  return { ...APPROVAL_SLOT };
+export function approvalRect(count = 0): Rect {
+  return { x: APPROVAL_X, y: approvalY(count), width: APPROVAL_WIDTH, height: APPROVAL_HEIGHT };
 }
 
-export function approvalHitRect(): Rect {
-  return { ...APPROVAL_HIT };
+export function approvalHitRect(count = 0): Rect {
+  return { x: APPROVAL_X - 8, y: approvalY(count) - 8, width: APPROVAL_WIDTH + 16, height: APPROVAL_HEIGHT + 16 };
+}
+
+/**
+ * The canvas counter paints a numeral only after a successful read. Before the first read the
+ * exact copy is `Review gate — no read yet.`; a literal `0` beside it would invent a count.
+ */
+export function approvalCounterText(hasRead: boolean, count: number): string | null {
+  return hasRead ? `${count}` : null;
 }
 
 export function intersects(left: Rect, right: Rect): boolean {
@@ -221,8 +257,8 @@ export function bubbleHitAreaAt(id: string, x: number, y: number, selected: bool
   return { id, kind: "bubble", ...bubbleHitRectAt(x, y, selected) };
 }
 
-export function approvalHitArea(): HitArea {
-  return { id: "approval", kind: "approval", ...approvalHitRect() };
+export function approvalHitArea(count = 0): HitArea {
+  return { id: "approval", kind: "approval", ...approvalHitRect(count) };
 }
 
 export type OfficeDeskTarget = {
@@ -239,7 +275,7 @@ export type OfficeDeskTarget = {
 export function officeHitAreas(desks: ReadonlyArray<OfficeDeskTarget>, selectedId?: string | null): HitArea[] {
   const seats = deskSeats(desks.length);
   const hits: HitArea[] = [];
-  const approval = approvalHitRect();
+  const approval = approvalHitRect(desks.length);
 
   // Layer 4 (lowest): all desk cells. A lower-row cell never steals the upper row's plaque.
   desks.forEach((desk, index) => {
@@ -271,7 +307,7 @@ export function officeHitAreas(desks: ReadonlyArray<OfficeDeskTarget>, selectedI
     }
   }
 
-  hits.push(approvalHitArea());
+  hits.push(approvalHitArea(desks.length));
   return hits;
 }
 
@@ -293,18 +329,23 @@ export type Camera = {
 };
 
 /** Camera fit used by the canvas. Matches the 24 px padding in fitCamera. */
-export function fitScale(width: number, height: number, padding = 24): number {
+export function fitScale(width: number, height: number, padding = 24, contentHeight = DESIGN_HEIGHT): number {
   return Math.max(
     0.12,
-    Math.min((width - padding * 2) / DESIGN_WIDTH, (height - padding * 2) / DESIGN_HEIGHT)
+    Math.min((width - padding * 2) / DESIGN_WIDTH, (height - padding * 2) / contentHeight)
   );
 }
 
-export function centeredCamera(width: number, height: number, padding = 24): Camera {
-  const scale = fitScale(width, height, padding);
+export function centeredCamera(
+  width: number,
+  height: number,
+  padding = 24,
+  contentHeight = DESIGN_HEIGHT
+): Camera {
+  const scale = fitScale(width, height, padding, contentHeight);
   return {
     x: (width - DESIGN_WIDTH * scale) / 2,
-    y: (height - DESIGN_HEIGHT * scale) / 2,
+    y: (height - contentHeight * scale) / 2,
     scale
   };
 }
@@ -321,30 +362,44 @@ export function effectiveFontSize(designSize: number, scale: number): number {
   return Math.round(designSize * scale * 10) / 10;
 }
 
-export type RingShape = "dashed" | "solid" | "double" | "dots";
+export type RingShape = "dashed" | "solid" | "double";
 export type RingPulse = "none" | "waiting" | "error" | "done";
 
 export type StateRing = {
   state: AgentStateName;
   color: string;
+  /** Resting outer alpha; kept as the short name used by the chip documentation. */
   alpha: number;
+  /** Outer stroke width; kept as the short name used by the chip documentation. */
   width: number;
   shape: RingShape;
   pulse: RingPulse;
   label: string;
   glyph: string;
+  outerWidth: number;
+  outerAlpha: number;
+  innerWidth: number;
+  innerAlpha: number;
+  /** Staggered dots above the head (Thinking); 0 when the ring has none. */
+  dots: number;
+  /** Pulse period in seconds for WaitingForApproval; 0 when steady. */
+  pulseSeconds: number;
+  /** One entry flash in milliseconds (Error); 0 when there is none. */
+  flashMs: number;
+  /** One check-draw in milliseconds (Done); 0 when there is none. */
+  checkMs: number;
 };
 
 // docs/OFFICE_LAYOUT.md section 4.2. Thinking is violet on the floor; the chip label and glyph
 // always carry the state so a greyscale or colour-blind view stays unambiguous.
 export const STATE_RINGS: Record<AgentStateName, StateRing> = {
-  Offline: { state: "Offline", color: "#64748b", alpha: 0.55, width: 2, shape: "dashed", pulse: "none", label: "OFFLINE", glyph: "-" },
-  Idle: { state: "Idle", color: "#94a3b8", alpha: 0.4, width: 2, shape: "solid", pulse: "none", label: "IDLE", glyph: "z" },
-  Thinking: { state: "Thinking", color: "#a78bfa", alpha: 0.85, width: 2, shape: "dots", pulse: "none", label: "THINKING", glyph: "?" },
-  Working: { state: "Working", color: "#b8f36b", alpha: 0.9, width: 2, shape: "solid", pulse: "none", label: "WORKING", glyph: ">" },
-  WaitingForApproval: { state: "WaitingForApproval", color: "#fbbf24", alpha: 0.75, width: 2, shape: "double", pulse: "waiting", label: "NEEDS YOU", glyph: "!" },
-  Error: { state: "Error", color: "#f87171", alpha: 0.9, width: 2, shape: "double", pulse: "error", label: "ERROR", glyph: "x" },
-  Done: { state: "Done", color: "#34d399", alpha: 0.9, width: 2, shape: "solid", pulse: "done", label: "DONE", glyph: "+" }
+  Offline: { state: "Offline", color: "#64748b", alpha: 0.55, width: 2, shape: "dashed", pulse: "none", label: "OFFLINE", glyph: "-", outerWidth: 2, outerAlpha: 0.55, innerWidth: 0, innerAlpha: 0, dots: 0, pulseSeconds: 0, flashMs: 0, checkMs: 0 },
+  Idle: { state: "Idle", color: "#94a3b8", alpha: 0.4, width: 2, shape: "solid", pulse: "none", label: "IDLE", glyph: "z", outerWidth: 2, outerAlpha: 0.4, innerWidth: 0, innerAlpha: 0, dots: 0, pulseSeconds: 0, flashMs: 0, checkMs: 0 },
+  Thinking: { state: "Thinking", color: "#a78bfa", alpha: 0.85, width: 2, shape: "solid", pulse: "none", label: "THINKING", glyph: "?", outerWidth: 2, outerAlpha: 0.85, innerWidth: 0, innerAlpha: 0, dots: 3, pulseSeconds: 0, flashMs: 0, checkMs: 0 },
+  Working: { state: "Working", color: "#b8f36b", alpha: 0.9, width: 2, shape: "solid", pulse: "none", label: "WORKING", glyph: ">", outerWidth: 2, outerAlpha: 0.9, innerWidth: 0, innerAlpha: 0, dots: 0, pulseSeconds: 0, flashMs: 0, checkMs: 0 },
+  WaitingForApproval: { state: "WaitingForApproval", color: "#fbbf24", alpha: 0.75, width: 2, shape: "double", pulse: "waiting", label: "NEEDS YOU", glyph: "!", outerWidth: 2, outerAlpha: 0.75, innerWidth: 1, innerAlpha: 0.75, dots: 0, pulseSeconds: 2, flashMs: 0, checkMs: 0 },
+  Error: { state: "Error", color: "#f87171", alpha: 0.5, width: 1, shape: "double", pulse: "error", label: "ERROR", glyph: "x", outerWidth: 1, outerAlpha: 0.5, innerWidth: 2, innerAlpha: 0.9, dots: 0, pulseSeconds: 0, flashMs: 300, checkMs: 0 },
+  Done: { state: "Done", color: "#34d399", alpha: 0.9, width: 2, shape: "solid", pulse: "done", label: "DONE", glyph: "+", outerWidth: 2, outerAlpha: 0.9, innerWidth: 0, innerAlpha: 0, dots: 0, pulseSeconds: 0, flashMs: 0, checkMs: 400 }
 };
 
 export const RING_ORDER: AgentStateName[] = [

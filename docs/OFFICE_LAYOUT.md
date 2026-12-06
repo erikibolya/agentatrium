@@ -3,8 +3,9 @@
 Status: **layout contract for the first office slice**. This document is additive to
 [docs/OFFICE_V2_SPEC.md](OFFICE_V2_SPEC.md): the v2 spec keeps the product, art and honesty
 direction, and this document fixes the first floor's coordinates, the meeting-room copy, the
-approval desk, the status rings, the click targets and the tests that must pin them. It is a
-docs-only change; the implementation follows it in later tasks.
+approval desk, the status rings, the click targets and the tests that must pin them. The
+implementation lands with this contract; the feature-to-test inventory is in
+[docs/TESTING.md](TESTING.md).
 
 Companions: [docs/MEETING.md](MEETING.md) (the meeting room is decoration), [docs/OFFICE.md](OFFICE.md)
 (the integrated office as it is today), [docs/SPEC.md](SPEC.md) section "Office",
@@ -582,11 +583,14 @@ them without guessing.
 2. **"3 x 2 pod".** `OFFICE_V2_SPEC.md` section 4.3's 196 x 80 cell, 24 gap, 128 row gap and 64 pod
    gap are not the implemented layout. The four-column grid in section 1 wins; the one-desk-per-agent
    invariant in section 4.1 is the higher rule.
-3. **Approval desk and per-state rings are not implemented yet.** They are contract items in sections
-   3 and 4. Until the tests exist, the floor has only the selection ring and no review gate.
-4. **Hit-test overlap.** The current single desk rect (`x - 8, y - 64, 316, 182`) overlaps the next
-   row; the layer rule in section 5 is the fix. Do not "fix" it by hiding the second row or by
-   shrinking the plaque.
+3. **Approval desk and per-state rings are implemented.** `OfficeFloor.BuildApprovalDesk`,
+   `OfficeDisplay` and `web/src/office-geometry.ts`/`office-pixel.ts` carry the contract; pinned by
+   `ApprovalDeskRenderingTests`, `OfficeRingContractTests` and `web/test/office-geometry.test.mjs`
+   (see `docs/TESTING.md`). The approval desk's y is derived from the desk field (section 3.1), so a
+   third row pushes it down instead of drawing over it.
+4. **Hit-test overlap is fixed.** The layered targets in section 5 replace the single desk rect;
+   the 12-agent geometry test proves every plaque and desk cell still resolves to its agent with no
+   approval overlap at 1024 and 1440.
 5. **Meeting copy.** The canvas has `MEETING · DECORATION`; the exact accessible sentence and the
    `Rooms are decoration. Coordination happens in tasks and review.` legend are still required by
    `MEETING.md`. The compact literal is allowed at Fit; the full copy belongs in the DOM.

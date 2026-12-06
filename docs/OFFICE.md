@@ -83,8 +83,9 @@ evidence separately from `TaskCard.LatestRun`.
 - The scene contains a lounge (bookshelf, sofa, coffee table, plant), a kitchen (counter, coffee
   machine, fridge, vending machine, water cooler), a recreation corner with a table-tennis table,
   a meeting room and plants. The meeting room is visibly labelled
-  `MEETING · DECORATION`, with a `Meeting room · decoration` legend in the view chrome and an
-  accessible decoration note.
+  `MEETING · DECORATION`, with the required legend `Rooms are decoration. Coordination happens in
+  tasks and review.` in the view chrome and an accessible decoration note. The room has no hit
+  target and never becomes a meeting record.
 - **Exactly one desk per agent, no empty desks.** Desks are ordered by `AgentCard.DeskIndex` and
   laid out in up to four columns; the grid wraps into another row as the roster grows (8 agents =
   2 rows, 12 agents = 3 rows). There is no decorative empty desk row and no `OPEN DESK` card.
@@ -104,6 +105,27 @@ evidence separately from `TaskCard.LatestRun`.
 - Selected agents get a pulsing lime ring, a marker and an accessible selection strip with the
   persisted task (or `No current task`). Clicking the canvas or the sidebar selects the same shared
   agent. The canvas never invents a task title, run result, meeting or work state.
+- **Approval desk.** The bottom-right review nook carries the shared human review gate, not an
+  agent desk. Its only source is `Snapshot.Tasks.Count(Status == Review)` from the same snapshot as
+  the board; the copy is `{N} in review` above zero, `No tasks in review.` at zero, and the exact
+  paused/offline/no-read variants. The desk is anchored 32 px below the grown desk field
+  (`y = max(680, deskFieldBottom + 32)`) and the world height grows to `max(810, y + 130)`, so a
+  third or fourth desk row pushes it down instead of drawing over it. A click or `Enter` selects
+  the desk and offers `Open board review`; it never approves, rejects, merges, writes or
+  auto-selects a task. The canvas hides the numeral when no read has completed.
+- **State rings.** Every persisted `AgentState` has one documented ring around the character and
+  one chip label/glyph: Offline is a dashed grey ring, Idle a low-alpha grey ring, Thinking violet
+  with three staggered dots, Working lime, WaitingForApproval amber with a 2 s double-line pulse,
+  Error a 1 px/50% outer plus 2 px inner line with one 300 ms entry flash, and Done green with one
+  400 ms check draw. The lime selection ring is drawn last and stays on top; reduced motion freezes
+  every pulse, flash and check at its resting frame. The chip label, glyph, pose and DOM state word
+  always carry the state, so it is never colour-only.
+- **Hit targets.** Desk, plaque, chip, character and selected bubble are separate half-open,
+  layer-ordered rects; the plaque wins over a lower-row character, and the approval desk wins over
+  anything behind it. The meeting room and unused seats have no target.
+- **Type floor.** The 1440 x 810 floor is a spatial overview. The v1 12 px canvas-type floor was
+  retired with the shorter 26 px design font; at the 1024 fit the 10 px plaque type is about 6 px.
+  The `sr-only` roster and the sidebar are the readable text surface, per `OFFICE_LAYOUT.md` 6.1.
 - Wheel zoom, drag pan, Fit, +/− and resize are handled by the module. The canvas starts fitted.
 
 ## Real data only
@@ -151,6 +173,16 @@ refresh reaches the scene without a new snapshot.
   the roster, deterministic idle plans, idle reset on state epoch, paired table tennis only with a
   second idle agent, solo activities, non-idle agents at their desks with persisted state, no
   invented task/run/meeting payload, and the meeting decoration label.
+- `ApprovalDeskRenderingTests` — the approval desk is not an agent desk for 0/1/6/12 agents, the
+  six-agent floor renders six desks plus one approval desk and the meeting record, the review count
+  is `Review` tasks only (0 and 3), the exact empty/paused/offline/no-read copy, the no-read payload
+  hides the numeral, and the click selects and opens the board without writing.
+- `OfficeRingContractTests` — every `AgentState` has its documented ring, chip label and glyph, the
+  ring legend renders in the sidebar, and the lime selection ring stays on top.
+- `web/test/office-geometry.test.mjs` — the six slot rectangles, the plaque/character/desk hit
+  order, the 12-agent approval-desk growth and disjoint hits at 1024/1440, the non-clickable
+  meeting room and empty seats, the bubble suppression, the seven ring contracts including the
+  Error flash and Done check, and the documented retirement of the 12 px canvas type floor.
 - `HomeDeskNavigationTests`, `DeskTranscriptServiceTests`, `DeskTranscriptClientTests` and
   `DeskViewRenderingTests` — the live desk navigation, persisted session read, transcript
   projection, honest offline/error/no-run/no-session states and bounded polling.

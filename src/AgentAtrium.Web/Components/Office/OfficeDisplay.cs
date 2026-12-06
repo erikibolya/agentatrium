@@ -6,8 +6,8 @@ namespace AgentAtrium.Web.Components.Office;
 /// <summary>
 /// Labels and Tailwind tone classes shared by the office sidebar. The canvas keeps its own pixel
 /// palette in <c>office-pixel.ts</c>; these classes are only for the HTML chrome around it.
-/// Cyan is the brand and selection accent, lime means working/healthy, pink covers review and
-/// thinking, amber needs a human and red is a failure.
+/// Cyan is the brand and selection accent, lime means working/healthy, violet is thinking, pink is
+/// the board's review chrome, amber needs a human and red is a failure.
 /// </summary>
 public static class OfficeDisplay
 {
