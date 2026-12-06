@@ -194,6 +194,58 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_OpenCodeCard_AfterAStreamFailure_SaysStreamOfflineAndNeverLive()
+    {
+        // The API is reachable but the SSE stream has just failed. The last known session still
+        // renders, but every surface must say the stream is offline and must not claim "live".
+        var staleSession = new OpenCodeLiveSession(
+            "ses_stream_failed",
+            "Read the failing test",
+            "/srv/dev/agentatrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: false,
+            IsReasoning: false,
+            LastEventAt: Now.AddSeconds(-30),
+            Connected: false,
+            CostUsd: 0.12m,
+            InputTokens: 500,
+            OutputTokens: 40,
+            Tools: [new OpenCodeLiveTool("bash", "running", "call_bash", Now.AddSeconds(-30))],
+            EventCount: 6);
+
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Persisted board task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Plan the loop")],
+            latestRun: null) with
+        {
+            OpenCode = new OpenCodeHealth(true, "1.4.2", "OpenCode API reachable"),
+            SessionCount = 1,
+            LiveSessions = [staleSession],
+            OpenCodeStreamConnected = false
+        };
+
+        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"opencode-stream-state\"", html);
+        Assert.Contains("data-connected=\"false\"", html);
+        Assert.Contains("stream offline", rendered);
+        Assert.DoesNotContain("stream live", rendered);
+
+        // The last known session is shown honestly, marked disconnected, with its title and
+        // current tool, not hidden as if it never existed and not presented as live.
+        Assert.Contains("data-testid=\"opencode-session\"", html);
+        Assert.Contains("data-session-id=\"ses_stream_failed\"", html);
+        Assert.Contains("Read the failing test", rendered);
+        Assert.Contains("bash · running", rendered);
+        Assert.Contains("data-tool-status=\"running\"", html);
+        Assert.DoesNotContain("data-testid=\"opencode-offline\"", html);
+    }
+
+    [Fact]
     public async Task Home_ProjectSwitcher_ListsEveryProjectAndLoadsTheSelectedBoard()
     {
         var projectA = Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");

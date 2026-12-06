@@ -283,6 +283,53 @@ public sealed class OfficeSidebarRenderingTests
     }
 
     [Fact]
+    public async Task StreamFailure_MarksTheOfficeSessionOfflineAndNeverClaimsLive()
+    {
+        var staleSession = new OpenCodeLiveSession(
+            "ses_office_failed",
+            "Wire the event pipeline",
+            "/srv/dev/agentatrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: false,
+            IsReasoning: false,
+            LastEventAt: OfficeTestSupport.Now.AddSeconds(-20),
+            Connected: false,
+            CostUsd: 0.2m,
+            InputTokens: 400,
+            OutputTokens: 30,
+            Tools: [new OpenCodeLiveTool("bash", "running", "call_bash", OfficeTestSupport.Now.AddSeconds(-20))],
+            EventCount: 5);
+        var snapshot = OfficeTestSupport.CreateSnapshot() with
+        {
+            SessionCount = 1,
+            LiveSessions = [staleSession],
+            OpenCodeStreamConnected = false
+        };
+
+        await using var host = await OfficeSidebarHost.StartAsync(
+            snapshot,
+            snapshot.Agents[0].Id,
+            liveState: "live",
+            snapshotAt: OfficeTestSupport.Now);
+        var html = host.Html;
+
+        Assert.Contains("stream offline", html);
+        Assert.DoesNotContain("stream live", html);
+
+        // The last known session and its tool stay visible, but the row is marked disconnected
+        // by the same projection that the board card reads.
+        Assert.Contains("data-testid=\"office-opencode-session\"", html);
+        Assert.Contains("data-session-id=\"ses_office_failed\"", html);
+        Assert.Contains("data-connected=\"false\"", html);
+        Assert.Contains("Wire the event pipeline", html);
+        Assert.Contains("bash · running", html);
+        Assert.Contains("data-tool-status=\"running\"", html);
+        Assert.DoesNotContain("data-testid=\"office-opencode-offline\"", html);
+    }
+
+    [Fact]
     public async Task PausedReadState_NeverRendersTheSidebarAsLive()
     {
         var snapshot = OfficeTestSupport.CreateSnapshot();
