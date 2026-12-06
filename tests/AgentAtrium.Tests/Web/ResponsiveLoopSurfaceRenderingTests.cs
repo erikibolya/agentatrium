@@ -155,8 +155,8 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
     /// <summary>
     /// The real Board and Office page (both render <see cref="Home"/>) at a narrow viewport:
     /// the desktop sidebar is present but CSS-hidden below lg, and the mounted drawer is the
-    /// reachable control surface. The drawer and the desktop panel read the same row, and a
-    /// concurrency save made through the narrow surface is visible to a fresh desktop render.
+    /// reachable control surface. The drawer and the desktop panel read the same persisted loop
+    /// row and show the roster-derived capacity read-only; no global concurrency control remains.
     /// </summary>
     [Theory]
     [InlineData("board")]

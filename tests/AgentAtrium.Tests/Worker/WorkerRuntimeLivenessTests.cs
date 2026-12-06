@@ -150,6 +150,49 @@ public sealed class WorkerRuntimeLivenessTests
     }
 
     [Fact]
+    public async Task StartOptions_ReplaceTheConstructorLaneWidthForTheSavedConfig()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new BlockingOpenCodeExecutor();
+        // The constructor default keeps the worker serial while the saved config asks for two
+        // lanes; StartAsync must use the per-start options a host derives from WorkerConfig.
+        var constructorOptions = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 1
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, constructorOptions);
+        await runtime.StartAsync(
+            new WorkerConfig
+            {
+                ServerUrl = "https://atrium.test",
+                Token = "token",
+                RepoRoot = directory.Path,
+                HeartbeatSeconds = 60,
+                OpenCodeConcurrency = 2
+            },
+            WorkerCommandRuntimeOptions.FromConfig(new WorkerConfig { OpenCodeConcurrency = 2 }));
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var first = api.Enqueue(WorkerCommandKinds.OpenCodeCreateSession, """{"directory":"/one","title":"one"}""");
+        var second = api.Enqueue(WorkerCommandKinds.OpenCodeCreateSession, """{"directory":"/two","title":"two"}""");
+
+        await executor.WaitForStartedAsync(2).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, executor.MaxActive);
+
+        executor.ReleaseAll();
+        await api.WaitForResultAsync(first.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        await api.WaitForResultAsync(second.Id).WaitAsync(TimeSpan.FromSeconds(5));
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public void WorkerCommandTimeouts_MapKindsToTheSharedServerDeadlines()
     {
         var now = new DateTimeOffset(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);

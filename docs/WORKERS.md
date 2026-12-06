@@ -71,8 +71,13 @@ The `opencode.*` width is a worker-side ceiling, not a second supervisor limit. 
 still decides how many agents may run in parallel; the lane only has to be wide enough not to
 serialize them. The default of eight covers a normal atrium roster. A floor with more than eight
 simultaneously running agents should register another worker rather than raise the lane past the
-worker's local OpenCode capacity. A worker with a smaller OpenCode box can lower the value with
-`WorkerCommandRuntimeOptions.OpenCodeConcurrency` in its own host.
+worker's local OpenCode capacity.
+
+The width is a real worker setting, not a code constant: **OpenCode lanes** in the tray settings
+(or `OpenCodeConcurrency` in `%APPDATA%\AgentAtrium\worker.json`) is passed to the runtime when the
+worker starts and applies on the next **Save & start**. The value is clamped to 1..64. Embedded
+hosts can pass `WorkerCommandRuntimeOptions` to `WorkerRuntime.StartAsync` or its constructor; a
+worker with a smaller OpenCode box lowers the value there instead of serializing agents.
 
 Every command also has an explicit deadline. `WorkerCommandTimeouts` in `AgentAtrium.Core` is the
 single source of truth used by both the server waiters and the worker:

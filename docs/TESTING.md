@@ -419,6 +419,7 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | A review-gate change made on the narrow surface is visible to a fresh desktop panel | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_TogglesTheReviewGateAndClosesBackToTheTrigger` | ✅ |
 | A key that is not Escape leaves the narrow dialog open | `ResponsiveLoopSurfaceRenderingTests.HomePage_NarrowViewport_ExposesTheLoopControlsAndRosterCapacity` | ✅ |
 | The worker OpenCode lane runs two commands at once when its concurrency is above one | `WorkerRuntimeLivenessTests.OpenCodeLane_RunsTwoCommandsConcurrently_WhenCapacityAllows` | ✅ |
+| The saved worker config carries the OpenCode lane width, and a per-start option overrides the constructor default | `WorkerCoreTests.WorkerConfigStore_RoundTripsTheConfigAndFallsBackOnMalformedJson` / `WorkerRuntimeOptions_FromConfig_CarriesAndClampsTheOpenCodeLaneWidth` / `WorkerRuntimeLivenessTests.StartOptions_ReplaceTheConstructorLaneWidthForTheSavedConfig` | ✅ |
 | The narrow drawer starts, pauses and resumes a loop from the rendered buttons | `ResponsiveLoopSurfaceRenderingTests.NarrowDrawer_StartsAStoppedLoopAndExposesPauseAndStopOnceRunning` | ✅ |
 | The narrow surface uses prefixed selectors and is `lg:hidden` from 360-1023 px | `UiPolishContractTests.NarrowScreens_ExposeTheLoopDrawerWithoutChangingTheDesktopSidebar` / `NarrowScreens_AreHiddenFromLgUpByTheGeneratedUtility` | ✅ |
 | Loop HTTP endpoints return the same state as the persisted row | `LoopApiTests.StartPauseResumeStop_ReturnsTheSameStateAsTheDatabase` | ✅ |

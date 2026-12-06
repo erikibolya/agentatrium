@@ -44,4 +44,18 @@ public sealed class WorkerCommandRuntimeOptions
 
     /// <summary>Maximum commands queued ahead of a lane's execution slots.</summary>
     public int LaneQueueCapacity { get; init; } = 16;
+
+    /// <summary>
+    /// Builds the runtime options a worker host should use for a saved configuration. The OpenCode
+    /// lane is the only knob the worker exposes today; it stays within 1..64 so a typo cannot
+    /// allocate an unbounded number of consumers.
+    /// </summary>
+    public static WorkerCommandRuntimeOptions FromConfig(WorkerConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return new WorkerCommandRuntimeOptions
+        {
+            OpenCodeConcurrency = Math.Clamp(config.OpenCodeConcurrency, 1, 64)
+        };
+    }
 }

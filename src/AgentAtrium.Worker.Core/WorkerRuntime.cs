@@ -45,7 +45,8 @@ public sealed class WorkerRuntime : IAsyncDisposable
 
     private readonly Func<WorkerConfig, IWorkerApiClient> _clientFactory;
     private readonly Func<WorkerConfig, IWorkerCommandExecutor>? _executorFactory;
-    private readonly WorkerCommandRuntimeOptions _options;
+    private readonly WorkerCommandRuntimeOptions _defaultOptions;
+    private WorkerCommandRuntimeOptions _options;
     private readonly SemaphoreSlim _beatGate = new(1, 1);
     private readonly object _statusGate = new();
     private readonly object _activeGate = new();
@@ -68,7 +69,8 @@ public sealed class WorkerRuntime : IAsyncDisposable
     {
         _clientFactory = clientFactory ?? WorkerApiClient.Create;
         _executorFactory = executorFactory;
-        _options = options ?? WorkerCommandRuntimeOptions.Default;
+        _defaultOptions = options ?? WorkerCommandRuntimeOptions.Default;
+        _options = _defaultOptions;
         Status = new WorkerRuntimeStatus(WorkerRuntimeState.Stopped, "Not connected.");
     }
 
@@ -76,10 +78,16 @@ public sealed class WorkerRuntime : IAsyncDisposable
 
     public WorkerRuntimeStatus Status { get; private set; }
 
-    public async Task StartAsync(WorkerConfig config, CancellationToken cancellationToken = default)
+    public async Task StartAsync(
+        WorkerConfig config,
+        WorkerCommandRuntimeOptions? runtimeOptions = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(config);
         await StopAsync();
+        // A host can hand over per-start options (for example the saved lane width); the
+        // constructor options remain the fallback for tests and embedded runtimes.
+        _options = runtimeOptions ?? _defaultOptions;
         _acceptStatus = true;
         _config = config.Clone();
 
