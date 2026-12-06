@@ -34,4 +34,10 @@ public sealed record TaskPromptInput
 
     /// <summary>Previous verify stderr or reviewer feedback. Rendered verbatim as a UTF-8 4 KB tail only when <see cref="Attempt"/> is greater than 1.</summary>
     public string? PreviousFeedback { get; init; }
+
+    /// <summary>
+    /// Extra autonomy guardrails, rendered only for a task linked to an autonomy session. A normal
+    /// task leaves this null and its prompt is byte-identical to the pre-autonomy output.
+    /// </summary>
+    public string? AutonomyRules { get; init; }
 }
