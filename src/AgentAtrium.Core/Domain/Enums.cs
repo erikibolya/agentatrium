@@ -79,7 +79,10 @@ public enum TaskStopReason
     InfrastructureFailed,
 
     /// <summary>Autonomous review could not merge the approved run; a human must resolve the branch.</summary>
-    ReviewMergeFailed
+    ReviewMergeFailed,
+
+    /// <summary>An autonomy goal returned a multi-task plan; the proposal was rejected.</summary>
+    AutonomyMultiTaskRejected
 }
 
 /// <summary>

@@ -1438,7 +1438,10 @@ public sealed class RunExecutor(
                 PreviousFailureReason = previousReviewFeedback is null
                     ? previous?.FailureReason
                     : "ReviewRejected",
-                PreviousFeedback = previousReviewFeedback ?? previous?.Feedback
+                PreviousFeedback = previousReviewFeedback ?? previous?.Feedback,
+                AutonomyRules = task.AutonomySessionId is null
+                    ? null
+                    : AutonomyPrompt.Rules
             });
 
             return new PromptResult(text, null);

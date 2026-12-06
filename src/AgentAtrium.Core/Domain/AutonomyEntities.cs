@@ -38,6 +38,21 @@ public sealed class AutonomySchedule
     public AutonomyWeekday DaysOfWeek { get; set; } = AutonomyWeekday.None;
 
     /// <summary>
+    /// How long one occurrence may run. The session window is
+    /// <c>[ScheduledFor, ScheduledFor + DurationMinutes]</c>; a late start never extends it.
+    /// </summary>
+    public int DurationMinutes { get; set; } = 60;
+
+    /// <summary>
+    /// The maximum number of proposals a session from this schedule may submit. Zero disables the
+    /// proposal pass while still allowing the session to run human work.
+    /// </summary>
+    public int MaxProposals { get; set; } = 1;
+
+    /// <summary>The hard session spend cap in USD. Zero allows no model spend; negative is invalid.</summary>
+    public decimal BudgetCapUsd { get; set; } = 25m;
+
+    /// <summary>
     /// A disabled schedule keeps its history but produces no new occurrences. The calculator is
     /// pure and does not read this flag; the caller decides whether to resolve a disabled schedule.
     /// </summary>
@@ -74,6 +89,21 @@ public sealed class AutonomySession
     public AutonomySessionStatus Status { get; set; } = AutonomySessionStatus.Planned;
     public string Objective { get; set; } = string.Empty;
 
+    /// <summary>The typed reason a session reached a terminal state, or null while it is active.</summary>
+    public AutonomyStopReason? StopReason { get; set; }
+
+    /// <summary>
+    /// Exclusive end of the session window. It is derived from the occurrence and the schedule
+    /// duration, never from a late start, so a late tick shortens the window.
+    /// </summary>
+    public DateTimeOffset? EndsAt { get; set; }
+
+    /// <summary>Snapshot of the effective proposal cap for this session.</summary>
+    public int MaxProposals { get; set; } = 1;
+
+    /// <summary>Snapshot of the effective session budget cap in USD.</summary>
+    public decimal BudgetCapUsd { get; set; } = 25m;
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? EndedAt { get; set; }
@@ -88,14 +118,18 @@ public sealed class AutonomySession
 }
 
 /// <summary>
-/// The single proposal an autonomy session submits for a decision. The session id is unique, so a
-/// retried session submit cannot create a second proposal.
+/// One proposal an autonomy session submits for a decision. <see cref="Ordinal"/> is 1-based and
+/// unique inside the session, so a retried submit at the same ordinal is rejected while a session
+/// may still submit up to its <see cref="AutonomySession.MaxProposals"/>.
 /// </summary>
 public sealed class AutonomyProposal
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid SessionId { get; set; }
     public AutonomySession Session { get; set; } = null!;
+
+    /// <summary>1-based order inside the session; the session id plus ordinal is unique.</summary>
+    public int Ordinal { get; set; } = 1;
 
     public string Title { get; set; } = string.Empty;
     public string Summary { get; set; } = string.Empty;

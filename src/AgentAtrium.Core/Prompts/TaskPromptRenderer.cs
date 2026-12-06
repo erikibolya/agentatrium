@@ -62,6 +62,7 @@ public static class TaskPromptRenderer
             Add(lines);
         }
 
+        AddAutonomyGuardrails(lines, input.AutonomyRules);
         AddVisualEvidence(lines, evidence);
         Add(lines);
         AddVerifyCommand(lines, input.VerifyCommand);
@@ -105,6 +106,20 @@ public static class TaskPromptRenderer
         Add(lines, fence);
         Add(lines, tail.Text);
         Add(lines, fence);
+    }
+
+    private static void AddAutonomyGuardrails(List<string> lines, string? rules)
+    {
+        var cleaned = Clean(rules);
+        if (cleaned.Length == 0)
+        {
+            return;
+        }
+
+        Add(lines, "## Autonomy guardrails");
+        Add(lines);
+        Add(lines, cleaned);
+        Add(lines);
     }
 
     private static void AddVisualEvidence(List<string> lines, string evidence)
