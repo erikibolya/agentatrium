@@ -403,6 +403,63 @@ public sealed class OfficeSidebarRenderingTests
         Assert.DoesNotContain("Demo", html, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task Sidebar_TwoProgrammersWithActiveRuns_RendersEachRunWithItsTask()
+    {
+        var agents = OfficeTestSupport.CreateAgents().ToList();
+        var tasks = OfficeTestSupport.CreateTasks().ToList();
+        var miloIndex = agents.FindIndex(agent => agent.Name == "Milo");
+        var solIndex = agents.FindIndex(agent => agent.Name == "Sol");
+
+        // Sol now runs an independent task while Milo keeps his. The sidebar must show both
+        // active runs with their own task, not collapse them into one desk.
+        agents[solIndex] = agents[solIndex] with
+        {
+            State = AgentState.Working,
+            CurrentTask = "Build the second marker"
+        };
+        var solTask = new TaskCard(
+            Guid.NewGuid(),
+            "Build the second marker",
+            "Programmer",
+            WorkItemStatus.Running,
+            1,
+            "Sol",
+            "SO",
+            "#f472b6",
+            OfficeTestSupport.Now.AddMinutes(-1),
+            "The second active run.",
+            OfficeTestSupport.Now.AddMinutes(-30),
+            new TaskRunEvidence(
+                Guid.NewGuid(),
+                RunStatus.Running,
+                1,
+                null,
+                null,
+                null,
+                null,
+                0m,
+                OfficeTestSupport.Now.AddMinutes(-1),
+                null));
+        tasks.Add(solTask);
+
+        var snapshot = OfficeTestSupport.CreateSnapshot(agents: agents, tasks: tasks);
+        await using var host = await OfficeSidebarHost.StartAsync(
+            snapshot,
+            agents[solIndex].Id,
+            liveState: "live",
+            snapshotAt: OfficeTestSupport.Now);
+        var html = host.Html;
+
+        Assert.Contains($"data-agent-id=\"{agents[miloIndex].Id}\"", html);
+        Assert.Contains($"data-agent-id=\"{agents[solIndex].Id}\"", html);
+        Assert.Contains("title=\"Wire the OpenCode event stream\"", html);
+        Assert.Contains("title=\"Build the second marker\"", html);
+        Assert.Contains(">Working<", html);
+        Assert.Contains("Build the second marker", html);
+        Assert.Contains("Sol", html);
+    }
+
     private static void AssertStat(string html, string stat, string value)
     {
         var index = html.IndexOf($"data-stat=\"{stat}\"", StringComparison.Ordinal);

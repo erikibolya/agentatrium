@@ -680,7 +680,7 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
-    public async Task Apply_FailureAtMaxAttempts_BlocksWithTheMappedReasonAndSetsAgentError()
+    public async Task Apply_FailureAtMaxAttempts_BlocksWithTheMappedReasonAndLeavesTheAgentIdle()
     {
         var graph = await SeedGraphAsync(maxAttempts: 1);
         var claim = await ClaimAsync(graph);
@@ -710,7 +710,9 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Null(task.LeaseUntil);
 
         var agent = await ReadAgentAsync(graph.Agent.Id);
-        Assert.Equal(AgentState.Error, agent.State);
+        // The block is the task's outcome; the finished run leaves the agent available for the
+        // next task instead of painting the whole office broken.
+        Assert.Equal(AgentState.Idle, agent.State);
         Assert.Null(agent.CurrentTask);
         Assert.Equal(Clock, agent.StateChangedAt);
         Assert.Equal(SeedCost + 0.4m, agent.CostToday);
@@ -803,7 +805,8 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Contains("opencode.createSession", task.StopDetail, StringComparison.Ordinal);
 
         var agent = await ReadAgentAsync(graph.Agent.Id);
-        Assert.Equal(AgentState.Error, agent.State);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
     }
 
     [Fact]

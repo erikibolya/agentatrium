@@ -402,6 +402,7 @@ public sealed class OfficeV2LiveDeskAcceptanceTests
             services.AddSingleton<IRunQueryService>(new EmptyRunQueryService());
             services.AddSingleton<ITaskIntakeService>(new StubIntakeService());
             services.AddSingleton<ITaskService>(new StubTaskService());
+            services.AddSingleton<AgentAtrium.Web.Services.ITaskRetryService>(new StubTaskRetryService());
             services.AddSingleton<IProjectDirectory>(new EmptyProjectDirectory());
             services.AddSingleton(transcriptService);
             OfficeTestSupport.AddLoopServices(services);

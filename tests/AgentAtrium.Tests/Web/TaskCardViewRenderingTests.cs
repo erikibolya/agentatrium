@@ -241,6 +241,25 @@ public sealed class TaskCardViewRenderingTests
         Assert.Contains("From goal · Vrchní menu", childHtml);
     }
 
+    [Fact]
+    public async Task BlockedRow_ShowsThePersistedStopReasonAndDetail()
+    {
+        var blocked = BuildTask(null) with
+        {
+            Status = WorkItemStatus.Blocked,
+            StopReason = TaskStopReason.MaxAttempts,
+            StopDetail = "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human."
+        };
+
+        var html = await RenderRowAsync(blocked);
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"task-stop-reason\"", html);
+        Assert.Contains("Attempt budget exhausted", rendered);
+        Assert.Contains("data-task-status=\"Blocked\"", html);
+        Assert.Contains("needs a human", rendered);
+    }
+
     private static async Task<string> RenderRowAsync(TaskCard task)
     {
         var services = new ServiceCollection();
