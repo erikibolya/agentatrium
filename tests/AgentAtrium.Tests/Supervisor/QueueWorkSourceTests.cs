@@ -77,6 +77,16 @@ public sealed class QueueWorkSourceTests(PostgresFixture fixture) : DatabaseTest
             var now = DateTimeOffset.UtcNow;
             for (var index = 1; index <= 4; index++)
             {
+                db.Agents.Add(new AgentInstance
+                {
+                    ProjectId = graph.Project.Id,
+                    RoleId = graph.Role.Id,
+                    DisplayName = $"Queue Spare {index}",
+                    Initials = $"QS{index}",
+                    Color = "#ffffff",
+                    DeskIndex = index
+                });
+
                 db.TaskItems.Add(new TaskItem
                 {
                     ProjectId = graph.Project.Id,

@@ -69,7 +69,8 @@ public sealed class SupervisorLoop(
     /// <summary>
     /// The shared claim/in-flight coordinator. The worker starts several
     /// <see cref="ExecuteOnceAsync"/> pipelines through this instance; a direct loop call without
-    /// DI still gets a usable coordinator with the documented default limit.
+    /// DI still gets a usable coordinator with the conservative one-slot default until the worker
+    /// applies the roster capacity.
     /// </summary>
     public SupervisorRunCoordinator Coordinator { get; } =
         coordinator ?? new SupervisorRunCoordinator(state);
@@ -172,15 +173,16 @@ public sealed class SupervisorLoop(
                 return LoopOutcome.Idle;
             }
 
-            // The worker never starts more pipelines than the limit, but a direct caller or a
-            // stale burst can. Returning NoWork here never mistakes a busy pool for an empty queue.
-            if (Coordinator.ActiveCount >= Coordinator.MaxConcurrentRuns)
+            // The worker never opens more pipelines than the roster capacity, but a direct caller
+            // or a stale burst can. Returning NoWork here never mistakes a busy pool for an empty
+            // queue. The queue still enforces the per-role and per-agent limits atomically.
+            if (Coordinator.ActiveCount >= Coordinator.Capacity)
             {
                 logger.LogDebug(
-                    "Project {ProjectId} already has {ActiveCount} of {Limit} supervisor pipelines in flight; not claiming another.",
+                    "Project {ProjectId} already has {ActiveCount} of {Capacity} supervisor pipelines in flight; not claiming another.",
                     projectId,
                     Coordinator.ActiveCount,
-                    Coordinator.MaxConcurrentRuns);
+                    Coordinator.Capacity);
                 return LoopOutcome.NoWork;
             }
 
@@ -208,13 +210,13 @@ public sealed class SupervisorLoop(
                 reviewToAdvance = null;
             }
 
-            if (reviewToAdvance is null && Coordinator.ActiveCount >= Coordinator.MaxConcurrentRuns)
+            if (reviewToAdvance is null && Coordinator.ActiveCount >= Coordinator.Capacity)
             {
                 logger.LogDebug(
-                    "Project {ProjectId} already has {ActiveCount} of {Limit} supervisor pipelines in flight; not claiming another.",
+                    "Project {ProjectId} already has {ActiveCount} of {Capacity} supervisor pipelines in flight; not claiming another.",
                     projectId,
                     Coordinator.ActiveCount,
-                    Coordinator.MaxConcurrentRuns);
+                    Coordinator.Capacity);
                 return LoopOutcome.NoWork;
             }
 

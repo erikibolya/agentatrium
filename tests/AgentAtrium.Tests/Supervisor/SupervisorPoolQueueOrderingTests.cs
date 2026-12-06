@@ -40,7 +40,7 @@ public sealed class SupervisorPoolQueueOrderingTests(PostgresFixture fixture) : 
 
         var time = new ManualTimeProvider(Now);
         var state = new SupervisorState(time);
-        var options = new SupervisorOptions { WorkerId = WorkerId, MaxConcurrentRuns = 3 };
+        var options = new SupervisorOptions { WorkerId = WorkerId };
         var factory = Database.CreateFactory();
         var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
         var executor = new RunPersistingGatedExecutor(factory, graph.Agent.Id, time);
@@ -77,7 +77,8 @@ public sealed class SupervisorPoolQueueOrderingTests(PostgresFixture fixture) : 
             new AgentStateReconciler(factory, time, NullLogger<AgentStateReconciler>.Instance),
             Options.Create(options),
             time,
-            NullLogger<SupervisorWorker>.Instance);
+            NullLogger<SupervisorWorker>.Instance,
+            new FixedSupervisorCapacity(3));
 
         // Pass one: three free slots claim the two independent tasks and the first scoped task.
         // The dependent task cannot overtake its Running dependency, and the later same-scope task
@@ -161,6 +162,18 @@ public sealed class SupervisorPoolQueueOrderingTests(PostgresFixture fixture) : 
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
         graph.Task.Status = WorkItemStatus.Done;
+        for (var index = 1; index <= 2; index++)
+        {
+            db.Agents.Add(new AgentInstance
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                DisplayName = $"Pool Agent {index}",
+                Initials = $"P{index}",
+                Color = "#ffffff",
+                DeskIndex = index
+            });
+        }
 
         db.ProjectLoops.Add(new ProjectLoop
         {
@@ -267,7 +280,7 @@ public sealed class SupervisorPoolQueueOrderingTests(PostgresFixture fixture) : 
                 {
                     Id = Guid.NewGuid(),
                     TaskId = claim.TaskId,
-                    AgentInstanceId = agentId,
+                    AgentInstanceId = claim.Task.ClaimedAgentId ?? agentId,
                     Status = RunStatus.Running,
                     Attempt = claim.Attempt,
                     StartedAt = time.GetUtcNow(),

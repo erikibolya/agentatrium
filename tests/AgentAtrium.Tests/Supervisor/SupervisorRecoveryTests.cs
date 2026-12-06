@@ -492,6 +492,18 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
         var seedTask = await db.TaskItems.SingleAsync(task => task.Id == graph.Task.Id);
         seedTask.Status = WorkItemStatus.Done;
 
+        // The expired lease's task must be claimable after recovery while the live/unleased runs
+        // still occupy the first agent. Add one idle agent for that next claim.
+        db.Agents.Add(new AgentInstance
+        {
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            DisplayName = "Recovery Spare",
+            Initials = "RS",
+            Color = "#ffffff",
+            DeskIndex = 1
+        });
+
         db.ProjectLoops.Add(new ProjectLoop
         {
             ProjectId = graph.Project.Id,

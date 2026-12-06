@@ -38,7 +38,16 @@
 
     <div class="flex-1 overflow-y-auto p-5 scrollbar-thin">
         <section data-testid="project-panel-team" aria-labelledby="project-panel-team-heading">
-            <p id="project-panel-team-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Team</p>
+            <div class="flex items-center justify-between gap-2">
+                <p id="project-panel-team-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Team</p>
+                @if (OnHire.HasDelegate)
+                {
+                    <button type="button"
+                            data-testid="hire-button-sidebar"
+                            class="rounded-lg border border-lime-300/30 bg-lime-300/10 px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-lime-200 transition hover:border-lime-300/60"
+                            @onclick="HireAsync">Hire</button>
+                }
+            </div>
             <div class="mt-3 space-y-1.5">
                 @foreach (var teamAgent in Snapshot.Agents)
                 {
@@ -48,7 +57,7 @@
                             data-selected="@(SelectedAgentId == teamAgent.Id ? "true" : "false")"
                             class="@AgentRowClass(teamAgent)"
                             @onclick="() => SelectAgentAsync(teamAgent.Id)">
-                        <AgentAvatar Initials="@teamAgent.Initials" Color="@teamAgent.Color" Size="30" />
+                        <AgentLook Avatar="@teamAgent.Avatar" Size="22" />
                         <span class="min-w-0 flex-1 text-left">
                             <span class="block truncate text-[13px] font-medium text-white">@teamAgent.Name</span>
                             <span class="block truncate text-[11px] text-[#94a3b8]">@teamAgent.Role</span>
@@ -178,6 +187,11 @@
     [Parameter] public Guid? SelectedAgentId { get; set; }
 
     [Parameter] public EventCallback<Guid> OnSelectAgent { get; set; }
+
+    /// <summary>Opens the Hire flow from the team heading; absent when the host has no roster.</summary>
+    [Parameter] public EventCallback OnHire { get; set; }
+
+    private Task HireAsync() => OnHire.InvokeAsync();
 
     /// <summary>The honest board read state: <c>live</c>, <c>paused</c> or <c>unknown</c>.</summary>
     [Parameter] public string LiveState { get; set; } = "unknown";

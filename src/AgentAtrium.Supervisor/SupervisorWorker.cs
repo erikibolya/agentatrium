@@ -14,17 +14,17 @@ namespace AgentAtrium.Supervisor;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A wake starts up to <c>Supervisor:MaxConcurrentRuns</c> <see cref="SupervisorLoop.ExecuteOnceAsync"/>
-/// pipelines. Each one remains the single-claim unit: it claims exactly one task through
-/// <see cref="IWorkSource"/> and executes it. The worker fills freed slots after a pipeline that
-/// ran a task and lets every other in-flight pipeline finish before it returns. The claim gate in
-/// <see cref="SupervisorRunCoordinator"/> ensures a QueueEmpty stop is never written while one of
-/// those pipelines is in flight.
+/// A wake opens one <see cref="SupervisorLoop.ExecuteOnceAsync"/> pipeline per roster agent, read
+/// from the persisted roster on every wake. Each one remains the single-claim unit: it claims
+/// exactly one task through <see cref="IWorkSource"/> and executes it. The worker fills freed slots
+/// after a pipeline that ran a task and lets every other in-flight pipeline finish before it
+/// returns. The claim gate in <see cref="SupervisorRunCoordinator"/> ensures a QueueEmpty stop is
+/// never written while one of those pipelines is in flight.
 /// </para>
 /// <para>
-/// The effective limit is read from the durable <c>SupervisorSettings</c> row on every wake. A
-/// value saved from the board signals the worker and applies on the next wake without a process
-/// restart. The options value is only the fallback before the first durable write.
+/// There is no global concurrency setting. Hiring an agent raises that role's capacity; the queue
+/// enforces the per-role and per-agent limit atomically, and the worker's pool width is the roster
+/// total. A new hire is therefore usable on the next wake without a process restart.
 /// </para>
 /// <para>
 /// Lease recovery is independent of the loop. It runs once before the first claim and then on the
@@ -51,7 +51,7 @@ public sealed class SupervisorWorker(
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<SupervisorWorker> logger,
-    SupervisorSettingsStore? settings = null,
+    ISupervisorCapacity? capacity = null,
     MaintenanceGate? maintenanceGate = null) : BackgroundService
 {
     /// <summary>
@@ -65,10 +65,9 @@ public sealed class SupervisorWorker(
         var workerId = options.Value.WorkerId;
         state.MarkAlive(workerId);
         logger.LogInformation(
-            "Supervisor {WorkerId} started; polling every {PollIntervalSeconds}s, running up to {MaxConcurrentRuns} pipelines, recovering leases every {RecoveryIntervalSeconds}s and waking on control signals.",
+            "Supervisor {WorkerId} started; polling every {PollIntervalSeconds}s, pooling one pipeline per roster agent, recovering leases every {RecoveryIntervalSeconds}s and waking on control signals.",
             workerId,
             options.Value.PollIntervalSeconds,
-            options.Value.MaxConcurrentRuns,
             options.Value.RecoveryIntervalSeconds);
 
         // Validation rejects a non-positive value, but a direct Options.Create (tests, host-only
@@ -151,7 +150,7 @@ public sealed class SupervisorWorker(
     public async Task RunPoolOnceAsync(CancellationToken cancellationToken = default)
     {
         state.MarkAlive(options.Value.WorkerId);
-        await RefreshConcurrencyLimitAsync(cancellationToken);
+        await RefreshCapacityAsync(cancellationToken);
 
         var coordinator = loop.Coordinator;
         var inFlight = new List<Task<LoopOutcome>>();
@@ -162,7 +161,7 @@ public sealed class SupervisorWorker(
         {
             if (mayStart)
             {
-                var builderBudget = coordinator.MaxConcurrentRuns;
+                var builderBudget = coordinator.Capacity;
                 while (inFlight.Count < builderBudget && starts < MaxTicksPerWake)
                 {
                     starts++;
@@ -396,34 +395,31 @@ public sealed class SupervisorWorker(
     };
 
     /// <summary>
-    /// Reads the durable concurrency setting and applies it to the shared coordinator. A read
-    /// failure keeps the configured fallback; it never stops the worker or invents a higher limit.
+    /// Reads the persisted roster and applies the agent count to the shared pool. A read failure
+    /// keeps the last known capacity instead of shrinking or inventing a wider pool.
     /// </summary>
-    private async Task RefreshConcurrencyLimitAsync(CancellationToken cancellationToken)
+    private async Task RefreshCapacityAsync(CancellationToken cancellationToken)
     {
-        var fallback = options.Value.MaxConcurrentRuns;
-        var limit = fallback;
-
-        if (settings is not null)
+        if (capacity is null)
         {
-            try
-            {
-                limit = await settings.GetMaxConcurrentRunsAsync(cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(
-                    ex,
-                    "Could not read the durable supervisor concurrency limit; using the configured value {Limit}.",
-                    fallback);
-            }
+            return;
         }
 
-        loop.Coordinator.SetLimit(limit);
+        try
+        {
+            loop.Coordinator.SetCapacity(await capacity.GetCapacityAsync(cancellationToken));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Could not read the agent roster for supervisor capacity; keeping the previous capacity {Capacity}.",
+                loop.Coordinator.Capacity);
+        }
     }
 
     private async Task<LoopOutcome> RunPipelineAsync(CancellationToken cancellationToken)

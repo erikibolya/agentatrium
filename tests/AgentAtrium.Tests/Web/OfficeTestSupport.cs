@@ -61,17 +61,17 @@ internal static class OfficeTestSupport
     public static IReadOnlyList<AgentCard> CreateAgents() =>
     [
         new(Guid.NewGuid(), "Aria", "Orchestrator", "AR", "#b8f36b", AgentState.Working,
-            "Plan the supervisor loop", 0, Now.AddMinutes(-6), 1.82m),
+            "Plan the supervisor loop", 0, Now.AddMinutes(-6), 1.82m, "sprout"),
         new(Guid.NewGuid(), "Milo", "Programmer", "MI", "#67e8f9", AgentState.Working,
-            "Wire the OpenCode event stream", 1, Now.AddMinutes(-12), 3.41m),
+            "Wire the OpenCode event stream", 1, Now.AddMinutes(-12), 3.41m, "tide"),
         new(Guid.NewGuid(), "Nova", "Designer", "NO", "#a78bfa", AgentState.Thinking,
-            "Draw the pixel office", 2, Now.AddMinutes(-4), 0.94m),
+            "Draw the pixel office", 2, Now.AddMinutes(-4), 0.94m, "ember"),
         new(Guid.NewGuid(), "Iris", "Reviewer", "IR", "#fbbf24", AgentState.WaitingForApproval,
-            "Review the database schema", 3, Now.AddMinutes(-25), 0.37m),
+            "Review the database schema", 3, Now.AddMinutes(-25), 0.37m, "ember"),
         new(Guid.NewGuid(), "Sol", "Programmer", "SO", "#f472b6", AgentState.Idle,
-            null, 4, Now.AddMinutes(-40), 2.10m),
+            null, 4, Now.AddMinutes(-40), 2.10m, "sprout"),
         new(Guid.NewGuid(), "Lina", "QA", "LI", "#38bdf8", AgentState.Offline,
-            null, 5, Now.AddMinutes(-60), 0.00m)
+            null, 5, Now.AddMinutes(-60), 0.00m, "tide")
     ];
 
     /// <summary>

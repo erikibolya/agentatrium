@@ -453,6 +453,7 @@ public sealed class PixelOfficeViewRenderingTests
             var agent = Assert.Single(agents, candidate => candidate.Id.ToString() == id);
             Assert.Equal(agent.Name, desk.GetProperty("name").GetString());
             Assert.Equal(agent.Role, desk.GetProperty("role").GetString());
+            Assert.Equal(agent.Avatar, desk.GetProperty("avatar").GetString());
             Assert.False(string.IsNullOrWhiteSpace(desk.GetProperty("name").GetString()));
             Assert.False(string.IsNullOrWhiteSpace(desk.GetProperty("role").GetString()));
             Assert.Equal("Working", desk.GetProperty("state").GetString());

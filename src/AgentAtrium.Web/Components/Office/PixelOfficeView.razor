@@ -36,6 +36,7 @@
                 {
                     <li data-testid="office-desk"
                         data-desk-index="@desk.DeskIndex"
+                        data-avatar="@desk.Avatar"
                         data-seat="@desk.Seat"
                         data-row="@desk.Row"
                         data-column="@desk.Column"
@@ -201,6 +202,7 @@
     /// gate so the office never drops the board return action.
     /// </summary>
     [Parameter] public EventCallback OnBackToBoard { get; set; }
+    [Parameter] public EventCallback OnHire { get; set; }
 
     /// <summary>
     /// Switches the page to the board's Active surface where Review tasks sort first. The approval
@@ -405,6 +407,7 @@
 
     public Task ZoomOutAsync() => InvokeModuleAsync("zoomOut");
 
+    public Task HireAsync() => OnHire.InvokeAsync();
     private bool NeedsUpdate() =>
         !ReferenceEquals(_drawnSnapshot, Snapshot) ||
         _drawnLiveState != EffectiveLiveState ||
@@ -457,6 +460,8 @@
                 task = agent.CurrentTask,
                 deskIndex = agent.DeskIndex,
                 color = agent.Color,
+                avatar = agent.Avatar,
+                characterRow = agent.CharacterRow,
                 initials = agent.Initials,
                 stateChangedAt = agent.StateChangedAt?.ToUniversalTime().ToString("O")
             }).ToArray(),
@@ -469,6 +474,8 @@
                 agentId = desk.AgentId.ToString(),
                 name = desk.Name,
                 role = desk.Role,
+                avatar = desk.Avatar,
+                characterRow = AgentAvatars.RowFor(desk.Avatar),
                 state = desk.State.ToString(),
                 atDesk = desk.AtDesk,
                 pose = desk.Pose,

@@ -108,6 +108,48 @@ public sealed class WorkerRuntimeLivenessTests
     }
 
     [Fact]
+    public async Task OpenCodeLane_RunsTwoCommandsConcurrently_WhenCapacityAllows()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new BlockingOpenCodeExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 2
+        };
+
+        Assert.True(WorkerCommandRuntimeOptions.Default.OpenCodeConcurrency >= 2);
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var first = api.Enqueue(WorkerCommandKinds.OpenCodeCreateSession, """{"directory":"/one","title":"one"}""");
+        var second = api.Enqueue(WorkerCommandKinds.OpenCodeCreateSession, """{"directory":"/two","title":"two"}""");
+
+        await executor.WaitForStartedAsync(2).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, executor.MaxActive);
+
+        executor.ReleaseAll();
+        var firstResult = await api.WaitForResultAsync(first.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        var secondResult = await api.WaitForResultAsync(second.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(firstResult.Success);
+        Assert.True(secondResult.Success);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public void WorkerCommandTimeouts_MapKindsToTheSharedServerDeadlines()
     {
         var now = new DateTimeOffset(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);
@@ -273,6 +315,99 @@ public sealed class WorkerRuntimeLivenessTests
                     """{"id":"ses_later","directory":"/work","title":"later"}""",
                 _ => "null"
             });
+        }
+    }
+
+    private sealed class BlockingOpenCodeExecutor : IWorkerCommandExecutor
+    {
+        private readonly object _gate = new();
+        private readonly List<TaskCompletionSource> _waiters = [];
+        private readonly List<(int Count, TaskCompletionSource Completion)> _startWaiters = [];
+        private bool _autoRelease;
+        private int _active;
+        private int _maxActive;
+        private int _started;
+
+        public int MaxActive
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _maxActive;
+                }
+            }
+        }
+
+        public Task WaitForStartedAsync(int count)
+        {
+            lock (_gate)
+            {
+                if (_started >= count)
+                {
+                    return Task.CompletedTask;
+                }
+
+                var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _startWaiters.Add((count, completion));
+                return completion.Task;
+            }
+        }
+
+        public void ReleaseAll()
+        {
+            lock (_gate)
+            {
+                _autoRelease = true;
+                foreach (var waiter in _waiters)
+                {
+                    waiter.TrySetResult();
+                }
+
+                _waiters.Clear();
+            }
+        }
+
+        public async Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default)
+        {
+            TaskCompletionSource? waiter = null;
+
+            lock (_gate)
+            {
+                _started++;
+                _active++;
+                _maxActive = Math.Max(_maxActive, _active);
+
+                for (var index = _startWaiters.Count - 1; index >= 0; index--)
+                {
+                    if (_startWaiters[index].Count <= _started)
+                    {
+                        _startWaiters[index].Completion.TrySetResult();
+                        _startWaiters.RemoveAt(index);
+                    }
+                }
+
+                if (!_autoRelease)
+                {
+                    waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _waiters.Add(waiter);
+                }
+            }
+
+            if (waiter is not null)
+            {
+                await waiter.Task.WaitAsync(cancellationToken);
+            }
+
+            lock (_gate)
+            {
+                _active--;
+            }
+
+            return """{"id":"ses_blocking","directory":"/work","title":"blocking"}""";
         }
     }
 

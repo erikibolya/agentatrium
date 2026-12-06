@@ -18,7 +18,6 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<Approval> Approvals => Set<Approval>();
     public DbSet<WorkerNode> Workers => Set<WorkerNode>();
     public DbSet<WorkerCommand> WorkerCommands => Set<WorkerCommand>();
-    public DbSet<SupervisorSettings> SupervisorSettings => Set<SupervisorSettings>();
     public DbSet<AutonomySchedule> AutonomySchedules => Set<AutonomySchedule>();
     public DbSet<AutonomySession> AutonomySessions => Set<AutonomySession>();
     public DbSet<AutonomyProposal> AutonomyProposals => Set<AutonomyProposal>();
@@ -75,6 +74,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.DisplayName).HasMaxLength(120).IsRequired();
             entity.Property(x => x.Initials).HasMaxLength(8).IsRequired();
             entity.Property(x => x.Color).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Avatar).HasMaxLength(32).IsRequired().HasDefaultValue(AgentAvatars.Default.Id);
             entity.Property(x => x.Model).HasMaxLength(200);
             entity.Property(x => x.State).HasConversion<string>().HasMaxLength(32);
             entity.Property(x => x.CurrentTask).HasMaxLength(500);
@@ -109,9 +109,11 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.Priority).HasDefaultValue(3);
             entity.Property(x => x.AvailableAt).IsRequired().HasDefaultValueSql("now()");
             entity.Property(x => x.LeaseOwner).HasMaxLength(200);
+            entity.Property(x => x.ClaimedAgentId);
             entity.Property(x => x.StopReason).HasConversion<string>().HasMaxLength(64);
             entity.Property(x => x.BudgetUsd).HasPrecision(18, 2);
             entity.Property(x => x.WorkScope).HasMaxLength(120);
+            entity.HasIndex(x => x.ClaimedAgentId);
 
             // The dependency list is a jsonb array of task ids. The comparer lets EF notice an
             // in-place list mutation; without it a changed list would not be persisted.
@@ -268,18 +270,6 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Approvals)
                 .HasForeignKey(x => x.RunId)
                 .OnDelete(DeleteBehavior.Cascade);
-        });
-
-        modelBuilder.Entity<SupervisorSettings>(entity =>
-        {
-            entity.HasKey(x => x.Id);
-            // The row is a singleton keyed by SupervisorConcurrencyLimits.SingletonId. The
-            // concurrency limit is validated before it is written; the table itself only enforces
-            // the column types so a future settings key can be added without a schema rewrite.
-            entity.Property(x => x.Id).ValueGeneratedNever();
-            entity.Property(x => x.MaxConcurrentRuns).IsRequired();
-            entity.Property(x => x.UpdatedAt).IsRequired();
-            entity.Property(x => x.UpdatedBy).HasMaxLength(32).IsRequired();
         });
 
         modelBuilder.Entity<AutonomySchedule>(entity =>

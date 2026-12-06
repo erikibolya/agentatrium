@@ -128,6 +128,56 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task HireAgent_PersistsLookModelAndNextDeskAndRaisesTheRoleCapacity()
+    {
+        var seed = await SeedAsync();
+        var service = CreateService();
+
+        var hired = await service.HireAgentAsync(
+            seed.Graph.Project.Id,
+            new HireAgentInput
+            {
+                RoleId = seed.Graph.Role.Id,
+                DisplayName = "Nova Reed",
+                Avatar = "tide",
+                Model = "deepseek/deepseek-flash"
+            });
+
+        Assert.True(hired.Succeeded, hired.Error);
+        Assert.Equal(2, hired.Settings!.Agents.Count);
+        var nova = Assert.Single(hired.Settings.Agents, agent => agent.DisplayName == "Nova Reed");
+        Assert.Equal("NR", nova.Initials);
+        Assert.Equal(1, nova.DeskIndex);
+        Assert.Equal("tide", nova.Avatar);
+        Assert.Equal("#67e8f9", nova.Color);
+        Assert.Equal("deepseek/deepseek-flash", nova.Model);
+        Assert.Equal(
+            2,
+            hired.Settings.Roles.Single(role => role.Id == seed.Graph.Role.Id).AgentsInProject);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var persisted = await db.Agents.AsNoTracking().SingleAsync(agent => agent.Id == nova.Id);
+            Assert.Equal("Nova Reed", persisted.DisplayName);
+            Assert.Equal(1, persisted.DeskIndex);
+            Assert.Equal("tide", persisted.Avatar);
+            Assert.Equal(AgentState.Idle, persisted.State);
+        }
+
+        var duplicate = await service.HireAgentAsync(
+            seed.Graph.Project.Id,
+            new HireAgentInput
+            {
+                RoleId = seed.Graph.Role.Id,
+                DisplayName = "nova reed",
+                Avatar = "ember"
+            });
+
+        Assert.False(duplicate.Succeeded);
+        Assert.Contains("already has an agent named", duplicate.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task Validation_RejectsDuplicateDeskInvalidModelAndAnUnknownReviewerRole()
     {
         var seed = await SeedAsync();

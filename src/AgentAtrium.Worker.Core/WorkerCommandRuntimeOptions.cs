@@ -29,10 +29,12 @@ public sealed class WorkerCommandRuntimeOptions
     public Func<string, string, TimeSpan> DeadlineResolver { get; init; } =
         WorkerCommandTimeouts.ForCommand;
 
-    // A reviewer session must be able to start while the bounded supervisor pool has active
-    // runs. One OpenCode lane made the reviewer createSession wait behind a long run and time
-    // out, so the completed work stayed in Review forever.
-    public int OpenCodeConcurrency { get; init; } = 3;
+    /// <summary>
+    /// OpenCode commands that may execute at once on this worker. The supervisor runs up to one
+    /// task per roster agent, so a lane width of one would serialize every agent behind the first
+    /// wait. Eight covers a normal atrium roster; add workers for a larger floor.
+    /// </summary>
+    public int OpenCodeConcurrency { get; init; } = 8;
 
     public int GitConcurrency { get; init; } = 1;
 

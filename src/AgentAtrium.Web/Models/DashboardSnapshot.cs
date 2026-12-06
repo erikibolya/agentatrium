@@ -31,7 +31,9 @@ public sealed record AgentCard(
     string? CurrentTask,
     int DeskIndex,
     DateTimeOffset? StateChangedAt,
-    decimal CostToday);
+    decimal CostToday,
+    string Avatar = AgentAvatars.DefaultId,
+    int CharacterRow = 0);
 
 public sealed record TaskCard(
     Guid Id,

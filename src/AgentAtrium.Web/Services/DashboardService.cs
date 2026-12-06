@@ -175,7 +175,9 @@ public sealed class DashboardService(
                 a.CurrentTask,
                 a.DeskIndex,
                 a.StateChangedAt,
-                a.CostToday))
+                a.CostToday,
+                a.Avatar,
+                AgentAvatars.RowFor(a.Avatar)))
             .ToList();
 
         var taskCards = BoardOrdering.Sort(

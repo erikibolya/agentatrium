@@ -30,6 +30,7 @@ public sealed class ProjectSettingsService(
     private const int MaxAgentNameLength = 120;
     private const int MaxInitialsLength = 8;
     private const int MaxColorLength = 16;
+    private const int MaxAvatarLength = 32;
     private const int MaxModelLength = 200;
 
     public async Task<ProjectSettingsView?> GetAsync(
@@ -180,9 +181,91 @@ public sealed class ProjectSettingsService(
             DisplayName = Clean(input.DisplayName),
             Initials = Clean(input.Initials).ToUpperInvariant(),
             Color = Clean(input.Color),
+            Avatar = AgentAvatars.Resolve(input.Avatar).Id,
             DeskIndex = input.DeskIndex,
             Model = NullIfEmpty(input.Model),
             WorkerId = input.WorkerId,
+            State = AgentState.Idle,
+            StateChangedAt = time.GetUtcNow(),
+            CostToday = 0m
+        });
+
+        await db.SaveChangesAsync(cancellationToken);
+        return await ReloadAsync(projectId, cancellationToken);
+    }
+
+    /// <summary>
+    /// Hires one agent through the game-like flow. The human chooses the role, a unique name, a
+    /// look and an optional model; the service derives the initials, accent colour and the next
+    /// free desk. The hire is persisted before the supervisor is signalled, so the next pool pass
+    /// sees the extra agent and the role's capacity grows immediately.
+    /// </summary>
+    public async Task<ProjectSettingsResult> HireAgentAsync(
+        Guid projectId,
+        HireAgentInput input,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var project = await db.Projects.SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
+        if (project is null)
+        {
+            return Failure("The project no longer exists.");
+        }
+
+        var role = await db.Roles
+            .AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == input.RoleId, cancellationToken);
+        if (role is null)
+        {
+            return Failure("Choose an existing role for the new agent.");
+        }
+
+        if (string.IsNullOrWhiteSpace(role.AgentName))
+        {
+            return Failure($"Role '{role.Name}' has no OpenCode agent name. Set one in the role library first.");
+        }
+
+        var name = Clean(input.DisplayName);
+        if (name.Length == 0 || name.Length > MaxAgentNameLength)
+        {
+            return Failure($"Agent name is required and must be at most {MaxAgentNameLength} characters.");
+        }
+
+        if (await db.Agents.AnyAsync(
+                row => row.ProjectId == projectId &&
+                       row.DisplayName.ToLower() == name.ToLower(),
+                cancellationToken))
+        {
+            return Failure($"The roster already has an agent named '{name}'. Pick another name.");
+        }
+
+        if (!AgentAvatars.IsValid(input.Avatar))
+        {
+            return Failure("Choose one of the available agent looks.");
+        }
+
+        var model = Clean(input.Model);
+        if (model.Length > MaxModelLength ||
+            (model.Length > 0 && !OpenCodeModelRefParser.TryParse(model, out _, out _)))
+        {
+            return Failure("The agent model must be a valid OpenCode model reference, or empty to use the role model.");
+        }
+
+        var avatar = AgentAvatars.Resolve(input.Avatar);
+        var deskIndex = await NextFreeDeskAsync(db, projectId, cancellationToken);
+
+        db.Agents.Add(new AgentInstance
+        {
+            ProjectId = projectId,
+            RoleId = role.Id,
+            DisplayName = name,
+            Initials = DeriveInitials(name),
+            Color = avatar.Color,
+            Avatar = avatar.Id,
+            DeskIndex = deskIndex,
+            Model = NullIfEmpty(model),
             State = AgentState.Idle,
             StateChangedAt = time.GetUtcNow(),
             CostToday = 0m
@@ -219,6 +302,7 @@ public sealed class ProjectSettingsService(
         agent.DisplayName = Clean(input.DisplayName);
         agent.Initials = Clean(input.Initials).ToUpperInvariant();
         agent.Color = Clean(input.Color);
+        agent.Avatar = AgentAvatars.Resolve(input.Avatar).Id;
         agent.DeskIndex = input.DeskIndex;
         agent.Model = NullIfEmpty(input.Model);
         agent.WorkerId = input.WorkerId;
@@ -344,6 +428,21 @@ public sealed class ProjectSettingsService(
             return $"Agent colour is required and must be at most {MaxColorLength} characters.";
         }
 
+        var avatar = Clean(input.Avatar);
+        if (avatar.Length == 0 || avatar.Length > MaxAvatarLength || !AgentAvatars.IsValid(avatar))
+        {
+            return "Choose one of the available agent looks.";
+        }
+
+        if (await db.Agents.AnyAsync(
+                row => row.ProjectId == projectId &&
+                       row.DisplayName.ToLower() == name.ToLower() &&
+                       (!excludeAgentId.HasValue || row.Id != excludeAgentId.Value),
+                cancellationToken))
+        {
+            return $"The roster already has an agent named '{name}'. Pick another name.";
+        }
+
         if (input.DeskIndex < 0)
         {
             return "Desk index must not be negative.";
@@ -377,6 +476,41 @@ public sealed class ProjectSettingsService(
         }
 
         return null;
+    }
+
+    private static async Task<int> NextFreeDeskAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        var occupied = (await db.Agents
+            .AsNoTracking()
+            .Where(row => row.ProjectId == projectId)
+            .Select(row => row.DeskIndex)
+            .ToListAsync(cancellationToken))
+            .ToHashSet();
+
+        var desk = 0;
+        while (occupied.Contains(desk))
+        {
+            desk++;
+        }
+
+        return desk;
+    }
+
+    /// <summary>
+    /// Two initials from the first two words, or the first two characters of a single-word name.
+    /// A hire never asks the human to type initials; the roster stays consistent.
+    /// </summary>
+    private static string DeriveInitials(string name)
+    {
+        var words = name.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var initials = words.Length >= 2
+            ? string.Concat(words[0][0], words[1][0])
+            : name[..Math.Min(2, name.Length)];
+
+        return initials.ToUpperInvariant();
     }
 
     private async Task<ProjectSettingsResult> ReloadAsync(Guid projectId, CancellationToken cancellationToken)
@@ -468,6 +602,7 @@ public sealed class ProjectSettingsService(
                 agent.DisplayName,
                 agent.Initials,
                 agent.Color,
+                agent.Avatar,
                 agent.DeskIndex,
                 agent.RoleId,
                 agent.Role.Name,

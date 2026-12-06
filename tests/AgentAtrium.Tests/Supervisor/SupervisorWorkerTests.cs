@@ -482,16 +482,13 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         RecordingRunExecutor? executor = null,
         RecordingRunLifecycle? lifecycle = null,
         ITaskQueue? queue = null,
-        SupervisorOptions? options = null)
+        SupervisorOptions? options = null,
+        int capacity = 1)
     {
         var factory = Database.CreateFactory();
-        var supervisorOptions = Options.Create(options ?? new SupervisorOptions
-        {
-            WorkerId = WorkerId,
-            // Existing burst tests assert the sequential one-shot behaviour; concurrency is
-            // covered explicitly by SupervisorPoolTests.
-            MaxConcurrentRuns = 1
-        });
+        // Existing burst tests assert the sequential one-shot behaviour; concurrency is covered
+        // explicitly by SupervisorPoolTests and the roster-capacity tests.
+        var supervisorOptions = Options.Create(options ?? new SupervisorOptions { WorkerId = WorkerId });
         var taskQueue = queue ?? new DapperTaskQueue(factory, time);
         var supervisorSignal = signal ?? new SupervisorSignal(time);
         var supervisorEvents = events ?? new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
@@ -527,7 +524,8 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             new AgentStateReconciler(factory, time, NullLogger<AgentStateReconciler>.Instance),
             supervisorOptions,
             time,
-            NullLogger<SupervisorWorker>.Instance);
+            NullLogger<SupervisorWorker>.Instance,
+            new FixedSupervisorCapacity(capacity));
     }
 
     private static WorkItem ClaimedWork(TaskGraph graph) =>

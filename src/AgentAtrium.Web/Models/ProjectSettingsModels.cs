@@ -30,6 +30,7 @@ public sealed record AgentSettingsView(
     string DisplayName,
     string Initials,
     string Color,
+    string Avatar,
     int DeskIndex,
     Guid RoleId,
     string RoleName,
@@ -78,9 +79,22 @@ public sealed class AgentSettingsInput
     public string DisplayName { get; set; } = string.Empty;
     public string Initials { get; set; } = string.Empty;
     public string Color { get; set; } = "#b8f36b";
+    public string Avatar { get; set; } = AgentAvatars.Default.Id;
     public int DeskIndex { get; set; }
     public string? Model { get; set; }
     public Guid? WorkerId { get; set; }
+}
+
+/// <summary>
+/// The Hire flow's input. Desk, initials and accent colour are derived by the service so the human
+/// only makes the game choices: role, name, look and model.
+/// </summary>
+public sealed class HireAgentInput
+{
+    public Guid RoleId { get; set; }
+    public string DisplayName { get; set; } = string.Empty;
+    public string Avatar { get; set; } = AgentAvatars.Default.Id;
+    public string? Model { get; set; }
 }
 
 /// <summary>Mutable form model for the reusable role library.</summary>
