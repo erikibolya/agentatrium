@@ -1,5 +1,26 @@
 import { Application, Assets, Container, Graphics, Rectangle, Sprite, Text, TextStyle, Texture } from "pixi.js";
 import {
+  APPROVAL_HIT,
+  DESIGN_HEIGHT,
+  DESIGN_WIDTH,
+  DESK_HEIGHT,
+  DESK_WIDTH,
+  SELECTION_RING,
+  approvalRect,
+  bubbleRectAt,
+  characterRectAt,
+  chipRectAt,
+  deskLayout,
+  deskSeatAt,
+  fitScale,
+  hitTest as geometryHitTest,
+  intersects,
+  officeHitAreas,
+  plaqueRectAt,
+  ringFor,
+  type HitArea
+} from "./office-geometry";
+import {
   CHARACTER_POSES,
   idleSpot,
   type IdlePlan
@@ -41,11 +62,25 @@ type OfficeDesk = {
   idle?: IdlePlan | null;
 };
 
+type OfficeApprovalDesk = {
+  id: string;
+  kind: string;
+  label: string;
+  subtitle: string;
+  count: number;
+  copy: string;
+  liveState: string;
+  hasRead: boolean;
+  paused: boolean;
+};
+
 type OfficeState = {
   projectName: string;
   selectedAgentId?: string | null;
+  approvalSelected?: boolean;
   agents: OfficeAgent[];
   desks?: OfficeDesk[];
+  approval?: OfficeApprovalDesk | null;
   meeting?: { id: string; label: string; decoration: boolean; note: string } | null;
   snapshotAt?: string | null;
   liveState?: string | null;
@@ -59,14 +94,6 @@ type Camera = {
   x: number;
   y: number;
   scale: number;
-};
-
-type HitArea = {
-  id: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
 };
 
 type Session = {
@@ -89,17 +116,10 @@ type Session = {
   cleanup: Array<() => void>;
   textures: Map<string, Texture>;
   characters: Texture[][] | null;
+  reducedMotion: boolean;
 };
 
-const DESIGN_WIDTH = 1440;
-const DESIGN_HEIGHT = 810;
 const PIXEL = 2;
-const DESK_WIDTH = 300;
-const DESK_HEIGHT = 108;
-const DESK_GAP = 45;
-const DESK_ROW_STEP = 110;
-const DESK_TOP = 430;
-const MAX_COLUMNS = 4;
 const CHARACTER_CELL = { width: 32, height: 48 };
 const CHARACTER_SCALE = 2;
 const FONT = "Courier New, ui-monospace, monospace";
@@ -220,7 +240,8 @@ export async function init(
     cameraStartY: 0,
     cleanup: [],
     textures,
-    characters: buildCharacterFrames(textures.get("characters"))
+    characters: buildCharacterFrames(textures.get("characters")),
+    reducedMotion: prefersReducedMotion()
   };
 
   installInput(session);
@@ -263,12 +284,19 @@ export function update(state: OfficeState): void {
   applyCamera(session);
 }
 
-export function setSelection(agentId: string | null): void {
+export function setSelection(target: string | null): void {
   if (!session) {
     return;
   }
 
-  session.state.selectedAgentId = agentId;
+  if (target === "approval") {
+    session.state.approvalSelected = true;
+    session.state.selectedAgentId = null;
+  } else {
+    session.state.approvalSelected = false;
+    session.state.selectedAgentId = target || null;
+  }
+
   buildScene(session);
   applyCamera(session);
 }
@@ -441,7 +469,9 @@ function installInput(current: Session): void {
       return;
     }
 
-    void current.dotNet.invokeMethodAsync("SelectAgentAsync", hit.id).catch(() => {
+    const method = hit.kind === "approval" ? "SelectApprovalDeskAsync" : "SelectAgentAsync";
+    const args = hit.kind === "approval" ? [] : [hit.id];
+    void current.dotNet.invokeMethodAsync(method, ...args).catch(() => {
       // The circuit may be gone before the click arrives.
     });
   };
@@ -485,11 +515,7 @@ function canvasPoint(canvas: HTMLCanvasElement, event: MouseEvent): { x: number;
 function fitCamera(current: Session): void {
   const width = current.app.screen.width;
   const height = current.app.screen.height;
-  const padding = 24;
-  const scale = Math.max(
-    0.12,
-    Math.min((width - padding * 2) / DESIGN_WIDTH, (height - padding * 2) / DESIGN_HEIGHT)
-  );
+  const scale = fitScale(width, height);
 
   current.fitScale = scale;
   current.camera.scale = scale;
@@ -518,20 +544,7 @@ function applyCamera(current: Session): void {
 function hitTest(current: Session, screenX: number, screenY: number): HitArea | null {
   const worldX = (screenX - current.camera.x) / current.camera.scale;
   const worldY = (screenY - current.camera.y) / current.camera.scale;
-
-  for (let index = current.hits.length - 1; index >= 0; index -= 1) {
-    const hit = current.hits[index];
-    if (
-      worldX >= hit.x &&
-      worldX <= hit.x + hit.width &&
-      worldY >= hit.y &&
-      worldY <= hit.y + hit.height
-    ) {
-      return hit;
-    }
-  }
-
-  return null;
+  return geometryHitTest(current.hits, worldX, worldY);
 }
 
 function buildScene(current: Session): void {
@@ -649,38 +662,6 @@ function drawIdleAgents(scene: Container, current: Session): void {
   }
 }
 
-type DeskLayout = {
-  x: number;
-  y: number;
-  columns: number;
-  rows: number;
-};
-
-function deskLayout(count: number): DeskLayout {
-  if (count <= 0) {
-    return { x: 0, y: 0, columns: 0, rows: 0 };
-  }
-
-  const columns = Math.min(MAX_COLUMNS, count);
-  const rows = Math.ceil(count / columns);
-  const totalWidth = columns * DESK_WIDTH + (columns - 1) * DESK_GAP;
-  return {
-    x: (DESIGN_WIDTH - totalWidth) / 2,
-    y: DESK_TOP,
-    columns,
-    rows
-  };
-}
-
-function deskPosition(layout: DeskLayout, seat: number): { x: number; y: number } {
-  const row = Math.floor(seat / layout.columns);
-  const column = seat % layout.columns;
-  return {
-    x: layout.x + column * (DESK_WIDTH + DESK_GAP),
-    y: layout.y + row * DESK_ROW_STEP
-  };
-}
-
 function desksOf(state: OfficeState): OfficeDesk[] {
   if (state.desks) {
     return state.desks;
@@ -709,17 +690,63 @@ function desksOf(state: OfficeState): OfficeDesk[] {
 function drawDesks(scene: Container, current: Session): void {
   const desks = desksOf(current.state);
   const layout = deskLayout(desks.length);
+  const selectedTarget = current.state.approvalSelected
+    ? "approval"
+    : current.state.selectedAgentId ?? null;
+  const selectedDesk = desks.find((desk) => desk.agentId === selectedTarget) ?? null;
+  const selectedSeat = selectedDesk
+    ? deskSeatAt(selectedDesk.seat, desks.length)
+    : null;
+  const bubbleFits =
+    selectedDesk !== null &&
+    selectedSeat !== null &&
+    bubbleTextFor(selectedDesk) !== null &&
+    !intersects(bubbleRectAt(selectedSeat.x, selectedSeat.y, true), APPROVAL_HIT);
+  const bubbleDesk = bubbleFits ? selectedDesk : null;
+
+  // Body pass first: every character, chair and desk. Plaques are a separate top layer so a
+  // lower-row character can never hide an upper-row name, role or chip.
+  for (const desk of desks) {
+    const position = deskSeatAt(desk.seat, desks.length);
+    drawDeskBody(scene, current, desk, position.x, position.y);
+  }
 
   for (const desk of desks) {
-    const position = deskPosition(layout, desk.seat);
-    drawDesk(scene, current, desk, position.x, position.y);
+    const position = deskSeatAt(desk.seat, desks.length);
+    const selected = desk.agentId === selectedTarget;
+    drawDeskPlaque(scene, desk, position.x, position.y, selected);
   }
+
+  if (selectedDesk) {
+    const position = deskSeatAt(selectedDesk.seat, desks.length);
+    drawSelection(scene, current, selectedDesk, position.x, position.y);
+    if (bubbleDesk) {
+      drawBubble(scene, bubbleDesk, position.x, position.y);
+    }
+  }
+
+  const approvalSelected = selectedTarget === "approval";
+  if (current.state.approval) {
+    drawApprovalDesk(scene, current, current.state.approval, approvalSelected);
+  }
+
+  const hits = officeHitAreas(
+    desks.map((desk) => ({ id: desk.agentId, seat: desk.seat })),
+    bubbleDesk?.agentId ?? null
+  );
+  current.hits = current.state.approval
+    ? hits
+    : hits.filter((hit) => hit.kind !== "approval");
 }
 
-function drawDesk(scene: Container, current: Session, desk: OfficeDesk, x: number, y: number): void {
+function drawDeskBody(
+  scene: Container,
+  current: Session,
+  desk: OfficeDesk,
+  x: number,
+  y: number
+): void {
   const agent = current.state.agents.find((candidate) => candidate.id === desk.agentId);
-  const selected = desk.agentId === current.state.selectedAgentId;
-  const accent = stateColorFor(desk.state);
 
   rect(scene, x + 8, y + DESK_HEIGHT + 4, DESK_WIDTH - 16, 8, PALETTE.ink, 0.12);
 
@@ -746,43 +773,270 @@ function drawDesk(scene: Container, current: Session, desk: OfficeDesk, x: numbe
 
   addSprite(scene, current, "desk", x + 102, y);
 
-  // Desk plaque with the full state, name and role. The canvas may truncate; the HTML roster
-  // and the title carry the full persisted text.
-  const plaqueWidth = 188;
-  rect(scene, x + 8, y + 64, plaqueWidth, 36, selected ? PALETTE.lime : PALETTE.cream);
-  rect(scene, x + 8, y + 64, plaqueWidth, 3, selected ? "#e6ffbe" : PALETTE.white, 0.85);
-  rect(scene, x + 8, y + 97, plaqueWidth, 3, selected ? "#8fbf4e" : PALETTE.trim);
-  label(scene, truncate(desk.name, 18), x + 14, y + 76, 10, PALETTE.ink, "700", 0);
-  label(scene, truncate(desk.role, 24).toUpperCase(), x + 14, y + 90, 7, PALETTE.inkSoft, "700", 0);
+  // The state ring stays on the desk slot even while an Idle agent is away on a seeded action.
+  drawStateRing(scene, current, desk.state, x, y);
+}
 
-  const chipX = x + 204;
-  const chipWidth = 88;
-  rect(scene, chipX, y + 68, chipWidth, 28, accent, desk.state === "Idle" || desk.state === "Offline" ? 0.22 : 0.92);
-  rect(scene, chipX + 5, y + 79, 5, 5, accent);
-  label(scene, stateLabel(desk.state).toUpperCase(), chipX + 44, y + 82, 7, PALETTE.ink, "700", 0.5);
+function drawDeskPlaque(
+  scene: Container,
+  desk: OfficeDesk,
+  x: number,
+  y: number,
+  selected: boolean
+): void {
+  const plaque = plaqueRectAt(x, y);
+  const chip = chipRectAt(x, y);
+  const ring = ringFor(desk.state);
+  const accent = stateColorFor(desk.state);
+
+  rect(scene, plaque.x, plaque.y, plaque.width, plaque.height, selected ? PALETTE.lime : PALETTE.cream);
+  rect(scene, plaque.x, plaque.y, plaque.width, 3, selected ? "#e6ffbe" : PALETTE.white, 0.85);
+  rect(scene, plaque.x, plaque.y + plaque.height - 3, plaque.width, 3, selected ? "#8fbf4e" : PALETTE.trim);
+  label(scene, truncate(desk.name, 18), plaque.x + 6, plaque.y + 12, 10, PALETTE.ink, "700", 0);
+  label(scene, truncate(desk.role, 18).toUpperCase(), plaque.x + 6, plaque.y + 26, 7, PALETTE.inkSoft, "700", 0);
+  label(scene, `D${desk.deskIndex + 1}`, plaque.x + plaque.width - 8, plaque.y + 26, 7, PALETTE.inkSoft, "700", 1);
+
+  rect(
+    scene,
+    chip.x,
+    chip.y,
+    chip.width,
+    chip.height,
+    accent,
+    desk.state === "Idle" || desk.state === "Offline" ? 0.22 : 0.92
+  );
+  label(scene, ring.glyph.toUpperCase(), chip.x + 13, chip.y + 14, 9, PALETTE.ink, "700", 0.5);
+  label(scene, stateLabel(desk.state).toUpperCase(), chip.x + 50, chip.y + 14, 7, PALETTE.ink, "700", 0.5);
+}
+
+function drawStateRing(
+  scene: Container,
+  current: Session,
+  state: OfficeDesk["state"],
+  x: number,
+  y: number
+): void {
+  const ring = ringFor(state);
+  const rect = characterRectAt(x, y);
+
+  if (ring.shape === "dashed") {
+    dashedRoundedRect(scene, rect, ring.color, ring.width, ring.alpha);
+    return;
+  }
+
+  const outline = new Graphics();
+  outline
+    .roundRect(rect.x, rect.y, rect.width, rect.height, 6)
+    .stroke({ width: ring.width, color: ring.color, alpha: ring.alpha });
+  scene.addChild(outline);
+
+  if (ring.shape === "double") {
+    const inner = new Graphics();
+    inner
+      .roundRect(rect.x + 3, rect.y + 3, rect.width - 6, rect.height - 6, 4)
+      .stroke({ width: 1, color: ring.color, alpha: 0.5 });
+    scene.addChild(inner);
+
+    if (ring.pulse === "waiting" && !current.reducedMotion) {
+      current.animations.push((seconds) => {
+        outline.alpha = 0.55 + (Math.sin((seconds / 2) * Math.PI * 2 - Math.PI / 2) + 1) * 0.2;
+      });
+    }
+  }
+
+  if (ring.shape === "dots") {
+    for (let index = 0; index < 3; index += 1) {
+      const dot = new Graphics();
+      dot.circle(rect.x + rect.width / 2 - 9 + index * 9, rect.y - 8, 2).fill(ring.color, 0.9);
+      scene.addChild(dot);
+      if (!current.reducedMotion) {
+        current.animations.push((seconds) => {
+          dot.alpha = 0.45 + (Math.sin(seconds * 4 - index * 0.7) + 1) * 0.27;
+        });
+      }
+    }
+  }
+}
+
+function drawSelection(
+  scene: Container,
+  current: Session,
+  desk: OfficeDesk,
+  x: number,
+  y: number
+): void {
+  const ring = new Graphics();
+  ring.name = `selection-${desk.agentId}`;
+  ring
+    .rect(x - 8, y - 64, DESK_WIDTH + 16, DESK_HEIGHT + 70)
+    .stroke({
+      width: SELECTION_RING.deskWidth,
+      color: SELECTION_RING.color,
+      alpha: current.reducedMotion ? SELECTION_RING.reducedAlpha : SELECTION_RING.alphaHigh
+    });
+  scene.addChild(ring);
+
+  const character = characterRectAt(x, y);
+  const characterRing = new Graphics();
+  characterRing
+    .roundRect(character.x, character.y, character.width, character.height, 6)
+    .stroke({
+      width: SELECTION_RING.characterWidth,
+      color: SELECTION_RING.color,
+      alpha: current.reducedMotion ? SELECTION_RING.reducedAlpha : SELECTION_RING.alphaHigh
+    });
+  scene.addChild(characterRing);
+
+  const markerX = x + DESK_WIDTH / 2;
+  const marker = new Graphics();
+  marker.rect(markerX - 10, y - 76, 20, 4).fill(SELECTION_RING.color);
+  marker.rect(markerX - 6, y - 72, 12, 4).fill(SELECTION_RING.color);
+  marker.rect(markerX - 2, y - 68, 4, 4).fill(SELECTION_RING.color);
+  scene.addChild(marker);
+
+  if (!current.reducedMotion) {
+    current.animations.push((seconds) => {
+      ring.alpha =
+        SELECTION_RING.alphaLow +
+        (Math.sin(seconds * 5) + 1) * ((SELECTION_RING.alphaHigh - SELECTION_RING.alphaLow) / 2);
+    });
+  }
+}
+
+function bubbleTextFor(desk: OfficeDesk): string | null {
+  const task = desk.task ? truncate(desk.task, 70) : null;
+
+  switch (desk.state) {
+    case "Working":
+      return task;
+    case "Thinking":
+      return "Thinking";
+    case "WaitingForApproval":
+      return task ? `Waiting for approval · ${task}` : "Waiting for approval";
+    case "Error":
+      return task ? `Error · ${task}` : "Error";
+    case "Done":
+      return task ? `Done · ${task}` : "Done";
+    default:
+      return null;
+  }
+}
+
+function drawBubble(scene: Container, desk: OfficeDesk, x: number, y: number): void {
+  const text = bubbleTextFor(desk);
+  if (!text) {
+    return;
+  }
+
+  const body = bubbleRectAt(x, y, true);
+  rect(scene, body.x, body.y, body.width, body.height, PALETTE.paper, 0.98);
+  const border = new Graphics();
+  border
+    .roundRect(body.x, body.y, body.width, body.height, 4)
+    .stroke({ width: 2, color: PALETTE.ink, alpha: 0.8 });
+  scene.addChild(border);
+
+  const tail = new Graphics();
+  if (body.y < y) {
+    tail.moveTo(x + DESK_WIDTH / 2 - 8, body.y + body.height);
+    tail.lineTo(x + DESK_WIDTH / 2, body.y + body.height + 12);
+    tail.lineTo(x + DESK_WIDTH / 2 + 8, body.y + body.height);
+  } else {
+    tail.moveTo(x + DESK_WIDTH / 2 - 8, body.y);
+    tail.lineTo(x + DESK_WIDTH / 2, body.y - 12);
+    tail.lineTo(x + DESK_WIDTH / 2 + 8, body.y);
+  }
+  tail.fill(PALETTE.paper, 0.98);
+  scene.addChild(tail);
+
+  label(
+    scene,
+    text,
+    body.x + body.width / 2,
+    body.y + body.height / 2,
+    8,
+    PALETTE.ink,
+    "700",
+    0.5,
+    body.width - 16
+  );
+}
+
+function drawApprovalDesk(
+  scene: Container,
+  current: Session,
+  approval: OfficeApprovalDesk,
+  selected: boolean
+): void {
+  const slot = approvalRect();
+  const { x, y, width, height } = slot;
+  const count = approval.count;
+  const accent = approval.paused ? PALETTE.amber : count > 0 ? PALETTE.amber : PALETTE.slate;
+
+  // A review station, not a spare desk: mat, short shadow, teal cabinet, cream counter top.
+  rect(scene, x + 16, y + height + 2, width - 32, 8, PALETTE.amber, 0.35);
+  rect(scene, x + 8, y + height + 10, width - 16, 8, PALETTE.ink, 0.12);
+  rect(scene, x + 24, y + 24, width - 48, height - 24, "#23303a");
+  rect(scene, x + 16, y + 8, width - 32, 24, PALETTE.cream);
+  const outline = new Graphics();
+  outline
+    .rect(x + 16, y + 8, width - 32, height - 8)
+    .stroke({ width: 2, color: PALETTE.ink, alpha: 0.9 });
+  scene.addChild(outline);
+
+  // Brass plate and a shallow paper tray with blank sheets. Sheets are a prop, never a tally.
+  rect(scene, x + 28, y + 16, 118, 10, "#b08d57");
+  rect(scene, x + width - 104, y + 12, 76, 10, "#c9b48f");
+  rect(scene, x + width - 98, y + 8, 58, 4, PALETTE.paper, 0.95);
+  rect(scene, x + width - 98, y + 13, 58, 4, PALETTE.paper, 0.85);
+  rect(scene, x + width - 98, y + 18, 58, 4, PALETTE.paper, 0.75);
+
+  // Amber lamp: lit above zero, off at zero, steady when paused.
+  rect(scene, x + width - 34, y + 16, 3, 16, PALETTE.inkSoft);
+  rect(scene, x + width - 42, y + 8, 19, 9, accent, count > 0 ? 0.95 : 0.35);
+  rect(scene, x + width - 38, y + 4, 11, 4, accent, count > 0 ? 0.75 : 0.25);
+
+  label(scene, approval.label.toUpperCase(), x + width / 2, y + 50, 10, PALETTE.paper, "700", 0.5);
+  label(scene, approval.subtitle.toUpperCase(), x + width / 2, y + 64, 7, "#cbd5e1", "700", 0.5);
+  label(scene, `${count}`, x + 46, y + 21, 8, "#3b2a16", "700", 0.5);
+  label(
+    scene,
+    truncate(approval.copy, 28),
+    x + width / 2,
+    y + 88,
+    7,
+    approval.paused ? "#fde68a" : PALETTE.paper,
+    "700",
+    0.5
+  );
 
   if (selected) {
     const ring = new Graphics();
-    ring.name = `selection-${desk.agentId}`;
+    ring.name = "selection-approval";
     ring
-      .rect(x - 8, y - 64, DESK_WIDTH + 16, DESK_HEIGHT + 70)
-      .stroke({ width: 3, color: PALETTE.lime, alpha: 0.9 });
+      .rect(APPROVAL_HIT.x, APPROVAL_HIT.y, APPROVAL_HIT.width, APPROVAL_HIT.height)
+      .stroke({
+        width: SELECTION_RING.deskWidth,
+        color: SELECTION_RING.color,
+        alpha: current.reducedMotion ? SELECTION_RING.reducedAlpha : SELECTION_RING.alphaHigh
+      });
     scene.addChild(ring);
 
+    const markerX = x + width / 2;
     const marker = new Graphics();
-    marker.rect(x + DESK_WIDTH / 2 - 10, y - 76, 20, 4).fill(PALETTE.lime);
-    marker.rect(x + DESK_WIDTH / 2 - 6, y - 72, 12, 4).fill(PALETTE.lime);
-    marker.rect(x + DESK_WIDTH / 2 - 2, y - 68, 4, 4).fill(PALETTE.lime);
+    marker.rect(markerX - 10, y - 12, 20, 4).fill(SELECTION_RING.color);
+    marker.rect(markerX - 6, y - 8, 12, 4).fill(SELECTION_RING.color);
+    marker.rect(markerX - 2, y - 4, 4, 4).fill(SELECTION_RING.color);
     scene.addChild(marker);
-  }
 
-  current.hits.push({
-    id: desk.agentId,
-    x: x - 8,
-    y: y - 64,
-    width: DESK_WIDTH + 16,
-    height: DESK_HEIGHT + 74
-  });
+    if (!current.reducedMotion) {
+      current.animations.push((seconds) => {
+        ring.alpha =
+          SELECTION_RING.alphaLow +
+          (Math.sin(seconds * 5) + 1) * ((SELECTION_RING.alphaHigh - SELECTION_RING.alphaLow) / 2);
+      });
+    }
+  }
 }
 
 function drawWallSign(scene: Container, state: OfficeState): void {
@@ -1010,6 +1264,48 @@ function line(
   graphics.moveTo(x1, y1).lineTo(x2, y2).stroke({ width, color, alpha });
   parent.addChild(graphics);
   return graphics;
+}
+
+/** The Offline ring: a 4/4 dashed rounded rectangle drawn as short segments. */
+function dashedRoundedRect(
+  parent: Container,
+  rect: { x: number; y: number; width: number; height: number },
+  color: string,
+  width: number,
+  alpha: number,
+  dash = 4,
+  gap = 4
+): void {
+  const graphics = new Graphics();
+  const right = rect.x + rect.width;
+  const bottom = rect.y + rect.height;
+
+  const dashLine = (x1: number, y1: number, x2: number, y2: number): void => {
+    const length = Math.hypot(x2 - x1, y2 - y1);
+    const ux = (x2 - x1) / length;
+    const uy = (y2 - y1) / length;
+    for (let cursor = 0; cursor < length; cursor += dash + gap) {
+      const end = Math.min(cursor + dash, length);
+      graphics
+        .moveTo(x1 + ux * cursor, y1 + uy * cursor)
+        .lineTo(x1 + ux * end, y1 + uy * end);
+    }
+  };
+
+  dashLine(rect.x, rect.y, right, rect.y);
+  dashLine(right, rect.y, right, bottom);
+  dashLine(right, bottom, rect.x, bottom);
+  dashLine(rect.x, bottom, rect.x, rect.y);
+  graphics.stroke({ width, color, alpha });
+  parent.addChild(graphics);
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
 }
 
 function label(

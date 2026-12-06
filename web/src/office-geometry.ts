@@ -1,5 +1,6 @@
-// Pure office-canvas geometry. Kept free of PixiJS so the same hit regions, bubble rects and
-// effective type scale can be tested with Node and used by web/src/office-pixel.ts.
+// Pure office-canvas geometry and state-ring contract. Kept free of PixiJS so the same slot
+// rectangles, hit targets, ring descriptors and type scale can be tested with Node and used by
+// web/src/office-pixel.ts. The contract is docs/OFFICE_LAYOUT.md sections 1, 4 and 5.
 
 export type Rect = {
   x: number;
@@ -8,136 +9,380 @@ export type Rect = {
   height: number;
 };
 
+export type HitKind = "desk" | "plaque" | "chip" | "character" | "bubble" | "approval";
+
 export type HitArea = Rect & {
   id: string;
+  kind: HitKind;
 };
 
-export const DESIGN_WIDTH = 1600;
-export const DESIGN_HEIGHT = 900;
-export const PIXEL = 4;
-export const DESK_COUNT = 8;
-export const DESK_WIDTH = 268;
-export const DESK_HEIGHT = 112;
-export const DESK_POSITIONS: ReadonlyArray<{ x: number; y: number }> = [
-  { x: 72, y: 500 },
-  { x: 392, y: 500 },
-  { x: 72, y: 680 },
-  { x: 392, y: 680 },
-  { x: 984, y: 500 },
-  { x: 1304, y: 500 },
-  { x: 984, y: 680 },
-  { x: 1304, y: 680 }
-];
+export type AgentStateName =
+  | "Offline"
+  | "Idle"
+  | "Thinking"
+  | "Working"
+  | "WaitingForApproval"
+  | "Error"
+  | "Done";
 
-// The row gap is 68 px: the second-row character starts at y - 54 = 626, while the first-row
-// plaque ends at y + DESK_HEIGHT - 8 = 604. Names stay uncovered.
-export const ROW_MIDPOINT = 646;
-export const PLAQUE_HEIGHT = 30;
-export const PLAQUE_BOTTOM_OFFSET = 38;
-export const CHARACTER_TOP_OFFSET = 54;
-export const CHARACTER_HEIGHT = 52;
+// The implemented floor canvas. OFFICE_V2_SPEC's 1280x720 and UI_POLISH's 1600x900 are older
+// measurements; docs/OFFICE_LAYOUT.md section 0 makes these the binding values for the floor.
+export const DESIGN_WIDTH = 1440;
+export const DESIGN_HEIGHT = 810;
+export const PIXEL = 2;
 
-export const SELECTED_BUBBLE_WIDTH = 330;
-export const NORMAL_BUBBLE_WIDTH = 270;
-export const SELECTED_BUBBLE_HEIGHT = 96;
-export const NORMAL_BUBBLE_HEIGHT = 68;
-export const BUBBLE_TOP_OFFSET_SELECTED = 156;
-export const BUBBLE_TOP_OFFSET_NORMAL = 128;
+export const DESK_WIDTH = 300;
+export const DESK_HEIGHT = 108;
+export const DESK_GAP = 45;
+export const DESK_ROW_STEP = 110;
+export const DESK_TOP = 430;
+export const DESK_COLUMNS = 4;
+
+export const PLAQUE_X = 8;
+export const PLAQUE_Y = 64;
+export const PLAQUE_WIDTH = 188;
+export const PLAQUE_HEIGHT = 36;
+export const CHIP_X = 204;
+export const CHIP_Y = 68;
+export const CHIP_WIDTH = 88;
+export const CHIP_HEIGHT = 28;
+export const CHARACTER_X = 114;
+export const CHARACTER_Y = -58;
+export const CHARACTER_WIDTH = 72;
+export const CHARACTER_HEIGHT = 104;
+
+export const BUBBLE_SELECTED_WIDTH = 330;
+export const BUBBLE_NORMAL_WIDTH = 270;
+export const BUBBLE_SELECTED_HEIGHT = 96;
+export const BUBBLE_NORMAL_HEIGHT = 68;
 export const BUBBLE_TAIL = 12;
-export const BUBBLE_ROW_GAP = 8;
+
+export const APPROVAL_SLOT: Rect = { x: 1080, y: 680, width: 300, height: 108 };
+export const APPROVAL_HIT: Rect = { x: 1072, y: 672, width: 316, height: 124 };
+export const MEETING_ROOM: Rect = { x: 1040, y: 128, width: 400, height: 292 };
+
+export type DeskLayout = {
+  x: number;
+  y: number;
+  columns: number;
+  rows: number;
+  totalWidth: number;
+};
+
+export type DeskSeat = {
+  seat: number;
+  row: number;
+  column: number;
+  x: number;
+  y: number;
+};
 
 export function clamp(value: number, minimum: number, maximum: number): number {
   return Math.max(minimum, Math.min(maximum, value));
 }
 
-export function deskRectAt(x: number, y: number): Rect {
+/** Generated four-column desk field; seats are row-major and only the agents that exist. */
+export function deskLayout(count: number): DeskLayout {
+  if (count <= 0) {
+    return { x: 0, y: DESK_TOP, columns: 0, rows: 0, totalWidth: 0 };
+  }
+
+  const columns = Math.min(DESK_COLUMNS, count);
+  const rows = Math.ceil(count / columns);
+  const totalWidth = columns * DESK_WIDTH + (columns - 1) * DESK_GAP;
+
+  return {
+    x: (DESIGN_WIDTH - totalWidth) / 2,
+    y: DESK_TOP,
+    columns,
+    rows,
+    totalWidth
+  };
+}
+
+export function deskSeatAt(seat: number, count: number): DeskSeat {
+  const layout = deskLayout(count);
+  if (layout.columns === 0 || seat < 0 || seat >= count) {
+    return { seat, row: 0, column: 0, x: 0, y: DESK_TOP };
+  }
+
+  return {
+    seat,
+    row: Math.floor(seat / layout.columns),
+    column: seat % layout.columns,
+    x: layout.x + (seat % layout.columns) * (DESK_WIDTH + DESK_GAP),
+    y: layout.y + Math.floor(seat / layout.columns) * DESK_ROW_STEP
+  };
+}
+
+export function deskSeats(count: number): DeskSeat[] {
+  return Array.from({ length: Math.max(0, count) }, (_, seat) => deskSeatAt(seat, count));
+}
+
+/** The full cell slot rectangle, before hit padding. */
+export function deskSlotRectAt(x: number, y: number): Rect {
   return { x, y, width: DESK_WIDTH, height: DESK_HEIGHT };
 }
 
-/** Desk hit region, clamped to its row so a top-row click can never fall into the row below. */
+/** Desk cell hit target. The cell starts at the row top, not above the character. */
 export function deskHitRectAt(x: number, y: number): Rect {
-  const topRow = y < 600;
-  const top = topRow ? y - CHARACTER_TOP_OFFSET : ROW_MIDPOINT;
-  const bottom = topRow ? ROW_MIDPOINT : y + DESK_HEIGHT + BUBBLE_ROW_GAP;
-  return { x: x - 16, y: top, width: DESK_WIDTH + 32, height: bottom - top };
+  return { x: x - 8, y, width: DESK_WIDTH + 16, height: DESK_HEIGHT + 2 };
 }
 
-/** Bubble body rect. The tail is included in the hit rect, not in the drawn body. */
+export function plaqueRectAt(x: number, y: number): Rect {
+  return {
+    x: x + PLAQUE_X,
+    y: y + PLAQUE_Y,
+    width: PLAQUE_WIDTH,
+    height: PLAQUE_HEIGHT
+  };
+}
+
+export function chipRectAt(x: number, y: number): Rect {
+  return {
+    x: x + CHIP_X,
+    y: y + CHIP_Y,
+    width: CHIP_WIDTH,
+    height: CHIP_HEIGHT
+  };
+}
+
+/** Head and upper body above the desk surface; the state and selection rings use this rect. */
+export function characterRectAt(x: number, y: number): Rect {
+  return {
+    x: x + CHARACTER_X,
+    y: y + CHARACTER_Y,
+    width: CHARACTER_WIDTH,
+    height: CHARACTER_HEIGHT
+  };
+}
+
+export function isFirstDeskRow(y: number): boolean {
+  return y < DESK_TOP + DESK_ROW_STEP;
+}
+
+/** Bubble body rect. The selected bubble carries the persisted task title only. */
 export function bubbleRectAt(x: number, y: number, selected: boolean): Rect {
-  const secondRow = y >= 600;
-  const width = selected ? SELECTED_BUBBLE_WIDTH : NORMAL_BUBBLE_WIDTH;
-  const height = selected ? SELECTED_BUBBLE_HEIGHT : NORMAL_BUBBLE_HEIGHT;
+  const width = selected ? BUBBLE_SELECTED_WIDTH : BUBBLE_NORMAL_WIDTH;
+  const height = selected ? BUBBLE_SELECTED_HEIGHT : BUBBLE_NORMAL_HEIGHT;
   const bubbleX = clamp(x + DESK_WIDTH / 2 - width / 2, 16, DESIGN_WIDTH - width - 16);
-  const bubbleY = secondRow
-    ? y + DESK_HEIGHT + BUBBLE_ROW_GAP
-    : selected
-      ? y - BUBBLE_TOP_OFFSET_SELECTED
-      : y - BUBBLE_TOP_OFFSET_NORMAL;
+  const bubbleY = isFirstDeskRow(y)
+    ? y - (selected ? 156 : 128)
+    : y + DESK_HEIGHT + 8;
+
   return { x: bubbleX, y: bubbleY, width, height };
 }
 
 export function bubbleHitRectAt(x: number, y: number, selected: boolean): Rect {
   const body = bubbleRectAt(x, y, selected);
-  const secondRow = y >= 600;
-  return secondRow
-    ? { ...body, y: body.y - BUBBLE_TAIL, height: body.height + BUBBLE_TAIL }
-    : { ...body, height: body.height + BUBBLE_TAIL };
+  return isFirstDeskRow(y)
+    ? { ...body, height: body.height + BUBBLE_TAIL }
+    : { ...body, y: body.y - BUBBLE_TAIL, height: body.height + BUBBLE_TAIL };
 }
 
-export function plaqueRectAt(x: number, y: number): Rect {
-  return {
-    x: x + 6,
-    y: y + DESK_HEIGHT - PLAQUE_BOTTOM_OFFSET,
-    width: DESK_WIDTH - 12,
-    height: PLAQUE_HEIGHT
-  };
+export function approvalRect(): Rect {
+  return { ...APPROVAL_SLOT };
 }
 
-/** Head and upper body above the desk surface. Tests use it to prove rows do not overlap names. */
-export function characterRectAt(x: number, y: number): Rect {
-  return {
-    x: x + 92 - 22,
-    y: y - CHARACTER_TOP_OFFSET,
-    width: 44,
-    height: CHARACTER_HEIGHT
-  };
+export function approvalHitRect(): Rect {
+  return { ...APPROVAL_HIT };
+}
+
+export function intersects(left: Rect, right: Rect): boolean {
+  return (
+    left.x < right.x + right.width &&
+    right.x < left.x + left.width &&
+    left.y < right.y + right.height &&
+    right.y < left.y + left.height
+  );
+}
+
+export function pointInRect(rect: Rect, x: number, y: number): boolean {
+  return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
 }
 
 export function deskHitAreaAt(id: string, x: number, y: number): HitArea {
-  return { id, ...deskHitRectAt(x, y) };
+  return { id, kind: "desk", ...deskHitRectAt(x, y) };
+}
+
+export function plaqueHitAreaAt(id: string, x: number, y: number): HitArea {
+  return { id, kind: "plaque", ...plaqueRectAt(x, y) };
+}
+
+export function chipHitAreaAt(id: string, x: number, y: number): HitArea {
+  return { id, kind: "chip", ...chipRectAt(x, y) };
+}
+
+export function characterHitAreaAt(id: string, x: number, y: number): HitArea {
+  return { id, kind: "character", ...characterRectAt(x, y) };
 }
 
 export function bubbleHitAreaAt(id: string, x: number, y: number, selected: boolean): HitArea {
-  return { id, ...bubbleHitRectAt(x, y, selected) };
+  return { id, kind: "bubble", ...bubbleHitRectAt(x, y, selected) };
 }
 
+export function approvalHitArea(): HitArea {
+  return { id: "approval", kind: "approval", ...approvalHitRect() };
+}
+
+export type OfficeDeskTarget = {
+  id: string;
+  seat: number;
+};
+
+/**
+ * The layered target list for a roster. Register low-to-high: desk, character, plaque, chip,
+ * selected bubble, approval. `hitTest` walks it backwards, so the plaque wins over a lower-row
+ * character and the approval counter wins over anything behind it. The selected bubble is
+ * suppressed when it would cover the approval desk.
+ */
+export function officeHitAreas(desks: ReadonlyArray<OfficeDeskTarget>, selectedId?: string | null): HitArea[] {
+  const seats = deskSeats(desks.length);
+  const hits: HitArea[] = [];
+  const approval = approvalHitRect();
+
+  // Layer 4 (lowest): all desk cells. A lower-row cell never steals the upper row's plaque.
+  desks.forEach((desk, index) => {
+    const seat = seats[index];
+    hits.push(deskHitAreaAt(desk.id, seat.x, seat.y));
+  });
+
+  // Layer 3: all characters. A lower-row character may overlap the upper desk cell.
+  desks.forEach((desk, index) => {
+    const seat = seats[index];
+    hits.push(characterHitAreaAt(desk.id, seat.x, seat.y));
+  });
+
+  // Layer 2: plaques and chips across every row, so a name always wins over a character behind it.
+  desks.forEach((desk, index) => {
+    const seat = seats[index];
+    hits.push(plaqueHitAreaAt(desk.id, seat.x, seat.y));
+    hits.push(chipHitAreaAt(desk.id, seat.x, seat.y));
+  });
+
+  if (selectedId) {
+    const index = desks.findIndex((desk) => desk.id === selectedId);
+    if (index >= 0) {
+      const seat = seats[index];
+      const bubble = bubbleHitRectAt(seat.x, seat.y, true);
+      if (!intersects(bubble, approval)) {
+        hits.push(bubbleHitAreaAt(selectedId, seat.x, seat.y, true));
+      }
+    }
+  }
+
+  hits.push(approvalHitArea());
+  return hits;
+}
+
+/** Backwards scan over a layer-ordered target list. Rectangles are half-open. */
 export function hitTest(hits: ReadonlyArray<HitArea>, x: number, y: number): HitArea | null {
   for (let index = hits.length - 1; index >= 0; index -= 1) {
-    const hit = hits[index];
-    if (
-      x >= hit.x &&
-      x <= hit.x + hit.width &&
-      y >= hit.y &&
-      y <= hit.y + hit.height
-    ) {
-      return hit;
+    if (pointInRect(hits[index], x, y)) {
+      return hits[index];
     }
   }
 
   return null;
 }
 
-/** Camera fit used by the canvas. Matches the 20 px padding in fitCamera. */
-export function fitScale(width: number, height: number, padding = 20): number {
+export type Camera = {
+  x: number;
+  y: number;
+  scale: number;
+};
+
+/** Camera fit used by the canvas. Matches the 24 px padding in fitCamera. */
+export function fitScale(width: number, height: number, padding = 24): number {
   return Math.max(
     0.12,
     Math.min((width - padding * 2) / DESIGN_WIDTH, (height - padding * 2) / DESIGN_HEIGHT)
   );
 }
 
+export function centeredCamera(width: number, height: number, padding = 24): Camera {
+  const scale = fitScale(width, height, padding);
+  return {
+    x: (width - DESIGN_WIDTH * scale) / 2,
+    y: (height - DESIGN_HEIGHT * scale) / 2,
+    scale
+  };
+}
+
+export function screenToWorld(camera: Camera, x: number, y: number): { x: number; y: number } {
+  return { x: (x - camera.x) / camera.scale, y: (y - camera.y) / camera.scale };
+}
+
+export function worldToScreen(camera: Camera, x: number, y: number): { x: number; y: number } {
+  return { x: x * camera.scale + camera.x, y: y * camera.scale + camera.y };
+}
+
 export function effectiveFontSize(designSize: number, scale: number): number {
   return Math.round(designSize * scale * 10) / 10;
 }
+
+export type RingShape = "dashed" | "solid" | "double" | "dots";
+export type RingPulse = "none" | "waiting" | "error" | "done";
+
+export type StateRing = {
+  state: AgentStateName;
+  color: string;
+  alpha: number;
+  width: number;
+  shape: RingShape;
+  pulse: RingPulse;
+  label: string;
+  glyph: string;
+};
+
+// docs/OFFICE_LAYOUT.md section 4.2. Thinking is violet on the floor; the chip label and glyph
+// always carry the state so a greyscale or colour-blind view stays unambiguous.
+export const STATE_RINGS: Record<AgentStateName, StateRing> = {
+  Offline: { state: "Offline", color: "#64748b", alpha: 0.55, width: 2, shape: "dashed", pulse: "none", label: "OFFLINE", glyph: "-" },
+  Idle: { state: "Idle", color: "#94a3b8", alpha: 0.4, width: 2, shape: "solid", pulse: "none", label: "IDLE", glyph: "z" },
+  Thinking: { state: "Thinking", color: "#a78bfa", alpha: 0.85, width: 2, shape: "dots", pulse: "none", label: "THINKING", glyph: "?" },
+  Working: { state: "Working", color: "#b8f36b", alpha: 0.9, width: 2, shape: "solid", pulse: "none", label: "WORKING", glyph: ">" },
+  WaitingForApproval: { state: "WaitingForApproval", color: "#fbbf24", alpha: 0.75, width: 2, shape: "double", pulse: "waiting", label: "NEEDS YOU", glyph: "!" },
+  Error: { state: "Error", color: "#f87171", alpha: 0.9, width: 2, shape: "double", pulse: "error", label: "ERROR", glyph: "x" },
+  Done: { state: "Done", color: "#34d399", alpha: 0.9, width: 2, shape: "solid", pulse: "done", label: "DONE", glyph: "+" }
+};
+
+export const RING_ORDER: AgentStateName[] = [
+  "Offline",
+  "Idle",
+  "Thinking",
+  "Working",
+  "WaitingForApproval",
+  "Error",
+  "Done"
+];
+
+/** Unknown or unparseable states fall back to Offline, never Working. */
+export function ringFor(state: string): StateRing {
+  return STATE_RINGS[state as AgentStateName] ?? STATE_RINGS.Offline;
+}
+
+export type SelectionRing = {
+  color: string;
+  deskWidth: number;
+  characterWidth: number;
+  pulseSeconds: number;
+  alphaLow: number;
+  alphaHigh: number;
+  reducedAlpha: number;
+  marker: Rect;
+};
+
+export const SELECTION_RING: SelectionRing = {
+  color: "#b8f36b",
+  deskWidth: 3,
+  characterWidth: 2,
+  pulseSeconds: 1.257,
+  alphaLow: 0.45,
+  alphaHigh: 0.95,
+  reducedAlpha: 0.9,
+  marker: { x: 140, y: -76, width: 20, height: 4 }
+};
 
 /** PixiJS 8 fill style. fill(color, alpha) silently ignores the alpha argument. */
 export function fillStyle(color: string, alpha = 1): { color: string; alpha: number } {

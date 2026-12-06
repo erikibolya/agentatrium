@@ -46,21 +46,69 @@
                         data-idle-actions="@IdleActions(desk)">
                         <span data-desk-name>@desk.Name</span>
                         <span data-desk-role>@desk.Role</span>
+                        <span data-desk-tag>Desk @(desk.DeskIndex + 1)</span>
                         <span data-desk-state>@OfficeDisplay.StateLabel(desk.State)</span>
+                        <span data-desk-task>@(desk.Task ?? "No current task")</span>
                         @if (desk.Idle is { } idle)
                         {
                             <span data-desk-idle>@string.Join(", ", idle.Slots.Select(slot => slot.Label))</span>
                         }
+                        <button type="button"
+                                data-desk-select
+                                @onclick="() => SelectDeskAsync(desk.AgentId)">
+                            Select @desk.Name
+                        </button>
                     </li>
                 }
+                <li data-testid="office-approval-desk"
+                    data-kind="approval"
+                    data-count="@ApprovalDesk.Count"
+                    data-approval-live="@ApprovalDesk.LiveState"
+                    data-paused="@(ApprovalDesk.IsPaused ? "true" : "false")"
+                    data-selected="@(_approvalSelected ? "true" : "false")">
+                    <span data-approval-label>@ApprovalDesk.Label</span>
+                    <span data-approval-subtitle>@ApprovalDesk.Subtitle</span>
+                    <span data-approval-copy>@ApprovalDesk.Copy</span>
+                    <button type="button"
+                            data-approval-select
+                            @onclick="SelectApprovalDeskAsync">Select approval desk</button>
+                    <button type="button"
+                            data-approval-open-review
+                            @onclick="OpenBoardReviewAsync">Open board review</button>
+                </li>
             </ul>
             <p data-testid="office-meeting-decoration"
                data-decoration="true"
                class="sr-only">
                 @OfficeFloor.MeetingRoom.Label room: @OfficeFloor.MeetingRoom.Note
             </p>
+            <p data-testid="office-approval-announcer"
+               aria-live="polite"
+               class="sr-only">
+                Review gate: @ApprovalDesk.Copy
+            </p>
 
-            @if (SelectedAgent is { } selectedAgent)
+            @if (_approvalSelected)
+            {
+                <div data-testid="office-approval-selection"
+                     data-kind="approval"
+                     data-count="@ApprovalDesk.Count"
+                     class="absolute bottom-4 left-4 max-w-[min(520px,72%)] rounded-lg border border-amber-300/40 bg-[#111827]/92 px-3 py-2">
+                    <p class="flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-200">
+                        <span class="h-1.5 w-1.5 rounded-full @OfficeDisplay.ApprovalDot(ApprovalDesk.Count, EffectiveLiveState)"></span>
+                        @ApprovalDesk.Label
+                        <span class="text-[#64748b]">· @ApprovalDesk.Subtitle · Selected</span>
+                    </p>
+                    <p data-testid="office-approval-selection-copy" class="mt-1 text-[11px] leading-4 text-[#cbd5e1]">
+                        @ApprovalDesk.Copy
+                    </p>
+                    <button type="button"
+                            data-office-action="open-board-review"
+                            class="atrium-button mt-2 !px-2.5 !py-1.5 !text-[10px]"
+                            @onclick="OpenBoardReviewAsync">Open board review</button>
+                </div>
+            }
+            else if (SelectedAgent is { } selectedAgent)
             {
                 <div data-testid="office-selection"
                      data-agent-id="@selectedAgent.Id"
@@ -152,6 +200,9 @@
     private DateTimeOffset? _drawnSnapshotAt;
     private string? _drawnLiveState;
     private Guid? _drawnSelectedAgentId;
+    private Guid? _parameterSelectedAgentId;
+    private bool _drawnApprovalSelected;
+    private bool _approvalSelected;
     private bool _initialized;
     private bool _initializing;
     private bool _disposed;
@@ -173,6 +224,12 @@
     [Parameter] public Guid? SelectedAgentId { get; set; }
     [Parameter] public EventCallback<Guid> OnSelectAgent { get; set; }
     [Parameter] public EventCallback OnBackToBoard { get; set; }
+
+    /// <summary>
+    /// Switches the page to the board's Active surface where Review tasks sort first. The approval
+    /// desk never approves, rejects or auto-selects a task.
+    /// </summary>
+    [Parameter] public EventCallback OnOpenBoardReview { get; set; }
 
     private string EffectiveLiveState => _disconnected
         ? "offline"
@@ -198,14 +255,35 @@
     /// </summary>
     private IReadOnlyList<OfficeDesk> FloorDesks => OfficeFloor.BuildDesks(Snapshot.Agents);
 
+    /// <summary>
+    /// The shared human review gate, built from the same snapshot and read state as the board. Its
+    /// count is exactly <c>Snapshot.Tasks.Count(Status == Review)</c>; it is not an agent desk.
+    /// </summary>
+    private OfficeApprovalDesk ApprovalDesk =>
+        OfficeFloor.BuildApprovalDesk(Snapshot, EffectiveLiveState, SnapshotAt);
+
     private AgentCard? SelectedAgent => SelectedAgentId is { } id
         ? Snapshot.Agents.FirstOrDefault(agent => agent.Id == id)
         : null;
+
+    private string CanvasSelectionTarget =>
+        _approvalSelected ? OfficeDisplay.ApprovalId : SelectedAgentId?.ToString() ?? string.Empty;
 
     private static string IdleActions(OfficeDesk desk) =>
         desk.Idle is null
             ? string.Empty
             : string.Join(",", desk.Idle.Slots.Select(slot => slot.Id));
+
+    protected override void OnParametersSet()
+    {
+        // A parent-driven agent selection wins over a local approval selection. A snapshot or read
+        // state refresh does not clear it because the parameter value is unchanged.
+        if (_parameterSelectedAgentId != SelectedAgentId)
+        {
+            _parameterSelectedAgentId = SelectedAgentId;
+            _approvalSelected = false;
+        }
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -232,7 +310,13 @@
                     var initLiveState = EffectiveLiveState;
                     var initSnapshotAt = SnapshotAt;
                     var initSelectedAgentId = SelectedAgentId;
-                    var initialState = BuildState(snapshot, initLiveState, initSnapshotAt, initSelectedAgentId);
+                    var initApprovalSelected = _approvalSelected;
+                    var initialState = BuildState(
+                        snapshot,
+                        initLiveState,
+                        initSnapshotAt,
+                        initSelectedAgentId,
+                        initApprovalSelected);
                     var module = _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/office-pixel.js");
                     _dotNetRef ??= DotNetObjectReference.Create(this);
                     await module.InvokeVoidAsync("init", ElementId, initialState, _dotNetRef);
@@ -241,6 +325,7 @@
                     _drawnLiveState = initLiveState;
                     _drawnSnapshotAt = initSnapshotAt;
                     _drawnSelectedAgentId = initSelectedAgentId;
+                    _drawnApprovalSelected = initApprovalSelected;
                 }
                 finally
                 {
@@ -259,11 +344,13 @@
                     // guaranteed from that parameter change, so update it now.
                     await UpdateCanvasAsync();
                 }
-                else if (_drawnSelectedAgentId != SelectedAgentId && _module is not null)
+                else if (((_drawnSelectedAgentId != SelectedAgentId) ||
+                          (_drawnApprovalSelected != _approvalSelected)) &&
+                         _module is not null)
                 {
-                    var selectedAgentId = SelectedAgentId;
-                    await _module.InvokeVoidAsync("setSelection", selectedAgentId?.ToString() ?? string.Empty);
-                    _drawnSelectedAgentId = selectedAgentId;
+                    await _module.InvokeVoidAsync("setSelection", CanvasSelectionTarget);
+                    _drawnSelectedAgentId = SelectedAgentId;
+                    _drawnApprovalSelected = _approvalSelected;
                 }
 
                 return;
@@ -273,11 +360,13 @@
             {
                 await UpdateCanvasAsync();
             }
-            else if (_drawnSelectedAgentId != SelectedAgentId && _module is not null)
+            else if (((_drawnSelectedAgentId != SelectedAgentId) ||
+                      (_drawnApprovalSelected != _approvalSelected)) &&
+                     _module is not null)
             {
-                var selectedAgentId = SelectedAgentId;
-                await _module.InvokeVoidAsync("setSelection", selectedAgentId?.ToString() ?? string.Empty);
-                _drawnSelectedAgentId = selectedAgentId;
+                await _module.InvokeVoidAsync("setSelection", CanvasSelectionTarget);
+                _drawnSelectedAgentId = SelectedAgentId;
+                _drawnApprovalSelected = _approvalSelected;
             }
         }
         catch (JSDisconnectedException)
@@ -289,17 +378,46 @@
 
     /// <summary>Click handler forwarded from the canvas through the DotNetObjectReference.</summary>
     [JSInvokable]
-    public Task SelectAgentAsync(string agentId)
+    public async Task SelectAgentAsync(string agentId)
     {
         if (_disposed ||
             !Guid.TryParse(agentId, out var id) ||
             Snapshot.Agents.All(agent => agent.Id != id))
         {
-            return Task.CompletedTask;
+            return;
         }
 
-        return OnSelectAgent.InvokeAsync(id);
+        _approvalSelected = false;
+        await InvokeAsync(StateHasChanged);
+        await OnSelectAgent.InvokeAsync(id);
     }
+
+    /// <summary>
+    /// The canvas hit target id <c>approval</c> routes here, never through the agent path. The desk
+    /// only becomes selected; it never approves, rejects, merges or writes anything.
+    /// </summary>
+    [JSInvokable]
+    public async Task SelectApprovalDeskAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _approvalSelected = true;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>Keyboard/mirror entry point for an agent desk; the canvas uses the id path.</summary>
+    public Task SelectDeskAsync(Guid id) => SelectAgentAsync(id.ToString());
+
+    /// <summary>
+    /// Opens the board's Active surface, where Review and Blocked sort first. It does not guess a
+    /// task: with zero or several review tasks any auto-selection would be invented.
+    /// </summary>
+    public Task OpenBoardReviewAsync() => OnOpenBoardReview.HasDelegate
+        ? OnOpenBoardReview.InvokeAsync()
+        : OnBackToBoard.InvokeAsync();
 
     public Task FitAsync() => InvokeModuleAsync("fit");
 
@@ -325,59 +443,82 @@
         var liveState = EffectiveLiveState;
         var snapshotAt = SnapshotAt;
         var selectedAgentId = SelectedAgentId;
+        var approvalSelected = _approvalSelected;
 
-        await _module.InvokeVoidAsync("update", BuildState(snapshot, liveState, snapshotAt, selectedAgentId));
+        await _module.InvokeVoidAsync(
+            "update",
+            BuildState(snapshot, liveState, snapshotAt, selectedAgentId, approvalSelected));
         _drawnSnapshot = snapshot;
         _drawnLiveState = liveState;
         _drawnSnapshotAt = snapshotAt;
         _drawnSelectedAgentId = selectedAgentId;
+        _drawnApprovalSelected = approvalSelected;
     }
 
     private static object BuildState(
         DashboardSnapshot snapshot,
         string liveState,
         DateTimeOffset? snapshotAt,
-        Guid? selectedAgentId) => new
+        Guid? selectedAgentId,
+        bool approvalSelected)
     {
-        projectName = snapshot.ProjectName,
-        selectedAgentId = selectedAgentId?.ToString(),
-        liveState,
-        agents = snapshot.Agents.Select(agent => new
+        var approval = OfficeFloor.BuildApprovalDesk(snapshot, liveState, snapshotAt);
+
+        return new
         {
-            id = agent.Id.ToString(),
-            name = agent.Name,
-            role = agent.Role,
-            state = agent.State.ToString(),
-            task = agent.CurrentTask,
-            deskIndex = agent.DeskIndex,
-            color = agent.Color,
-            initials = agent.Initials,
-            stateChangedAt = agent.StateChangedAt?.ToUniversalTime().ToString("O")
-        }).ToArray(),
-        desks = OfficeFloor.BuildDesks(snapshot.Agents).Select(desk => new
-        {
-            seat = desk.Seat,
-            row = desk.Row,
-            column = desk.Column,
-            deskIndex = desk.DeskIndex,
-            agentId = desk.AgentId.ToString(),
-            name = desk.Name,
-            role = desk.Role,
-            state = desk.State.ToString(),
-            atDesk = desk.AtDesk,
-            pose = desk.Pose,
-            task = desk.Task,
-            idle = BuildIdle(desk.Idle)
-        }).ToArray(),
-        meeting = new
-        {
-            id = OfficeFloor.MeetingRoom.Id,
-            label = OfficeFloor.MeetingRoom.Label,
-            decoration = OfficeFloor.MeetingRoom.Decoration,
-            note = OfficeFloor.MeetingRoom.Note
-        },
-        snapshotAt = snapshotAt?.ToUniversalTime().ToString("O")
-    };
+            projectName = snapshot.ProjectName,
+            selectedAgentId = approvalSelected ? null : selectedAgentId?.ToString(),
+            approvalSelected,
+            liveState,
+            agents = snapshot.Agents.Select(agent => new
+            {
+                id = agent.Id.ToString(),
+                name = agent.Name,
+                role = agent.Role,
+                state = agent.State.ToString(),
+                task = agent.CurrentTask,
+                deskIndex = agent.DeskIndex,
+                color = agent.Color,
+                initials = agent.Initials,
+                stateChangedAt = agent.StateChangedAt?.ToUniversalTime().ToString("O")
+            }).ToArray(),
+            desks = OfficeFloor.BuildDesks(snapshot.Agents).Select(desk => new
+            {
+                seat = desk.Seat,
+                row = desk.Row,
+                column = desk.Column,
+                deskIndex = desk.DeskIndex,
+                agentId = desk.AgentId.ToString(),
+                name = desk.Name,
+                role = desk.Role,
+                state = desk.State.ToString(),
+                atDesk = desk.AtDesk,
+                pose = desk.Pose,
+                task = desk.Task,
+                idle = BuildIdle(desk.Idle)
+            }).ToArray(),
+            approval = new
+            {
+                id = approval.Id,
+                kind = "approval",
+                label = approval.Label,
+                subtitle = approval.Subtitle,
+                count = approval.Count,
+                copy = approval.Copy,
+                liveState = approval.LiveState,
+                hasRead = approval.HasRead,
+                paused = approval.IsPaused
+            },
+            meeting = new
+            {
+                id = OfficeFloor.MeetingRoom.Id,
+                label = OfficeFloor.MeetingRoom.Label,
+                decoration = OfficeFloor.MeetingRoom.Decoration,
+                note = OfficeFloor.MeetingRoom.Note
+            },
+            snapshotAt = snapshotAt?.ToUniversalTime().ToString("O")
+        };
+    }
 
     private static object? BuildIdle(OfficeIdlePlan? plan) => plan is null
         ? null

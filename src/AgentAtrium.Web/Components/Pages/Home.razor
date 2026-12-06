@@ -356,7 +356,8 @@ else
                                      ProjectId="@Snapshot.ProjectId"
                                      SelectedAgentId="_selectedAgentId"
                                      OnSelectAgent="SelectAgentFromOffice"
-                                     OnBackToBoard="ShowBoardAsync" />
+                                     OnBackToBoard="ShowBoardAsync"
+                                     OnOpenBoardReview="OpenBoardReviewAsync" />
                 </main>
             }
 
@@ -1749,6 +1750,18 @@ else
 
     /// <summary>Switches to the office and keeps the address bar addressable.</summary>
     public Task ShowOfficeAsync() => SetViewAsync("office");
+
+    /// <summary>
+    /// The approval desk's one navigation action. It opens the board's Active tab, where Review and
+    /// Blocked tasks already sort first, and deliberately does not select a task: with zero or
+    /// several review tasks any choice would be invented.
+    /// </summary>
+    public async Task OpenBoardReviewAsync()
+    {
+        _boardTab = "active";
+        await SetViewAsync("board");
+        StateHasChanged();
+    }
 
     /// <summary>
     /// Switches the board panel between Active and Done. Selection, run evidence and expanded goals
