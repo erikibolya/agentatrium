@@ -49,6 +49,8 @@
     private string WorkTone => WorkState switch
     {
         TaskTiming.RunningState => "text-[#d9f99d]",
+        TaskTiming.StartingState => "text-[#bae6fd]",
+        TaskTiming.WaitingState => "text-[#fbcfe8]",
         TaskTiming.EndedState => "text-[#94a3b8]",
         _ => "text-[#64748b]"
     };
@@ -56,7 +58,7 @@
     protected override Task OnAfterRenderAsync(bool firstRender)
     {
         // Rows rendered statically (prerender, tests) never reach this point, so no timer runs there.
-        if (Task.LatestRun is not { Status: RunStatus.Running } ||
+        if (!TaskTiming.IsOpenRun(Task.LatestRun) ||
             LiveTickInterval <= TimeSpan.Zero ||
             _tickTask is not null)
         {
@@ -69,17 +71,18 @@
     }
 
     /// <summary>
-    /// Re-renders the running card on the injected clock. It reads the persisted run start each
-    /// tick, so the label stays continuous across snapshot refreshes; it stops when the run does.
+    /// Re-renders the open card on the injected clock. It reads the persisted run start each tick,
+    /// so the label stays continuous across snapshot refreshes; it stops when the run ends.
     /// </summary>
     private async Task RunLiveTickAsync(CancellationTokenSource cts)
     {
         try
         {
-            using var timer = new PeriodicTimer(LiveTickInterval, Clock);
-            while (await timer.WaitForNextTickAsync(cts.Token))
+            while (!cts.IsCancellationRequested)
             {
-                if (Task.LatestRun is not { Status: RunStatus.Running })
+                await System.Threading.Tasks.Task.Delay(LiveTickInterval, Clock, cts.Token);
+
+                if (!TaskTiming.IsOpenRun(Task.LatestRun))
                 {
                     return;
                 }

@@ -14,7 +14,9 @@ public static class TaskTiming
 {
     public const string NotStarted = "Not started";
 
+    public const string StartingState = "starting";
     public const string RunningState = "running";
+    public const string WaitingState = "waiting";
     public const string EndedState = "ended";
     public const string NoneState = "none";
 
@@ -27,27 +29,52 @@ public static class TaskTiming
         $"Assigned {ToLocal(createdAt, zone).ToString("d MMM yyyy HH:mm", CultureInfo.InvariantCulture)}";
 
     /// <summary>
-    /// One of <c>running</c>, <c>ended</c> or <c>none</c>, so tests and styling can tell the
-    /// timer states apart without parsing the label.
+    /// True for a persisted run that has started but not ended. The live ticker follows these runs;
+    /// a <see cref="RunStatus.WaitingForApproval"/> or <see cref="RunStatus.Starting"/> run is open
+    /// even though it is not actively working.
     /// </summary>
-    public static string WorkState(TaskRunEvidence? run) => run switch
+    public static bool IsOpenRun(TaskRunEvidence? run) => run switch
     {
-        null => NoneState,
-        { Status: RunStatus.Running } => RunningState,
-        { EndedAt: not null } => EndedState,
-        _ => NoneState
+        null => false,
+        { Status: RunStatus.Starting or RunStatus.Running or RunStatus.WaitingForApproval } => true,
+        _ => false
     };
 
     /// <summary>
-    /// "Working 12m" for a running run, "Worked 1h 12m" for a finished one and "Not started"
-    /// when there is no run (or no persisted end for a run that is no longer running).
+    /// One of <c>starting</c>, <c>running</c>, <c>waiting</c>, <c>ended</c> or <c>none</c>, so
+    /// tests and styling can tell the timer states apart without parsing the label. Every
+    /// <see cref="RunStatus"/> is handled: only a missing run is <c>none</c>.
+    /// </summary>
+    public static string WorkState(TaskRunEvidence? run)
+    {
+        if (run is null)
+        {
+            return NoneState;
+        }
+
+        return run.Status switch
+        {
+            RunStatus.Starting => StartingState,
+            RunStatus.Running => RunningState,
+            RunStatus.WaitingForApproval => WaitingState,
+            RunStatus.Succeeded or RunStatus.Failed or RunStatus.TimedOut or RunStatus.Cancelled => EndedState,
+            // A status added later is still a persisted, started run; never fall back to "none".
+            _ => EndedState
+        };
+    }
+
+    /// <summary>
+    /// "Working 12m" while the run is running, "Started 25m ago" while it is starting or paused
+    /// for approval, "Worked 1h 12m" once it ended and "Not started" only when there is no run.
     /// </summary>
     public static string WorkLabel(TaskRunEvidence? run, DateTimeOffset now) => run switch
     {
         null => NotStarted,
         { Status: RunStatus.Running } => $"Working {Duration(now - run.StartedAt)}",
+        { Status: RunStatus.Starting or RunStatus.WaitingForApproval } =>
+            $"Started {Duration(now - run.StartedAt)} ago",
         { EndedAt: { } ended } => $"Worked {Duration(ended - run.StartedAt)}",
-        _ => NotStarted
+        _ => "Ended"
     };
 
     /// <summary>A sentence for the tooltip and aria-label, anchored to the persisted timestamps.</summary>
@@ -56,9 +83,13 @@ public static class TaskTiming
         null => "Not started — no run yet",
         { Status: RunStatus.Running } =>
             $"Working {Duration(now - run.StartedAt)} since {ToLocal(run.StartedAt, zone).ToString("HH:mm", CultureInfo.InvariantCulture)} (run #{run.Attempt})",
+        { Status: RunStatus.Starting } =>
+            $"Started {ToLocal(run.StartedAt, zone).ToString("HH:mm", CultureInfo.InvariantCulture)}; the run is starting — {Duration(now - run.StartedAt)} elapsed (run #{run.Attempt})",
+        { Status: RunStatus.WaitingForApproval } =>
+            $"Started {ToLocal(run.StartedAt, zone).ToString("HH:mm", CultureInfo.InvariantCulture)}; the run is waiting for approval — {Duration(now - run.StartedAt)} elapsed (run #{run.Attempt})",
         { EndedAt: { } ended } =>
             $"Worked {Duration(ended - run.StartedAt)} from {ToLocal(run.StartedAt, zone).ToString("HH:mm", CultureInfo.InvariantCulture)} to {ToLocal(ended, zone).ToString("HH:mm", CultureInfo.InvariantCulture)} (run #{run.Attempt})",
-        _ => "Not started — no finished run time recorded"
+        _ => $"Run #{run.Attempt} ended but no end time was recorded"
     };
 
     /// <summary>
