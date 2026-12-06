@@ -45,10 +45,10 @@ The first version is a modular monolith. The supervisor runs in the web process 
 ### 3.1 Dashboard read
 
 1. The Blazor page calls `DashboardService.GetSnapshotAsync`.
-2. The service asks `IOpenCodeClient` for health and active sessions.
-3. It queries Postgres for the project, agent instances and tasks; the newest run per task is selected in SQL.
+2. It queries Postgres for the project, agent instances and tasks; the newest run per task is selected in SQL.
+3. When an active run belongs to a worker, the service reads that worker's own OpenCode through `WorkerOpenCodeLiveService` (the durable `opencode.live` bridge command). Only a project with no active worker run asks the server-local `IOpenCodeClient` for health and active sessions, so the app container's idle server can never answer for a worker run. A worker that does not answer is reported as unreachable, never substituted with the local server.
 4. There is no demo fallback. A database failure or a cancelled read propagates to the page, which keeps the last good snapshot and reports `Paused`; a reachable database without a project returns `null` and the page shows the empty state.
-5. The page renders board and office from the same snapshot.
+5. The page renders board and office from the same snapshot; `DashboardSnapshot.OpenCodeWorkerId`/`OpenCodeWorkerName` name the worker that owns the live state.
 
 The read path never mutates agent state and never invents one.
 
@@ -245,7 +245,7 @@ task titles so the orchestrator can detect work that is already Done or already 
 
 `WorkerRegistryService` (Web) and `WorkerNode` (PostgreSQL) add the control-plane half of the cluster fabric. A worker is a machine, not a human: it has a unique name, an optional machine/OS/version, a SHA-256 token hash, a JSON list of visible repositories, path mappings and `LastSeenAt`. The raw token is returned once by `POST /api/workers`; all worker-facing calls use `Authorization: Bearer`. A worker is online for 180 seconds after its last heartbeat. Revocation sets `RevokedAt` and the next heartbeat is 401. The `/workers` page creates/revokes tokens and shows the reported repositories; `AgentAtrium.Worker` is the Windows tray client.
 
-`Project.DefaultWorkerId` and the optional `AgentInstance.WorkerId` route a run to a worker; `Run.WorkerId` records the actual choice. `WorkerOpenCodeRouter` implements `IOpenCodeRunApi`: it looks up the run by worktree/session, enqueues an OpenCode command in `WorkerCommands`, waits for the worker’s persisted result and falls back to the server-local OpenCode when no worker is assigned. The worker polls commands and calls its local OpenCode; its heartbeat extends the command lease. `WorkerPathMapper` converts the server worktree/repository/evidence paths to the worker-local paths for prompts; the worker applies the same mapping to the OpenCode session directory. Git worktree, verify, commit, reviewer read-only checks, merge and prune still run on the server, so a worker must see the shared worktree; a worker-owned worktree is the next slice documented in `docs/WORKERS.md`.
+`Project.DefaultWorkerId` and the optional `AgentInstance.WorkerId` route a run to a worker; `Run.WorkerId` records the actual choice. `WorkerOpenCodeRouter` implements `IOpenCodeRunApi`: it looks up the run by worktree/session, enqueues an OpenCode command in `WorkerCommands`, waits for the worker’s persisted result and falls back to the server-local OpenCode when no worker is assigned. The worker polls commands and calls its local OpenCode; its heartbeat extends the command lease. The board's live card uses the same bridge: `WorkerOpenCodeLiveService` sends `opencode.live` for every worker that owns an active run, and the worker runs `OpenCodeLiveProbe` against its own loopback server. The probe runs in its own worker lane so a run's long `opencode.wait` cannot starve it, and the app caches each answer briefly. The returned `WorkerOpenCodeLive` carries health, active sessions, current tools and the fetched time in the board's existing live shape. `WorkerPathMapper` converts the server worktree/repository/evidence paths to the worker-local paths for prompts; the worker applies the same mapping to the OpenCode session directory. Git worktree, verify, commit, reviewer read-only checks, merge and prune still run on the server, so a worker must see the shared worktree; a worker-owned worktree is the next slice documented in `docs/WORKERS.md`.
 
 ## 4. Key decisions
 
