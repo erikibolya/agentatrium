@@ -361,7 +361,7 @@ WHERE "Id" = (
 RETURNING *;
 ```
 
-`DapperTaskQueue.TryClaimAsync` runs that statement in a transaction and returns a `TaskClaim` with the task, its incremented attempt and the lease. Priority 1 is the highest; equal priorities go to the oldest `CreatedAt`, and `Id` is the final deterministic tie-break. The project id is part of the query so the claim can use `ix_tasks_claim`, whose leading column is `ProjectId`.
+`DapperTaskQueue.TryClaimAsync` runs that statement in a transaction and returns a `TaskClaim` with the task, its incremented attempt and the lease. Priority 1 is the highest; equal priorities go to the oldest `CreatedAt`, and `Id` is the final deterministic tie-break. The project id is part of the query so the claim can use `ix_tasks_claim`, whose leading column is `ProjectId`. The shipped claim, `CountReadyAsync` and `GetNextReadyAtAsync` also carry the archived-project guard `AND EXISTS (SELECT 1 FROM "Projects" AS p WHERE p."Id" = @projectId AND p."ArchivedAt" IS NULL)`, so an archived project hands out no work even when its loop row still says `Running`.
 
 Dependencies and work scope are part of the claim predicate, not a post-claim filter:
 
@@ -395,6 +395,8 @@ The `AddTaskDependenciesAndWorkScope` migration adds the two queue-ordering colu
 The M2 migration is upgrade-safe for legacy data. Before creating the unique indexes it renumbers every run per task (`StartedAt`, then `Id`), so `Attempt` becomes 1, 2, 3… within each task, and lifts `TaskItems.Attempts` to `max(TaskItems.Attempts, max(Runs.Attempt))` so `Attempts + 1` cannot collide with the unique attempt index. If a legacy task has more than one active run, the newest (`StartedAt DESC`, then `Id DESC`, which also decides equal start times) stays active; older active runs are marked `Failed` with `EndedAt = now()`, `FailureReason = 'SupersededByMigration'` and a summary that keeps their previous summary. Pending approvals attached to superseded runs are marked `Expired` with `DecidedAt = now()`; approvals on the surviving run are untouched. Runs, events and approvals are never deleted by the repair.
 
 `Down` reverses only the schema. It does not undo the repair (attempt renumbering, reconciled `Attempts`, superseded statuses/summaries or expired approvals), and the dropped columns lose their values; take a backup before downgrading a real installation.
+
+The M4 project lifecycle adds `Projects.ArchivedAt` (nullable `timestamp with time zone`, `null` = active) and the partial index `ix_projects_archived_at` (`WHERE "ArchivedAt" IS NULL`). It adds no other lifecycle columns and no audit table: an archived project is a normal row with a non-null timestamp, and a permanent delete removes the row. `Agents` is the table name; `AgentInstance` is the EF Core entity mapped to it.
 
 ## 11. UI
 
@@ -436,7 +438,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 
 ### Runs (M2.15 read-only history, M3 review actions)
 
-- Read-only history at `/runs`: every persisted run newest first, with status, task, agent, attempt, started/ended, duration, cost, failure reason and the reviewer verdict/human decision badge. An empty database shows an empty state; no demo rows are invented.
+- Read-only history at `/runs`: every persisted run newest first, with status, task, agent, attempt, started/ended, duration, cost, failure reason and the reviewer verdict/human decision badge. `/runs?project={id}` applies the same read-only list to one project and renders the `runs-project-filter` chip with `All runs`; that filtered address is the archived card's primary link and stays readable after archive. An empty database shows an empty state; no demo rows are invented.
 - Detail at `/runs/{id:guid}`: task description and acceptance criteria, project, agent, attempt, session id, prompt, summary, diff stat, commit, worktree/branch, verify command/exit/stdout/stderr/duration, failure/feedback, reviewer verdict with findings and its verify/diff snapshot, the human decision with merge/prune evidence and the persisted `RunEvents` timeline ordered by `(CreatedAt, Id)`. Missing values render as `—`; an unknown run id uses the NotFound page.
 - Review panel: reviewer verdict, summary, findings (`file:line`, severity, message), reviewer feedback, reviewer/session/commit and error code when the reviewer failed; the screenshot gallery with titles and captions; the decision with actor/time, merged commit/default branch, worktree pruned and branch deleted states, and a visible prune error. Approve/Reject controls appear only while the task is `Review`, the run is `Succeeded`, the reviewer approved it and no decision exists; rejected/failed reviews explain the automatic retry instead. The panel re-reads after every action and never shows an optimistic success.
 - The board Review column and card show the reviewer verdict and decision badge with the finding count; the office sidebar shows the same persisted review state. Selecting a card opens the review panel in the run-detail sidebar.
@@ -448,6 +450,63 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - Agents and roles are compact collapsible cards; opening a card reveals the fields, and `+ Add agent` is a visible expander. Roles are global; the per-project override is the agent's model.
 - Themes: the dark operations floor is the default; the header toggle switches the chrome to the documented light palette. The office canvas keeps its own light floor in both themes.
 - Start/Pause/Stop the loop per project is available on the board from M2.12a.
+
+### Project lifecycle (M4+)
+
+A project is **active** while `Projects.ArchivedAt IS NULL` and **archived** when it is set. A
+permanent delete removes the row; there is no persisted `Deleting` state. Archive, restore and
+delete are human-only owner actions on the LAN/VPN control surface; agents, the supervisor and API
+clients cannot invoke them. The backend lives in `ProjectLifecycleService`; its read-only preview
+helpers (`GetArtifactCountsAsync`, `PreviewDeleteAsync`), the `/projects` card menu, the
+`/settings/{projectId}` Danger zone, their dialogs and the project-filtered `/runs` view are
+specified in `docs/PROJECT_LIFECYCLE.md` and are not implemented yet.
+
+- **Archive** refuses the last active project (`LastActiveProject`: at least one project must stay
+  active). Otherwise it stops a Running or Paused loop as a human (`StoppedByHuman`, actor
+  `human`) and sets `ArchivedAt`. It keeps tasks, runs, agents, approvals, evidence, intake files,
+  worktrees and branches as read-only history and hides the project from the switcher and
+  board/office default. It is reversible through `Restore project`; restore clears `ArchivedAt`
+  and leaves the loop stopped until a human presses Start. A run already in flight finishes and
+  stays in the history; archive does not need to be idle because it removes nothing.
+- **Delete** is permanent. It requires typing the exact project name and lists the rows, worktrees,
+  local `atrium/<taskId>` branches, `.atrium/evidence/<runId>` and `.atrium/intake/<taskId>` that
+  will be removed. A live run, live lease or active OpenCode session refuses the default delete
+  before any change. The dialog reads a read-only `PreviewDeleteAsync` preview that lists every
+  current blocker with recovery copy; the delete re-checks under its row lock and returns the
+  first remaining refusal, which replaces the preview list. When the target is the last
+  active project, a required replacement picker chooses another existing project, which must be
+  archived and is restored in the same transaction. There is no "leave the atrium empty" choice:
+  a sole active project cannot be deleted until another project exists. A sole archived project
+  may be deleted without a replacement.
+- A delete is not one vague "delete everything" call. The service validates the actor, exact name
+  and replacement, stops the loop, validates every recorded path, locks the project and its task
+  rows, re-checks active work under the lock, fails only pending worker commands that name this
+  project, removes the rows child-first (`Approvals`, `RunEvents`, `Runs`, `TaskItems`, `Agents`,
+  `ProjectLoops`, `Projects`), restores the chosen replacement and commits. Only then does it
+  remove the recorded worktrees, `atrium/` branches, evidence and intake folders. A cleanup
+  failure after the row commit is reported with the failed paths; the project rows are already
+  gone and the checkout is untouched.
+- The repository checkout at `Project.RepoPath`, its `.git` directory and files AgentAtrium did not
+  create are **never** deleted. Delete removes only recorded project artifacts after path
+  containment checks; no `rm -rf` of the repository, `git clean` or `git reset` is allowed.
+- Archive exclusion is enforced in the data path, not only in the UI: the queue claim,
+  `CountReadyAsync` and `GetNextReadyAtAsync` carry
+  `EXISTS (SELECT 1 FROM "Projects" … WHERE "ArchivedAt" IS NULL)`, and
+  `SupervisorProjectSelector`, `DashboardService` and `ProjectDirectory` filter archived rows.
+  The delete locks the project's `TaskItems` rows with `FOR UPDATE` and re-checks active runs,
+  leases and sessions under that lock, so a claim that commits after the preflight is caught
+  before any row is removed. The full ordering and its failure cases are in
+  `docs/PROJECT_LIFECYCLE.md` §5.5.
+- Archived projects appear only under the `/projects` Archived filter and read-only routes; they
+  are excluded from the switcher, the board/office default and supervisor selection. Their run
+  history stays readable at `/runs?project={projectId}`, and `/runs` remains the all-project
+  history.
+- The explicit human actor is enforced by the service (the constant `human`) and is observable on
+  the loop row (`UpdatedBy = human`, `StopReason = StoppedByHuman`) and in the structured log. The
+  shipped schema has no separate audit table; a permanent delete leaves no project row.
+
+Exact confirmation copy, blocker copy, the file/branch policy table, keyboard/ARIA rules and the
+`data-testid` contract are in `docs/PROJECT_LIFECYCLE.md`.
 
 ## 12. Safety and budgets
 
