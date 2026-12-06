@@ -191,6 +191,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasIndex("DefaultWorkerId");
 
+                    b.HasIndex("ArchivedAt")
+                        .HasDatabaseName("ix_projects_archived_at")
+                        .HasFilter("\"ArchivedAt\" IS NULL");
+
                     b.HasIndex("Name")
                         .IsUnique();
 

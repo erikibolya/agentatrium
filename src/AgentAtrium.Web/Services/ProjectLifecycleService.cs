@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Worktrees;
@@ -473,14 +473,14 @@ public sealed class ProjectLifecycleService(
                 var first = activeRuns[0];
                 return ProjectDeleteResult.Failure(
                     ProjectLifecycleError.ActiveRun,
-                    $"Run {ShortId(first.Id)} is {first.Status} for \"{first.Title}\". Stop the run and wait until it ends, or explicitly select cleanup.");
+                    $"Run {ShortId(first.Id)} is {first.Status} for \"{first.Title}\". Stop the run and wait until it ends before deleting the project.");
             }
 
             if (liveLease is not null && !cleanup.CleanupActiveWork)
             {
                 return ProjectDeleteResult.Failure(
                     ProjectLifecycleError.LiveLease,
-                    $"The supervisor holds a live lease on \"{liveLease.Title}\" until {liveLease.LeaseUntil:O}. Stop the loop or wait for the lease to expire, or explicitly select cleanup.");
+                    $"The supervisor holds a live lease on \"{liveLease.Title}\" until {liveLease.LeaseUntil:O}. Stop the loop or wait for the lease to expire before deleting the project.");
             }
 
             recordedSessions = await db.Runs
@@ -508,7 +508,7 @@ public sealed class ProjectLifecycleService(
                         logger.LogWarning(ex, "OpenCode could not be queried before deleting project {ProjectId}.", projectId);
                         return ProjectDeleteResult.Failure(
                             ProjectLifecycleError.OpenCodeUnreachable,
-                            "AgentAtrium cannot reach OpenCode, so it cannot prove that no session is active. Restore the connection or explicitly select cleanup.");
+                            "AgentAtrium cannot reach OpenCode, so it cannot prove that no session is active. Restore the connection and try again.");
                     }
 
                     logger.LogWarning(ex, "OpenCode could not be queried before deleting project {ProjectId}; cleanup was explicitly selected.", projectId);
@@ -519,7 +519,7 @@ public sealed class ProjectLifecycleService(
             {
                 return ProjectDeleteResult.Failure(
                     ProjectLifecycleError.ActiveSession,
-                    $"OpenCode reports session {activeSessions[0].Id} as active. Interrupt it and wait until it is idle, or explicitly select cleanup.");
+                    $"OpenCode reports session {activeSessions[0].Id} as active. Interrupt it and wait until it is idle before deleting the project.");
             }
 
             runs = await db.Runs
@@ -681,7 +681,7 @@ public sealed class ProjectLifecycleService(
                     var first = activeRunsNow[0];
                     return new DeleteTransaction(
                         ProjectLifecycleError.ActiveRun,
-                        $"Run {ShortId(first.Id)} is {first.Status} for \"{first.Title}\". Stop the run and wait until it ends, or explicitly select cleanup.",
+                        $"Run {ShortId(first.Id)} is {first.Status} for \"{first.Title}\". Stop the run and wait until it ends before deleting the project.",
                         0);
                 }
 
@@ -702,7 +702,7 @@ public sealed class ProjectLifecycleService(
                     await transaction.RollbackAsync(cancellationToken);
                     return new DeleteTransaction(
                         ProjectLifecycleError.LiveLease,
-                        $"The supervisor holds a live lease on \"{liveLeaseNow.Title}\" until {liveLeaseNow.LeaseUntil:O}. Stop the loop or wait for the lease to expire, or explicitly select cleanup.",
+                        $"The supervisor holds a live lease on \"{liveLeaseNow.Title}\" until {liveLeaseNow.LeaseUntil:O}. Stop the loop or wait for the lease to expire before deleting the project.",
                         0);
                 }
 
@@ -735,7 +735,7 @@ public sealed class ProjectLifecycleService(
                             logger.LogWarning(ex, "OpenCode could not be queried while deleting project {ProjectId}.", projectId);
                             return new DeleteTransaction(
                                 ProjectLifecycleError.OpenCodeUnreachable,
-                                "AgentAtrium cannot reach OpenCode, so it cannot prove that no session is active. Restore the connection or explicitly select cleanup.",
+                                "AgentAtrium cannot reach OpenCode, so it cannot prove that no session is active. Restore the connection and try again.",
                                 0);
                         }
 
@@ -748,7 +748,7 @@ public sealed class ProjectLifecycleService(
                     await transaction.RollbackAsync(cancellationToken);
                     return new DeleteTransaction(
                         ProjectLifecycleError.ActiveSession,
-                        $"OpenCode reports session {activeSessionsNow[0].Id} as active. Interrupt it and wait until it is idle, or explicitly select cleanup.",
+                        $"OpenCode reports session {activeSessionsNow[0].Id} as active. Interrupt it and wait until it is idle before deleting the project.",
                         0);
                 }
 
