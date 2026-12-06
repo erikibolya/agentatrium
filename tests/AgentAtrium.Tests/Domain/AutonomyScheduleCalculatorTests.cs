@@ -142,6 +142,111 @@ public sealed class AutonomyScheduleCalculatorTests
     }
 
     [Fact]
+    public void Resolve_Weekly_AcrossTheSpringGap_KeepsTheLocalTimeOfDay()
+    {
+        // Monday 2026-03-23 09:00 Europe/Prague (08:00 UTC), before the spring transition.
+        var schedule = NewSchedule(
+            AutonomyRecurrence.Weekly,
+            "Europe/Prague",
+            Utc(2026, 3, 23, 8, 0),
+            days: AutonomyWeekday.Monday);
+
+        var occurrences = AutonomyScheduleCalculator.Resolve(
+            schedule,
+            Utc(2026, 3, 20, 0, 0),
+            Utc(2026, 4, 7, 0, 0),
+            10);
+
+        Assert.Equal(
+            [
+                Utc(2026, 3, 23, 8, 0),
+                Utc(2026, 3, 30, 7, 0),
+                Utc(2026, 4, 6, 7, 0)
+            ],
+            occurrences.Select(item => item.StartAtUtc));
+
+        Assert.All(
+            occurrences,
+            occurrence => Assert.Equal(
+                new TimeSpan(9, 0, 0),
+                TimeZoneInfo.ConvertTime(occurrence.StartAtUtc, Prague).TimeOfDay));
+    }
+
+    [Fact]
+    public void Resolve_Interval_AcrossTheSpringGap_KeepsElapsedSpacing()
+    {
+        // The interval counts elapsed minutes, so the wall-clock jump must not add or skip one.
+        var schedule = NewSchedule(
+            AutonomyRecurrence.Interval,
+            "Europe/Prague",
+            Utc(2026, 3, 28, 22, 0),
+            intervalMinutes: 60);
+
+        var occurrences = AutonomyScheduleCalculator.Resolve(
+            schedule,
+            Utc(2026, 3, 28, 22, 0),
+            Utc(2026, 3, 29, 3, 0),
+            10);
+
+        Assert.Equal(
+            [
+                Utc(2026, 3, 28, 22, 0),
+                Utc(2026, 3, 28, 23, 0),
+                Utc(2026, 3, 29, 0, 0),
+                Utc(2026, 3, 29, 1, 0),
+                Utc(2026, 3, 29, 2, 0)
+            ],
+            occurrences.Select(item => item.StartAtUtc));
+    }
+
+    [Fact]
+    public void Resolve_StopsAtTheScheduleEndBeforeTheResolutionWindow()
+    {
+        var schedule = NewSchedule(
+            AutonomyRecurrence.Daily,
+            "UTC",
+            Utc(2026, 1, 1, 9, 0),
+            end: Utc(2026, 1, 3, 9, 0));
+
+        var occurrences = AutonomyScheduleCalculator.Resolve(
+            schedule,
+            Utc(2026, 1, 1, 0, 0),
+            Utc(2026, 1, 10, 0, 0),
+            10);
+
+        Assert.Equal(
+            [Utc(2026, 1, 1, 9, 0), Utc(2026, 1, 2, 9, 0)],
+            occurrences.Select(item => item.StartAtUtc));
+    }
+
+    [Fact]
+    public void OccurrenceKey_IsStableAcrossEquivalentOffsets()
+    {
+        var schedule = NewSchedule(
+            AutonomyRecurrence.OneOff,
+            "Asia/Tokyo",
+            new DateTimeOffset(2026, 6, 1, 21, 0, 0, TimeSpan.FromHours(9)));
+
+        var occurrence = Assert.Single(
+            AutonomyScheduleCalculator.Resolve(
+                schedule,
+                Utc(2026, 6, 1, 0, 0),
+                Utc(2026, 6, 2, 0, 0),
+                10));
+
+        Assert.Equal(
+            AutonomyScheduleCalculator.OccurrenceKey(
+                schedule.Id,
+                new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero)),
+            occurrence.Key);
+        Assert.Equal(
+            AutonomyScheduleCalculator.OccurrenceKey(
+                schedule.Id,
+                new DateTimeOffset(2026, 6, 1, 7, 0, 0, TimeSpan.FromHours(-5))),
+            occurrence.Key);
+    }
+
+    [Fact]
     public void Resolve_Interval_CountsElapsedMinutesFromTheStart()
     {
         var schedule = NewSchedule(

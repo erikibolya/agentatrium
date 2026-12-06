@@ -22,7 +22,9 @@ public sealed class AutonomySchemaTests(PostgresFixture fixture) : DatabaseTestB
             Assert.Empty(await db.Database.GetPendingMigrationsAsync());
 
             var migrations = db.Database.GetMigrations().ToList();
-            Assert.EndsWith("_AddAutonomyDomain", migrations[^1], StringComparison.Ordinal);
+            Assert.Contains(
+                migrations,
+                migration => migration.EndsWith("_AddAutonomyDomain", StringComparison.Ordinal));
             Assert.Contains(
                 migrations,
                 migration => migration.EndsWith("_Initial", StringComparison.Ordinal));
@@ -32,6 +34,11 @@ public sealed class AutonomySchemaTests(PostgresFixture fixture) : DatabaseTestB
             Assert.Contains(
                 migrations,
                 migration => migration.EndsWith("_AddProjectArchivedAt", StringComparison.Ordinal));
+
+            // The autonomy migration appends after the prior migrations instead of editing them.
+            Assert.True(
+                migrations.FindIndex(m => m.EndsWith("_AddAutonomyDomain", StringComparison.Ordinal))
+                > migrations.FindIndex(m => m.EndsWith("_AddProjectArchivedAt", StringComparison.Ordinal)));
         }
 
         foreach (var table in new[]
@@ -190,6 +197,67 @@ public sealed class AutonomySchemaTests(PostgresFixture fixture) : DatabaseTestB
             var violation = await AssertUniqueViolationAsync(() => db.SaveChangesAsync());
             Assert.Equal("ux_autonomy_decisions_proposal", violation.ConstraintName);
         }
+    }
+
+    [Fact]
+    public async Task Schedule_PersistsTheDisabledFlagExactly()
+    {
+        var project = TestData.NewProject($"autonomy-disabled-{Guid.NewGuid():N}");
+        var disabled = NewSchedule(project, name: "disabled schedule");
+        disabled.Enabled = false;
+        var enabled = NewSchedule(project, name: "enabled schedule");
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.AddRange(project, disabled, enabled);
+            await db.SaveChangesAsync();
+        }
+
+        await using var verify = Database.CreateDbContext();
+        var savedDisabled = await verify.AutonomySchedules
+            .AsNoTracking()
+            .SingleAsync(schedule => schedule.Id == disabled.Id);
+        var savedEnabled = await verify.AutonomySchedules
+            .AsNoTracking()
+            .SingleAsync(schedule => schedule.Id == enabled.Id);
+
+        Assert.False(savedDisabled.Enabled);
+        Assert.True(savedEnabled.Enabled);
+    }
+
+    [Fact]
+    public async Task ScheduleNames_AreUniquePerProject()
+    {
+        var project = TestData.NewProject($"autonomy-name-{Guid.NewGuid():N}");
+        var first = NewSchedule(project, name: "nightly review");
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.AddRange(project, first);
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Add(NewScheduleForProject(project.Id, "nightly review"));
+
+            var violation = await AssertUniqueViolationAsync(() => db.SaveChangesAsync());
+            Assert.Equal("IX_AutonomySchedules_ProjectId_Name", violation.ConstraintName);
+        }
+
+        // The same operator-facing name in another project is a different schedule.
+        var otherProject = TestData.NewProject($"autonomy-name-other-{Guid.NewGuid():N}");
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Add(otherProject);
+            db.Add(NewScheduleForProject(otherProject.Id, "nightly review"));
+            await db.SaveChangesAsync();
+        }
+
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(
+            2,
+            await verify.AutonomySchedules.CountAsync(schedule => schedule.Name == "nightly review"));
     }
 
     [Fact]
