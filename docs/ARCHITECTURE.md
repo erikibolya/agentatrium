@@ -353,6 +353,25 @@ smoke test, not a CI replacement. The route
 application auth. The real deployment is a Komodo stack; the compose file is a template and a
 rollback reference. See `deploy/preview/README.md` and `deploy/preview/komodo.md`.
 
+### 3.12 Operations metrics read model
+
+`MetricsService` (Web) is a read-only projection over `TaskItems`, `Runs`, `RunEvents` (type
+`task.transitioned`), `Approvals` (kind `review`), `Agents` and `Roles`. It resolves the selected
+period in the browser timezone through the pure `MetricsPeriodResolver`/`MetricsBuckets` in Core,
+filters by project and role, and computes counts, total versus agent-work durations, queue waits,
+per-role utilization, cost and daily/weekly trends. `Run.CostUsd` is the cost source;
+`AgentInstance.CostToday` is not used. Queue wait is the run start minus the later of the task's
+creation, the previous run's end and the last persisted Ready transition; retry backoff is included,
+as documented on the page and in `docs/METRICS.md`.
+
+`HiringRecommendationCalculator` is pure Core logic. It returns `Hire`, `NoHire` or
+`NotEnoughData`; a hire needs the configured minimum completed sample and sustained overloaded days
+inside the lookback, and no case ever defaults to a hire prompt. `MetricsSettings` is a singleton
+row with validated thresholds and a singleton `MetricsSettingsStore`; the values are edited on
+`/settings#metrics-thresholds`. A justified recommendation links to
+`/settings/{projectId}?hireRole={roleId}` and the settings page preselects that role on the add-agent
+form. Migration `AddMetricsDashboard` adds the settings table and the metrics query indexes.
+
 ## 8. What is intentionally missing
 
 - Authentication and multi-user roles.

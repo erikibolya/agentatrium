@@ -1,0 +1,103 @@
+@using AgentAtrium.Core.Metrics
+@using AgentAtrium.Web.Models
+
+@{
+    var tone = Hire.Outcome switch
+    {
+        HiringOutcome.Hire => "border-[#fbbf24]/40 bg-[#fbbf24]/[0.07]",
+        HiringOutcome.NotEnoughData => "border-[#64748b]/50 bg-[#334155]/20",
+        _ => "border-[#34d399]/30 bg-[#34d399]/[0.05]"
+    };
+    var pill = Hire.Outcome switch
+    {
+        HiringOutcome.Hire => "border-[#fbbf24]/50 bg-[#fbbf24]/15 text-[#fde68a]",
+        HiringOutcome.NotEnoughData => "border-[#64748b]/50 bg-[#334155]/30 text-[#cbd5e1]",
+        _ => "border-[#34d399]/40 bg-[#34d399]/10 text-[#a7f3d0]"
+    };
+}
+
+<article data-testid="hiring-card"
+         data-role="@Hire.RoleName"
+         data-outcome="@Hire.Outcome"
+         class="rounded-2xl border p-4 @tone">
+    <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="min-w-0">
+            <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#94a3b8]">@Hire.RoleName · @Hire.AgentCount agent(s)</p>
+            <h3 class="mt-1 text-[16px] font-semibold text-white">@Hire.Headline</h3>
+        </div>
+        <span data-testid="hiring-status" class="rounded-full border px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] @pill">@Hire.StatusLabel</span>
+    </div>
+
+    <p data-testid="hiring-explanation" class="mt-3 text-[12px] leading-6 text-[#cbd5e1]">@Hire.Explanation</p>
+
+    <dl class="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4">
+        <div class="rounded-xl border border-[#334155] bg-[#0f172a]/60 p-2.5">
+            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Sample</dt>
+            <dd class="mt-1 text-[14px] font-semibold text-white">@Hire.SampleSize completed</dd>
+        </div>
+        <div class="rounded-xl border border-[#334155] bg-[#0f172a]/60 p-2.5">
+            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Overloaded days</dt>
+            <dd class="mt-1 text-[14px] font-semibold text-white">@Hire.OverloadedDays / @Hire.SustainedWindowDays needed</dd>
+        </div>
+        <div class="rounded-xl border border-[#334155] bg-[#0f172a]/60 p-2.5">
+            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Confidence</dt>
+            <dd class="mt-1 text-[14px] font-semibold text-white">@Hire.Confidence</dd>
+        </div>
+        <div class="rounded-xl border border-[#334155] bg-[#0f172a]/60 p-2.5">
+            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Cost / completed</dt>
+            <dd class="mt-1 text-[14px] font-semibold text-white">@MetricsDisplay.Cost(Hire.CostPerCompletedTask)</dd>
+        </div>
+    </dl>
+
+    @if (Hire.CanHire)
+    {
+        <div class="mt-3 grid gap-2 md:grid-cols-2">
+            <div data-testid="hiring-throughput" class="rounded-xl border border-[#334155] bg-[#0f172a]/60 p-3">
+                <p class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Projected throughput</p>
+                <p class="mt-1 text-[13px] font-semibold text-white">@Hire.ThroughputLabel</p>
+            </div>
+            <div data-testid="hiring-drain" class="rounded-xl border border-[#334155] bg-[#0f172a]/60 p-3">
+                <p class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Queue drain</p>
+                <p class="mt-1 text-[13px] font-semibold text-white">@Hire.QueueDrainLabel</p>
+            </div>
+            <div data-testid="hiring-cost" class="rounded-xl border border-[#334155] bg-[#0f172a]/60 p-3">
+                <p class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Extra cost / period</p>
+                <p class="mt-1 text-[13px] font-semibold text-white">@MetricsDisplay.Cost(Hire.ExtraCostPerPeriod) · projected @MetricsDisplay.Cost(Hire.ProjectedPeriodCost)</p>
+            </div>
+            <div data-testid="hiring-breakeven" class="rounded-xl border border-[#334155] bg-[#0f172a]/60 p-3">
+                <p class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Break-even</p>
+                <p class="mt-1 text-[13px] font-semibold text-white">@Hire.BreakEvenExtraTasksPerPeriod extra task(s) / period</p>
+            </div>
+        </div>
+
+        <p class="mt-2 text-[11px] leading-5 @(Hire.WithinProjectBudget ? "text-[#94a3b8]" : "text-[#fecaca]")">
+            @(Hire.WithinProjectBudget
+                ? "The projected period cost stays within the project budget."
+                : "Warning: the projected period cost would exceed the project budget.")
+        </p>
+
+        <a data-testid="hiring-link"
+           href="@($"/settings/{ProjectId}?hireRole={Hire.RoleId}")"
+           class="mt-3 inline-flex rounded-xl border border-[#fbbf24]/40 bg-[#fbbf24]/10 px-3 py-2 text-[11px] font-semibold text-[#fde68a] transition hover:border-[#fbbf24]/70">
+            Hire @Hire.RoleName · role preselected →
+        </a>
+    }
+    else
+    {
+        <p data-testid="hiring-no-action" class="mt-3 text-[11px] leading-5 text-[#94a3b8]">
+            @(Hire.Outcome == HiringOutcome.NotEnoughData
+                ? "No hire is suggested until the sample reaches the configured minimum."
+                : "No hire is suggested. The dashboard does not prompt hiring without sustained overload.")
+        </p>
+    }
+
+    <details class="mt-3 rounded-xl border border-[#334155] bg-[#0f172a]/40 p-3">
+        <summary class="cursor-pointer font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]">Assumptions and limitations</summary>
+        <p class="mt-2 text-[11px] leading-5 text-[#94a3b8]">@Hire.Assumptions</p>
+    </details>
+</article>
+
+@code {
+    [Parameter, EditorRequired] public HiringRecommendation Hire { get; set; } = null!;
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+}
