@@ -72,6 +72,13 @@ public sealed class SupervisorDependencyInjectionTests
 
         var worker = provider.GetRequiredService<SupervisorWorker>();
         Assert.Contains(provider.GetServices<IHostedService>(), service => ReferenceEquals(service, worker));
+
+        var autonomy = provider.GetRequiredService<AutonomySessionRunner>();
+        Assert.Same(autonomy, provider.GetRequiredService<AutonomySessionRunner>());
+        Assert.Contains(
+            provider.GetServices<IHostedService>(),
+            service => service is AutonomySessionWorker);
+        Assert.Equal(30, provider.GetRequiredService<IOptions<AutonomyOptions>>().Value.TickSeconds);
     }
 
     [Fact]

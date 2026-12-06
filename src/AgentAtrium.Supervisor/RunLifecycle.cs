@@ -297,6 +297,28 @@ public sealed class RunLifecycle(
         var fromName = from.ToString();
         var toName = to.ToString();
         var specs = outcome.DelegatedTasks ?? [];
+        if (outcome.DelegationDisposition != DelegationDisposition.Work)
+        {
+            return await CompleteNonWorkDelegationAsync(
+                outcome,
+                claim,
+                outcome.DelegationDisposition,
+                cancellationToken);
+        }
+
+        // An autonomy proposal is exactly one small improvement. A multi-task plan is not a
+        // proposal we can review safely, so reject it before any child is created. This guard is
+        // in the lifecycle, not the prompt, so a model cannot bypass it.
+        if (claim.Task.AutonomySessionId is { } autonomySessionId && specs.Count != 1)
+        {
+            return await RejectAutonomyMultiTaskAsync(
+                outcome,
+                claim,
+                autonomySessionId,
+                specs.Count,
+                cancellationToken);
+        }
+
         if (specs.Count == 1)
         {
             return await ReassignGoalAsync(outcome, claim, specs[0], cancellationToken);
@@ -457,6 +479,341 @@ public sealed class RunLifecycle(
     }
 
     /// <summary>
+    /// Closes a goal that the orchestrator decided needs no work. The goal is still lease-guarded:
+    /// a stale claim cannot close a task that a human or another run already moved.
+    /// </summary>
+    private async Task<RunLifecycleResult> CompleteNonWorkDelegationAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        DelegationDisposition disposition,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var from = WorkItemStatus.Running;
+        var fromName = from.ToString();
+        var (to, stopReason, reason, label) = disposition switch
+        {
+            DelegationDisposition.AlreadyDone => (
+                WorkItemStatus.Done,
+                (TaskStopReason?)null,
+                "AlreadyDone",
+                "already done"),
+            DelegationDisposition.Duplicate => (
+                WorkItemStatus.Cancelled,
+                TaskStopReason.Cancelled,
+                "Duplicate",
+                "a duplicate"),
+            _ => (
+                WorkItemStatus.Blocked,
+                TaskStopReason.HumanBlocked,
+                "OrchestrationBlocked",
+                "blocked")
+        };
+
+        var toName = to.ToString();
+        var evidence = outcome.DelegationEvidence ?? string.Empty;
+        var summary = outcome.Summary ?? string.Empty;
+        var detail = $"Orchestrator run {outcome.RunId} closed the goal as {label}; the goal moved {fromName} -> {toName}.";
+        if (evidence.Length > 0)
+        {
+            detail += " Evidence: " + evidence;
+        }
+
+        if (detail.Length > 4000)
+        {
+            detail = detail[..4000];
+        }
+
+        var stopReasonName = stopReason?.ToString();
+        DateTimeOffset? completedAt = to == WorkItemStatus.Blocked ? null : now;
+
+        var completion = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {toName},
+                        "CompletedAt" = {completedAt},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StopReason" = {stopReasonName},
+                        "StopDetail" = {detail}
+                    WHERE "Id" = {claim.TaskId}
+                      AND "Status" = {fromName}
+                      AND "LeaseOwner" = {claim.LeaseOwner}
+                      AND "Attempts" = {claim.Attempt}
+                      AND "LeaseUntil" > {now}
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<DelegationCompletion>(
+                        false,
+                        new DelegationCompletion(false, null, [], 0));
+                }
+
+                var run = outcome.RunId is { } completedRunId
+                    ? await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == completedRunId, ct)
+                    : null;
+
+                var agentRows = 0;
+                if (run is not null)
+                {
+                    agentRows = await UpdateAgentAsync(
+                        db,
+                        run.Id,
+                        run.AgentInstanceId,
+                        AgentState.Idle,
+                        run.CostUsd,
+                        now,
+                        ct);
+                }
+
+                return new TransactionStep<DelegationCompletion>(
+                    true,
+                    new DelegationCompletion(true, run, [], agentRows));
+            },
+            cancellationToken);
+
+        if (!completion.Applied)
+        {
+            var current = await ReadTaskStatusAsync(claim.TaskId, CancellationToken.None);
+            logger.LogInformation(
+                "Task {TaskId} was {Status} instead of Running when orchestrator run {RunId} closed it as {Disposition}; no further write was made.",
+                claim.TaskId,
+                current?.ToString() ?? "missing",
+                outcome.RunId,
+                disposition);
+
+            return NoOp(
+                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"}, not Running; the orchestration decision was already applied or the claim was lost.",
+                outcome.RunId);
+        }
+
+        var run = completion.Run;
+        var costAdded = run is not null && completion.AgentRows == 1 ? run.CostUsd : 0m;
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            "task.delegated",
+            new
+            {
+                taskId = claim.TaskId,
+                from = fromName,
+                to = toName,
+                actor = SupervisorActor,
+                reason,
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded,
+                summary,
+                disposition = disposition.ToString(),
+                evidence,
+                delegatedTaskIds = Array.Empty<Guid>(),
+                delegatedCount = 0
+            },
+            CancellationToken.None);
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            TransitionedEventType,
+            new
+            {
+                taskId = claim.TaskId,
+                from = fromName,
+                to = toName,
+                actor = SupervisorActor,
+                reason,
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                completedAt = completedAt,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded,
+                disposition = disposition.ToString(),
+                evidence,
+                delegatedTaskIds = Array.Empty<Guid>()
+            },
+            CancellationToken.None);
+
+        logger.LogInformation(
+            "Orchestrator run {RunId} closed goal {TaskId} as {Disposition}; agent cost added: {CostUsd}.",
+            outcome.RunId,
+            claim.TaskId,
+            disposition,
+            costAdded);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.Delegated,
+            FromStatus = from,
+            ToStatus = to,
+            Detail = detail,
+            RunId = outcome.RunId,
+            AgentUpdated = completion.AgentRows == 1,
+            CostAddedUsd = costAdded
+        };
+    }
+
+    /// <summary>
+    /// Rejects a multi-task plan for an autonomy goal. The goal blocks, the proposal is rejected
+    /// and the session fails with a typed reason; no child task is created. The orchestrator's run
+    /// cost is still recorded because the run did happen.
+    /// </summary>
+    private async Task<RunLifecycleResult> RejectAutonomyMultiTaskAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        Guid autonomySessionId,
+        int taskCount,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var from = WorkItemStatus.Running;
+        var to = PlanTransition(from, WorkItemStatus.Blocked);
+        var fromName = from.ToString();
+        var toName = to.ToString();
+        var stopReason = TaskStopReason.AutonomyMultiTaskRejected;
+        var detail = taskCount == 0
+            ? $"Orchestrator run {outcome.RunId} returned no task for autonomy session {autonomySessionId:N}; the proposal was rejected."
+            : $"Orchestrator run {outcome.RunId} returned {taskCount} tasks for autonomy session {autonomySessionId:N}; an autonomy proposal must be exactly one task. The proposal was rejected and no child task was created.";
+
+        if (detail.Length > StopDetailCapBytes)
+        {
+            detail = detail[..StopDetailCapBytes];
+        }
+
+        var completion = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {toName},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StopReason" = {stopReason.ToString()},
+                        "StopDetail" = {detail}
+                    WHERE "Id" = {claim.TaskId}
+                      AND "Status" = {fromName}
+                      AND "LeaseOwner" = {claim.LeaseOwner}
+                      AND "Attempts" = {claim.Attempt}
+                      AND "LeaseUntil" > {now}
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<DelegationCompletion>(
+                        false,
+                        new DelegationCompletion(false, null, [], 0));
+                }
+
+                if (claim.Task.AutonomyProposalId is { } proposalId)
+                {
+                    await db.Database.ExecuteSqlInterpolatedAsync(
+                        $"""
+                        UPDATE "AutonomyProposals"
+                        SET "Status" = {AutonomyProposalStatus.Rejected.ToString()},
+                            "DecidedAt" = {now}
+                        WHERE "Id" = {proposalId}
+                          AND "SessionId" = {autonomySessionId}
+                          AND "Status" IN ('Draft', 'Submitted')
+                        """,
+                        ct);
+                }
+
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "AutonomySessions"
+                    SET "Status" = {AutonomySessionStatus.Failed.ToString()},
+                        "StopReason" = {AutonomyStopReason.MultiTaskProposalRejected.ToString()},
+                        "EndedAt" = {now},
+                        "Error" = {detail}
+                    WHERE "Id" = {autonomySessionId}
+                      AND "Status" IN ('Planned', 'Running', 'WaitingForDecision')
+                    """,
+                    ct);
+
+                var run = outcome.RunId is { } completedRunId
+                    ? await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == completedRunId, ct)
+                    : null;
+
+                var agentRows = 0;
+                if (run is not null)
+                {
+                    agentRows = await UpdateAgentAsync(
+                        db,
+                        run.Id,
+                        run.AgentInstanceId,
+                        AgentState.Idle,
+                        run.CostUsd,
+                        now,
+                        ct);
+                }
+
+                return new TransactionStep<DelegationCompletion>(
+                    true,
+                    new DelegationCompletion(true, run, [], agentRows));
+            },
+            cancellationToken);
+
+        if (!completion.Applied)
+        {
+            var current = await ReadTaskStatusAsync(claim.TaskId, CancellationToken.None);
+            return NoOp(
+                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"}, not Running; the multi-task rejection was already applied or the claim was lost.",
+                outcome.RunId);
+        }
+
+        var run = completion.Run;
+        var costAdded = run is not null && completion.AgentRows == 1 ? run.CostUsd : 0m;
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            TransitionedEventType,
+            new
+            {
+                taskId = claim.TaskId,
+                from = fromName,
+                to = toName,
+                actor = SupervisorActor,
+                reason = "AutonomyMultiTaskRejected",
+                stopReason = stopReason.ToString(),
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                autonomySessionId,
+                autonomyProposalId = claim.Task.AutonomyProposalId,
+                requestedTaskCount = taskCount,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded
+            },
+            CancellationToken.None);
+
+        logger.LogWarning(
+            "Orchestrator run {RunId} for autonomy goal {TaskId} requested {TaskCount} tasks; the proposal was rejected and no child was created.",
+            outcome.RunId,
+            claim.TaskId,
+            taskCount);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.Blocked,
+            FromStatus = from,
+            ToStatus = to,
+            StopReason = stopReason,
+            Detail = detail,
+            RunId = outcome.RunId,
+            AgentUpdated = completion.AgentRows == 1,
+            CostAddedUsd = costAdded
+        };
+    }
+
+    /// <summary>
     /// A one-task plan means the goal is the task. Reassign the existing row to the specialist,
     /// clear its lease and return it to Ready; the next run uses the same worktree and branch, so
     /// no child task and no extra goal are created.
@@ -560,6 +917,9 @@ public sealed class RunLifecycle(
                 detail,
                 attempt = claim.Attempt,
                 runId = outcome.RunId,
+                autonomySessionId = claim.Task.AutonomySessionId,
+                autonomyProposalId = claim.Task.AutonomyProposalId,
+                workScope = claim.Task.WorkScope,
                 agentId = run?.AgentInstanceId,
                 costUsd = costAdded,
                 summary = outcome.Summary
@@ -580,6 +940,9 @@ public sealed class RunLifecycle(
                 attempt = claim.Attempt,
                 runId = outcome.RunId,
                 completedAt = now,
+                autonomySessionId = claim.Task.AutonomySessionId,
+                autonomyProposalId = claim.Task.AutonomyProposalId,
+                workScope = claim.Task.WorkScope,
                 agentId = run?.AgentInstanceId,
                 costUsd = costAdded
             },

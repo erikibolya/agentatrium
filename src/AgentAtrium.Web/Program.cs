@@ -90,6 +90,10 @@ app.MapReviewEvidenceApi();
 // until the M5 auth boundary.
 app.MapWorkerApi();
 
+// Scheduled autonomy control. Start/stop/status only; the scheduler itself runs in the supervisor
+// background worker and never bypasses the normal queue or review gate.
+app.MapAutonomyApi();
+
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 

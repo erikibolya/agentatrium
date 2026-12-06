@@ -13,6 +13,7 @@ public sealed record OrchestratorPromptInput
     public required string TaskDescription { get; init; }
     public required string AcceptanceCriteria { get; init; }
     public required IReadOnlyList<OrchestratorRoleOption> Roles { get; init; }
+    public IReadOnlyList<string> ExistingTasks { get; init; } = [];
 }
 
 /// <summary>
@@ -59,12 +60,33 @@ public static class OrchestratorPromptRenderer
             "",
             acceptance,
             "",
+            "## Existing project work (avoid duplicates)",
+            "",
+            "The following task titles already exist in this project. Check the repository and these tasks before creating work. Do not plan a task that is already Done or already covered.",
+            ""
+        };
+
+        if (input.ExistingTasks.Count == 0)
+        {
+            lines.Add("- No task titles were supplied; inspect the repository and the tests.");
+        }
+        else
+        {
+            foreach (var task in input.ExistingTasks)
+            {
+                lines.Add("- " + task);
+            }
+        }
+
+        lines.AddRange(
+        [
+            "",
             "## Available roles",
             "",
             "Use only these role names, exactly as written. Assign work to the role whose profession fits the task.",
             "Do not assign a Reviewer task: a read-only reviewer runs automatically for every task. Do not list the Orchestrator as a task.",
             ""
-        };
+        ]);
 
         foreach (var role in input.Roles.OrderBy(role => role.Name, StringComparer.OrdinalIgnoreCase))
         {
@@ -79,11 +101,22 @@ public static class OrchestratorPromptRenderer
             "Return exactly one fenced json block and nothing after it:",
             "",
             "```json",
-            """{"summary":"One short sentence about the split.","tasks":[{"role":"Programmer","title":"Actionable title","description":"What to do and which files or areas matter.","acceptanceCriteria":"How the reviewer proves it is done.","priority":2,"maxAttempts":3}]}""",
+            """{"disposition":"work","summary":"One short sentence about the split.","evidence":"","tasks":[{"role":"Programmer","title":"Actionable title","description":"What to do and which files or areas matter.","acceptanceCriteria":"How the reviewer proves it is done.","priority":2,"maxAttempts":3}]}""",
+            "```",
+            "",
+            "If the goal needs no work, return zero tasks instead:",
+            "",
+            "```json",
+            """{"disposition":"already_done","summary":"The goal is already implemented.","evidence":"src/path/File.cs; test Name; commit abc123","tasks":[]}""",
             "```",
             "",
             "Rules:",
             "",
+            "- Before planning, inspect the repository, the tests and the existing project work above. If the goal is already implemented, return `disposition: \"already_done\"`, `tasks: []` and evidence. Do not create child tasks.",
+            "- If the goal duplicates an existing task, return `disposition: \"duplicate\"`; if it cannot be planned safely, return `disposition: \"blocked\"`. Both require evidence and zero tasks.",
+            "- `disposition` is `work`, `already_done`, `duplicate` or `blocked`; it defaults to `work`.",
+            "- `evidence` is required for a non-work disposition. Name the files, tests or commands that prove the decision.",
+            "- A `work` plan creates 1 to 8 tasks; a non-work plan must not create any.",
             "- **One specialist is the default.** If one role can own the whole request, return exactly one task. The system then turns the goal into that task; no child task is created.",
             "- Return 2 to 8 tasks only when the work is genuinely separable and benefits from different professions or independent verification.",
             "- Every task must be independently executable in its own git worktree by one agent.",

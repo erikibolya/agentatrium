@@ -51,6 +51,76 @@ public sealed class TaskDelegationParserTests
         Assert.Equal(string.Empty, result.Plan.Summary);
     }
 
+    [Fact]
+    public void Parse_AcceptsAlreadyDoneWithoutCreatingTasks()
+    {
+        const string output = """
+            {"disposition":"already_done","summary":"The feature is already implemented.","evidence":"src/AgentAtrium.Web/Program.cs; test ProgramTests.Health; commit abc123","tasks":[]}
+            """;
+
+        var result = TaskDelegationParser.Parse(output, Roles);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(DelegationDisposition.AlreadyDone, result.Plan!.Disposition);
+        Assert.Empty(result.Plan.Tasks);
+        Assert.Contains("Program.cs", result.Plan.Evidence);
+    }
+
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("blocked")]
+    public void Parse_AcceptsNonWorkDispositionsWithoutTasks(string disposition)
+    {
+        var output = $$"""
+            {"disposition":"{{disposition}}","summary":"No new work.","evidence":"existing task and test","tasks":[]}
+            """;
+
+        var result = TaskDelegationParser.Parse(output, Roles);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(disposition, result.Plan!.Disposition.ToString().ToLowerInvariant());
+        Assert.Empty(result.Plan.Tasks);
+    }
+
+    [Fact]
+    public void Parse_RejectsNonWorkDispositionThatCreatesTasks()
+    {
+        const string output = """
+            {"disposition":"already_done","summary":"Already done.","evidence":"src/Foo.cs","tasks":[{"role":"Programmer","title":"Do it again","description":"x","acceptanceCriteria":"x"}]}
+            """;
+
+        var result = TaskDelegationParser.Parse(output, Roles);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("must not create tasks", result.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Parse_RequiresEvidenceForNonWorkDisposition()
+    {
+        const string output = """
+            {"disposition":"already_done","summary":"Already done.","tasks":[]}
+            """;
+
+        var result = TaskDelegationParser.Parse(output, Roles);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("evidence", result.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Parse_RejectsAnUnknownDisposition()
+    {
+        const string output = """
+            {"disposition":"maybe","summary":"x","tasks":[]}
+            """;
+
+        var result = TaskDelegationParser.Parse(output, Roles);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("Unknown disposition", result.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Theory]
     [InlineData("no json here", "did not return")]
     [InlineData("```json\n{\"tasks\":[]}\n```", "between 1 and")]

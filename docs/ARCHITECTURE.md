@@ -178,6 +178,13 @@ and emits `task.delegated`. Each child uses the normal builder/reviewer pipeline
 worktree is retained but never merged. A malformed plan is a `PromptFailed` run and creates no
 task.
 
+The same prompt can return a no-work decision: `disposition: already_done | duplicate | blocked`
+with an `evidence` string and zero tasks. The lifecycle moves the goal `Running -> Done`
+(already_done), `Running -> Cancelled` (duplicate) or `Running -> Blocked` (blocked) in the same
+lease-guarded transaction, adds the run cost, emits `task.delegated`/`task.transitioned` with the
+disposition and evidence, and creates no child task. The prompt includes the project's existing
+task titles so the orchestrator can detect work that is already Done or already covered.
+
 ### 3.8 Run lifecycle (M2.11)
 
 `RunLifecycle.ApplyAsync(RunOutcome, TaskClaim)` consumes the executor's value and owns every later task and agent decision. It is registered transient, uses `IDbContextFactory` and keeps no mutable state, and it never writes the run row or changes the queue schema. `AddAtriumSupervisor` registers it next to `RunExecutor`; the loop runs the pair in order for each claim.

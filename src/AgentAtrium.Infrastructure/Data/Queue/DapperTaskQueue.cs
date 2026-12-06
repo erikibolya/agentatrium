@@ -776,6 +776,8 @@ public sealed class DapperTaskQueue(
         public string? StopReason { get; set; }
         public string? StopDetail { get; set; }
         public string? WorkScope { get; set; }
+        public Guid? AutonomySessionId { get; set; }
+        public Guid? AutonomyProposalId { get; set; }
         public string DependsOnTaskIds { get; set; } = "[]";
 
         public TaskItem ToTaskItem() => new()
@@ -801,6 +803,8 @@ public sealed class DapperTaskQueue(
             StopReason = StopReason is null ? null : Enum.Parse<TaskStopReason>(StopReason),
             StopDetail = StopDetail,
             WorkScope = WorkScope,
+            AutonomySessionId = AutonomySessionId,
+            AutonomyProposalId = AutonomyProposalId,
             DependsOnTaskIds = JsonSerializer.Deserialize<List<Guid>>(DependsOnTaskIds, EventJsonOptions)
                 ?? new List<Guid>()
         };

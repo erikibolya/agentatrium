@@ -19,6 +19,11 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<WorkerNode> Workers => Set<WorkerNode>();
     public DbSet<WorkerCommand> WorkerCommands => Set<WorkerCommand>();
     public DbSet<SupervisorSettings> SupervisorSettings => Set<SupervisorSettings>();
+    public DbSet<AutonomySchedule> AutonomySchedules => Set<AutonomySchedule>();
+    public DbSet<AutonomySession> AutonomySessions => Set<AutonomySession>();
+    public DbSet<AutonomyProposal> AutonomyProposals => Set<AutonomyProposal>();
+    public DbSet<AutonomyReport> AutonomyReports => Set<AutonomyReport>();
+    public DbSet<AutonomyDecision> AutonomyDecisions => Set<AutonomyDecision>();
 
     private static readonly JsonSerializerOptions DependsOnJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -138,6 +143,19 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasOne(x => x.Role)
                 .WithMany()
                 .HasForeignKey(x => x.RoleId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasIndex(x => x.AutonomySessionId);
+            entity.HasIndex(x => x.AutonomyProposalId);
+
+            entity.HasOne(x => x.AutonomySession)
+                .WithMany(x => x.Tasks)
+                .HasForeignKey(x => x.AutonomySessionId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasOne(x => x.AutonomyProposal)
+                .WithMany(x => x.Tasks)
+                .HasForeignKey(x => x.AutonomyProposalId)
                 .OnDelete(DeleteBehavior.SetNull);
         });
 
@@ -260,6 +278,132 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.MaxConcurrentRuns).IsRequired();
             entity.Property(x => x.UpdatedAt).IsRequired();
             entity.Property(x => x.UpdatedBy).HasMaxLength(32).IsRequired();
+        });
+
+        modelBuilder.Entity<AutonomySchedule>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Name).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.Objective).IsRequired();
+            entity.Property(x => x.Recurrence).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.TimeZoneId).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.StartAt).IsRequired();
+            entity.Property(x => x.DurationMinutes).HasDefaultValue(60);
+            entity.Property(x => x.MaxProposals).HasDefaultValue(1);
+            entity.Property(x => x.BudgetCapUsd).HasPrecision(18, 2).HasDefaultValue(25m);
+            entity.Property(x => x.Enabled).HasDefaultValue(true);
+            entity.Property(x => x.CreatedAt).IsRequired();
+
+            // A project cannot have two schedules with the same operator-facing name. Schedules
+            // are never silently merged, so a duplicate is a conflict the caller must resolve.
+            entity.HasIndex(x => new { x.ProjectId, x.Name }).IsUnique();
+
+            entity.HasOne(x => x.Project)
+                .WithMany()
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AutonomySession>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.OccurrenceKey).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.ScheduledFor).IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Objective).IsRequired();
+            entity.Property(x => x.StopReason).HasConversion<string>().HasMaxLength(64);
+            entity.Property(x => x.MaxProposals).HasDefaultValue(1);
+            entity.Property(x => x.BudgetCapUsd).HasPrecision(18, 2).HasDefaultValue(25m);
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.Property(x => x.Summary).HasMaxLength(4000);
+            entity.Property(x => x.Error).HasMaxLength(4000);
+
+            // One session per schedule occurrence. PostgreSQL treats null ScheduleId rows as
+            // distinct, so manually started sessions are not constrained by this index.
+            entity.HasIndex(x => new { x.ScheduleId, x.OccurrenceKey })
+                .IsUnique()
+                .HasDatabaseName("ux_autonomy_sessions_schedule_occurrence");
+
+            // The scheduler scans due sessions per project; the status and time make that cheap.
+            entity.HasIndex(x => new { x.ProjectId, x.Status, x.ScheduledFor })
+                .HasDatabaseName("ix_autonomy_sessions_project_status_scheduled");
+
+            entity.HasOne(x => x.Project)
+                .WithMany()
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Schedule)
+                .WithMany(x => x.Sessions)
+                .HasForeignKey(x => x.ScheduleId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<AutonomyProposal>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Ordinal).HasDefaultValue(1);
+            entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.Summary).IsRequired();
+            entity.Property(x => x.Rationale).IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+
+            // The ordinal makes a retried submit idempotent: the same session cannot insert the
+            // same ordinal twice, while MaxProposals still bounds how many ordinals it may use.
+            entity.HasIndex(x => new { x.SessionId, x.Ordinal })
+                .IsUnique()
+                .HasDatabaseName("ux_autonomy_proposals_session_ordinal");
+
+            entity.HasIndex(x => new { x.Status, x.CreatedAt })
+                .HasDatabaseName("ix_autonomy_proposals_status_created");
+
+            entity.HasOne(x => x.Session)
+                .WithMany(x => x.Proposals)
+                .HasForeignKey(x => x.SessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AutonomyReport>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Kind).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.Body).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.HasIndex(x => new { x.SessionId, x.CreatedAt });
+
+            entity.HasOne(x => x.Session)
+                .WithMany(x => x.Reports)
+                .HasForeignKey(x => x.SessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AutonomyDecision>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Kind).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Actor).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.Rationale).HasMaxLength(4000);
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.HasIndex(x => new { x.SessionId, x.CreatedAt });
+
+            // A proposal is decided at most once. A null proposal id (a session-level decision)
+            // is exempt from the unique index.
+            entity.HasIndex(x => x.ProposalId)
+                .IsUnique()
+                .HasFilter("\"ProposalId\" IS NOT NULL")
+                .HasDatabaseName("ux_autonomy_decisions_proposal");
+
+            entity.HasOne(x => x.Session)
+                .WithMany(x => x.Decisions)
+                .HasForeignKey(x => x.SessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Proposal)
+                .WithMany(x => x.Decisions)
+                .HasForeignKey(x => x.ProposalId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
     }
 }

@@ -14,7 +14,9 @@ public sealed record DashboardSnapshot(
     OpenCodeHealth OpenCode,
     int SessionCount,
     SupervisorSnapshot Supervisor,
-    IReadOnlyList<ProjectSummary>? Projects = null);
+    IReadOnlyList<ProjectSummary>? Projects = null,
+    IReadOnlyList<OpenCodeLiveSession>? LiveSessions = null,
+    bool OpenCodeStreamConnected = false);
 
 /// <summary>One project option in the board switcher.</summary>
 public sealed record ProjectSummary(Guid Id, string Name);

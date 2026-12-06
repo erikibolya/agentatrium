@@ -594,6 +594,11 @@ public sealed class RunExecutor(
                 "The project has no specialist agents to delegate to.");
         }
 
+        var existingTasks = await LoadExistingTaskLinesAsync(
+            project.Id,
+            claim.TaskId,
+            cancellationToken);
+
         var worktree = await EnsureWorktreeAsync(run, project, claim.Task, execution, cancellationToken);
         if (worktree.Outcome is not null)
         {
@@ -617,7 +622,8 @@ public sealed class RunExecutor(
                 AcceptanceCriteria = claim.Task.AcceptanceCriteria,
                 Roles = assignable
                     .Select(candidate => new OrchestratorRoleOption(candidate.Name, candidate.Purpose))
-                    .ToArray()
+                    .ToArray(),
+                ExistingTasks = existingTasks
             });
         }
         catch (ArgumentException ex)
@@ -794,9 +800,20 @@ public sealed class RunExecutor(
         }
 
         var plan = parsed.Plan!;
-        var summary = string.IsNullOrWhiteSpace(plan.Summary)
-            ? $"Delegated {plan.Tasks.Count} task(s)."
-            : plan.Summary;
+        var summary = !string.IsNullOrWhiteSpace(plan.Summary)
+            ? plan.Summary
+            : plan.Disposition switch
+            {
+                DelegationDisposition.AlreadyDone => "The goal is already implemented.",
+                DelegationDisposition.Duplicate => "The goal duplicates existing project work.",
+                DelegationDisposition.Blocked => "The orchestrator could not plan the goal safely.",
+                _ => $"Delegated {plan.Tasks.Count} task(s)."
+            };
+
+        if (plan.Disposition != DelegationDisposition.Work && plan.Evidence.Length > 0)
+        {
+            summary = $"{summary}\n\nEvidence: {plan.Evidence}";
+        }
 
         var succeeded = await TrySetDelegatedRunSucceededAsync(
             execution,
@@ -817,7 +834,9 @@ public sealed class RunExecutor(
                     WorktreePath = stored.WorktreePath,
                     BranchName = stored.BranchName,
                     CompletesTask = true,
-                    DelegatedTasks = plan.Tasks
+                    DelegatedTasks = plan.Tasks,
+                    DelegationDisposition = plan.Disposition,
+                    DelegationEvidence = plan.Evidence
                 };
             }
 
@@ -834,6 +853,8 @@ public sealed class RunExecutor(
             {
                 mode = "orchestration",
                 delegated = plan.Tasks.Count,
+                disposition = plan.Disposition.ToString(),
+                evidence = plan.Evidence,
                 summary,
                 costUsd = evidence.Stats?.Cost ?? 0m,
                 tokens = evidence.Stats?.Tokens ?? 0,
@@ -842,9 +863,10 @@ public sealed class RunExecutor(
             CancellationToken.None);
 
         logger.LogInformation(
-            "Orchestrator run {RunId} for goal {TaskId} delegated {Count} task(s).",
+            "Orchestrator run {RunId} for goal {TaskId} finished with disposition {Disposition} and {Count} delegated task(s).",
             run.Id,
             claim.TaskId,
+            plan.Disposition,
             plan.Tasks.Count);
 
         return new RunOutcome
@@ -855,7 +877,9 @@ public sealed class RunExecutor(
             WorktreePath = handle.Path,
             BranchName = handle.Branch,
             CompletesTask = true,
-            DelegatedTasks = plan.Tasks
+            DelegatedTasks = plan.Tasks,
+            DelegationDisposition = plan.Disposition,
+            DelegationEvidence = plan.Evidence
         };
     }
 
@@ -916,6 +940,28 @@ public sealed class RunExecutor(
                 PurposeOf(group.First().SystemPrompt)))
             .Where(role => !IsOrchestratorName(role.Name) && !IsReviewerName(role.Name))
             .OrderBy(role => role.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private async Task<IReadOnlyList<string>> LoadExistingTaskLinesAsync(
+        Guid projectId,
+        Guid currentTaskId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var rows = await db.TaskItems
+            .AsNoTracking()
+            .Where(task => task.ProjectId == projectId &&
+                task.Id != currentTaskId &&
+                task.Status != WorkItemStatus.Cancelled)
+            .OrderByDescending(task => task.CreatedAt)
+            .Take(80)
+            .Select(task => new { task.Title, task.Status })
+            .ToListAsync(cancellationToken);
+
+        return rows
+            .Select(row => $"[{row.Status}] {row.Title}")
             .ToArray();
     }
 
@@ -1501,7 +1547,10 @@ public sealed class RunExecutor(
                 PreviousFailureReason = previousReviewFeedback is null
                     ? previous?.FailureReason
                     : "ReviewRejected",
-                PreviousFeedback = previousReviewFeedback ?? previous?.Feedback
+                PreviousFeedback = previousReviewFeedback ?? previous?.Feedback,
+                AutonomyRules = task.AutonomySessionId is null
+                    ? null
+                    : AutonomyPrompt.Rules
             });
 
             return new PromptResult(text, null);
