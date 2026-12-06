@@ -67,6 +67,23 @@ public sealed class AutonomySchemaTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(
             "uuid",
             await SchemaCatalog.ColumnDataTypeAsync(temp.ConnectionString, "TaskItems", "AutonomyProposalId"));
+
+        foreach (var column in new[] { "DurationMinutes", "MaxProposals", "BudgetCapUsd" })
+        {
+            Assert.True(
+                await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "AutonomySchedules", column),
+                $"AutonomySchedules.{column} was not created.");
+        }
+
+        foreach (var column in new[] { "StopReason", "EndsAt", "MaxProposals", "BudgetCapUsd" })
+        {
+            Assert.True(
+                await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "AutonomySessions", column),
+                $"AutonomySessions.{column} was not created.");
+        }
+
+        Assert.True(
+            await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "AutonomyProposals", "Ordinal"));
     }
 
     [Fact]
@@ -78,8 +95,11 @@ public sealed class AutonomySchemaTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Contains("ix_autonomy_sessions_project_status_scheduled", sessions.Keys);
 
         var proposals = await SchemaCatalog.IndexesAsync(Fixture.ConnectionString, "AutonomyProposals");
-        Assert.Contains("ux_autonomy_proposals_session", proposals.Keys);
-        Assert.Contains("UNIQUE", proposals["ux_autonomy_proposals_session"], StringComparison.Ordinal);
+        Assert.Contains("ux_autonomy_proposals_session_ordinal", proposals.Keys);
+        Assert.Contains(
+            "UNIQUE",
+            proposals["ux_autonomy_proposals_session_ordinal"],
+            StringComparison.Ordinal);
 
         var decisions = await SchemaCatalog.IndexesAsync(Fixture.ConnectionString, "AutonomyDecisions");
         Assert.Contains("ux_autonomy_decisions_proposal", decisions.Keys);
@@ -130,7 +150,7 @@ public sealed class AutonomySchemaTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
-    public async Task ProposalIndex_RejectsASecondProposalForTheSameSession()
+    public async Task ProposalIndex_RejectsASecondProposalAtTheSameOrdinalAndAllowsTheNextOrdinal()
     {
         var project = TestData.NewProject($"autonomy-proposal-{Guid.NewGuid():N}");
         var session = NewSession(
@@ -142,16 +162,23 @@ public sealed class AutonomySchemaTests(PostgresFixture fixture) : DatabaseTestB
         await using (var db = Database.CreateDbContext())
         {
             db.AddRange(project, session);
-            db.Add(NewProposal(session, "first proposal"));
+            db.Add(NewProposal(session, "first proposal", ordinal: 1));
             await db.SaveChangesAsync();
         }
 
         await using (var db = Database.CreateDbContext())
         {
-            db.Add(NewProposalById(session.Id, "duplicate proposal"));
+            db.Add(NewProposalById(session.Id, "duplicate proposal", ordinal: 1));
 
             var violation = await AssertUniqueViolationAsync(() => db.SaveChangesAsync());
-            Assert.Equal("ux_autonomy_proposals_session", violation.ConstraintName);
+            Assert.Equal("ux_autonomy_proposals_session_ordinal", violation.ConstraintName);
+        }
+
+        // A session may submit up to MaxProposals, each with its own unique ordinal.
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Add(NewProposalById(session.Id, "second proposal", ordinal: 2));
+            await db.SaveChangesAsync();
         }
 
         var otherSession = NewSessionById(
@@ -163,12 +190,54 @@ public sealed class AutonomySchemaTests(PostgresFixture fixture) : DatabaseTestB
         await using (var db = Database.CreateDbContext())
         {
             db.Add(otherSession);
-            db.Add(NewProposalById(otherSession.Id, "another session's proposal"));
+            db.Add(NewProposalById(otherSession.Id, "another session's proposal", ordinal: 1));
             await db.SaveChangesAsync();
         }
 
         await using var verify = Database.CreateDbContext();
-        Assert.Equal(2, await verify.AutonomyProposals.CountAsync());
+        Assert.Equal(3, await verify.AutonomyProposals.CountAsync());
+    }
+
+    [Fact]
+    public async Task ScheduleAndSession_PersistTheRunnerLimitsAndTypedStop()
+    {
+        var project = TestData.NewProject($"autonomy-limits-{Guid.NewGuid():N}");
+        var schedule = NewSchedule(project);
+        schedule.DurationMinutes = 90;
+        schedule.MaxProposals = 4;
+        schedule.BudgetCapUsd = 12.5m;
+
+        var session = NewSession(
+            project,
+            schedule,
+            AutonomyScheduleCalculator.OccurrenceKey(
+                schedule.Id,
+                new DateTimeOffset(2026, 1, 1, 9, 0, 0, TimeSpan.Zero)),
+            new DateTimeOffset(2026, 1, 1, 9, 0, 0, TimeSpan.Zero));
+        session.Status = AutonomySessionStatus.Failed;
+        session.StopReason = AutonomyStopReason.BudgetExhausted;
+        session.EndsAt = session.ScheduledFor.AddMinutes(90);
+        session.MaxProposals = 4;
+        session.BudgetCapUsd = 12.5m;
+        session.Error = "budget spent";
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.AddRange(project, schedule, session);
+            await db.SaveChangesAsync();
+        }
+
+        await using var verify = Database.CreateDbContext();
+        var savedSchedule = await verify.AutonomySchedules.AsNoTracking().SingleAsync();
+        var savedSession = await verify.AutonomySessions.AsNoTracking().SingleAsync();
+
+        Assert.Equal(90, savedSchedule.DurationMinutes);
+        Assert.Equal(4, savedSchedule.MaxProposals);
+        Assert.Equal(12.5m, savedSchedule.BudgetCapUsd);
+        Assert.Equal(AutonomyStopReason.BudgetExhausted, savedSession.StopReason);
+        Assert.Equal(session.EndsAt, savedSession.EndsAt);
+        Assert.Equal(4, savedSession.MaxProposals);
+        Assert.Equal(12.5m, savedSession.BudgetCapUsd);
     }
 
     [Fact]
@@ -408,17 +477,25 @@ public sealed class AutonomySchemaTests(PostgresFixture fixture) : DatabaseTestB
         Objective = "test"
     };
 
-    private static AutonomyProposal NewProposal(AutonomySession session, string title) => new()
+    private static AutonomyProposal NewProposal(
+        AutonomySession session,
+        string title,
+        int ordinal = 1) => new()
     {
         Session = session,
+        Ordinal = ordinal,
         Title = title,
         Summary = "summary",
         Rationale = "rationale"
     };
 
-    private static AutonomyProposal NewProposalById(Guid sessionId, string title) => new()
+    private static AutonomyProposal NewProposalById(
+        Guid sessionId,
+        string title,
+        int ordinal = 1) => new()
     {
         SessionId = sessionId,
+        Ordinal = ordinal,
         Title = title,
         Summary = "summary",
         Rationale = "rationale"
