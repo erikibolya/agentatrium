@@ -39,9 +39,10 @@ public sealed class WorkerOpenCodeLiveServiceTests
             new WorkerOpenCodeLive(true, "1.4.2", "OpenCode API reachable", [session], at),
             JsonOptions);
         var bridge = new RecordingBridge(payload);
+        var clock = new MutableClock(at);
         var service = new WorkerOpenCodeLiveService(
             bridge,
-            TimeProvider.System,
+            clock,
             NullLogger<WorkerOpenCodeLiveService>.Instance);
 
         var first = await service.GetAsync([new WorkerLiveRequest(WorkerId, "erik-pc")]);
@@ -55,11 +56,17 @@ public sealed class WorkerOpenCodeLiveServiceTests
         Assert.Equal("ses_worker", liveSession.SessionId);
         Assert.Equal("bash", liveSession.CurrentTool);
 
-        // The second read inside the cache window reuses the first answer.
+        // The second read inside the cache window reuses the first answer. A manual clock makes
+        // the window deterministic instead of depending on how fast the test machine runs.
         Assert.Equal(1, bridge.Calls);
         Assert.Single(second);
         Assert.Equal(WorkerCommandKinds.OpenCodeLive, bridge.Kind);
         Assert.NotNull(bridge.Payload);
+
+        // Once the cache window has passed, the board asks the worker again.
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await service.GetAsync([new WorkerLiveRequest(WorkerId, "erik-pc")]);
+        Assert.Equal(2, bridge.Calls);
     }
 
     [Fact]
@@ -79,6 +86,16 @@ public sealed class WorkerOpenCodeLiveServiceTests
         Assert.Empty(result.Live.Sessions);
         Assert.Contains("erik-pc", result.Live.Message);
         Assert.Contains("unreachable", result.Live.Message);
+    }
+
+    /// <summary>Clock the test moves explicitly so the cache window never depends on wall time.</summary>
+    private sealed class MutableClock(DateTimeOffset utcNow) : TimeProvider
+    {
+        private DateTimeOffset _utcNow = utcNow;
+
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+
+        public void Advance(TimeSpan by) => _utcNow += by;
     }
 
     private sealed class RecordingBridge : IWorkerCommandBridge
