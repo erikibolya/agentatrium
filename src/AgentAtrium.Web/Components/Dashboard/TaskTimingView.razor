@@ -1,0 +1,140 @@
+@using System.Globalization
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Models
+@implements IAsyncDisposable
+
+@* The labeled timing block that replaces the old unlabeled elapsed value. The assigned stamp is
+   the persisted task creation time; the work timer derives from the persisted latest run and is
+   re-rendered on the clock while the run is running. *@
+<span data-testid="task-timing" class="flex shrink-0 flex-col items-end gap-0.5 text-right">
+    <span data-testid="task-assigned"
+          data-assigned-at="@Task.CreatedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)"
+          title="@AssignedTitle"
+          class="whitespace-nowrap font-mono text-[9px] leading-3 text-[#64748b]">@AssignedLabel</span>
+    <span data-testid="task-work-timer"
+          data-work-state="@WorkState"
+          aria-label="@WorkTitle"
+          title="@WorkTitle"
+          class="whitespace-nowrap font-mono text-[10px] font-semibold leading-3 @WorkTone">@WorkLabel</span>
+</span>
+
+@code {
+    [Parameter, EditorRequired] public TaskCard Task { get; set; } = null!;
+
+    /// <summary>
+    /// The clock behind the assigned stamp and the live work timer. Tests pass a fixed clock; the
+    /// board uses the system clock.
+    /// </summary>
+    [Parameter] public TimeProvider Clock { get; set; } = TimeProvider.System;
+
+    /// <summary>
+    /// How often a running card re-renders its work timer. Zero disables the ticker (static renders
+    /// and tests); the value still refreshes on every board snapshot.
+    /// </summary>
+    [Parameter] public TimeSpan LiveTickInterval { get; set; } = TimeSpan.FromSeconds(30);
+
+    private CancellationTokenSource? _tickCts;
+    private Task? _tickTask;
+
+    private string AssignedLabel => TaskTiming.AssignedLabel(Task.CreatedAt, Clock.LocalTimeZone);
+
+    private string AssignedTitle => TaskTiming.AssignedTitle(Task.CreatedAt, Clock.LocalTimeZone);
+
+    private string WorkState => TaskTiming.WorkState(Task.LatestRun);
+
+    private string WorkLabel => TaskTiming.WorkLabel(Task.LatestRun, Clock.GetUtcNow());
+
+    private string WorkTitle => TaskTiming.WorkTitle(Task.LatestRun, Clock.GetUtcNow(), Clock.LocalTimeZone);
+
+    private string WorkTone => WorkState switch
+    {
+        TaskTiming.RunningState => "text-[#d9f99d]",
+        TaskTiming.StartingState => "text-[#bae6fd]",
+        TaskTiming.WaitingState => "text-[#fbcfe8]",
+        TaskTiming.EndedState => "text-[#94a3b8]",
+        _ => "text-[#64748b]"
+    };
+
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Rows rendered statically (prerender, tests) never reach this point, so no timer runs there.
+        if (!TaskTiming.IsOpenRun(Task.LatestRun) ||
+            LiveTickInterval <= TimeSpan.Zero ||
+            _tickTask is not null)
+        {
+            return System.Threading.Tasks.Task.CompletedTask;
+        }
+
+        _tickCts = new CancellationTokenSource();
+        _tickTask = RunLiveTickAsync(_tickCts);
+        return System.Threading.Tasks.Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Re-renders the open card on the injected clock. It reads the persisted run start each tick,
+    /// so the label stays continuous across snapshot refreshes; it stops when the run ends.
+    /// </summary>
+    private async Task RunLiveTickAsync(CancellationTokenSource cts)
+    {
+        try
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                await System.Threading.Tasks.Task.Delay(LiveTickInterval, Clock, cts.Token);
+
+                if (!TaskTiming.IsOpenRun(Task.LatestRun))
+                {
+                    return;
+                }
+
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The card is being disposed or the run ended.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The circuit closed while the timer was waiting.
+        }
+        finally
+        {
+            if (ReferenceEquals(_tickCts, cts))
+            {
+                _tickCts = null;
+            }
+
+            _tickTask = null;
+            cts.Dispose();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        var cts = _tickCts;
+        var tick = _tickTask;
+        if (cts is null)
+        {
+            return;
+        }
+
+        _tickCts = null;
+        try
+        {
+            await cts.CancelAsync();
+            if (tick is not null)
+            {
+                await tick;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected shutdown path.
+        }
+        finally
+        {
+            cts.Dispose();
+        }
+    }
+}
