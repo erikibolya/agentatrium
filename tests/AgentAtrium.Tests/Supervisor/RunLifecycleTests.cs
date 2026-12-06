@@ -189,6 +189,130 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
+    public async Task Apply_AlreadyDone_ClosesTheGoalWithoutChildren()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistDelegatedRunAsync(graph, claim, cost: 0.10m);
+        var outcome = new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = "The goal is already implemented.",
+            CompletesTask = true,
+            DelegatedTasks = [],
+            DelegationDisposition = DelegationDisposition.AlreadyDone,
+            DelegationEvidence = "src/Foo.cs; test FooTests; commit abc123"
+        };
+
+        var lifecycle = CreateLifecycle();
+        var result = await lifecycle.ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Delegated, result.Action);
+        Assert.Equal(WorkItemStatus.Running, result.FromStatus);
+        Assert.Equal(WorkItemStatus.Done, result.ToStatus);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.10m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, task.Status);
+        Assert.Equal(Clock, task.CompletedAt);
+        Assert.Null(task.StopReason);
+        Assert.Contains("src/Foo.cs", task.StopDetail);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.False(await db.TaskItems.AnyAsync(row => row.ParentTaskId == task.Id));
+        }
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Equal(SeedCost + 0.10m, agent.CostToday);
+
+        var events = await ReadEventsAsync(run.Id);
+        var delegated = Assert.Single(events, row => row.Type == "task.delegated");
+        using var payload = JsonDocument.Parse(delegated.PayloadJson);
+        Assert.Equal("AlreadyDone", payload.RootElement.GetProperty("disposition").GetString());
+        Assert.Equal(0, payload.RootElement.GetProperty("delegatedCount").GetInt32());
+        Assert.Contains("src/Foo.cs", payload.RootElement.GetProperty("evidence").GetString());
+
+        var second = await lifecycle.ApplyAsync(outcome, claim);
+        Assert.Equal(RunLifecycleAction.NoOp, second.Action);
+    }
+
+    [Fact]
+    public async Task Apply_Duplicate_CancelsTheGoalWithoutChildren()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistDelegatedRunAsync(graph, claim, cost: 0.07m);
+        var outcome = new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = "The goal duplicates existing task 42.",
+            CompletesTask = true,
+            DelegatedTasks = [],
+            DelegationDisposition = DelegationDisposition.Duplicate,
+            DelegationEvidence = "Task 'Existing endpoint' is Done and covers the same request."
+        };
+
+        var result = await CreateLifecycle().ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Delegated, result.Action);
+        Assert.Equal(WorkItemStatus.Cancelled, result.ToStatus);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Cancelled, task.Status);
+        Assert.Equal(TaskStopReason.Cancelled, task.StopReason);
+        Assert.Contains("duplicate", task.StopDetail, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(Clock, task.CompletedAt);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.False(await db.TaskItems.AnyAsync(row => row.ParentTaskId == task.Id));
+        }
+
+        Assert.Equal(SeedCost + 0.07m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
+    }
+
+    [Fact]
+    public async Task Apply_Blocked_BlocksTheGoalWithoutChildren()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistDelegatedRunAsync(graph, claim, cost: 0.03m);
+        var outcome = new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = "The goal cannot be planned safely.",
+            CompletesTask = true,
+            DelegatedTasks = [],
+            DelegationDisposition = DelegationDisposition.Blocked,
+            DelegationEvidence = "Needs a product decision about the data-retention period."
+        };
+
+        var result = await CreateLifecycle().ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Delegated, result.Action);
+        Assert.Equal(WorkItemStatus.Blocked, result.ToStatus);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.HumanBlocked, task.StopReason);
+        Assert.Contains("blocked", task.StopDetail, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(task.CompletedAt);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.False(await db.TaskItems.AnyAsync(row => row.ParentTaskId == task.Id));
+        }
+
+        Assert.Equal(SeedCost + 0.03m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
+    }
+
+    [Fact]
     public async Task Apply_SuccessWithAutoCompleteDisabled_LeavesReviewAndEmitsReviewPending()
     {
         var graph = await SeedGraphAsync();

@@ -70,6 +70,8 @@ Intake
 Rules:
 
 - The Orchestrator writes the task card before any Builder starts.
+- A goal can be closed without work when the Orchestrator returns `already_done`, `duplicate` or
+  `blocked` with evidence. The goal becomes Done/Cancelled/Blocked and no child task is created.
 - The Builder works only in its worktree and never pushes.
 - The Reviewer is read-only and runs the tests independently.
 - A review round is capped at two. The third failure escalates to the human.
