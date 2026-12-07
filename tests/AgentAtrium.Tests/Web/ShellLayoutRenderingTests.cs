@@ -55,8 +55,9 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         var officePanel = ExtractElement(office, "data-testid=\"project-panel\"", "aside");
 
         // Same component, same content and order, same width. Nothing in the panel depends on
-        // whether the floor or the board is drawn beside it.
-        Assert.Equal(boardPanel, officePanel);
+        // whether the floor or the board is drawn beside it. The live/tick clock is normalised so
+        // two renders that cross a second boundary still compare equal.
+        Assert.Equal(NormalizePanel(boardPanel), NormalizePanel(officePanel));
         Assert.StartsWith("<aside data-testid=\"project-panel\"", boardPanel);
         Assert.Contains("w-[320px]", boardPanel);
         Assert.Contains("data-testid=\"project-panel-project\"", boardPanel);
@@ -163,7 +164,7 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("data-testid=\"office\"", host.Html);
         Assert.Equal(NormalizeHeader(boardHeader), NormalizeHeader(officeHeader));
         Assert.Equal(boardHeader[..boardHeader.IndexOf('>')], officeHeader[..officeHeader.IndexOf('>')]);
-        Assert.Equal(boardPanel, ExtractElement(host.Html, "data-testid=\"project-panel\"", "aside"));
+        Assert.Equal(NormalizePanel(boardPanel), NormalizePanel(ExtractElement(host.Html, "data-testid=\"project-panel\"", "aside")));
         Assert.Contains("data-testid=\"project-panel\"", host.Html);
         Assert.Contains("data-testid=\"nav-office\" aria-current=\"page\"", officeHeader);
         Assert.DoesNotContain("data-testid=\"office-sidebar-panel\"", host.Html);
@@ -173,7 +174,7 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         var returnHeader = ExtractElement(host.Html, "data-testid=\"app-header\"", "header");
         Assert.Contains("data-testid=\"board\"", host.Html);
         Assert.Equal(NormalizeHeader(boardHeader), NormalizeHeader(returnHeader));
-        Assert.Equal(boardPanel, ExtractElement(host.Html, "data-testid=\"project-panel\"", "aside"));
+        Assert.Equal(NormalizePanel(boardPanel), NormalizePanel(ExtractElement(host.Html, "data-testid=\"project-panel\"", "aside")));
     }
 
     [Fact]
@@ -220,6 +221,13 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             .Replace(" value=\"\"", string.Empty, StringComparison.Ordinal)
             .Replace(" __internal_preventDefault_onclick", string.Empty, StringComparison.Ordinal)
             .Replace(" __internal_stopPropagation_onclick", string.Empty, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Replaces the live-read, supervisor-tick and deadline clocks so two renders of the same
+    /// panel compare equal even when they cross a second boundary.
+    /// </summary>
+    private static string NormalizePanel(string panel) =>
+        Regex.Replace(panel, @"\d{1,2}:\d{2}:\d{2}", "HH:MM:SS");
 
     /// <summary>Returns the outer markup of the first element with <paramref name="marker"/>.</summary>
     private static string ExtractElement(string html, string marker, string tagName)
