@@ -154,7 +154,7 @@ public sealed class SupervisorWorker(
         await RefreshCapacityAsync(cancellationToken);
 
         var coordinator = loop.Coordinator;
-        var inFlight = new List<Task<LoopOutcome>>();
+        var inFlight = new List<Pipeline>();
         var starts = 0;
         var mayStart = true;
 
@@ -168,21 +168,27 @@ public sealed class SupervisorWorker(
                 // historical 32-pipeline bound; otherwise a big floor silently caps its own
                 // capacity. The extra slot is the reviewer lane.
                 var wakeBudget = Math.Max(MaxTicksPerWake, builderBudget + 1);
-                while (inFlight.Count < builderBudget && starts < wakeBudget)
+
+                // Count builder pipelines only. The extra reviewer pipeline is not a builder slot,
+                // so a review in flight must not keep a freed builder lane idle.
+                var buildersInFlight = inFlight.Count(pipeline => pipeline.IsBuilder);
+                while (buildersInFlight < builderBudget && starts < wakeBudget)
                 {
                     starts++;
-                    inFlight.Add(RunPipelineAsync(cancellationToken));
+                    buildersInFlight++;
+                    inFlight.Add(new Pipeline(RunPipelineAsync(cancellationToken), IsBuilder: true));
                 }
 
                 // A full builder pool must not starve the reviewer. Add one extra pipeline only
-                // when a due review exists; the loop still reserves the single reviewer slot, so
-                // an already-running review makes this extra tick a harmless no-op.
-                if (inFlight.Count < builderBudget + 1
+                // when a due review exists and no reviewer pipeline is already running; the loop
+                // still reserves the single reviewer slot, so a duplicate extra tick is a no-op.
+                if (buildersInFlight >= builderBudget
+                    && !inFlight.Any(pipeline => !pipeline.IsBuilder)
                     && starts < wakeBudget
                     && await HasAnyDueReviewAsync(cancellationToken))
                 {
                     starts++;
-                    inFlight.Add(RunPipelineAsync(cancellationToken));
+                    inFlight.Add(new Pipeline(RunPipelineAsync(cancellationToken), IsBuilder: false));
                 }
             }
 
@@ -191,8 +197,9 @@ public sealed class SupervisorWorker(
                 return;
             }
 
-            var completed = await Task.WhenAny(inFlight);
-            inFlight.Remove(completed);
+            var completed = await Task.WhenAny(inFlight.Select(pipeline => pipeline.Task));
+            var finished = inFlight.Single(pipeline => pipeline.Task == completed);
+            inFlight.Remove(finished);
             var outcome = await completed;
 
             if (outcome.Kind == LoopOutcomeKind.Stopped)
@@ -201,8 +208,9 @@ public sealed class SupervisorWorker(
                 // pipeline that was already running finish before the wake returns.
                 while (inFlight.Count > 0)
                 {
-                    var remaining = await Task.WhenAny(inFlight);
-                    inFlight.Remove(remaining);
+                    var remaining = await Task.WhenAny(inFlight.Select(pipeline => pipeline.Task));
+                    var draining = inFlight.Single(pipeline => pipeline.Task == remaining);
+                    inFlight.Remove(draining);
                     await remaining;
                 }
 
@@ -463,4 +471,11 @@ public sealed class SupervisorWorker(
         LoopOutcomeKind.Stopped => $"stopped ({outcome.StopReason})",
         _ => "idle"
     };
+
+    /// <summary>
+    /// One in-flight <see cref="SupervisorLoop.ExecuteOnceAsync"/> pipeline. The builder flag keeps
+    /// the reserved reviewer pipeline out of the builder-slot count so a finished builder is
+    /// refilled while a review is still running.
+    /// </summary>
+    private sealed record Pipeline(Task<LoopOutcome> Task, bool IsBuilder);
 }

@@ -183,6 +183,49 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task ReviewerInFlight_DoesNotStopAFreedBuilderSlotFromRefilling()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Running);
+        await AddReviewTaskAsync(graph);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var executor = new GatedRunExecutor();
+        var review = new BlockingReviewGate();
+        var source = new SwitchableWorkSource();
+        source.Add(WorkFor(graph, "one"), WorkFor(graph, "two"), WorkFor(graph, "three"));
+        var worker = CreateWorker(
+            state,
+            time,
+            source,
+            executor,
+            new RecordingRunLifecycle { Result = ReviewPending() },
+            review,
+            options,
+            capacity: 2);
+
+        var pool = worker.RunPoolOnceAsync();
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        await review.Started.WaitAsync(WaitTimeout);
+        Assert.Equal(1, review.Calls);
+
+        // The reviewer holds the reserved lane while both builder slots run. Releasing one builder
+        // must refill a builder slot, not stay idle because the reviewer counts as in flight.
+        executor.ReleaseNext();
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Equal(3, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+        Assert.Equal(1, review.Calls);
+
+        executor.ReleaseAll();
+        review.Complete();
+        await pool.WaitAsync(WaitTimeout);
+
+        Assert.Equal(3, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+    }
+
+    [Fact]
     public async Task SingleAgent_SerialisesTwoReadyTasks()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);

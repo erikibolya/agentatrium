@@ -13,7 +13,7 @@ the only artefact of this task is this document.
 
 Read in full:
 
-- `src/AgentAtrium.Core/Domain/Entities.cs` and `SupervisorSettings.cs`
+- `src/AgentAtrium.Core/Domain/Entities.cs` and `AgentAvatars.cs`
 - `src/AgentAtrium.Infrastructure/Data/AtriumDbContext.cs`
 - every migration in `src/AgentAtrium.Infrastructure/Data/Migrations/`, with emphasis on
   `20261201133909_M2QueueAndRuns.cs` (raw-SQL indexes and legacy repair),
@@ -41,8 +41,11 @@ No schema change is proposed as part of this review. Remediations in §7 are fol
 
 ## 2. Table and column inventory
 
-All 11 `DbSet`s in `AtriumDbContext.cs:11-21` map to 11 tables in the snapshot. `NOT NULL` /
-`NULL` and defaults are the physical values from the migrations; "app:" marks a default that exists
+The persisted schema contains the tables inventoried below. Migration
+`20261206204523_RosterCapacityAndAgentLook` (after the original review base) drops the
+`SupervisorSettings` singleton and adds `Agents.Avatar` and `TaskItems.ClaimedAgentId`; the
+autonomy and maintenance-drain tables added since the review base are not part of this inventory.
+`NOT NULL` / `NULL` and defaults are the physical values from the migrations; "app:" marks a default that exists
 only in the entity initialiser (no database `DEFAULT`), "db-only:" marks a database default that the
 EF model does not declare (finding F11).
 
@@ -76,6 +79,7 @@ EF model does not declare (finding F11).
 | | DisplayName | varchar(120) | NOT NULL | — | `DbContext:69` |
 | | Initials | varchar(8) | NOT NULL | — | `DbContext:70` |
 | | Color | varchar(16) | NOT NULL | — | `DbContext:71` |
+| | Avatar | varchar(32) | NOT NULL | EF: 'sprout' | `RosterCapacityAndAgentLook.cs:23-29`, `DbContext:77`; pixel look id, unknown resolves to the default (`AgentAvatars.cs`) |
 | | DeskIndex | int | NOT NULL | — | unique with ProjectId (`DbContext:76`) |
 | | State | varchar(32) | NOT NULL | — (app: Idle) | `DbContext:73`; no DB default, no CHECK (F8) |
 | | CurrentTask | varchar(500) | NULL | — | `DbContext:74` |
@@ -99,6 +103,7 @@ EF model does not declare (finding F11).
 | | CompletedAt | timestamptz | NULL | — | `Initial.cs:97` |
 | | LeaseOwner | varchar(200) | NULL | — | `M2QueueAndRuns.cs:21-26` |
 | | LeaseUntil | timestamptz | NULL | — | `M2QueueAndRuns.cs:28-32` |
+| | ClaimedAgentId | uuid | NULL | — | `RosterCapacityAndAgentLook.cs:17-21`; reserved agent (`DbContext:112,116`), cleared when the task leaves the claim |
 | | StopReason | varchar(64) | NULL | — | `M2QueueAndRuns.cs:40-45` |
 | | StopDetail | text | NULL | — | `M2QueueAndRuns.cs:34-38`; uncapped, unlike ProjectLoops (F13) |
 | | ParentTaskId | uuid | NULL | — | `M5TaskDelegation.cs:14-31`, self-FK SetNull |
@@ -151,10 +156,6 @@ EF model does not declare (finding F11).
 | | UpdatedAt | timestamptz | NOT NULL | — | `DbContext:181` |
 | | UpdatedBy | varchar(32) | NOT NULL | — | `DbContext:182` |
 | | LastHeartbeatAt | timestamptz | NULL | — | `M2QueueAndRuns.cs:166` |
-| **SupervisorSettings** | Id | int | NOT NULL | — | PK, `ValueGeneratedNever` (`DbContext:259`); singleton Id = 1 only in app code (F10) |
-| | MaxConcurrentRuns | int | NOT NULL | — | `DbContext:260`; CHECK 1..32 (`SupervisorConcurrencySettings.cs:30-35`) |
-| | UpdatedAt | timestamptz | NOT NULL | — | `DbContext:261` |
-| | UpdatedBy | varchar(32) | NOT NULL | — | `DbContext:262` |
 | **Workers** | Id | uuid | NOT NULL | — | PK |
 | | Name | varchar(120) | NOT NULL | — | unique (`DbContext:155`) |
 | | TokenHash | varchar(64) | NOT NULL | — | unique (`DbContext:156`); SHA-256 hex |
@@ -188,10 +189,11 @@ precision, nullability and default. No spec column is renamed or missing.
   decision (`Kind = "review.decision"`) are rows in `Approvals` whose entire content is
   `PayloadJson` (`SPEC.md:320`). There is no `Reviews` table and no typed verdict column. The
   schema is exactly what the spec says it is; the consequence is finding F3.
-- **SupervisorSettings singleton.** One row keyed `Id = 1` is a Core constant
-  (`SupervisorSettings.cs:11,28`), read and written by the store; the table has no check that
-  `Id = 1` and no uniqueness beyond the PK (F10). A missing row falls back to the configured
-  `Supervisor:MaxConcurrentRuns` (`ARCHITECTURE.md:115`).
+- **Roster capacity replaces the settings singleton.** Capacity is the persisted roster: a role
+  with N agents allows N concurrent tasks of that role, and each agent runs at most one task. There
+  is no `SupervisorSettings` row and no global concurrency column; `Agents.Avatar` persists the
+  chosen pixel look and `TaskItems.ClaimedAgentId` records the agent reserved by a claim. The
+  `ClaimedAgentId` index (`IX_TaskItems_ClaimedAgentId`) supports the busy-agent predicate.
 - **Task graph.** `ParentTaskId` (self-FK) and `DependsOnTaskIds` (jsonb array, no FK by design)
   are in the schema and in the spec prose (`SPEC.md:368-369`) but not in the §10 key-field row.
   A dangling dependency id is intentionally allowed to keep a task unclaimable; there is no FK to
@@ -468,10 +470,9 @@ Severity: **blocker** = must not ship, **major** = correctness or operational ri
 ### F8 — Enum status columns have no CHECK constraints, and the partial unique index relies on exact strings (minor)
 
 - Evidence: `AtriumDbContext.cs:102,195,244,164,178` (string conversions), no `CHECK` in any
-  migration except `ck_supervisor_settings_max_concurrent_runs`
-  (`SupervisorConcurrencySettings.cs:30-35`) and
-  `ck_task_items_attempt_counters_non_negative` (`InfrastructureAttemptBudget.cs:36-41`);
-  `ux_runs_active_task` predicate `M2QueueAndRuns.cs:283`.
+  migration except `ck_task_items_attempt_counters_non_negative`
+  (`InfrastructureAttemptBudget.cs:36-41`); `ux_runs_active_task` predicate
+  `M2QueueAndRuns.cs:283`.
 - Spec: §10 "Enums are stored as their names" (`SPEC.md:393`).
 - Detail: a legacy or hand-written `'running'` (lowercase) escapes the active-run uniqueness and
   the claim predicate; an unknown status also breaks `RunStateMachine`. EF writes are safe; direct
@@ -492,16 +493,16 @@ Severity: **blocker** = must not ship, **major** = correctness or operational ri
 - Remediation: keep the name for display but add `ReviewerRoleId` (nullable FK, Restrict/SetNull)
   and resolve by id, or validate on save and on role rename. A schema change, not a bug fix.
 
-### F10 — The SupervisorSettings singleton is enforced only in application code (minor)
+### F10 — The SupervisorSettings singleton was removed (closed)
 
-- Evidence: `SupervisorSettings.cs:11,28` (`Id = 1` constant), `DbContext.cs:253-263` (no
-  `HasCheckConstraint` for `Id`), `SupervisorConcurrencySettings.cs:14-35` (PK only).
-- Spec: §10 "Singleton `Id`" (`SPEC.md:319`); `ARCHITECTURE.md:115` says one global row.
-- Detail: a second row is representable; the store ignores it, so no behavioural bug today, but a
-  future "settings key" expansion could read the wrong row. The existing 1..32 check shows the
-  intent to defend in depth.
-- Remediation: add `CHECK ("Id" = 1)` while the table is a singleton, and drop it deliberately
-  when a keyed settings table replaces it.
+- Evidence: `20261206204523_RosterCapacityAndAgentLook.cs:14-15` drops the table; capacity is now
+  the persisted agent roster (`Agents`, `TaskItems.ClaimedAgentId`), read per pool pass through
+  `ISupervisorCapacity`.
+- Spec: §10 no longer names a settings table; `ARCHITECTURE.md` and `SUPERVISOR_LOOP.md` describe
+  the roster-derived capacity.
+- Detail: the former `Id = 1` singleton and its 1..32 `MaxConcurrentRuns` check are gone, so the
+  finding no longer applies. A future keyed settings table would need its own singleton/identity
+  constraint.
 
 ### F11 — Database defaults are only partly represented in the EF model (minor)
 
@@ -606,14 +607,15 @@ and `Workers.PathMappingsJson`.
 - F4/F5/F16: drop or repurpose `ix_runs_active`; project-scope `ix_tasks_lease`; index the global
   run history if `/runs` becomes slow.
 - F7: refresh SPEC §10 (attempt counters and claim SQL) to match the implemented queue.
-- F8/F10/F11: add the status/singleton CHECKs and model the server defaults in `AtriumDbContext`.
+- F8/F11: add the status CHECKs and model the server defaults in `AtriumDbContext`.
 - F12: snapshot the worker name on `Run` or make worker deletion a revoke.
 - F13/F15: cap `StopDetail`; revisit a typed verdict column only when reporting needs it.
 
 ## 10. Verdict
 
 The schema implements every table and column in SPEC §10, with the documented payload reuse for
-reviews and the application-enforced settings singleton; the queue, lease, active-run and attempt
+reviews and a roster-derived concurrency model (the `SupervisorSettings` singleton is dropped); the
+queue, lease, active-run and attempt
 indexes exist with the predicates the spec names; the budget columns use the specified
 decimal(18,2)/decimal(18,4) split and cannot contradict the equality/zero/negative rules; and the
 supported delete path preserves run and review history. The majors are operational (a

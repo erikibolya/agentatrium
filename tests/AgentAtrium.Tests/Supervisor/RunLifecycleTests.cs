@@ -108,6 +108,7 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal(4, task.MaxAttempts);
         Assert.Null(task.LeaseOwner);
         Assert.Null(task.LeaseUntil);
+        Assert.Null(task.ClaimedAgentId);
         Assert.Null(task.StartedAt);
 
         await using var verify = Database.CreateDbContext();
@@ -252,6 +253,7 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal(WorkItemStatus.Done, goal.Status);
         Assert.Equal(Clock, goal.CompletedAt);
         Assert.Null(goal.LeaseOwner);
+        Assert.Null(goal.ClaimedAgentId);
 
         await using (var db = Database.CreateDbContext())
         {
@@ -652,6 +654,7 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Equal(Clock.AddSeconds(BackoffSeconds), task.AvailableAt);
         Assert.Null(task.LeaseOwner);
         Assert.Null(task.LeaseUntil);
+        Assert.Null(task.ClaimedAgentId);
         Assert.Equal(claim.Attempt, task.Attempts);
         Assert.Null(task.StopReason);
 

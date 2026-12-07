@@ -66,7 +66,7 @@ run concurrently with other pipelines.
 |---|---|---|
 | `SupervisorWorker` | poll/recovery timers, bounded pool, `SupervisorState`, refilling a freed slot after `RanTask` | task/run transitions, merge decisions |
 | `SupervisorLoop` | stop-gate evaluation, one claim, pipeline invocation, `TryStopAsync` | the executor's run writes, reviewer verdict, merge |
-| `SupervisorRunCoordinator` | claim gate, in-flight set, effective concurrency limit | execution or review |
+| `SupervisorRunCoordinator` | claim gate, in-flight set, roster-derived pool width, reserved reviewer lane | execution or review |
 | `ITaskQueue` / `DapperTaskQueue` | durable claim, lease, requeue, block, dependency/scope predicate, expired-lease recovery | prompt, worktree, reviewer |
 | `IWorkSource` / `QueueWorkSource` | the project-scoped claim seam | any other mutation |
 | `RunExecutor` | one run row, worktree lifecycle, prompt/session, wait, evidence, verify, commit, `Running -> Review` success CAS | review, merge, retry/block |
@@ -77,30 +77,41 @@ run concurrently with other pipelines.
 
 ### 1.3 Bounded pipeline pool
 
-The pool is process-wide, not a per-project quota:
+The pool width is the persisted roster, not a setting:
 
-- `SupervisorWorker` reads `Supervisor:MaxConcurrentRuns` from the durable `SupervisorSettings`
-  singleton row on every pass. A missing row falls back to the configured option; the option
-  default is **2**. The durable row is validated 1..32 and has a PostgreSQL check constraint as
-  defence in depth. The store clamps a repaired out-of-range row; `SupervisorRunCoordinator` also
-  clamps a value passed directly to `SetLimit`.
-- The shipped `src/AgentAtrium.Web/appsettings.json` currently overrides the option to `1`; the
-  durable row, once written from the board or `PUT /api/loop/settings`, wins on the next wake.
-- A wake starts up to the effective limit of `SupervisorWorker.TickAsync` pipelines. Each pipeline
-  schedules every project whose loop is `Running`, oldest project first, and calls
-  `SupervisorLoop.ExecuteOnceAsync` for each. `MaxTicksPerWake` (32) bounds the starts in one wake.
-- A freed slot is refilled only after a pipeline that returned `RanTask`. `NoWork`, `Idle` and
-  `Stopped` results wait for the next poll, signal or in-flight completion, so an empty queue
-  cannot spin the worker.
+- `SupervisorWorker` reads the roster on every pool pass through `ISupervisorCapacity`
+  (`RosterSupervisorCapacity` counts the agents of active, non-archived projects) and writes the
+  count to `SupervisorRunCoordinator.SetCapacity`. A hire is therefore usable on the next wake
+  without a process restart; an empty roster is clamped to one slot so the loop can still observe
+  and stop an empty queue. There is no durable concurrency row, no `Supervisor:MaxConcurrentRuns`
+  option and no `/api/loop/settings` endpoint.
+- A wake opens up to the capacity number of builder pipelines, and one extra pipeline only when a
+  running project has a due review and no reviewer pipeline is already running. The reviewer
+  pipeline is not a builder slot: the worker counts builder pipelines separately, so a finished
+  builder is refilled even while a review session is in flight.
+- The queue enforces the stricter per-role and per-agent limit atomically. A role with N agents can
+  run N tasks of that role concurrently, each claimed task reserves one idle agent
+  (`TaskItems.ClaimedAgentId`), and an agent never holds two active runs (queue predicate plus
+  `ux_runs_active_task`). When every eligible agent of the role is busy, the task stays Ready.
+- `SupervisorLoop.ExecuteOnceAsync` claims at most one task per call. It evaluates the stop gates,
+  then reserves the reviewer slot when a review is due; only when no review was found does it
+  consult the work source. A full builder pool never prevents a due review from starting, and a
+  busy reviewer never prevents a builder claim.
+- A freed builder slot is refilled only after a pipeline that returned `RanTask`. `NoWork`, `Idle`
+  and `Stopped` results wait for the next poll, signal or in-flight completion, so an empty queue
+  cannot spin the worker. `SupervisorWorker.MaxTicksPerWake` (32) is a floor; the wake budget is
+  `max(32, capacity + 1)` so a larger roster is not silently capped.
 - A `QueueEmpty` stop ends the pass without cancelling pipelines already in flight. A human
   Pause/Stop stops new claim attempts (a freed slot may still run a tick that observes the stop
   and returns `Idle`); it does not abort the pipelines already running (see §4.3).
 - `SupervisorState` projects `IsAlive`, `WorkerId`, `Status`, `LastTick`, `ActiveTaskIds`,
-  `ActiveTaskId`, `ActiveCount`, `MaxConcurrentRuns`, `LastRecoveryAt`, `LastRecoveredCount` and
-  `LastRecoveryError`; the board/office read it through `SupervisorEvents.Changed`.
+  `ActiveTaskId`, `ActiveCount`, `Capacity`, `LastRecoveryAt`, `LastRecoveredCount` and
+  `LastRecoveryError`; the board/office read it through `SupervisorEvents.Changed`. The reviewer
+  lane is tracked separately (`SupervisorRunCoordinator.ReviewInFlight`) and is not part of
+  `ActiveCount`.
 
 Source: `src/AgentAtrium.Supervisor/SupervisorWorker.cs`, `SupervisorRunCoordinator.cs`,
-`SupervisorSettingsStore.cs`, `src/AgentAtrium.Core/Domain/SupervisorSettings.cs`,
+`SupervisorCapacity.cs`, `src/AgentAtrium.Infrastructure/Data/Queue/DapperTaskQueue.cs`,
 `src/AgentAtrium.Supervisor/DependencyInjection.cs`.
 
 ## 2. State machines
@@ -303,7 +314,8 @@ external call, so a crash leaves recoverable evidence.
 ### 3.1 Claim
 
 **What happens.** `SupervisorLoop.ExecuteOnceAsync` re-reads the loop row under the claim gate and
-refuses to claim unless it is `Running` and the in-flight count is below the effective limit. It
+refuses to claim unless it is `Running` and the in-flight builder count is below the roster
+capacity (a due review reserves its own lane first). It
 evaluates the stop gates, then calls `IWorkSource.TryGetNextAsync(projectId, workerId)`.
 `QueueWorkSource` calls `ITaskQueue.TryClaimAsync`, which is one statement in a transaction:
 
@@ -585,7 +597,8 @@ For a loop that is `Running`, the checks run in this fixed order:
    full set is failures (`Failed`, `TimedOut`, `Cancelled`), stop with `RepeatedFailure`.
    Infrastructure and `Timeout` failure reasons are excluded from this streak; a `Succeeded`
    run breaks it; fewer than the maximum is not yet a stop (unless the maximum is 1).
-5. **Claim / no-work checks.** Under the claim gate, refuse a claim when the pool is full; call the
+5. **Claim / no-work checks.** Under the claim gate, advance a due review first (it has its own
+   reserved lane); otherwise refuse a builder claim when the builder pool is full; call the
    work source; if nothing is claimable, distinguish in-flight work, an active run, a retry
    backoff, a due-but-unclaimed race and Review work (§4.4).
 6. **QueueEmpty.** Only when there is no claimable Ready row, no active run, no in-flight pipeline,
@@ -787,23 +800,26 @@ Source: `Entities.cs`, `DapperTaskQueue.cs` (`ClaimSql`, `RequeueInfrastructureS
 Source: `SupervisorOptions.cs`, `ProjectLoopStore.cs`, `SupervisorLoop.cs`,
 `src/AgentAtrium.Infrastructure/DependencyInjection.cs`, `appsettings.json`.
 
-### 5.3 Concurrency budget
+### 5.3 Roster capacity (there is no global concurrency setting)
 
-- The effective limit is `SupervisorSettings.MaxConcurrentRuns` (singleton row), validated 1..32,
-  default 2, with a PostgreSQL check constraint. A missing row uses the configured fallback; a
-  legacy out-of-range row is clamped; `SetLimit` also clamps a direct value.
-- The limit is read on every worker wake, so a change from the board or `PUT /api/loop/settings`
-  applies on the next wake without a process restart. The board shows live `active / limit`.
-- The limit is process-wide, not per project and not per agent. The durable queue's unique active-
-  run index (`ux_runs_active_task`) is the per-task guard; the pool limit is the outer bound.
-- `MaxTicksPerWake` (32) bounds how many pipelines one wake may start even if the effective limit
-  were higher.
-- Zero/negative/`>32` values are invalid: the options validator and the settings store reject
-  them; the store's `SetMaxConcurrentRunsAsync` returns a validation failure without touching the
-  row; a direct `SetLimit` clamps to 1..32.
+- Capacity is the number of agents on the active roster, read on every pool pass through
+  `ISupervisorCapacity` and applied to `SupervisorRunCoordinator`. A hire raises the capacity on
+  the next wake without a process restart; deleting/archiving an agent or project lowers it.
+- Within that width the queue is the real limit: a role with N agents allows N concurrent tasks of
+  that role, and each agent runs at most one task. The claim joins `Agents` on the task's role,
+  rejects a busy agent (`TaskItems.ClaimedAgentId` or an active run), and prefers an idle agent
+  ordered by desk then id; a busy agent is reused only when every eligible agent is busy.
+- `MaxTicksPerWake` (32) is a floor, not a cap: the wake budget is `max(32, capacity + 1)` so a
+  roster larger than 32 still fills. The extra `+1` is the reserved reviewer lane.
+- Zero agents is clamped to one pool slot so an empty roster can still observe and stop an empty
+  queue; it does not make any task claimable because the per-role claim still needs an agent.
+- There is no durable `SupervisorSettings` row, no `Supervisor:MaxConcurrentRuns` option, no
+  board control and no `/api/loop/settings` endpoint. The loop status payload reports the
+  process-wide `capacity`, the project's `projectCapacity` and a read-only per-role
+  `roles` array (`role`, `agents`, `busy`, `available`).
 
-Source: `SupervisorWorker.cs`, `SupervisorRunCoordinator.cs`, `SupervisorSettingsStore.cs`,
-`SupervisorSettings.cs`, `SupervisorOptions.cs`, `DependencyInjection.cs`.
+Source: `SupervisorWorker.cs`, `SupervisorRunCoordinator.cs`, `SupervisorCapacity.cs`,
+`DapperTaskQueue.cs`, `LoopApi.cs`, `LoopControlService.cs`.
 
 ### 5.4 Project and daily USD budgets
 
@@ -978,10 +994,10 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
 |---|---|
 | `src/AgentAtrium.Supervisor/SupervisorWorker.cs` | `BackgroundService`, timers, bounded pool, recovery timer, `MaxTicksPerWake` |
 | `SupervisorLoop.cs` | stop gates, one claim, pipeline invocation, `TryStopAsync` |
-| `SupervisorRunCoordinator.cs` | claim gate, in-flight set, effective limit |
+| `SupervisorRunCoordinator.cs` | roster-derived pool width, claim gate, in-flight set, reserved reviewer lane |
 | `SupervisorKeepAlive.cs` | QueueEmpty auto-restart only |
 | `SupervisorRecovery.cs` | expired-lease recovery across non-archived projects |
-| `SupervisorSettingsStore.cs` | durable `MaxConcurrentRuns` |
+| `SupervisorCapacity.cs` | roster-derived pool width and per-role capacity read model |
 | `RunExecutor.cs` | run row, worktree, prompt/session, wait, verify, commit, success CAS |
 | `RunLifecycle.cs` | `review.pending`, retry/block, terminal agent state/cost, delegation |
 | `ReviewGate.cs` | read-only reviewer, evidence, typed verdict |

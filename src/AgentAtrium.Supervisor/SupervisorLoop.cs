@@ -173,19 +173,6 @@ public sealed class SupervisorLoop(
                 return LoopOutcome.Idle;
             }
 
-            // The worker never opens more pipelines than the roster capacity, but a direct caller
-            // or a stale burst can. Returning NoWork here never mistakes a busy pool for an empty
-            // queue. The queue still enforces the per-role and per-agent limits atomically.
-            if (Coordinator.ActiveCount >= Coordinator.Capacity)
-            {
-                logger.LogDebug(
-                    "Project {ProjectId} already has {ActiveCount} of {Capacity} supervisor pipelines in flight; not claiming another.",
-                    projectId,
-                    Coordinator.ActiveCount,
-                    Coordinator.Capacity);
-                return LoopOutcome.NoWork;
-            }
-
             // Stop gates run for a Running loop, before any work is claimed. A human who paused or
             // stopped the row is handled above; a gate stop is persisted exactly once below.
             var decision = await EvaluateStopConditionsAsync(
