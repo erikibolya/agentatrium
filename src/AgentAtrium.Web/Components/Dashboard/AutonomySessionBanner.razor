@@ -30,6 +30,7 @@ else if (Session is { } session)
                 <p data-testid="@($"{TestId}-window")"
                    data-start="@session.ScheduledFor.ToString("O")"
                    data-end="@(session.EndsAt?.ToString("O") ?? string.Empty)"
+                   data-timezone="@session.TimeZoneId"
                    class="truncate font-mono text-[11px] text-slate-200"
                    title="@WindowLabel">
                     Window @WindowLabel
@@ -337,9 +338,33 @@ else if (Session is { } session)
                 return "—";
             }
 
-            var start = session.ScheduledFor.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
-            var end = session.EndsAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "open";
-            return $"{start} → {end}";
+            // Format the persisted instants in the schedule's own IANA timezone. The server's
+            // local zone is not the zone the operator entered, and the zone is labelled so a
+            // non-UTC session cannot silently show a different wall clock than the dialog.
+            var zone = ResolveZone(session.TimeZoneId);
+            var start = TimeZoneInfo.ConvertTime(session.ScheduledFor, zone)
+                .ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            var end = session.EndsAt is { } ends
+                ? TimeZoneInfo.ConvertTime(ends, zone).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+                : "open";
+            return $"{start} → {end} {zone.Id}";
+        }
+    }
+
+    private static TimeZoneInfo ResolveZone(string? timeZoneId)
+    {
+        if (string.IsNullOrWhiteSpace(timeZoneId))
+        {
+            return TimeZoneInfo.Utc;
+        }
+
+        try
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
+        }
+        catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            return TimeZoneInfo.Utc;
         }
     }
 

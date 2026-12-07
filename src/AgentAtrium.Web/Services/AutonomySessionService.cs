@@ -230,7 +230,8 @@ public sealed class AutonomySessionService(
                 row.StartedAt,
                 row.EndedAt,
                 row.MaxProposals,
-                row.BudgetCapUsd
+                row.BudgetCapUsd,
+                TimeZoneId = row.Schedule != null ? row.Schedule.TimeZoneId : "UTC"
             })
             .SingleOrDefaultAsync(cancellationToken);
 
@@ -308,7 +309,8 @@ public sealed class AutonomySessionService(
             spend,
             tasks,
             proposals,
-            reports);
+            reports,
+            session.TimeZoneId);
     }
 
     private static IReadOnlyList<AutonomyFieldError> Validate(AutonomyStartInput input)
@@ -480,8 +482,24 @@ public sealed class AutonomySessionService(
                 .Select(group => new { SessionId = group.Key, Count = group.Count() })
                 .ToDictionaryAsync(row => row.SessionId, row => row.Count, cancellationToken);
 
+        // The session row stores instants; the wall-clock window the operator entered lives on the
+        // schedule's IANA timezone. Read it for scheduled sessions so the banner formats the same
+        // window the dialog submitted instead of the server's local zone.
+        var scheduleIds = sessionViews
+            .Where(view => view.ScheduleId is not null)
+            .Select(view => view.ScheduleId!.Value)
+            .Distinct()
+            .ToArray();
+        var scheduleZones = scheduleIds.Length == 0
+            ? new Dictionary<Guid, string>()
+            : await db.AutonomySchedules
+                .AsNoTracking()
+                .Where(schedule => scheduleIds.Contains(schedule.Id))
+                .Select(schedule => new { schedule.Id, schedule.TimeZoneId })
+                .ToDictionaryAsync(row => row.Id, row => row.TimeZoneId, cancellationToken);
+
         var cards = sessionViews
-            .Select(view => ToCard(view, tasks, reportCounts))
+            .Select(view => ToCard(view, tasks, reportCounts, scheduleZones))
             .ToList();
 
         var activeCard = status.ActiveSession is { } activeSession
@@ -504,9 +522,15 @@ public sealed class AutonomySessionService(
     private static AutonomySessionCard ToCard(
         AutonomySessionView session,
         IReadOnlyList<TaskRow> tasks,
-        IReadOnlyDictionary<Guid, int> reportCounts)
+        IReadOnlyDictionary<Guid, int> reportCounts,
+        IReadOnlyDictionary<Guid, string> scheduleZones)
     {
         var current = ChooseCurrentTask(session, tasks);
+        var timeZoneId = session.ScheduleId is { } scheduleId
+            && scheduleZones.TryGetValue(scheduleId, out var zoneId)
+            && !string.IsNullOrWhiteSpace(zoneId)
+                ? zoneId
+                : "UTC";
 
         return new AutonomySessionCard(
             session.Id,
@@ -528,7 +552,8 @@ public sealed class AutonomySessionService(
             current?.Title,
             current?.Id,
             current?.Status,
-            reportCounts.TryGetValue(session.Id, out var reportCount) ? reportCount : 0);
+            reportCounts.TryGetValue(session.Id, out var reportCount) ? reportCount : 0,
+            timeZoneId);
     }
 
     private static TaskRow? ChooseCurrentTask(AutonomySessionView session, IReadOnlyList<TaskRow> tasks)

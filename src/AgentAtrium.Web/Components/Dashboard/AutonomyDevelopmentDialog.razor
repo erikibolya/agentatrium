@@ -439,12 +439,14 @@
         if (IsReviewModeBlocked)
         {
             _errors = [new AutonomyFieldError("reviewMode", AutonomyPrompt.ReviewModeAutonomousMessage)];
+            StateHasChanged();
             return;
         }
 
         if (HasActiveSession)
         {
             _errors = [new AutonomyFieldError("project", AutonomyMessages.ActiveSession)];
+            StateHasChanged();
             return;
         }
 

@@ -144,6 +144,34 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task AutonomousReviewMode_ProgrammaticStart_RendersTheErrorSummaryWithoutChangingTheMode()
+    {
+        var graph = await SeedProjectAsync(ReviewMode.Autonomous);
+        await using var host = await DialogHost.StartAsync(Database, graph.Project.Id, graph.Project.Name);
+        await host.ClickAsync("autonomy-open");
+
+        await host.SetInputAsync("autonomy-start", Now.UtcDateTime.ToString("yyyy-MM-ddTHH:mm"));
+        await host.SetInputAsync("autonomy-end", Now.UtcDateTime.AddMinutes(60).ToString("yyyy-MM-ddTHH:mm"));
+        await host.SetInputAsync("autonomy-timezone", "UTC");
+
+        // The rendered Start control is disabled, but a future caller could invoke the component
+        // action directly. That branch must still render its error instead of returning silently.
+        await host.StartViaComponentAsync();
+
+        Assert.Contains("data-testid=\"autonomy-dialog-errors\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-error-reviewMode\"", host.Html);
+        Assert.Contains("Autonomy is blocked in Autonomous review mode", host.Html);
+        Assert.Contains("data-review-mode=\"Autonomous\"", host.Html);
+        Assert.Equal(0, await CountSchedulesAsync());
+        Assert.Equal(0, await CountSessionsAsync());
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            ReviewMode.Autonomous,
+            (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
+    }
+
+    [Fact]
     public async Task Dialog_FollowsTheIncomingProjectIdAndReReadsThatProjectsMode()
     {
         var human = await SeedProjectAsync();
@@ -351,6 +379,9 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         Assert.Contains($"data-state=\"{expectedState}\"", host.Html);
         Assert.Contains("data-testid=\"autonomy-banner-window\"", host.Html);
         Assert.Contains($"data-start=\"{session.ScheduledFor:O}\"", host.Html);
+        // A session with no schedule has no persisted wall-clock zone, so the banner labels its
+        // UTC instants honestly instead of pretending to know the operator's local zone.
+        Assert.Contains("data-timezone=\"UTC\"", host.Html);
         Assert.Contains("data-testid=\"autonomy-banner-remaining\"", host.Html);
         Assert.Contains("data-testid=\"autonomy-banner-proposals\"", host.Html);
         Assert.Contains("1 / 2", host.Html);
@@ -379,6 +410,33 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         {
             Assert.Contains(">50m<", host.Html);
         }
+    }
+
+    [Fact]
+    public async Task Banner_FormatsTheWindowInThePersistedScheduleTimezone()
+    {
+        var graph = await SeedProjectAsync();
+        var schedule = await SeedScheduleAsync(
+            graph.Project.Id,
+            "Asia/Tokyo",
+            startAt: Now.AddMinutes(-10),
+            endAt: Now.AddMinutes(50));
+        var session = await SeedSessionAsync(
+            graph.Project.Id,
+            AutonomySessionStatus.Running,
+            stopReason: null,
+            scheduledFor: Now.AddMinutes(-10),
+            endsAt: Now.AddMinutes(50),
+            scheduleId: schedule.Id);
+        await SeedTaskAsync(graph, session.Id, "Harden the login flow", WorkItemStatus.Running);
+
+        await using var host = await BannerHost.StartAsync(Database, graph.Project.Id);
+
+        // The session instants are UTC; the operator entered them in Asia/Tokyo. The banner must
+        // show the same wall clock the dialog submitted and label the zone it used.
+        Assert.Contains("data-timezone=\"Asia/Tokyo\"", host.Html);
+        Assert.Contains("2026-12-07 17:50 → 2026-12-07 18:50 Asia/Tokyo", host.Html);
+        Assert.Contains("Harden the login flow", host.Html);
     }
 
     [Fact]
@@ -797,6 +855,34 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         return new ProjectGraph(project, role, agent);
     }
 
+    private async Task<AutonomySchedule> SeedScheduleAsync(
+        Guid projectId,
+        string timeZoneId,
+        DateTimeOffset startAt,
+        DateTimeOffset endAt)
+    {
+        var schedule = new AutonomySchedule
+        {
+            Id = Guid.CreateVersion7(),
+            ProjectId = projectId,
+            Name = $"autonomy-window-{Guid.NewGuid():N}",
+            Objective = "Improve the board.",
+            Recurrence = AutonomyRecurrence.OneOff,
+            TimeZoneId = timeZoneId,
+            StartAt = startAt,
+            EndAt = endAt,
+            DurationMinutes = 60,
+            MaxProposals = 2,
+            BudgetCapUsd = 25m,
+            CreatedAt = Now.AddHours(-1)
+        };
+
+        await using var db = Database.CreateDbContext();
+        db.AutonomySchedules.Add(schedule);
+        await db.SaveChangesAsync();
+        return schedule;
+    }
+
     private async Task<AutonomySession> SeedSessionAsync(
         Guid projectId,
         AutonomySessionStatus status,
@@ -804,13 +890,14 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         DateTimeOffset scheduledFor,
         DateTimeOffset endsAt,
         string? summary = null,
-        string? error = null)
+        string? error = null,
+        Guid? scheduleId = null)
     {
         var session = new AutonomySession
         {
             Id = Guid.CreateVersion7(),
             ProjectId = projectId,
-            ScheduleId = null,
+            ScheduleId = scheduleId,
             OccurrenceKey = $"manual:{Guid.NewGuid():N}",
             ScheduledFor = scheduledFor,
             Status = status,
@@ -1021,6 +1108,23 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
 
                 nextRender = _renderer.NextRenderAsync();
                 await Dialog.Component.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        /// <summary>
+        /// Invokes the component's <c>StartAsync</c> directly, as a non-UI caller could. The rendered
+        /// Start control is disabled in review mode, so this fences the component's own guard rather
+        /// than only the disabled attribute.
+        /// </summary>
+        public async Task StartViaComponentAsync()
+        {
+            Task nextRender = Task.CompletedTask;
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                nextRender = _renderer.NextRenderAsync();
+                await Dialog.Component.StartAsync();
             });
 
             await nextRender.WaitAsync(TimeSpan.FromSeconds(10));

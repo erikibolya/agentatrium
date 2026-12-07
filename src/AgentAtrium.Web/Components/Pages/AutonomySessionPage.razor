@@ -42,6 +42,7 @@
                         <p data-testid="autonomy-report-window"
                            data-start="@_detail.ScheduledFor.ToString("O")"
                            data-end="@(_detail.EndsAt?.ToString("O") ?? string.Empty)"
+                           data-timezone="@_detail.TimeZoneId"
                            class="mt-2 font-mono text-[11px] text-slate-400">
                             @Window
                         </p>
@@ -178,9 +179,41 @@
         }
     }
 
-    private string Window => _detail is null
-        ? "—"
-        : $"{_detail.ScheduledFor.ToLocalTime().ToString("yyyy-MM-dd HH:mm")} → {(_detail.EndsAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "open")}";
+    private string Window
+    {
+        get
+        {
+            if (_detail is null)
+            {
+                return "—";
+            }
+
+            var zone = ResolveZone(_detail.TimeZoneId);
+            var start = TimeZoneInfo.ConvertTime(_detail.ScheduledFor, zone)
+                .ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            var end = _detail.EndsAt is { } ends
+                ? TimeZoneInfo.ConvertTime(ends, zone).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+                : "open";
+            return $"{start} → {end} {zone.Id}";
+        }
+    }
+
+    private static TimeZoneInfo ResolveZone(string? timeZoneId)
+    {
+        if (string.IsNullOrWhiteSpace(timeZoneId))
+        {
+            return TimeZoneInfo.Utc;
+        }
+
+        try
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
+        }
+        catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            return TimeZoneInfo.Utc;
+        }
+    }
 
     private string StopLabel => _detail?.StopReason switch
     {

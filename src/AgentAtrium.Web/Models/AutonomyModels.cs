@@ -85,7 +85,8 @@ public sealed record AutonomySessionCard(
     string? CurrentTaskTitle,
     Guid? CurrentTaskId,
     WorkItemStatus? CurrentTaskStatus,
-    int ReportCount)
+    int ReportCount,
+    string TimeZoneId = "UTC")
 {
     public string ReportUrl => $"/autonomy/{Id}";
 }
@@ -110,7 +111,8 @@ public sealed record AutonomySessionDetail(
     decimal SpendUsd,
     IReadOnlyList<AutonomyTaskView> Tasks,
     IReadOnlyList<AutonomyProposalView> Proposals,
-    IReadOnlyList<AutonomyReportView> Reports);
+    IReadOnlyList<AutonomyReportView> Reports,
+    string TimeZoneId = "UTC");
 
 public sealed record AutonomyTaskView(
     Guid Id,
