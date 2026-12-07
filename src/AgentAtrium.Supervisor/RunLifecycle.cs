@@ -120,6 +120,10 @@ public sealed class RunLifecycle(
                 // The executor returns VerifyFailed without a run when Project.VerifyCommand is
                 // missing. Retrying is bounded by the attempt budget; a human fixes the setting.
                 await ApplyFailureAsync(outcome, claim, cancellationToken),
+            RunFailureReason.BudgetExhausted =>
+                // A budget stop may arrive without a run (the supervisor blocks before starting
+                // one) or from a run the executor failed mid-flight. Both block the task.
+                await ApplyFailureAsync(outcome, claim, cancellationToken),
             _ => NoOpWithLog(
                 claim,
                 outcome,
@@ -1174,15 +1178,19 @@ public sealed class RunLifecycle(
         var now = time.GetUtcNow();
         var run = await LoadRunAsync(outcome.RunId, cancellationToken);
         var configurationFailure = IsConfigurationFailure(outcome.FailureReason);
+        var budgetExhausted = outcome.FailureReason == RunFailureReason.BudgetExhausted;
         var exhausted = claim.Task.AgentAttempts >= claim.Task.MaxAttempts;
-        var block = configurationFailure || exhausted;
+        // A budget stop is never retried: the next attempt would keep spending past the limit.
+        var block = configurationFailure || budgetExhausted || exhausted;
         var detail = BuildFailureDetail(outcome, claim, configurationFailure, block);
 
         if (block)
         {
             var stopReason = configurationFailure
                 ? TaskStopReason.HumanBlocked
-                : MapStopReason(outcome.FailureReason, outcome.Status);
+                : budgetExhausted
+                    ? TaskStopReason.BudgetExhausted
+                    : MapStopReason(outcome.FailureReason, outcome.Status);
             var from = WorkItemStatus.Running;
             var to = PlanTransition(from, WorkItemStatus.Blocked);
 
@@ -1676,6 +1684,7 @@ public sealed class RunLifecycle(
             RunFailureReason.OpenCodeFailed => TaskStopReason.OpenCodeFailed,
             RunFailureReason.EmptyDiff => TaskStopReason.EmptyDiff,
             RunFailureReason.SessionDirectory => TaskStopReason.SessionDirectory,
+            RunFailureReason.BudgetExhausted => TaskStopReason.BudgetExhausted,
             RunFailureReason.AgentMissing or
                 RunFailureReason.ProjectMissing or
                 RunFailureReason.PromptFailed => TaskStopReason.HumanBlocked,
@@ -1692,11 +1701,14 @@ public sealed class RunLifecycle(
     {
         var status = outcome.Status?.ToString() ?? "NotStarted";
         var reason = FailureReasonName(outcome);
+        var budgetExhausted = outcome.FailureReason == RunFailureReason.BudgetExhausted;
         var detail = configurationFailure
             ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} could not start ({reason}); the task is blocked until the configuration is fixed."
-            : block
-                ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and needs a human."
-                : $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is returned to the queue.";
+            : budgetExhausted
+                ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and is not retried because a retry would keep spending."
+                : block
+                    ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and needs a human."
+                    : $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is returned to the queue.";
 
         if (!string.IsNullOrWhiteSpace(outcome.Feedback))
         {

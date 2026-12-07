@@ -50,7 +50,8 @@ public sealed record AutonomyControlResult(
     AutonomyProjectStatus? Status,
     AutonomySessionView? Session,
     AutonomyControlError Error,
-    string? Message)
+    string? Message,
+    IReadOnlyList<AutonomyValidationIssue>? Issues = null)
 {
     public bool Succeeded => Error == AutonomyControlError.None && Status is not null;
 
@@ -61,9 +62,13 @@ public sealed record AutonomyControlResult(
         AutonomyControlError error,
         string message,
         AutonomyProjectStatus? status = null,
-        AutonomySessionView? session = null) =>
-        new(status, session, error, message);
+        AutonomySessionView? session = null,
+        IReadOnlyList<AutonomyValidationIssue>? issues = null) =>
+        new(status, session, error, message, issues);
 }
+
+/// <summary>One field-level validation problem, addressed by a stable field name.</summary>
+public sealed record AutonomyValidationIssue(string Field, string Message);
 
 /// <summary>Optional manual-start parameters. Missing values fall back to the host defaults.</summary>
 public sealed record StartAutonomySessionRequest(
@@ -71,3 +76,20 @@ public sealed record StartAutonomySessionRequest(
     int? DurationMinutes = null,
     int? MaxProposals = null,
     decimal? BudgetCapUsd = null);
+
+/// <summary>
+/// The validated shape of a one-off or recurring autonomy schedule. The dialog resolves wall-clock
+/// input to instants in <see cref="TimeZoneId"/> before calling the runner.
+/// </summary>
+public sealed record StartAutonomyScheduleRequest(
+    string Name,
+    string Objective,
+    AutonomyRecurrence Recurrence,
+    string TimeZoneId,
+    DateTimeOffset StartAt,
+    DateTimeOffset? EndAt,
+    int DurationMinutes,
+    int MaxProposals,
+    decimal BudgetCapUsd,
+    int? IntervalMinutes = null,
+    AutonomyWeekday DaysOfWeek = AutonomyWeekday.None);

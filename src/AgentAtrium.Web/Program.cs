@@ -29,6 +29,8 @@ builder.Services.AddScoped<IRunQueryService>(services => services.GetRequiredSer
 builder.Services.AddScoped<DeskTranscriptService>();
 builder.Services.AddScoped<IDeskTranscriptService>(services => services.GetRequiredService<DeskTranscriptService>());
 builder.Services.AddScoped<LoopControlService>();
+builder.Services.AddScoped<AutonomySessionService>();
+builder.Services.AddScoped<IAutonomySessionService>(services => services.GetRequiredService<AutonomySessionService>());
 builder.Services.AddScoped<ReviewService>();
 builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
@@ -89,11 +91,19 @@ app.MapGet("/api/health", () => Results.Ok(new { status = "ok", service = "agent
 // publish these endpoints to the internet before the M5 auth boundary exists.
 app.MapLoopApi();
 
+// The deployment drain is called by the image deployer before a restart and by a new process at
+// startup. It pauses every project loop app-wide and reports the work that is still live.
+app.MapMaintenanceApi();
+
 // The review decision surface follows the same local/LAN rule: no app auth in M3, no public route.
 app.MapReviewApi();
 
 // Screenshot evidence is read-only and follows the same local/LAN boundary.
 app.MapReviewEvidenceApi();
+
+// Autonomy reports are generated and regenerated on the same local/LAN control surface. Public
+// exposure waits for the M5 auth boundary.
+app.MapAutonomyReportApi();
 
 // Worker registration and heartbeat. Tokens are per worker; the registry UI is local/LAN only
 // until the M5 auth boundary.
