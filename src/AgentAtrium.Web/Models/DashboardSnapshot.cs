@@ -55,7 +55,9 @@ public sealed record TaskCard(
     int ChildTaskCount = 0,
     int ChildTasksDone = 0,
     int ChildTasksRunning = 0,
-    string? AcceptanceCriteria = null);
+    string? AcceptanceCriteria = null,
+    TaskStopReason? StopReason = null,
+    string? StopDetail = null);
 
 /// <summary>
 /// The newest persisted run of a task, projected for the board card. It carries only columns

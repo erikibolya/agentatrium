@@ -1,3 +1,4 @@
+@using System.Globalization
 @using Microsoft.Extensions.Logging
 @inject LoopControlService LoopControl
 @inject SupervisorEvents SupervisorEvents
@@ -94,6 +95,29 @@
                 }
             </div>
         }
+
+        <div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2" data-testid="@($"{IdPrefix}loop-budget")">
+            <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Budget</p>
+            <div class="mt-1 flex items-center justify-between gap-2">
+                <span class="text-[11px] text-slate-400">Project</span>
+                <span data-testid="@($"{IdPrefix}loop-budget-project")"
+                      data-exhausted="@(ProjectBudgetExhausted ? "true" : "false")"
+                      class="font-mono text-[11px] @(ProjectBudgetExhausted ? "text-[#fca5a5]" : "text-slate-200")">@ProjectBudgetLabel</span>
+            </div>
+            @if (_status.DailyBudgetUsd is { } dailyLimit)
+            {
+                <div class="mt-1 flex items-center justify-between gap-2">
+                    <span class="text-[11px] text-slate-400">Today (UTC)</span>
+                    <span data-testid="@($"{IdPrefix}loop-budget-daily")"
+                          data-exhausted="@(DailyBudgetExhausted ? "true" : "false")"
+                          class="font-mono text-[11px] @(DailyBudgetExhausted ? "text-[#fca5a5]" : "text-slate-200")">@DailyBudgetLabel(dailyLimit)</span>
+                </div>
+            }
+            else
+            {
+                <p data-testid="@($"{IdPrefix}loop-budget-daily")" class="mt-1 text-[10px] leading-4 text-slate-500">No daily limit</p>
+            }
+        </div>
 
         <div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2" data-testid="@($"{IdPrefix}loop-review-mode-panel")">
             <div class="flex items-center justify-between gap-2">
@@ -270,6 +294,24 @@
     /// <summary>Live pool occupancy against the durable limit, not the persisted active-run count.</summary>
     private string ConcurrencyLabel =>
         $"{_status?.Worker.ActiveCount ?? 0} / {_status?.MaxConcurrentRuns ?? _limitInput} active";
+
+    private string ProjectBudgetLabel => _status is null
+        ? "—"
+        : $"{Money(_status.ProjectSpentUsd)} / {Money(_status.ProjectBudgetUsd)}";
+
+    private bool ProjectBudgetExhausted => _status is { } status &&
+        (status.ProjectBudgetUsd < 0m || status.ProjectSpentUsd >= status.ProjectBudgetUsd);
+
+    private bool DailyBudgetExhausted => _status is { DailyBudgetUsd: { } limit } status &&
+        (limit < 0m || status.SpentTodayUsd >= limit);
+
+    private string DailyBudgetLabel(decimal limit) =>
+        $"{Money(TodaySpent)} / {Money(limit)}";
+
+    private decimal TodaySpent => _status?.SpentTodayUsd ?? 0m;
+
+    private static string Money(decimal value) =>
+        "$" + value.ToString("0.00##", CultureInfo.InvariantCulture);
 
     private string StatusPillClass => _status?.Status switch
     {
@@ -558,6 +600,7 @@
         LoopStopReason.RepeatedFailure => "Repeated failures",
         LoopStopReason.PausedByHuman => "Paused by human",
         LoopStopReason.StoppedByHuman => "Stopped by human",
+        LoopStopReason.PausedForDeploy => "Paused for deploy",
         _ => reason.ToString()
     };
 

@@ -1,4 +1,4 @@
-#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+﻿#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
@@ -45,6 +45,7 @@ public sealed class HomeLiveRenderingTests
     private static readonly Guid DoneStepOneId = Guid.Parse("d3333333-3333-4333-8333-333333333333");
     private static readonly Guid DoneStepTwoId = Guid.Parse("d4444444-4444-4444-8444-444444444444");
     private static readonly Guid TabRunId = Guid.Parse("e1111111-1111-4111-8111-111111111111");
+    private static readonly Guid BlockedTaskId = Guid.Parse("b1111111-1111-4111-8111-111111111111");
 
     [Fact]
     public async Task Home_RendersThePersistedRunEvidenceAndNotTheRemovedFakeScript()
@@ -187,7 +188,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("data-testid=\"opencode-offline\"", html);
         Assert.Contains("data-connected=\"false\"", html);
         Assert.Contains("OpenCode is offline", rendered);
-        Assert.Contains("OpenCode offline", rendered);
+        Assert.Contains(">Offline<", rendered);
         Assert.DoesNotContain("data-testid=\"opencode-session\"", html);
         Assert.DoesNotContain("data-testid=\"opencode-tool-timeline\"", html);
         Assert.DoesNotContain(">Reasoning<", rendered);
@@ -374,7 +375,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("data-testid=\"opencode-worker\"", html);
         Assert.Contains("worker erik-pc", rendered);
         Assert.Contains("data-testid=\"opencode-offline\"", html);
-        Assert.Contains("OpenCode offline", rendered);
+        Assert.Contains("Offline", rendered);
         Assert.Contains("unreachable", rendered);
         Assert.DoesNotContain("OpenCode API reachable", rendered);
         Assert.DoesNotContain("data-testid=\"opencode-session\"", html);
@@ -522,6 +523,144 @@ public sealed class HomeLiveRenderingTests
         Assert.Equal("Make the top menu stable and keep the steps under one feature.", intake.LastMessage);
         Assert.Contains("Sent to Aria", host.Html);
         Assert.Equal(2, dashboard.Calls);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_RendersTheTaskBudgetFieldWithTheNoCapHint()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var dashboard = new SequenceDashboardService(snapshot);
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+
+        Assert.Contains("data-testid=\"new-task-budget\"", host.Html);
+        Assert.Contains("id=\"new-task-budget\"", host.Html);
+        Assert.Contains("min=\"0\"", host.Html);
+        Assert.Contains("placeholder=\"No per-task cap\"", host.Html);
+        Assert.Contains("Task budget (USD)", host.Html);
+        Assert.Contains("Blank leaves the task uncapped; 0 means no spend.", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_SendForwardsTheParsedTaskBudget()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var dashboard = new SequenceDashboardService(snapshot, snapshot);
+        var intake = new RecordingIntakeService();
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            intake);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.ChangeAsync("new-task-budget", "12.50");
+        Assert.Contains("value=\"12.50\"", host.Html);
+
+        host.Page.IntakeText = "Keep the menu work capped.";
+
+        await host.InvokeAsync(() => host.Page.SendIntakeAsync());
+
+        Assert.Equal(12.50m, intake.LastBudgetUsd);
+        Assert.Contains("Sent to Aria", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_ZeroBudgetForwardsANoSpendCap()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var dashboard = new SequenceDashboardService(snapshot, snapshot);
+        var intake = new RecordingIntakeService();
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            intake);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.ChangeAsync("new-task-budget", "0");
+        host.Page.IntakeText = "No spend allowed for this task.";
+
+        await host.InvokeAsync(() => host.Page.SendIntakeAsync());
+
+        Assert.Equal(0m, intake.LastBudgetUsd);
+        Assert.Contains("Sent to Aria", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_BlankBudgetForwardsNoCap()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var dashboard = new SequenceDashboardService(snapshot, snapshot);
+        var intake = new RecordingIntakeService();
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            intake);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        host.Page.IntakeText = "Uncapped work.";
+
+        await host.InvokeAsync(() => host.Page.SendIntakeAsync());
+
+        Assert.Null(intake.LastBudgetUsd);
+        Assert.Contains("Sent to Aria", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_NegativeBudgetShowsTheValidationErrorAndDoesNotSend()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var dashboard = new SequenceDashboardService(snapshot);
+        var intake = new RecordingIntakeService();
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            intake);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.ChangeAsync("new-task-budget", "-5");
+        host.Page.IntakeText = "A negative cap must never reach the database.";
+
+        await host.InvokeAsync(() => host.Page.SendIntakeAsync());
+
+        Assert.Null(intake.LastProjectId);
+        Assert.Contains("data-testid=\"new-task-error\"", host.Html);
+        Assert.Contains(
+            "The task budget must be zero or greater; leave it blank for no per-task cap.",
+            host.Html);
+        Assert.Contains("data-testid=\"new-task-modal\"", host.Html);
     }
 
     [Fact]
@@ -1641,7 +1780,7 @@ public sealed class HomeLiveRenderingTests
 
         await host.InvokeAsync(host.Page.ShowOfficeAsync);
         Assert.Contains("data-testid=\"office\"", host.Html);
-        Assert.DoesNotContain("data-testid=\"board-project-sidebar\"", host.Html);
+        Assert.Contains("data-testid=\"project-panel\"", host.Html);
         Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", host.Html);
         Assert.DoesNotContain("data-testid=\"task-run-panel\"", host.Html);
 
@@ -1662,7 +1801,7 @@ public sealed class HomeLiveRenderingTests
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("data-testid=\"board\"", html);
-        Assert.Contains("data-testid=\"board-project-sidebar\"", html);
+        Assert.Contains("data-testid=\"project-panel\"", html);
         Assert.Contains("data-testid=\"board-detail-sidebar\"", html);
         Assert.Contains("data-testid=\"task-run-panel\"", html);
         Assert.Contains($"data-run-id=\"{RunIdB}\"", html);
@@ -1672,7 +1811,7 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
-    public async Task Home_OfficeMode_RendersFullBleedOfficeAndHidesTheBoardSidebars()
+    public async Task Home_OfficeMode_RendersFullBleedOfficeWithTheSharedProjectPanel()
     {
         var snapshot = BuildSnapshot(
             "Office project",
@@ -1687,7 +1826,7 @@ public sealed class HomeLiveRenderingTests
         await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.Zero);
 
         Assert.Contains("data-testid=\"board\"", host.Html);
-        Assert.Contains("data-testid=\"board-project-sidebar\"", host.Html);
+        Assert.Contains("data-testid=\"project-panel\"", host.Html);
         Assert.Contains("data-testid=\"board-detail-sidebar\"", host.Html);
 
         await host.InvokeAsync(host.Page.ShowOfficeAsync);
@@ -1702,7 +1841,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("data-live=\"live\"", officeHtml);
         Assert.DoesNotContain("mx-auto max-w-[1700px]", officeHtml);
         Assert.DoesNotContain("data-testid=\"board\"", officeHtml);
-        Assert.DoesNotContain("data-testid=\"board-project-sidebar\"", officeHtml);
+        Assert.Contains("data-testid=\"project-panel\"", officeHtml);
         Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", officeHtml);
         Assert.DoesNotContain("data-testid=\"board-panel\"", officeHtml);
         Assert.DoesNotContain("data-testid=\"board-tab-active\"", officeHtml);
@@ -1715,6 +1854,68 @@ public sealed class HomeLiveRenderingTests
         Assert.Equal("live", payload.GetProperty("liveState").GetString());
         Assert.Equal(2, payload.GetProperty("agents").GetArrayLength());
         Assert.Single(host.Js.Module.CallsFor("init"));
+    }
+
+    [Fact]
+    public async Task Home_OfficeMode_ShowsTheActiveWorkerOpenCodeInTheSharedPanel()
+    {
+        var session = new OpenCodeLiveSession(
+            "ses_worker_office",
+            "Fix the live stream",
+            @"D:\dev\AgentAtrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: false,
+            IsReasoning: false,
+            LastEventAt: Now,
+            Connected: true,
+            CostUsd: 0.2m,
+            InputTokens: 800,
+            OutputTokens: 40,
+            Tools: [new OpenCodeLiveTool("bash", "running", "call_bash", Now)],
+            EventCount: 5);
+        var snapshot = BuildSnapshot(
+            "Office project",
+            "Office task",
+            [
+                Agent(AriaId, "Aria", AgentState.Working, "Plan the office"),
+                Agent(NovaId, "Nova", AgentState.Idle, "Nova idle task")
+            ],
+            latestRun: null) with
+        {
+            OpenCode = new OpenCodeHealth(
+                true,
+                "1.4.2",
+                "Worker 'erik-pc' OpenCode is connected with 1 active session(s)."),
+            SessionCount = 1,
+            LiveSessions = [session],
+            OpenCodeStreamConnected = true,
+            OpenCodeWorkerId = Guid.Parse("77777777-7777-4777-8777-777777777777"),
+            OpenCodeWorkerName = "erik-pc"
+        };
+        var dashboard = new SequenceDashboardService(snapshot);
+
+        await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.Zero);
+        await host.InvokeAsync(host.Page.ShowOfficeAsync);
+        await BoundedWait.UntilAsync(
+            () => host.Js.Module.CallsFor("init").Count > 0,
+            "the office canvas init");
+
+        var officeHtml = host.Html;
+        var rendered = WebUtility.HtmlDecode(officeHtml);
+
+        Assert.Contains("data-testid=\"office\"", officeHtml);
+        Assert.Contains("data-testid=\"project-panel\"", officeHtml);
+        Assert.Contains("data-testid=\"opencode-worker\"", officeHtml);
+        Assert.Contains("data-worker=\"erik-pc\"", officeHtml);
+        Assert.Contains("worker erik-pc", rendered);
+        Assert.Contains("data-testid=\"opencode-session\"", officeHtml);
+        Assert.Contains("data-session-id=\"ses_worker_office\"", officeHtml);
+        Assert.Contains("Fix the live stream", rendered);
+        Assert.Contains("bash · running", rendered);
+        Assert.Contains("stream live", rendered);
+        Assert.DoesNotContain("stream offline", rendered);
     }
 
     [Fact]
@@ -1781,7 +1982,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("data-live=\"paused\"", html);
         Assert.Contains("Postgres is unreachable", rendered);
         Assert.DoesNotContain("data-live=\"live\"", html);
-        Assert.DoesNotContain("data-testid=\"board-project-sidebar\"", html);
+        Assert.Contains("data-testid=\"project-panel\"", html);
         Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", html);
 
         var paused = host.Js.Module.CallsFor("update").Last();
@@ -1850,6 +2051,188 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("Project B", host.Html);
     }
 
+    [Fact]
+    public async Task Home_TwoSameRoleActiveRuns_RenderBothTasksWithTheirAgents()
+    {
+        var milo = Agent(Guid.NewGuid(), "Milo", AgentState.Working, "Build the first marker");
+        var sol = Agent(Guid.NewGuid(), "Sol", AgentState.Working, "Build the second marker");
+        var first = new TaskCard(
+            Guid.NewGuid(),
+            "Build the first marker",
+            "Programmer",
+            WorkItemStatus.Running,
+            1,
+            "Milo",
+            "MI",
+            "#a3e635",
+            Now.AddMinutes(-2),
+            "The first active run.",
+            Now.AddMinutes(-20),
+            new TaskRunEvidence(
+                Guid.NewGuid(), RunStatus.Running, 1, null, null, null, null, 0m,
+                Now.AddMinutes(-2), null));
+        var second = new TaskCard(
+            Guid.NewGuid(),
+            "Build the second marker",
+            "Programmer",
+            WorkItemStatus.Running,
+            1,
+            "Sol",
+            "SO",
+            "#f472b6",
+            Now.AddMinutes(-1),
+            "The second active run.",
+            Now.AddMinutes(-19),
+            new TaskRunEvidence(
+                Guid.NewGuid(), RunStatus.Running, 1, null, null, null, null, 0m,
+                Now.AddMinutes(-1), null));
+
+        var snapshot = new DashboardSnapshot(
+            null,
+            "AgentAtrium",
+            "/tmp/agentatrium",
+            "dev",
+            [milo, sol],
+            BoardOrdering.Sort([first, second]),
+            new OpenCodeHealth(false, null, "offline"),
+            0,
+            new SupervisorSnapshot(false, string.Empty, "running", Now, first.Id));
+
+        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains($"data-task-id=\"{first.Id}\"", html);
+        Assert.Contains($"data-task-id=\"{second.Id}\"", html);
+        Assert.Contains("Build the first marker", rendered);
+        Assert.Contains("Build the second marker", rendered);
+        Assert.Contains("Milo", rendered);
+        Assert.Contains("Sol", rendered);
+    }
+
+    [Fact]
+    public async Task Home_BlockedTask_RendersNeedsAttentionWithTheStopReasonAndRetriesIt()
+    {
+        var snapshot = BuildBlockedSnapshot();
+        var retry = new RecordingTaskRetryService();
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot, snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            retry: retry);
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"needs-attention\"", html);
+        Assert.Contains("data-testid=\"needs-attention-count\"", html);
+        Assert.Contains("Needs attention", rendered);
+        Assert.Contains("review or blocked", rendered);
+        Assert.Contains("data-testid=\"needs-attention-item\"", html);
+        Assert.Contains($"data-task-id=\"{BlockedTaskId}\"", html);
+        Assert.Contains("data-stop-reason=\"VerifyFailed\"", html);
+        Assert.Contains("Verify failed", rendered);
+        Assert.Contains("data-testid=\"needs-attention-detail\"", html);
+        Assert.Contains("Attempt 2 of 3 ended Failed", rendered);
+        Assert.Contains("data-testid=\"needs-attention-retry\"", html);
+        Assert.Contains("Retry", rendered);
+        Assert.Contains("A blocked task needs a human", rendered);
+
+        // The blocked row also explains itself inside the board list.
+        Assert.Contains("data-testid=\"task-stop-reason\"", html);
+
+        await host.InvokeAsync(() => host.Page.RetryBlockedTaskAsync(snapshot.Tasks.Single()));
+
+        Assert.Equal([BlockedTaskId], retry.Calls);
+        Assert.Contains("Retrying \"Blocked verify\"", WebUtility.HtmlDecode(host.Html));
+        Assert.DoesNotContain("data-testid=\"board-error\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_RetryThatRestartsTheGatedLoop_SaysSo()
+    {
+        var snapshot = BuildBlockedSnapshot();
+        var retry = new RecordingTaskRetryService
+        {
+            Next = TaskRetryResult.Retried(BlockedTaskId, loopRestarted: true)
+        };
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot, snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            retry: retry);
+
+        await host.InvokeAsync(() => host.Page.RetryBlockedTaskAsync(snapshot.Tasks.Single()));
+
+        var rendered = WebUtility.HtmlDecode(host.Html);
+        Assert.Contains("the project loop restarted", rendered);
+        Assert.DoesNotContain("data-testid=\"board-error\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_BlockedTask_RetryFailureIsReportedAndThePanelStays()
+    {
+        var snapshot = BuildBlockedSnapshot();
+        var retry = new RecordingTaskRetryService
+        {
+            Next = TaskRetryResult.Failed(BlockedTaskId, "The task changed while the retry was being applied.")
+        };
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            retry: retry);
+
+        await host.InvokeAsync(() => host.Page.RetryBlockedTaskAsync(snapshot.Tasks.Single()));
+
+        var html = host.Html;
+        Assert.Contains("data-testid=\"board-error\"", html);
+        Assert.Contains("The task changed while the retry was being applied.", WebUtility.HtmlDecode(html));
+        Assert.Contains("data-testid=\"needs-attention\"", html);
+    }
+
+    [Fact]
+    public async Task Home_WithoutBlockedTasks_DoesNotRenderTheNeedsAttentionPanel()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "A healthy task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null);
+
+        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+
+        Assert.DoesNotContain("data-testid=\"needs-attention\"", html);
+        Assert.DoesNotContain("Needs attention", WebUtility.HtmlDecode(html));
+    }
+
+    private static DashboardSnapshot BuildBlockedSnapshot()
+    {
+        var blocked = new TaskCard(
+            BlockedTaskId,
+            "Blocked verify",
+            "Programmer",
+            WorkItemStatus.Blocked,
+            1,
+            "Milo",
+            "MI",
+            "#67e8f9",
+            Now.AddMinutes(-30),
+            "The task stopped at the verify gate.",
+            Now.AddHours(-2),
+            LatestRun: null,
+            StopReason: TaskStopReason.VerifyFailed,
+            StopDetail: "Attempt 2 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.");
+
+        return BuildSnapshot(
+            "Live project",
+            "Placeholder",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null) with
+        {
+            Tasks = BoardOrdering.Sort([blocked])
+        };
+    }
+
     private static async Task<string> RenderHtmlAsync(
         IDashboardService dashboard,
         IRunQueryService runQuery,
@@ -1867,7 +2250,6 @@ public sealed class HomeLiveRenderingTests
         services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
         AddBoardServices(services);
         services.AddRazorComponents();
-
         await using var provider = services.BuildServiceProvider();
         await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
 
@@ -2207,6 +2589,8 @@ public sealed class HomeLiveRenderingTests
         services.AddSingleton(new ProjectLoopStore(factory, TimeProvider.System));
         services.AddSingleton<ITaskQueue>(new DapperTaskQueue(factory));
         services.AddSingleton<LoopControlService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IAutonomySessionService, StubAutonomySessionService>();
+        services.AddSingleton<ITaskRetryService>(new NoopTaskRetryService());
         services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
         services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
         services.AddSingleton<AgentAtrium.Web.Services.ITaskService>(new StubTaskService());
@@ -2253,18 +2637,46 @@ public sealed class HomeLiveRenderingTests
         public Guid? LastProjectId { get; private set; }
         public string? LastMessage { get; private set; }
         public IReadOnlyList<IntakeAttachment> LastAttachments { get; private set; } = [];
+        public decimal? LastBudgetUsd { get; private set; }
 
         public Task<IntakeResult> CreateAsync(
             Guid projectId,
             string message,
             IReadOnlyList<IntakeAttachment> attachments,
+            decimal? budgetUsd = null,
             CancellationToken cancellationToken = default)
         {
             LastProjectId = projectId;
             LastMessage = message;
             LastAttachments = attachments;
+            LastBudgetUsd = budgetUsd;
             return Task.FromResult(IntakeResult.Created(Guid.NewGuid()));
         }
+    }
+
+    private sealed class RecordingTaskRetryService : ITaskRetryService
+    {
+        public List<Guid> Calls { get; } = [];
+
+        public TaskRetryResult Next { get; set; } = TaskRetryResult.Retried(Guid.Empty);
+
+        public Task<TaskRetryResult> RetryBlockedAsync(
+            Guid taskId,
+            string actor = TaskRetryActors.Human,
+            CancellationToken cancellationToken = default)
+        {
+            Calls.Add(taskId);
+            return Task.FromResult(Next.Succeeded ? Next with { TaskId = taskId } : Next);
+        }
+    }
+
+    private sealed class NoopTaskRetryService : ITaskRetryService
+    {
+        public Task<TaskRetryResult> RetryBlockedAsync(
+            Guid taskId,
+            string actor = TaskRetryActors.Human,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(TaskRetryResult.Retried(taskId));
     }
 
     private sealed class SelectingDashboardService(DashboardSnapshot first, DashboardSnapshot second) : IDashboardService
@@ -2407,7 +2819,8 @@ public sealed class HomeLiveRenderingTests
             IDashboardService dashboard,
             IRunQueryService runQuery,
             TimeSpan refreshInterval,
-            ITaskIntakeService? intake = null)
+            ITaskIntakeService? intake = null,
+            ITaskRetryService? retry = null)
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -2420,6 +2833,7 @@ public sealed class HomeLiveRenderingTests
             services.AddSingleton(runQuery);
             AddBoardServices(services);
             services.AddSingleton<ITaskIntakeService>(intake ?? new StubTaskIntakeService());
+            services.AddSingleton(retry ?? new NoopTaskRetryService());
             services.AddRazorComponents();
 
             var provider = services.BuildServiceProvider();
@@ -2435,6 +2849,15 @@ public sealed class HomeLiveRenderingTests
 
         public Task<bool> ContainsAsync(string value) =>
             _renderer.Dispatcher.InvokeAsync(() => Html.Contains(value, StringComparison.Ordinal));
+
+        /// <summary>Dispatches the real <c>onchange</c> handler the browser would fire for a bound input.</summary>
+        public Task ChangeAsync(string testId, string value) =>
+            _renderer.DispatchEventAsync(
+                _home.ComponentId,
+                "data-testid",
+                testId,
+                "onchange",
+                new ChangeEventArgs { Value = value });
 
         public async Task InvokeAsync(Func<Task> action)
         {

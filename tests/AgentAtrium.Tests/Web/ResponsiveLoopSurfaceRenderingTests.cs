@@ -196,20 +196,15 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
 
         await using var home = await HomeHost.StartAsync(Database, graph.Project.Id, view);
 
-        // Below lg the unified project sidebar and its LoopPanel are display:none (Board) and the
-        // office sidebar stacks below the canvas (Office), so the drawer is the reachable surface
-        // in both views.
-        if (view == "board")
-        {
-            Assert.Contains("data-testid=\"board-project-sidebar\"", home.Html);
-            Assert.Contains(
-                "hidden w-[320px] shrink-0 flex-col border-r border-[#334155] bg-[#0f172a]/70 lg:flex",
-                home.Html);
-        }
-        else
+        // Below lg the one shared project panel (and its LoopPanel) is display:none in both
+        // views, so the drawer is the reachable surface for Board and Office alike.
+        Assert.Contains("data-testid=\"project-panel\"", home.Html);
+        Assert.Contains(
+            "hidden h-full w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]/70 lg:flex",
+            home.Html);
+        if (view == "office")
         {
             Assert.Contains("data-testid=\"office\"", home.Html);
-            Assert.Contains("data-testid=\"office-loop-panel\"", home.Html);
         }
         Assert.Contains("data-testid=\"loop-drawer\"", home.Html);
         Assert.Contains("data-responsive=\"narrow\"", home.Html);
@@ -339,9 +334,11 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
             Microsoft.Extensions.Options.Options.Create(new SupervisorOptions { WorkerId = "narrow-test" }),
             NullLogger<SupervisorSettingsStore>.Instance));
         services.AddSingleton<LoopControlService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IAutonomySessionService, StubAutonomySessionService>();
         services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
         services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
         services.AddSingleton<AgentAtrium.Web.Services.ITaskService>(new StubTaskService());
+        services.AddSingleton<AgentAtrium.Web.Services.ITaskRetryService>(new StubTaskRetryService());
         services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
     }
 

@@ -6,6 +6,7 @@
 @inject IRunQueryService RunQuery
 @inject ITaskService Tasks
 @inject ITaskIntakeService Intake
+@inject ITaskRetryService TaskRetry
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @implements IAsyncDisposable
@@ -42,37 +43,15 @@ else if (_snapshot is null)
 else
 {
     <div class="flex h-screen flex-col overflow-hidden bg-[#0b1120]">
-        <header class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 backdrop-blur lg:px-6">
-            <div class="flex min-w-0 items-center gap-3">
-                <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
-                <div class="min-w-0">
-                    <p class="truncate font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
-                    <p class="truncate text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">AI operations floor</p>
-                </div>
-            </div>
-
-            <div class="order-3 w-full md:order-none md:w-auto">
-                <AppNavigation Current="@(_view == "desk" ? "office" : _view)" OnBoard="ShowBoardAsync" OnOffice="ShowOfficeAsync" />
-            </div>
-
-            <div class="flex items-center gap-2 sm:gap-3">
-                <ProjectSwitcher ProjectId="Snapshot.ProjectId" OnSelect="SelectProjectByIdAsync" />
-                <span data-testid="live-indicator"
-                      data-live="@LiveState"
-                      title="@LiveTitle"
-                      class="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-3 py-1.5 text-[11px] font-medium uppercase tracking-[0.1em] @LiveTone">
-                    <span class="h-1.5 w-1.5 rounded-full @LiveDot"></span>
-                    @LiveText
-                </span>
-                <span class="hidden items-center gap-2 rounded-full border border-[#334155] bg-[#172033] px-3 py-1.5 text-[11px] font-medium uppercase tracking-[0.1em] text-[#94a3b8] sm:inline-flex">
-                    <span class="h-1.5 w-1.5 rounded-full @OpenCodeDot"></span>
-                    @(Snapshot.OpenCode.IsOnline ? "OpenCode live" : "OpenCode offline")
-                </span>
-                <a href="https://github.com/erikibolya/agentatrium" target="_blank" rel="noreferrer"
-                   class="hidden rounded-xl border border-[#334155] px-3 py-2 text-xs text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">GitHub</a>
-                <div class="grid h-10 w-10 place-items-center rounded-xl border border-[#334155] bg-[#172033] font-mono text-xs font-bold text-[#e2e8f0]">EI</div>
-            </div>
-        </header>
+        <AppHeader Current="@(_view == "desk" ? "office" : _view)"
+                   ProjectId="Snapshot.ProjectId"
+                   OnSelectProject="SelectProjectByIdAsync"
+                   OnBoard="ShowBoardAsync"
+                   OnOffice="ShowOfficeAsync">
+            <Actions>
+                <AutonomyDevelopmentDialog Projects="Snapshot.Projects" ProjectId="Snapshot.ProjectId" />
+            </Actions>
+        </AppHeader>
 
         @if (_refreshError is not null)
         {
@@ -87,137 +66,20 @@ else
             </div>
         }
 
+        @* The banner reads the persisted autonomy session through AutonomySessionService. It renders
+           nothing when the project has no session, so the board never invents one. *@
+        <AutonomySessionBanner ProjectId="Snapshot.ProjectId" RefreshToken="_autonomyRefreshToken" />
+
         <div class="flex flex-1 overflow-hidden">
-            @if (_view == "board")
+            @if (_view != "desk")
             {
-                <aside data-testid="board-project-sidebar" class="hidden w-[320px] shrink-0 flex-col border-r border-[#334155] bg-[#0f172a]/70 lg:flex">
-                <div class="border-b border-[#334155] p-5">
-                    <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Project</p>
-                    <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4">
-                        <div class="flex items-start justify-between gap-2">
-                            <p class="text-[15px] font-semibold text-white">@Snapshot.ProjectName</p>
-                            <span class="rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2 py-0.5 font-mono text-[11px] uppercase tracking-[0.1em] text-[#7dd3fc]">@Snapshot.Branch</span>
-                        </div>
-                        <p class="mt-1 truncate font-mono text-[11px] text-[#94a3b8]">@Snapshot.ProjectPath</p>
-                        <div class="mt-4 grid grid-cols-2 gap-3">
-                            <div>
-                                <p class="text-[22px] font-semibold text-white">@Snapshot.Agents.Count</p>
-                                <p class="text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Agents</p>
-                            </div>
-                            <div>
-                                <p class="text-[22px] font-semibold text-white">@Snapshot.Tasks.Count</p>
-                                <p class="text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Tasks</p>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="flex-1 overflow-y-auto p-5 scrollbar-thin">
-                    <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Team</p>
-                    <div class="mt-3 space-y-1.5">
-                        @foreach (var teamAgent in Snapshot.Agents)
-                        {
-                            <button class="@AgentRowClass(teamAgent)" @onclick="() => SelectAgent(teamAgent.Id)">
-                                <AgentAvatar Initials="@teamAgent.Initials" Color="@teamAgent.Color" Size="30" />
-                                <span class="min-w-0 flex-1 text-left">
-                                    <span class="block truncate text-[13px] font-medium text-white">@teamAgent.Name</span>
-                                    <span class="block truncate text-[11px] text-[#94a3b8]">@teamAgent.Role</span>
-                                </span>
-                                <span class="h-2 w-2 shrink-0 rounded-full @StateDot(teamAgent.State)"></span>
-                            </button>
-                        }
-                    </div>
-
-                    <div class="mt-7">
-                        <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Supervisor</p>
-                        <LoopPanel ProjectId="Snapshot.ProjectId" />
-                    </div>
-
-                    <div class="mt-7">
-                        <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">OpenCode</p>
-                        <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4" data-testid="opencode-card">
-                            <div class="flex items-center gap-2">
-                                <span class="h-2 w-2 rounded-full @OpenCodeDot"></span>
-                                <span class="text-[13px] font-medium text-white">@(Snapshot.OpenCode.IsOnline ? "Connected" : "Offline")</span>
-                                <span data-testid="opencode-stream-state"
-                                      data-connected="@(Snapshot.OpenCodeStreamConnected ? "true" : "false")"
-                                      class="ml-auto font-mono text-[10px] uppercase tracking-[0.1em] @OpenCodeStreamTone">@OpenCodeStreamLabel</span>
-                            </div>
-                            <p class="mt-2 text-[13px] leading-5 text-[#94a3b8]">@Snapshot.OpenCode.Message</p>
-                            @if (Snapshot.OpenCodeWorkerName is { } workerName)
-                            {
-                                <p data-testid="opencode-worker"
-                                   data-worker="@workerName"
-                                   class="mt-1 truncate font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]"
-                                   title="The active run's OpenCode is read from this worker">worker @workerName</p>
-                            }
-                            @if (Snapshot.OpenCodeWorkerStale && Snapshot.OpenCodeWorkerFetchedAt is { } lastSeen)
-                            {
-                                <p data-testid="opencode-last-seen"
-                                   data-last-seen="@lastSeen.ToString("O")"
-                                   class="mt-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#fbbf24]"
-                                   title="The worker has not answered a fresh live read yet">last seen @FormatTime(lastSeen) · refreshing</p>
-                            }
-                            <p class="mt-1 text-[11px] uppercase tracking-[0.14em] text-[#64748b]">@Snapshot.SessionCount active session(s)</p>
-
-                            @if (LiveSessions.Count == 0)
-                            {
-                                <p data-testid="opencode-offline"
-                                   class="mt-3 rounded-xl border border-dashed border-[#334155] px-3 py-2 text-[12px] leading-5 text-[#94a3b8]">
-                                    @OpenCodeEmptyText
-                                </p>
-                            }
-                            else
-                            {
-                                <ul data-testid="opencode-sessions" class="mt-3 space-y-2">
-                                    @foreach (var session in LiveSessions)
-                                    {
-                                        <li data-testid="opencode-session"
-                                            data-session-id="@session.SessionId"
-                                            data-connected="@(session.Connected ? "true" : "false")"
-                                            class="rounded-xl border border-[#334155] bg-[#0b1120]/70 p-2.5">
-                                            <div class="flex items-start justify-between gap-2">
-                                                <p data-testid="opencode-session-title" class="min-w-0 truncate text-[12px] font-medium text-white" title="@session.Title">@session.Title</p>
-                                                <span data-testid="opencode-session-status"
-                                                      class="shrink-0 rounded-full border border-[#334155] px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#94a3b8]">@session.Status</span>
-                                            </div>
-                                            <p data-testid="opencode-session-directory" class="mt-1 truncate font-mono text-[10px] text-[#64748b]" title="@(session.Directory ?? "directory unknown")">@(session.Directory ?? "directory unknown")</p>
-                                            <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-                                                @if (session.WaitingForApproval)
-                                                {
-                                                    <span data-testid="opencode-waiting" class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#fbbf24]">Needs approval</span>
-                                                }
-                                                @if (session.IsReasoning)
-                                                {
-                                                    <span data-testid="opencode-reasoning" class="rounded-full border border-[#a78bfa]/30 bg-[#a78bfa]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#c4b5fd]">Reasoning</span>
-                                                }
-                                            </div>
-                                            <p data-testid="opencode-current-tool"
-                                               data-tool-status="@(session.CurrentToolStatus ?? "none")"
-                                               class="mt-1.5 truncate font-mono text-[11px] text-[#cbd5e1]">
-                                                @(session.CurrentTool is null ? "No tool running" : $"{session.CurrentTool} · {session.CurrentToolStatus ?? "running"}")
-                                            </p>
-                                            @if (session.Tools.Count > 0)
-                                            {
-                                                <ol data-testid="opencode-tool-timeline" class="mt-1.5 space-y-0.5">
-                                                    @foreach (var tool in session.Tools.TakeLast(4))
-                                                    {
-                                                        <li data-tool-name="@tool.Name" data-tool-status="@tool.Status" class="flex items-center justify-between gap-2 font-mono text-[10px] text-[#94a3b8]">
-                                                            <span class="min-w-0 truncate">@tool.Name</span>
-                                                            <span class="shrink-0 uppercase tracking-[0.06em] text-[#64748b]">@tool.Status</span>
-                                                        </li>
-                                                    }
-                                                </ol>
-                                            }
-                                            <p class="mt-1.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#64748b]">last event @FormatTime(session.LastEventAt)</p>
-                                        </li>
-                                    }
-                                </ul>
-                            }
-                        </div>
-                    </div>
-                </div>
-            </aside>
+                <ProjectPanel Snapshot="Snapshot"
+                              ProjectId="Snapshot.ProjectId"
+                              SelectedAgentId="_selectedAgentId"
+                              OnSelectAgent="SelectAgentFromPanel"
+                              LiveState="@LiveState"
+                              LiveText="@LiveText"
+                              LiveTitle="@LiveTitle" />
             }
 
             @if (_view == "board")
@@ -271,6 +133,20 @@ else
                     @if (_priorityError is not null)
                     {
                         <p data-testid="priority-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_priorityError</p>
+                    }
+
+                    @if (_boardError is not null)
+                    {
+                        <p data-testid="board-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_boardError</p>
+                    }
+
+                    @if (AttentionTasks.Count > 0)
+                    {
+                        <div class="mt-4">
+                            <NeedsAttentionView Tasks="AttentionTasks"
+                                                 Busy="_retryBusy"
+                                                 OnRetry="RetryBlockedTaskAsync" />
+                        </div>
                     }
 
                     <section class="mt-4 space-y-2" data-testid="board">
@@ -367,10 +243,10 @@ else
                     <PixelOfficeView Snapshot="Snapshot"
                                      SnapshotAt="_lastGoodAt"
                                      LiveState="@LiveState"
-                                     ProjectId="@Snapshot.ProjectId"
                                      SelectedAgentId="_selectedAgentId"
                                      OnSelectAgent="SelectAgentFromOffice"
-                                     OnBackToBoard="ShowBoardAsync" />
+                                     OnBackToBoard="ShowBoardAsync"
+                                     OnOpenBoardReview="OpenBoardReviewAsync" />
                 </main>
             }
 
@@ -637,6 +513,19 @@ else
                         </div>
                     </div>
 
+                    <div class="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2" data-testid="new-task-budget-row">
+                        <label for="new-task-budget" class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Task budget (USD)</label>
+                        <input id="new-task-budget"
+                               data-testid="new-task-budget"
+                               type="number"
+                               min="0"
+                               step="0.01"
+                               placeholder="No per-task cap"
+                               class="w-36 rounded-lg border border-[#334155] bg-[#0b1120] px-2 py-1 font-mono text-[11px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60"
+                               @bind="_intakeBudget" />
+                        <span class="text-[10px] leading-4 text-[#64748b]">Blank leaves the task uncapped; 0 means no spend.</span>
+                    </div>
+
                     @if (_taskError is not null)
                     {
                         <p data-testid="new-task-error" role="alert" class="mt-3 rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.08] px-3 py-2 text-[12px] text-[#fecaca]">@_taskError</p>
@@ -692,6 +581,13 @@ else
     private string? _initialError;
     private bool _loadInProgress;
     private long _loadVersion;
+
+    /// <summary>
+    /// Bumped once per board read and passed to the autonomy banner. The renderer skips
+    /// <c>SetParametersAsync</c> for a retained child whose immutable parameters are unchanged,
+    /// so this token is what makes the banner re-read the persisted session on every live refresh.
+    /// </summary>
+    private int _autonomyRefreshToken;
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
     private bool _showNewTask;
@@ -702,7 +598,10 @@ else
     private string? _taskMessage;
     private string? _priorityError;
     private Guid? _priorityBusyTaskId;
+    private string? _boardError;
+    private bool _retryBusy;
     private string _intakeText = string.Empty;
+    private decimal? _intakeBudget;
     private readonly List<IntakeAttachment> _intakeAttachments = [];
     private readonly HashSet<Guid> _expandedGoalIds = [];
     private IJSObjectReference? _intakePasteModule;
@@ -731,39 +630,10 @@ else
     private int InFlight => _snapshot?.Tasks.Count(t =>
         t.Status is WorkItemStatus.Running or WorkItemStatus.Review) ?? 0;
 
-    private int InReview => _snapshot?.Tasks.Count(t => t.Status == WorkItemStatus.Review) ?? 0;
+    private int NeedsYou => _snapshot?.Tasks.Count(t =>
+        t.Status is WorkItemStatus.Review or WorkItemStatus.Blocked) ?? 0;
 
     private decimal SpendToday => _snapshot?.Agents.Sum(a => a.CostToday) ?? 0m;
-
-    private string OpenCodeDot => Snapshot.OpenCode.IsOnline ? "bg-[#a3e635]" : "bg-[#fbbf24]";
-
-    private IReadOnlyList<OpenCodeLiveSession> LiveSessions => _snapshot?.LiveSessions ?? [];
-
-    private string OpenCodeStreamLabel => Snapshot.OpenCodeStreamConnected
-        ? "stream live"
-        : Snapshot.OpenCode.IsOnline
-            ? "stream offline"
-            : "offline";
-
-    private string OpenCodeStreamTone => Snapshot.OpenCodeStreamConnected
-        ? Snapshot.OpenCodeWorkerStale
-            ? "text-[#fbbf24]"
-            : "text-[#a3e635]"
-        : Snapshot.OpenCode.IsOnline
-            ? "text-[#fbbf24]"
-            : "text-[#94a3b8]";
-
-    private string OpenCodeEmptyText => Snapshot.OpenCodeWorkerName is { } worker
-        ? Snapshot.OpenCode.IsOnline
-            ? Snapshot.OpenCodeStreamConnected
-                ? $"Worker '{worker}' OpenCode is connected; no session is active."
-                : $"Worker '{worker}' OpenCode is reachable but its live stream is offline. No live session is known right now."
-            : $"Worker '{worker}' OpenCode is offline. No live session is known right now."
-        : Snapshot.OpenCode.IsOnline
-            ? Snapshot.OpenCodeStreamConnected
-                ? "The stream is connected; no session is active."
-                : "The stream is offline. No live session is known right now."
-            : "OpenCode is offline. The board shows the last known state only when one exists.";
 
     private string LiveState => _refreshError is not null
         ? "paused"
@@ -812,7 +682,7 @@ else
         {
             new Stat("Active agents", ActiveAgents.ToString(), "thinking or working"),
             new Stat("In flight", InFlight.ToString(), "running + review"),
-            new Stat("Needs you", InReview.ToString(), "waiting on a human"),
+            new Stat("Needs you", NeedsYou.ToString(), "review or blocked"),
             new Stat("Spend today", $"${SpendToday:0.00}", "sum of agent cost today")
         };
 
@@ -918,6 +788,7 @@ else
 
         _loadInProgress = true;
         var version = ++_loadVersion;
+        _autonomyRefreshToken++;
         var cancellationToken = _loopCts?.Token ?? CancellationToken.None;
 
         try
@@ -1075,6 +946,22 @@ else
         _selectedAgentId = id;
         _selectedTaskId = null;
         ClearRunDetail();
+    }
+
+    /// <summary>
+    /// The shared left team list uses the board selection on Board, and the office selection (which
+    /// opens the close-up for a working agent) on Office, so the one panel keeps both behaviours.
+    /// Public so the interaction tests can drive the same entry point the row click uses.
+    /// </summary>
+    public void SelectAgentFromPanel(Guid id)
+    {
+        if (_view == "office")
+        {
+            SelectAgentFromOffice(id);
+            return;
+        }
+
+        SelectAgent(id);
     }
 
     /// <summary>
@@ -1247,6 +1134,19 @@ else
     /// <summary>The one list the tab panel draws; the other tab's tasks stay out of the DOM.</summary>
     private IReadOnlyList<TaskCard> BoardTasks => IsBoardTab("active") ? ActiveTasks : DoneTasks;
 
+    /// <summary>
+    /// Every blocked task, child steps included. The panel is intentionally independent of the
+    /// selected board tab: a stopped queue is visible even while a human browses Done work.
+    /// </summary>
+    private IReadOnlyList<TaskCard> AttentionTasks =>
+        _snapshot is null
+            ? []
+            : _snapshot.Tasks
+                .Where(task => task.Status == WorkItemStatus.Blocked)
+                .OrderBy(task => task.Priority)
+                .ThenBy(task => task.CreatedAt)
+                .ToArray();
+
     private string BoardEmptyText => IsBoardTab("active") ? "No active tasks." : "Nothing has shipped yet.";
 
     private bool IsBoardTab(string tab) => string.Equals(_boardTab, tab, StringComparison.Ordinal);
@@ -1333,6 +1233,8 @@ else
         _deskAgentId = null;
         _selectedTaskId = null;
         _boardTab = "active";
+        _boardError = null;
+        _taskMessage = null;
         ClearRunDetail();
         await ReplaceUrlAsync(projectId);
         await RefreshAsync();
@@ -1488,7 +1390,9 @@ else
     {
         _taskError = null;
         _taskMessage = null;
+        _boardError = null;
         _intakeText = string.Empty;
+        _intakeBudget = null;
         _intakeAttachments.Clear();
         _showNewTask = true;
     }
@@ -1743,7 +1647,17 @@ else
 
         try
         {
-            var result = await Intake.CreateAsync(projectId, _intakeText, _intakeAttachments);
+            if (_intakeBudget is < 0m)
+            {
+                _taskError = "The task budget must be zero or greater; leave it blank for no per-task cap.";
+                return;
+            }
+
+            var result = await Intake.CreateAsync(
+                projectId,
+                _intakeText,
+                _intakeAttachments,
+                _intakeBudget);
             if (!result.Succeeded)
             {
                 _taskError = result.Error;
@@ -1766,11 +1680,64 @@ else
         }
     }
 
+    /// <summary>
+    /// Retries one blocked task through the durable retry service, then re-reads the board. The
+    /// message is only shown after the persisted update; a failure leaves the task untouched and
+    /// reports the real reason.
+    /// </summary>
+    public async Task RetryBlockedTaskAsync(TaskCard task)
+    {
+        if (_retryBusy)
+        {
+            return;
+        }
+
+        _retryBusy = true;
+        _boardError = null;
+        _taskMessage = null;
+
+        try
+        {
+            var result = await TaskRetry.RetryBlockedAsync(task.Id);
+            if (!result.Succeeded)
+            {
+                _boardError = result.Error ?? "The task could not be retried.";
+                return;
+            }
+
+            _taskMessage = result.LoopRestarted
+                ? $"Retrying \"{task.Title}\" · the task is back in the ready queue and the project loop restarted."
+                : $"Retrying \"{task.Title}\" · the task is back in the ready queue.";
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            _boardError = $"The task could not be retried: {Describe(ex)}";
+        }
+        finally
+        {
+            _retryBusy = false;
+            StateHasChanged();
+        }
+    }
+
     /// <summary>Switches to the board and keeps the address bar addressable.</summary>
     public Task ShowBoardAsync() => SetViewAsync("board");
 
     /// <summary>Switches to the office and keeps the address bar addressable.</summary>
     public Task ShowOfficeAsync() => SetViewAsync("office");
+
+    /// <summary>
+    /// The approval desk's one navigation action. It opens the board's Active tab, where Review and
+    /// Blocked tasks already sort first, and deliberately does not select a task: with zero or
+    /// several review tasks any choice would be invented.
+    /// </summary>
+    public async Task OpenBoardReviewAsync()
+    {
+        _boardTab = "active";
+        await SetViewAsync("board");
+        StateHasChanged();
+    }
 
     /// <summary>
     /// Switches the board panel between Active and Done. Selection, run evidence and expanded goals
@@ -1828,20 +1795,6 @@ else
             // Test JS runtimes do not implement IJSVoidResult.
         }
     }
-
-    private string AgentRowClass(AgentCard agent) =>
-        $"flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition {(_selectedAgentId == agent.Id && _selectedTaskId is null ? "border-[#38bdf8]/40 bg-[#38bdf8]/10" : "border-transparent hover:border-[#334155] hover:bg-[#172033]")}";
-
-    private static string StateDot(AgentState state) => state switch
-    {
-        AgentState.Working => "bg-[#a3e635]",
-        AgentState.Thinking => "bg-[#f472b6]",
-        AgentState.WaitingForApproval => "bg-[#fbbf24]",
-        AgentState.Error => "bg-[#f87171]",
-        AgentState.Done => "bg-[#34d399]",
-        AgentState.Idle => "bg-[#64748b]",
-        _ => "bg-[#475569]"
-    };
 
     private static string ExitTone(int? exitCode) => exitCode switch
     {

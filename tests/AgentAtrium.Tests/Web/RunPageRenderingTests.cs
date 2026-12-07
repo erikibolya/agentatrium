@@ -125,6 +125,69 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task RunHistory_ProjectFilterLimitsRunsAndRendersTheArchivedHeader()
+    {
+        var first = await SeedGraphAsync();
+        var second = await SeedGraphAsync();
+        var archivedAt = new DateTimeOffset(2026, 5, 2, 9, 0, 0, TimeSpan.Zero);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var firstTask = await db.TaskItems.SingleAsync(task => task.Id == first.Task.Id);
+            firstTask.Title = "First project task";
+            var secondTask = await db.TaskItems.SingleAsync(task => task.Id == second.Task.Id);
+            secondTask.Title = "Second project task";
+
+            db.Runs.AddRange(
+                new Run
+                {
+                    TaskId = first.Task.Id,
+                    AgentInstanceId = first.Agent.Id,
+                    Status = RunStatus.Succeeded,
+                    Attempt = 1,
+                    StartedAt = archivedAt.AddHours(-2),
+                    EndedAt = archivedAt.AddHours(-1)
+                },
+                new Run
+                {
+                    TaskId = second.Task.Id,
+                    AgentInstanceId = second.Agent.Id,
+                    Status = RunStatus.Succeeded,
+                    Attempt = 1,
+                    StartedAt = archivedAt.AddHours(-4),
+                    EndedAt = archivedAt.AddHours(-3)
+                });
+
+            var project = await db.Projects.SingleAsync(candidate => candidate.Id == first.Project.Id);
+            project.ArchivedAt = archivedAt;
+            await db.SaveChangesAsync();
+        }
+
+        var html = await RenderAsync<RunHistory>(
+            new RecordingNavigationManager($"http://localhost/runs?project={first.Project.Id}"));
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"runs-project-filter\"", html);
+        Assert.Contains($"data-project-id=\"{first.Project.Id}\"", html);
+        Assert.Contains($"aria-label=\"Run history for {first.Project.Name}\"", html);
+        Assert.Contains("data-testid=\"runs-project-archived-badge\"", html);
+        Assert.Contains("data-archived-at=", html);
+        Assert.Contains("Archived", rendered);
+        Assert.Contains("All runs", rendered);
+        Assert.Contains("First project task", rendered);
+        Assert.DoesNotContain("Second project task", rendered);
+
+        var unknownId = Guid.NewGuid();
+        var unknown = await RenderAsync<RunHistory>(
+            new RecordingNavigationManager($"http://localhost/runs?project={unknownId}"));
+
+        Assert.DoesNotContain("runs-project-filter", unknown);
+        Assert.Contains("No runs recorded yet", unknown);
+        Assert.DoesNotContain("First project task", unknown);
+        Assert.DoesNotContain("Second project task", unknown);
+    }
+
+    [Fact]
     public async Task RunDetail_RendersTaskEvidenceExitCodeStderrAndEventOrder()
     {
         var startedAt = new DateTimeOffset(2026, 4, 5, 8, 0, 0, TimeSpan.Zero);
@@ -240,6 +303,51 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
 
         Assert.True(sessionCreated >= 0 && toolRead > sessionCreated && verifyFailed > toolRead,
             "Timeline events must render in (CreatedAt, Id) order.");
+    }
+
+    [Fact]
+    public async Task RunDetail_WithABudgetExhaustedFailure_ExplainsTheStop()
+    {
+        var startedAt = new DateTimeOffset(2026, 4, 5, 9, 0, 0, TimeSpan.Zero);
+        var graph = await SeedGraphAsync();
+        Guid runId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            task.Title = "Budget-stopped task";
+
+            var run = new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                OpenCodeSessionId = "ses_budget_stop",
+                Status = RunStatus.Failed,
+                Attempt = 1,
+                FailureReason = RunFailureReason.BudgetExhausted.ToString(),
+                Feedback = "The task budget of $1.00 is exhausted: $1.00 spent by terminal runs.",
+                StartedAt = startedAt,
+                EndedAt = startedAt.AddMinutes(3),
+                CostUsd = 1.00m
+            };
+
+            db.Runs.Add(run);
+            await db.SaveChangesAsync();
+            runId = run.Id;
+        }
+
+        var html = await RenderAsync<RunDetailPage>(
+            new RecordingNavigationManager(),
+            new Dictionary<string, object?> { ["Id"] = runId });
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("BudgetExhausted", rendered);
+        Assert.Contains("data-testid=\"run-budget-stop\"", html);
+        Assert.Contains("Budget stop", rendered);
+        Assert.Contains("interrupted once", rendered);
+        Assert.Contains("not", rendered);
+        Assert.Contains("retried", rendered);
+        Assert.Contains("The task budget of $1.00 is exhausted", rendered);
     }
 
     [Fact]
@@ -533,6 +641,70 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task RunHistory_WithAProjectQuery_ListsOnlyThatProjectsRuns()
+    {
+        var graph = await SeedGraphAsync();
+        var now = new DateTimeOffset(2026, 8, 2, 9, 0, 0, TimeSpan.Zero);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var ownTask = await db.TaskItems.SingleAsync(task => task.Id == graph.Task.Id);
+            ownTask.Title = "Own project run";
+
+            var otherProject = new Project
+            {
+                Name = $"other-project-{Guid.NewGuid():N}",
+                RepoPath = "/tmp/agentatrium-other",
+                DefaultBranch = "dev",
+                CreatedAt = now
+            };
+            var otherTask = new TaskItem
+            {
+                Project = otherProject,
+                RoleId = graph.Role.Id,
+                Title = "Other project run",
+                Description = "other",
+                AcceptanceCriteria = "other",
+                Status = WorkItemStatus.Ready
+            };
+
+            db.Runs.AddRange(
+                new Run
+                {
+                    TaskId = ownTask.Id,
+                    AgentInstanceId = graph.Agent.Id,
+                    Status = RunStatus.Succeeded,
+                    Attempt = 1,
+                    StartedAt = now.AddMinutes(-5),
+                    EndedAt = now
+                },
+                new Run
+                {
+                    Task = otherTask,
+                    AgentInstanceId = graph.Agent.Id,
+                    Status = RunStatus.Succeeded,
+                    Attempt = 1,
+                    StartedAt = now.AddMinutes(-4),
+                    EndedAt = now
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var filtered = await RenderAsync<RunHistory>(
+            new RecordingNavigationManager(),
+            new Dictionary<string, object?> { ["Project"] = graph.Project.Id });
+        var all = await RenderAsync<RunHistory>(new RecordingNavigationManager());
+
+        var filteredText = WebUtility.HtmlDecode(filtered);
+        Assert.Contains("Own project run", filteredText);
+        Assert.DoesNotContain("Other project run", filteredText);
+
+        var allText = WebUtility.HtmlDecode(all);
+        Assert.Contains("Own project run", allText);
+        Assert.Contains("Other project run", allText);
+    }
+
+    [Fact]
     public async Task RunDetail_WithBlankOptionalFields_RendersTheMissingMarkerAndNeutralFailureTone()
     {
         var graph = await SeedGraphAsync();
@@ -672,7 +844,8 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("data-responsive=\"narrow\"", board);
         Assert.Contains("lg:hidden", board);
         Assert.Contains("data-testid=\"loop-drawer-toggle\"", board);
-        Assert.Contains("hidden w-[320px] shrink-0 flex-col border-r border-[#334155] bg-[#0f172a]/70 lg:flex", board);
+        Assert.Contains("hidden h-full w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]/70 lg:flex", board);
+        Assert.Contains("data-testid=\"project-panel\"", board);
         Assert.Contains("data-testid=\"loop-panel\"", board);
 
         var office = await RenderAsync<Home>(
@@ -682,7 +855,9 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("data-testid=\"office\"", office);
         Assert.Contains("data-testid=\"loop-drawer\"", office);
         Assert.Contains("data-testid=\"loop-drawer-toggle\"", office);
-        Assert.Contains("data-testid=\"office-loop-panel\"", office);
+        Assert.Contains("data-testid=\"project-panel\"", office);
+        Assert.Contains("data-testid=\"loop-panel\"", office);
+        Assert.DoesNotContain("data-testid=\"office-sidebar-panel\"", office);
     }
 
     [Fact]
@@ -763,10 +938,12 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         services.AddSingleton(new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System));
         services.AddSingleton<ITaskQueue>(new DapperTaskQueue(Database.CreateFactory()));
         services.AddSingleton<LoopControlService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IAutonomySessionService, StubAutonomySessionService>();
         services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
         services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
         services.AddSingleton<AgentAtrium.Web.Services.ITaskIntakeService>(new StubTaskIntakeService());
         services.AddSingleton<AgentAtrium.Web.Services.ITaskService>(new StubTaskService());
+        services.AddSingleton<AgentAtrium.Web.Services.ITaskRetryService>(new StubTaskRetryService());
         services.AddSingleton<DashboardService>();
         services.AddSingleton<IDashboardService>(services => services.GetRequiredService<DashboardService>());
         services.AddSingleton<NavigationManager>(navigation);
@@ -794,7 +971,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
 
     private sealed class RecordingNavigationManager : NavigationManager
     {
-        public RecordingNavigationManager() => Initialize("http://localhost/", "http://localhost/");
+        public RecordingNavigationManager(string uri = "http://localhost/") => Initialize(uri, uri);
 
         public List<string> Navigations { get; } = [];
 

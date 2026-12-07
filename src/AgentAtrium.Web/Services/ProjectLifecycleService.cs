@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Worktrees;
@@ -44,7 +44,7 @@ public sealed class ProjectLifecycleService(
     SupervisorSignal signal,
     SupervisorEvents events,
     TimeProvider time,
-    ILogger<ProjectLifecycleService> logger)
+    ILogger<ProjectLifecycleService> logger) : IProjectLifecycleService
 {
     private static readonly RunStatus[] ActiveRunStatuses =
     [
@@ -473,14 +473,14 @@ public sealed class ProjectLifecycleService(
                 var first = activeRuns[0];
                 return ProjectDeleteResult.Failure(
                     ProjectLifecycleError.ActiveRun,
-                    $"Run {ShortId(first.Id)} is {first.Status} for \"{first.Title}\". Stop the run and wait until it ends, or explicitly select cleanup.");
+                    $"Run {ShortId(first.Id)} is {first.Status} for \"{first.Title}\". Stop the run and wait until it ends before deleting the project.");
             }
 
             if (liveLease is not null && !cleanup.CleanupActiveWork)
             {
                 return ProjectDeleteResult.Failure(
                     ProjectLifecycleError.LiveLease,
-                    $"The supervisor holds a live lease on \"{liveLease.Title}\" until {liveLease.LeaseUntil:O}. Stop the loop or wait for the lease to expire, or explicitly select cleanup.");
+                    $"The supervisor holds a live lease on \"{liveLease.Title}\" until {liveLease.LeaseUntil:O}. Stop the loop or wait for the lease to expire before deleting the project.");
             }
 
             recordedSessions = await db.Runs
@@ -508,7 +508,7 @@ public sealed class ProjectLifecycleService(
                         logger.LogWarning(ex, "OpenCode could not be queried before deleting project {ProjectId}.", projectId);
                         return ProjectDeleteResult.Failure(
                             ProjectLifecycleError.OpenCodeUnreachable,
-                            "AgentAtrium cannot reach OpenCode, so it cannot prove that no session is active. Restore the connection or explicitly select cleanup.");
+                            "AgentAtrium cannot reach OpenCode, so it cannot prove that no session is active. Restore the connection and try again.");
                     }
 
                     logger.LogWarning(ex, "OpenCode could not be queried before deleting project {ProjectId}; cleanup was explicitly selected.", projectId);
@@ -519,7 +519,7 @@ public sealed class ProjectLifecycleService(
             {
                 return ProjectDeleteResult.Failure(
                     ProjectLifecycleError.ActiveSession,
-                    $"OpenCode reports session {activeSessions[0].Id} as active. Interrupt it and wait until it is idle, or explicitly select cleanup.");
+                    $"OpenCode reports session {activeSessions[0].Id} as active. Interrupt it and wait until it is idle before deleting the project.");
             }
 
             runs = await db.Runs
@@ -681,7 +681,7 @@ public sealed class ProjectLifecycleService(
                     var first = activeRunsNow[0];
                     return new DeleteTransaction(
                         ProjectLifecycleError.ActiveRun,
-                        $"Run {ShortId(first.Id)} is {first.Status} for \"{first.Title}\". Stop the run and wait until it ends, or explicitly select cleanup.",
+                        $"Run {ShortId(first.Id)} is {first.Status} for \"{first.Title}\". Stop the run and wait until it ends before deleting the project.",
                         0);
                 }
 
@@ -702,7 +702,7 @@ public sealed class ProjectLifecycleService(
                     await transaction.RollbackAsync(cancellationToken);
                     return new DeleteTransaction(
                         ProjectLifecycleError.LiveLease,
-                        $"The supervisor holds a live lease on \"{liveLeaseNow.Title}\" until {liveLeaseNow.LeaseUntil:O}. Stop the loop or wait for the lease to expire, or explicitly select cleanup.",
+                        $"The supervisor holds a live lease on \"{liveLeaseNow.Title}\" until {liveLeaseNow.LeaseUntil:O}. Stop the loop or wait for the lease to expire before deleting the project.",
                         0);
                 }
 
@@ -735,7 +735,7 @@ public sealed class ProjectLifecycleService(
                             logger.LogWarning(ex, "OpenCode could not be queried while deleting project {ProjectId}.", projectId);
                             return new DeleteTransaction(
                                 ProjectLifecycleError.OpenCodeUnreachable,
-                                "AgentAtrium cannot reach OpenCode, so it cannot prove that no session is active. Restore the connection or explicitly select cleanup.",
+                                "AgentAtrium cannot reach OpenCode, so it cannot prove that no session is active. Restore the connection and try again.",
                                 0);
                         }
 
@@ -748,7 +748,7 @@ public sealed class ProjectLifecycleService(
                     await transaction.RollbackAsync(cancellationToken);
                     return new DeleteTransaction(
                         ProjectLifecycleError.ActiveSession,
-                        $"OpenCode reports session {activeSessionsNow[0].Id} as active. Interrupt it and wait until it is idle, or explicitly select cleanup.",
+                        $"OpenCode reports session {activeSessionsNow[0].Id} as active. Interrupt it and wait until it is idle before deleting the project.",
                         0);
                 }
 
@@ -1102,7 +1102,7 @@ public sealed class ProjectLifecycleService(
         var runRows = await db.Runs
             .AsNoTracking()
             .Where(run => run.Task.ProjectId == project.Id)
-            .Select(run => new { run.Id, run.WorktreePath, run.BranchName })
+            .Select(run => new { run.Id, run.WorktreePath, run.BranchName, TaskStatus = run.Task.Status })
             .ToListAsync(cancellationToken);
 
         var approvalCount = await db.Approvals
@@ -1120,6 +1120,11 @@ public sealed class ProjectLifecycleService(
         var evidenceRoot = EvidenceRoot(project);
         var intakeRoot = IntakeRoot(project);
 
+        var branches = runRows
+            .Where(run => !string.IsNullOrWhiteSpace(run.BranchName))
+            .GroupBy(run => run.BranchName!, StringComparer.Ordinal)
+            .ToArray();
+
         return new ProjectArtifactCounts(
             Tasks: taskIds.Count,
             Runs: runRows.Count,
@@ -1127,9 +1132,10 @@ public sealed class ProjectLifecycleService(
             Approvals: approvalCount,
             Agents: agentCount,
             Worktrees: runRows.Count(run => !string.IsNullOrWhiteSpace(run.WorktreePath)),
-            Branches: runRows.Count(run => !string.IsNullOrWhiteSpace(run.BranchName)),
+            Branches: branches.Length,
             EvidenceDirectories: runRows.Count(run => Directory.Exists(Path.Combine(evidenceRoot, run.Id.ToString()))),
-            IntakeDirectories: taskIds.Count(taskId => Directory.Exists(Path.Combine(intakeRoot, taskId.ToString()))));
+            IntakeDirectories: taskIds.Count(taskId => Directory.Exists(Path.Combine(intakeRoot, taskId.ToString()))),
+            UnmergedBranches: branches.Count(branch => branch.All(run => run.TaskStatus != WorkItemStatus.Done)));
     }
 
     private async Task<List<string>> RemoveWorkspaceArtifactsAsync(
@@ -1338,19 +1344,36 @@ public sealed class ProjectLifecycleService(
             ? Path.Combine(repositoryPath, ".atrium", "worktrees")
             : project.WorktreeRoot.Trim();
 
-        if (!Path.IsPathRooted(root))
+        if (!IsRootedPath(root))
         {
             root = Path.Combine(repositoryPath, root);
         }
 
-        return Path.GetFullPath(root);
+        // Windows paths are common because projects run on a Windows worker while the server is
+        // Linux. Path.GetFullPath would prepend the Linux current directory and corrupt them.
+        return IsWindowsRooted(root) ? root : Path.GetFullPath(root);
+    }
+
+    private static bool IsRootedPath(string path) =>
+        Path.IsPathRooted(path)
+        || (path.Length >= 2 && char.IsLetter(path[0]) && path[1] == ':')
+        || path.StartsWith(@"\\", StringComparison.Ordinal);
+
+    private static bool IsWindowsRooted(string path) =>
+        (path.Length >= 2 && char.IsLetter(path[0]) && path[1] == ':')
+        || path.StartsWith(@"\\", StringComparison.Ordinal);
+
+    private static string ProjectRoot(Project project)
+    {
+        var root = project.RepoPath.Trim();
+        return IsWindowsRooted(root) ? root : Path.GetFullPath(root);
     }
 
     private static string EvidenceRoot(Project project) =>
-        Path.Combine(Path.GetFullPath(project.RepoPath.Trim()), ".atrium", "evidence");
+        Path.Combine(ProjectRoot(project), ".atrium", "evidence");
 
     private static string IntakeRoot(Project project) =>
-        Path.Combine(Path.GetFullPath(project.RepoPath.Trim()), ".atrium", "intake");
+        Path.Combine(ProjectRoot(project), ".atrium", "intake");
 
     private static bool IsProtectedBranch(Project project, string branch) =>
         string.Equals(branch, "main", StringComparison.OrdinalIgnoreCase)

@@ -45,7 +45,7 @@ dotnet tool restore
 dotnet run --project src/AgentAtrium.Web
 ```
 
-Open <http://localhost:5080>. The app applies migrations and seeds a starter team (ordinary persisted rows) on the first start. If PostgreSQL is unavailable, the board keeps the last good snapshot and shows it as paused with the read error; it never substitutes demo data. A reachable database without a project shows an empty state.
+Open <http://localhost:5051>. The app applies migrations and seeds a starter team (ordinary persisted rows) on the first start. If PostgreSQL is unavailable, the board keeps the last good snapshot and shows it as paused with the read error; it never substitutes demo data. A reachable database without a project shows an empty state.
 
 ### Web assets
 
@@ -106,6 +106,7 @@ web/                           Tailwind input + PixiJS office
 docs/
   SPEC.md                      product and behaviour specification
   ARCHITECTURE.md              system design and decisions
+  SUPERVISOR_LOOP.md           authoritative claim→run→verify→review loop, states, budgets and gates
   TESTING.md                   test inventory and policy
   UI_POLISH.md                 palette, type scale and office canvas contract
 ```

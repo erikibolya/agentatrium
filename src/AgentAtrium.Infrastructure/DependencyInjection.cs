@@ -1,9 +1,11 @@
+using AgentAtrium.Core.Autonomy;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
+using AgentAtrium.Infrastructure.Autonomy;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Infrastructure.Evidence;
@@ -57,11 +59,13 @@ public static class DependencyInjection
             provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
             provider.GetRequiredService<TimeProvider>(),
             maxInfrastructureFailures));
+        services.AddSingleton<MaintenanceDrainStore>();
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
         services.AddSingleton<IRunEventSink, RunEventStore>();
         services.Configure<ReviewEvidenceOptions>(configuration.GetSection(ReviewEvidenceOptions.SectionName));
         services.TryAddSingleton<IWorkerEvidenceFiles, NullWorkerEvidenceFiles>();
         services.AddSingleton<IReviewEvidenceStore, ReviewEvidenceStore>();
+        services.AddScoped<IAutonomyReportService, AutonomyReportService>();
 
         services.Configure<OpenCodeOptions>(configuration.GetSection("OpenCode"));
         services.AddHttpClient<IOpenCodeClient, OpenCodeClient>((sp, client) =>
@@ -100,6 +104,11 @@ public static class DependencyInjection
         services.AddHostedService<OpenCodeLiveProjectionService>();
 
         services.AddHostedService<DatabaseInitializer>();
+
+        // Ends every autonomy session window in a durable report even when no caller reads it.
+        // The sweep is idempotent, so a manual read or a future runner generating the same report
+        // does not create a duplicate version.
+        services.AddHostedService<AutonomyReportWindowService>();
 
         services.AddSingleton(new CommandRunnerOptions());
         services.AddSingleton<ICommandRunner, ProcessCommandRunner>();

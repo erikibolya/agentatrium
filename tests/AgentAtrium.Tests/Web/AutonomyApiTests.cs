@@ -156,6 +156,94 @@ public sealed class AutonomyApiTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Equal(HttpStatusCode.NotFound, stop.StatusCode);
     }
 
+    [Fact]
+    public async Task Schedule_OneOffAndRecurring_PersistAndStartThroughTheApi()
+    {
+        var graph = await SeedProjectAsync(ReviewMode.Human);
+        await using var host = await AutonomyApiHost.StartAsync(Database, Now);
+
+        var oneOff = await host.Client.PostAsJsonAsync(
+            $"/api/autonomy/{graph.Project.Id}/schedule",
+            new AutonomyScheduleRequest(
+                "One-off improvement",
+                "Improve the board.",
+                "OneOff",
+                Now.AddMinutes(-1),
+                Now.AddMinutes(59),
+                "UTC",
+                60,
+                1,
+                10m));
+        Assert.Equal(HttpStatusCode.OK, oneOff.StatusCode);
+        var started = await oneOff.Content.ReadFromJsonAsync<AutonomyStatusResponse>();
+        Assert.NotNull(started);
+        Assert.NotNull(started.ActiveSession);
+        Assert.Equal(1, started.ActiveSession!.ProposalCount);
+
+        var recurring = await host.Client.PostAsJsonAsync(
+            $"/api/autonomy/{graph.Project.Id}/schedule",
+            new AutonomyScheduleRequest(
+                "Every thirty minutes",
+                "Keep improving.",
+                "Interval",
+                Now,
+                Now.AddHours(2),
+                "UTC",
+                30,
+                2,
+                15m,
+                IntervalMinutes: 30));
+        Assert.Equal(HttpStatusCode.OK, recurring.StatusCode);
+
+        await using var db = Database.CreateDbContext();
+        var schedules = await db.AutonomySchedules.AsNoTracking().OrderBy(row => row.Name).ToListAsync();
+        Assert.Equal(2, schedules.Count);
+        var oneOffSchedule = schedules.Single(row => row.Name == "One-off improvement");
+        Assert.Equal(AutonomyRecurrence.OneOff, oneOffSchedule.Recurrence);
+        Assert.Equal(1, oneOffSchedule.MaxProposals);
+        var intervalSchedule = schedules.Single(row => row.Name == "Every thirty minutes");
+        Assert.Equal(AutonomyRecurrence.Interval, intervalSchedule.Recurrence);
+        Assert.Equal(30, intervalSchedule.IntervalMinutes);
+
+        Assert.Equal(2, await db.AutonomySessions.AsNoTracking().CountAsync());
+        Assert.All(
+            await db.AutonomySessions.AsNoTracking().ToListAsync(),
+            session => Assert.NotNull(session.ScheduleId));
+    }
+
+    [Fact]
+    public async Task Schedule_InvalidWindowAndRanges_ReturnTheFieldIssuesWithoutRows()
+    {
+        var graph = await SeedProjectAsync(ReviewMode.Human);
+        await using var host = await AutonomyApiHost.StartAsync(Database, Now);
+
+        var response = await host.Client.PostAsJsonAsync(
+            $"/api/autonomy/{graph.Project.Id}/schedule",
+            new AutonomyScheduleRequest(
+                "Invalid",
+                "Improve.",
+                "Daily",
+                Now,
+                Now.AddMinutes(-1),
+                "UTC",
+                60,
+                11,
+                -5m));
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<AutonomyErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal("invalid_state", error.Error);
+        Assert.NotNull(error.Issues);
+        Assert.Contains(error.Issues!, issue => issue.Field == "end");
+        Assert.Contains(error.Issues!, issue => issue.Field == "maxProposals");
+        Assert.Contains(error.Issues!, issue => issue.Field == "budgetCap");
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(0, await db.AutonomySchedules.AsNoTracking().CountAsync());
+        Assert.Equal(0, await db.AutonomySessions.AsNoTracking().CountAsync());
+    }
+
     private async Task<ProjectGraph> SeedProjectAsync(ReviewMode reviewMode)
     {
         await using var db = Database.CreateDbContext();

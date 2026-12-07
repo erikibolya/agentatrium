@@ -36,6 +36,7 @@ internal static class OfficeTestSupport
         services.AddSingleton(new SupervisorSignal(time));
         services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
         services.AddSingleton<LoopControlService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IAutonomySessionService, StubAutonomySessionService>();
     }
 
     public static DashboardSnapshot CreateSnapshot(

@@ -2,10 +2,12 @@ using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure;
+using AgentAtrium.Infrastructure.Autonomy;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Git;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace AgentAtrium.Tests;
 
@@ -29,6 +31,15 @@ public sealed class DependencyInjectionTests
 
         Assert.IsType<GitWorktreeService>(service);
         Assert.Same(service, provider.GetService<IWorktreeService>());
+    }
+
+    [Fact]
+    public void AddAtriumInfrastructure_RegistersTheAutonomyReportWindowSweep()
+    {
+        using var provider = BuildProvider();
+        var hosted = provider.GetServices<IHostedService>();
+
+        Assert.Contains(hosted, service => service is AutonomyReportWindowService);
     }
 
     private static ServiceProvider BuildProvider()

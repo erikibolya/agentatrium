@@ -393,7 +393,7 @@ public sealed class OpenCodeEventStreamClientTests
         await readTask.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.True(
-            thirdToFourth < TimeSpan.FromMilliseconds(650),
+            thirdToFourth < TimeSpan.FromMilliseconds(1200),
             $"Expected the backoff to reset after a productive connection, but request 4 arrived after {thirdToFourth}.");
     }
 

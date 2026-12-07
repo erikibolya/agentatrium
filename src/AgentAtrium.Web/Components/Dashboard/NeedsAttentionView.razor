@@ -1,0 +1,60 @@
+@using AgentAtrium.Web.Models
+
+@* Blocked work must not look like an idle queue. This compact panel lists every blocked task with
+   its persisted stop reason and gives a human one retry action per task. *@
+<section data-testid="needs-attention"
+         class="rounded-2xl border border-[#f87171]/30 bg-[#f87171]/[0.06] p-4">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+            <span class="h-2 w-2 rounded-full bg-[#f87171]"></span>
+            <p class="font-mono text-[11px] uppercase tracking-[0.18em] text-[#fecaca]">Needs attention</p>
+            <span data-testid="needs-attention-count"
+                  class="rounded-full border border-[#f87171]/30 bg-[#f87171]/10 px-1.5 py-0.5 font-mono text-[10px] text-[#fecaca]">@Tasks.Count</span>
+        </div>
+        <p class="text-[11px] text-[#fca5a5]/80">A blocked task needs a human. Retry it to put it back in the ready list.</p>
+    </div>
+
+    <ul class="mt-3 space-y-2">
+        @foreach (var task in Tasks)
+        {
+            <li data-testid="needs-attention-item"
+                data-task-id="@task.Id"
+                data-stop-reason="@StopReasonDisplay.Code(task.StopReason)"
+                class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[#f87171]/20 bg-[#0b1120]/50 px-3 py-2.5">
+                <div class="min-w-0 flex-1">
+                    <p class="truncate text-[13px] font-semibold text-white" title="@task.Title">@task.Title</p>
+                    <p class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#fca5a5]">
+                        <span>@task.Role</span>
+                        <span>@StopReasonDisplay.Label(task.StopReason)</span>
+                        @if (StopReasonDisplay.Code(task.StopReason) is { Length: > 0 } reasonCode)
+                        {
+                            <span class="rounded-full border border-[#f87171]/25 px-1.5 py-0.5 text-[#fecaca]">@reasonCode</span>
+                        }
+                        <span>@(task.AgentName ?? "Unassigned")</span>
+                    </p>
+                    @if (!string.IsNullOrWhiteSpace(task.StopDetail))
+                    {
+                        <p data-testid="needs-attention-detail"
+                           class="mt-1 line-clamp-2 break-words text-[12px] leading-5 text-[#e2e8f0]">@task.StopDetail</p>
+                    }
+                </div>
+                <button type="button"
+                        data-testid="needs-attention-retry"
+                        disabled="@Busy"
+                        class="shrink-0 rounded-xl border border-[#f87171]/40 bg-[#f87171]/10 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/70 hover:bg-[#f87171]/15 disabled:opacity-40"
+                        @onclick="() => OnRetry.InvokeAsync(task)">
+                    Retry
+                </button>
+            </li>
+        }
+    </ul>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<TaskCard> Tasks { get; set; } = [];
+
+    /// <summary>True while a retry request is in flight; avoids a second click racing the first.</summary>
+    [Parameter] public bool Busy { get; set; }
+
+    [Parameter] public EventCallback<TaskCard> OnRetry { get; set; }
+}

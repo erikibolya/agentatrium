@@ -14,6 +14,15 @@ export type IdleActivityId =
   | "waterCooler"
   | "windowGaze";
 
+export type OfficeAgentState =
+  | "Offline"
+  | "Idle"
+  | "Thinking"
+  | "Working"
+  | "WaitingForApproval"
+  | "Error"
+  | "Done";
+
 export type IdleSlot = {
   id: IdleActivityId;
   label: string;
@@ -51,10 +60,42 @@ export const CHARACTER_POSES = {
   waterCooler: 11,
   windowGaze: 12,
   walkA: 13,
-  walkB: 14
+  walkB: 14,
+  offline: 15,
+  error: 16
 } as const;
 
-const ACTIVITY_FRAMES: Record<IdleActivityId, number> = {
+export type StateFramePlan = {
+  frames: number[];
+  rate: number;
+};
+
+/** Every persisted state maps to a visible character pose. Error and Offline are distinct. */
+export const STATE_FRAME_PLANS: Record<OfficeAgentState, StateFramePlan> = {
+  Offline: { frames: [CHARACTER_POSES.offline], rate: 1 },
+  Idle: { frames: [CHARACTER_POSES.idle], rate: 1 },
+  Thinking: { frames: [CHARACTER_POSES.thinking], rate: 1 },
+  Working: { frames: [CHARACTER_POSES.workingA, CHARACTER_POSES.workingB], rate: 4 },
+  WaitingForApproval: { frames: [CHARACTER_POSES.waiting], rate: 1 },
+  Error: { frames: [CHARACTER_POSES.error], rate: 1 },
+  Done: { frames: [CHARACTER_POSES.done], rate: 1 }
+};
+
+export function stateFrames(state: OfficeAgentState): StateFramePlan {
+  return STATE_FRAME_PLANS[state] ?? STATE_FRAME_PLANS.Offline;
+}
+
+/** All six idle activities and the character column each one uses. */
+export const IDLE_ACTIVITY_IDS = [
+  "coffee",
+  "lounge",
+  "fridge",
+  "tableTennis",
+  "waterCooler",
+  "windowGaze"
+] as const;
+
+export const IDLE_ACTIVITY_FRAMES: Record<IdleActivityId, number> = {
   coffee: CHARACTER_POSES.coffee,
   lounge: CHARACTER_POSES.newspaperA,
   fridge: CHARACTER_POSES.fridge,
@@ -127,7 +168,7 @@ export function idleSpot(
       : CHARACTER_POSES.walkB
     : activity === "lounge" && current.progress > 0.5
       ? CHARACTER_POSES.newspaperB
-      : ACTIVITY_FRAMES[activity];
+      : IDLE_ACTIVITY_FRAMES[activity];
 
   return {
     x: base.x + jitterX,

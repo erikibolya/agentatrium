@@ -1,3 +1,4 @@
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Supervisor;
 
 namespace AgentAtrium.Web.Api;
@@ -84,4 +85,71 @@ public sealed record AutonomyStartRequest(
 public sealed record AutonomyErrorResponse(
     string Error,
     string? Message,
-    Guid? SessionId = null);
+    Guid? SessionId = null,
+    IReadOnlyList<AutonomyValidationIssue>? Issues = null);
+
+/// <summary>
+/// One-off or recurring schedule request for
+/// <c>POST /api/autonomy/{projectId}/schedule</c>. Instants are UTC; the timezone id is the IANA
+/// zone used to resolve recurring wall-clock occurrences.
+/// </summary>
+public sealed record AutonomyScheduleRequest(
+    string? Name,
+    string? Objective,
+    string? Recurrence,
+    DateTimeOffset? StartAt,
+    DateTimeOffset? EndAt,
+    string? TimeZoneId,
+    int? DurationMinutes,
+    int? MaxProposals,
+    decimal? BudgetCapUsd,
+    int? IntervalMinutes = null,
+    int? DaysOfWeek = null)
+{
+    public bool TryToRequest(out StartAutonomyScheduleRequest? request, out string? error)
+    {
+        request = null;
+        error = null;
+
+        if (StartAt is null)
+        {
+            error = "startAt is required.";
+            return false;
+        }
+
+        var recurrence = Recurrence?.Trim().ToLowerInvariant() switch
+        {
+            "oneoff" or "one-off" => AutonomyRecurrence.OneOff,
+            "daily" => AutonomyRecurrence.Daily,
+            "weekly" => AutonomyRecurrence.Weekly,
+            "interval" => AutonomyRecurrence.Interval,
+            _ => (AutonomyRecurrence?)null
+        };
+
+        if (recurrence is null)
+        {
+            error = "recurrence must be one of OneOff, Daily, Weekly or Interval.";
+            return false;
+        }
+
+        var duration = DurationMinutes ?? 60;
+        var start = StartAt.Value;
+        request = new StartAutonomyScheduleRequest(
+            string.IsNullOrWhiteSpace(Name)
+                ? $"Autonomy {start:yyyy-MM-dd HH:mm}"
+                : Name,
+            Objective ?? string.Empty,
+            recurrence.Value,
+            TimeZoneId ?? "UTC",
+            start,
+            EndAt,
+            duration,
+            MaxProposals ?? 1,
+            BudgetCapUsd ?? 25m,
+            recurrence == AutonomyRecurrence.Interval ? IntervalMinutes ?? duration : null,
+            recurrence == AutonomyRecurrence.Weekly
+                ? (AutonomyWeekday)(DaysOfWeek ?? 0)
+                : AutonomyWeekday.None);
+        return true;
+    }
+}

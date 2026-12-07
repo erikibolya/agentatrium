@@ -20,9 +20,11 @@ namespace AgentAtrium.Supervisor;
 /// <see cref="WorkItemStatus.Review"/> transaction and the live <see cref="AgentState.Working"/>
 /// start state. This class owns everything after that on a normal completion: leaving the task in
 /// Review for the M3 reviewer gate (the default), the explicit legacy auto-complete policy, failure
-/// retry/block, the terminal agent state and cost, and the transition evidence. Lease recovery
-/// writes the same terminal agent state when a crash left the run terminal but the lifecycle never
-/// ran. This class never changes the executor, the queue schema or the run row.
+/// retry/block, the terminal agent state and cost, and the transition evidence. A run that ends
+/// leaves its agent <see cref="AgentState.Idle"/> whether the task completed, retried or blocked:
+/// the blocked task, not the agent, carries the stop reason. Lease recovery writes the same Idle
+/// state when a crash left the run terminal but the lifecycle never ran. This class never changes
+/// the executor, the queue schema or the run row.
 /// </para>
 /// <para>
 /// Every durable decision is guarded first: a successful task completes only while it is still
@@ -117,6 +119,10 @@ public sealed class RunLifecycle(
             RunFailureReason.VerifyFailed =>
                 // The executor returns VerifyFailed without a run when Project.VerifyCommand is
                 // missing. Retrying is bounded by the attempt budget; a human fixes the setting.
+                await ApplyFailureAsync(outcome, claim, cancellationToken),
+            RunFailureReason.BudgetExhausted =>
+                // A budget stop may arrive without a run (the supervisor blocks before starting
+                // one) or from a run the executor failed mid-flight. Both block the task.
                 await ApplyFailureAsync(outcome, claim, cancellationToken),
             _ => NoOpWithLog(
                 claim,
@@ -1154,6 +1160,11 @@ public sealed class RunLifecycle(
     /// configuration. Every other failure retries until the attempt budget is exhausted, then
     /// blocks with the mapped <see cref="TaskStopReason"/>.
     /// </summary>
+    /// <remarks>
+    /// A block is a decision about the task, not about the agent: the run is over, so the agent
+    /// returns to <see cref="AgentState.Idle"/> and can take the next task. The blocked task keeps
+    /// its <see cref="TaskStopReason"/> and detail for the board's needs-attention surface.
+    /// </remarks>
     private async Task<RunLifecycleResult> ApplyFailureAsync(
         RunOutcome outcome,
         TaskClaim claim,
@@ -1167,15 +1178,19 @@ public sealed class RunLifecycle(
         var now = time.GetUtcNow();
         var run = await LoadRunAsync(outcome.RunId, cancellationToken);
         var configurationFailure = IsConfigurationFailure(outcome.FailureReason);
+        var budgetExhausted = outcome.FailureReason == RunFailureReason.BudgetExhausted;
         var exhausted = claim.Task.AgentAttempts >= claim.Task.MaxAttempts;
-        var block = configurationFailure || exhausted;
+        // A budget stop is never retried: the next attempt would keep spending past the limit.
+        var block = configurationFailure || budgetExhausted || exhausted;
         var detail = BuildFailureDetail(outcome, claim, configurationFailure, block);
 
         if (block)
         {
             var stopReason = configurationFailure
                 ? TaskStopReason.HumanBlocked
-                : MapStopReason(outcome.FailureReason, outcome.Status);
+                : budgetExhausted
+                    ? TaskStopReason.BudgetExhausted
+                    : MapStopReason(outcome.FailureReason, outcome.Status);
             var from = WorkItemStatus.Running;
             var to = PlanTransition(from, WorkItemStatus.Blocked);
 
@@ -1185,7 +1200,7 @@ public sealed class RunLifecycle(
                 return await GuardRejected(outcome, claim, "block");
             }
 
-            var agent = await UpdateAgentForFailureAsync(run, AgentState.Error, now, CancellationToken.None);
+            var agent = await UpdateAgentForFailureAsync(run, AgentState.Idle, now, CancellationToken.None);
 
             await EmitSafeAsync(
                 outcome.RunId,
@@ -1321,7 +1336,9 @@ public sealed class RunLifecycle(
                 return await GuardRejected(outcome, claim, "block");
             }
 
-            var agent = await UpdateAgentForFailureAsync(run, AgentState.Error, now, CancellationToken.None);
+            // The task is blocked; the run is over, so the agent is free for another task. The
+            // stop reason lives on the task row and the needs-attention surface, not on the agent.
+            var agent = await UpdateAgentForFailureAsync(run, AgentState.Idle, now, CancellationToken.None);
 
             await EmitSafeAsync(
                 outcome.RunId,
@@ -1667,6 +1684,7 @@ public sealed class RunLifecycle(
             RunFailureReason.OpenCodeFailed => TaskStopReason.OpenCodeFailed,
             RunFailureReason.EmptyDiff => TaskStopReason.EmptyDiff,
             RunFailureReason.SessionDirectory => TaskStopReason.SessionDirectory,
+            RunFailureReason.BudgetExhausted => TaskStopReason.BudgetExhausted,
             RunFailureReason.AgentMissing or
                 RunFailureReason.ProjectMissing or
                 RunFailureReason.PromptFailed => TaskStopReason.HumanBlocked,
@@ -1683,11 +1701,14 @@ public sealed class RunLifecycle(
     {
         var status = outcome.Status?.ToString() ?? "NotStarted";
         var reason = FailureReasonName(outcome);
+        var budgetExhausted = outcome.FailureReason == RunFailureReason.BudgetExhausted;
         var detail = configurationFailure
             ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} could not start ({reason}); the task is blocked until the configuration is fixed."
-            : block
-                ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and needs a human."
-                : $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is returned to the queue.";
+            : budgetExhausted
+                ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and is not retried because a retry would keep spending."
+                : block
+                    ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and needs a human."
+                    : $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is returned to the queue.";
 
         if (!string.IsNullOrWhiteSpace(outcome.Feedback))
         {
