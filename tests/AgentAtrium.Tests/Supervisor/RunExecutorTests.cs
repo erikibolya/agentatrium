@@ -1787,7 +1787,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Null(task.LeaseOwner);
 
         var agent = await verify.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
-        Assert.Equal(AgentState.Error, agent.State);
+        // A budget stop is a task stop, not an agent failure: the agent is free for other work.
+        Assert.Equal(AgentState.Idle, agent.State);
         Assert.Equal(0.01m, agent.CostToday);
 
         var projectLoop = await verify.ProjectLoops.AsNoTracking().SingleAsync();

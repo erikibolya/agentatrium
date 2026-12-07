@@ -710,7 +710,8 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Null(task.LeaseUntil);
 
         var agent = await ReadAgentAsync(graph.Agent.Id);
-        Assert.Equal(AgentState.Error, agent.State);
+        // A budget stop is a task stop, not an agent failure: the agent is free for other work.
+        Assert.Equal(AgentState.Idle, agent.State);
         Assert.Null(agent.CurrentTask);
         Assert.Equal(SeedCost + 1.25m, agent.CostToday);
 
