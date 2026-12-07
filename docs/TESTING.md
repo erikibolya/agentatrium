@@ -1187,11 +1187,13 @@ supervisor worker.
 | Real MCP handshake, server info and `tools/list` annotations | `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` | ✅ |
 | Missing/wrong bearer token refused before the transport | `McpServerTests.MissingOrWrongBearerToken_IsRefusedBeforeTheTransport` | ✅ |
 | No-token loopback preview boundary | `McpServerTests.NoTokenOnLoopback_UsesThePreviewBoundary` | ✅ |
-| Project/task filters, search, pagination, task acceptance and dependency detail | `McpServerTests.ProjectsAndTasks_ApplyFiltersSearchAndPagination` | ✅ |
+| Project/task filters (project, status, priority, role, parent, search), pagination, task acceptance and dependency detail | `McpServerTests.ProjectsAndTasks_ApplyFiltersSearchAndPagination` | ✅ |
 | Queue claimable/backoff/dependency/scope/exhausted/blocked/review/active groups | `McpServerTests.Queue_GroupsClaimableAndWaitStates` | ✅ |
-| Run filters, secret-field exclusion and event payload redaction | `McpServerTests.Runs_ApplyFiltersAndScrubEventPayloads` | ✅ |
+| Run filters, run/event pagination, secret-field exclusion and event payload redaction | `McpServerTests.Runs_ApplyFiltersAndScrubEventPayloads` | ✅ |
 | Agent roster with no token/permission fields; loop read creates no row | `McpServerTests.AgentsAndLoop_ReadPersistedState_AndCreatingNoLoopRowWritesNothing` | ✅ |
-| Persisted loop deadline, status and stop reason | `McpServerTests.Loop_ReturnsPersistedStopReasonAndDeadline` | ✅ |
+| Persisted loop deadline and status | `McpServerTests.Loop_ReturnsPersistedStopReasonAndDeadline` | ✅ |
+| Persisted loop stop reason and detail | `McpServerTests.Loop_ReturnsThePersistedStopReasonAndDetail` | ✅ |
+| Persisted task transition timeline with `since` filter and empty page | `McpServerTests.TaskTransitions_ReadThePersistedTimeline` | ✅ |
 | Board active/done/goals/agents/loop from the dashboard snapshot | `McpServerTests.Board_ExposesActiveDoneGoalsAgentsAndLoop` | ✅ |
 | Metrics throughput, durations, utilization and hiring projection | `McpServerTests.Metrics_ReturnThroughputDurationsUtilizationAndHiring` | ✅ |
 | Empty database returns empty pages and an empty board | `McpServerTests.EmptyDatabase_ReturnsEmptyPagesAndAnEmptyBoard` | ✅ |

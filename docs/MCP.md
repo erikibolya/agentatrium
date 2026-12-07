@@ -304,11 +304,13 @@ Limitations:
 | Real Streamable HTTP handshake, tools/list annotations and no mutation tool | `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` |
 | Auth refusal before the transport | `McpServerTests.MissingOrWrongBearerToken_IsRefusedBeforeTheTransport` |
 | Loopback preview boundary | `McpServerTests.NoTokenOnLoopback_UsesThePreviewBoundary` |
-| Project/task filters, search, pagination and task detail | `McpServerTests.ProjectsAndTasks_ApplyFiltersSearchAndPagination` |
+| Project/task filters (project, status, priority, role, parent, search), pagination and task detail | `McpServerTests.ProjectsAndTasks_ApplyFiltersSearchAndPagination` |
 | Queue categories, stop reason and dependency/scope waits | `McpServerTests.Queue_GroupsClaimableAndWaitStates` |
-| Run filters, secret exclusion and event redaction | `McpServerTests.Runs_ApplyFiltersAndScrubEventPayloads` |
+| Run filters, run/event pagination, secret exclusion and event redaction | `McpServerTests.Runs_ApplyFiltersAndScrubEventPayloads` |
 | Agent roster/no secrets and loop read without creating a row | `McpServerTests.AgentsAndLoop_ReadPersistedState_AndCreatingNoLoopRowWritesNothing` |
-| Persisted loop deadline and stop reason | `McpServerTests.Loop_ReturnsPersistedStopReasonAndDeadline` |
+| Persisted loop deadline and status | `McpServerTests.Loop_ReturnsPersistedStopReasonAndDeadline` |
+| Persisted loop stop reason and detail | `McpServerTests.Loop_ReturnsThePersistedStopReasonAndDetail` |
+| Persisted task transitions with a `since` filter | `McpServerTests.TaskTransitions_ReadThePersistedTimeline` |
 | Board active/done/goals/agents/loop | `McpServerTests.Board_ExposesActiveDoneGoalsAgentsAndLoop` |
 | Metrics through dashboard/run/task services | `McpServerTests.Metrics_ReturnThroughputDurationsUtilizationAndHiring` |
 | Empty/no-data state | `McpServerTests.EmptyDatabase_ReturnsEmptyPagesAndAnEmptyBoard` |

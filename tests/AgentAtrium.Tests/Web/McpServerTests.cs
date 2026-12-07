@@ -176,6 +176,35 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.DoesNotContain(
             tools,
             tool => tool.GetProperty("name").GetString() is "atrium_create_task" or "atrium_start_loop");
+
+        var tasksTool = Assert.Single(
+            tools,
+            tool => tool.GetProperty("name").GetString() == "atrium_list_tasks");
+        var schema = tasksTool.GetProperty("inputSchema");
+        Assert.Equal("object", schema.GetProperty("type").GetString());
+        var properties = schema.GetProperty("properties")
+            .EnumerateObject()
+            .Select(property => property.Name)
+            .ToArray();
+        foreach (var parameter in new[]
+                 {
+                     "projectId", "status", "priority", "role", "parentTaskId", "search", "limit", "offset"
+                 })
+        {
+            Assert.Contains(
+                properties,
+                name => string.Equals(name, parameter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var runEventsTool = Assert.Single(
+            tools,
+            tool => tool.GetProperty("name").GetString() == "atrium_list_run_events");
+        Assert.Contains(
+            runEventsTool.GetProperty("inputSchema")
+                .GetProperty("properties")
+                .EnumerateObject()
+                .Select(property => property.Name),
+            name => string.Equals(name, "type", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -274,6 +303,35 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Single(detail.GetProperty("dependsOn").EnumerateArray());
         Assert.Equal(seed.Claimable.Id, detail.GetProperty("dependsOn")[0].GetProperty("id").GetGuid());
         Assert.Equal("Ready", detail.GetProperty("dependsOn")[0].GetProperty("status").GetString());
+
+        var noMatches = await CallToolAsync(host.Client, "atrium_list_tasks", new
+        {
+            projectId = seed.Project.Id,
+            priority = 1
+        });
+        Assert.Equal(0, noMatches.GetProperty("total").GetInt32());
+
+        var priority = await CallToolAsync(host.Client, "atrium_list_tasks", new
+        {
+            projectId = seed.Project.Id,
+            priority = 2
+        });
+        Assert.True(priority.GetProperty("total").GetInt32() >= 2);
+        Assert.Contains(
+            priority.GetProperty("items").EnumerateArray(),
+            task => task.GetProperty("id").GetGuid() == seed.Goal.Id);
+
+        var roleName = detail.GetProperty("role").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(roleName));
+        var byRole = await CallToolAsync(host.Client, "atrium_list_tasks", new
+        {
+            projectId = seed.Project.Id,
+            role = roleName
+        });
+        Assert.True(byRole.GetProperty("total").GetInt32() >= 2);
+        Assert.All(
+            byRole.GetProperty("items").EnumerateArray(),
+            task => Assert.Equal(roleName, task.GetProperty("role").GetString()));
     }
 
     [Fact]
@@ -353,6 +411,37 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.DoesNotContain("hunter2", payload);
         Assert.DoesNotContain("abc.def.ghi", payload);
         Assert.DoesNotContain("should-not-leak", payload);
+
+        var runPage = await CallToolAsync(host.Client, "atrium_list_runs", new
+        {
+            projectId = seed.Project.Id,
+            limit = 2,
+            offset = 0
+        });
+        Assert.Equal(3, runPage.GetProperty("total").GetInt32());
+        Assert.Equal(2, runPage.GetProperty("items").GetArrayLength());
+        Assert.True(runPage.GetProperty("hasMore").GetBoolean());
+
+        var lastRun = await CallToolAsync(host.Client, "atrium_list_runs", new
+        {
+            projectId = seed.Project.Id,
+            limit = 2,
+            offset = 2
+        });
+        Assert.Equal(3, lastRun.GetProperty("total").GetInt32());
+        Assert.Single(lastRun.GetProperty("items").EnumerateArray());
+        Assert.False(lastRun.GetProperty("hasMore").GetBoolean());
+
+        var eventPage = await CallToolAsync(host.Client, "atrium_list_run_events", new
+        {
+            runId = seed.ReviewRun.Id,
+            limit = 1,
+            offset = 1
+        });
+        Assert.Equal(2, eventPage.GetProperty("total").GetInt32());
+        Assert.Single(eventPage.GetProperty("items").EnumerateArray());
+        Assert.Equal(1, eventPage.GetProperty("offset").GetInt32());
+        Assert.False(eventPage.GetProperty("hasMore").GetBoolean());
     }
 
     [Fact]
@@ -407,6 +496,66 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal("Running", loop.GetProperty("status").GetString());
         Assert.Equal(Now.AddHours(7), loop.GetProperty("deadlineAt").GetDateTimeOffset());
         Assert.Equal(seed.Project.Id, loop.GetProperty("projectId").GetGuid());
+    }
+
+    [Fact]
+    public async Task Loop_ReturnsThePersistedStopReasonAndDetail()
+    {
+        var seed = await SeedAsync();
+        await using (var db = Database.CreateDbContext())
+        {
+            db.ProjectLoops.Add(new ProjectLoop
+            {
+                ProjectId = seed.Project.Id,
+                Status = LoopStatus.Stopped,
+                StopReason = LoopStopReason.QueueEmpty,
+                StopDetail = "No claimable work remains.",
+                StartedAt = Now.AddHours(-2),
+                DeadlineAt = Now.AddHours(6),
+                UpdatedAt = Now.AddMinutes(-1),
+                UpdatedBy = ProjectLoopActors.Supervisor
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using var host = await AtriumMcpHost.StartAsync(Database, Token, Now);
+        var loop = await CallToolAsync(host.Client, "atrium_get_loop", new { projectId = seed.Project.Id });
+
+        Assert.Equal("Stopped", loop.GetProperty("status").GetString());
+        Assert.Equal("QueueEmpty", loop.GetProperty("stopReason").GetString());
+        Assert.Equal("No claimable work remains.", loop.GetProperty("stopDetail").GetString());
+        Assert.Equal(Now.AddHours(6), loop.GetProperty("deadlineAt").GetDateTimeOffset());
+    }
+
+    [Fact]
+    public async Task TaskTransitions_ReadThePersistedTimeline()
+    {
+        var seed = await SeedAsync();
+        await using var host = await AtriumMcpHost.StartAsync(Database, Token, Now);
+
+        var transitions = await CallToolAsync(host.Client, "atrium_list_task_transitions", new
+        {
+            projectId = seed.Project.Id
+        });
+
+        Assert.Equal(1, transitions.GetProperty("total").GetInt32());
+        var transition = transitions.GetProperty("items")[0];
+        Assert.Equal(seed.Review.Id, transition.GetProperty("taskId").GetGuid());
+        Assert.Equal(seed.ReviewRun.Id, transition.GetProperty("runId").GetGuid());
+        Assert.Equal("task.transitioned", transition.GetProperty("type").GetString());
+        Assert.Equal("Running", transition.GetProperty("from").GetString());
+        Assert.Equal("Review", transition.GetProperty("to").GetString());
+        Assert.Equal("supervisor", transition.GetProperty("actor").GetString());
+        Assert.Equal("ok", transition.GetProperty("detail").GetString());
+        Assert.Equal(1, transition.GetProperty("attempt").GetInt32());
+
+        var future = await CallToolAsync(host.Client, "atrium_list_task_transitions", new
+        {
+            projectId = seed.Project.Id,
+            since = Now.AddMinutes(1)
+        });
+        Assert.Equal(0, future.GetProperty("total").GetInt32());
+        Assert.Empty(future.GetProperty("items").EnumerateArray());
     }
 
     [Fact]
