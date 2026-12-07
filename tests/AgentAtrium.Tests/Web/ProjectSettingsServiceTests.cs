@@ -387,6 +387,8 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
                 provider.GetRequiredService<MetricsSettingsStore>(),
                 TimeProvider.System));
         services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectLifecycleService>(new UnavailableLifecycleService());
+        services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(new FakeJSRuntime());
         services.AddSingleton<NavigationManager>(new StubNavigationManager());
 
         await using var provider = services.BuildServiceProvider();
