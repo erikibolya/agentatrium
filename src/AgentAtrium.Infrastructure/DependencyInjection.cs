@@ -57,6 +57,7 @@ public static class DependencyInjection
             provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
             provider.GetRequiredService<TimeProvider>(),
             maxInfrastructureFailures));
+        services.AddSingleton<MaintenanceDrainStore>();
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
         services.AddSingleton<IRunEventSink, RunEventStore>();
         services.Configure<ReviewEvidenceOptions>(configuration.GetSection(ReviewEvidenceOptions.SectionName));

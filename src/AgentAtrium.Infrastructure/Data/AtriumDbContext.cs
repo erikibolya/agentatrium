@@ -24,6 +24,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<AutonomyProposal> AutonomyProposals => Set<AutonomyProposal>();
     public DbSet<AutonomyReport> AutonomyReports => Set<AutonomyReport>();
     public DbSet<AutonomyDecision> AutonomyDecisions => Set<AutonomyDecision>();
+    public DbSet<MaintenanceDrain> MaintenanceDrains => Set<MaintenanceDrain>();
 
     private static readonly JsonSerializerOptions DependsOnJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -405,6 +406,38 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Decisions)
                 .HasForeignKey(x => x.ProposalId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<MaintenanceDrain>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.State).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Actor).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.InstanceId).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.StartedAt).IsRequired();
+            entity.Property(x => x.DeadlineAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+            entity.Property(x => x.Message).HasMaxLength(2000);
+            entity.Property(x => x.ResumedBy).HasMaxLength(64);
+
+            // The status endpoint and the startup check read the newest row; this index keeps
+            // both cheap as drain history grows.
+            entity.HasIndex(x => new { x.StartedAt, x.Id })
+                .HasDatabaseName("ix_maintenance_drains_started");
+
+            var pausedProjectIds = new ValueConverter<List<Guid>, string>(
+                ids => JsonSerializer.Serialize(ids, DependsOnJsonOptions),
+                json => JsonSerializer.Deserialize<List<Guid>>(json, DependsOnJsonOptions) ?? new List<Guid>());
+            var pausedProjectIdsComparer = new ValueComparer<List<Guid>>(
+                (left, right) => left!.SequenceEqual(right!),
+                ids => ids.Aggregate(0, (hash, id) => HashCode.Combine(hash, id)),
+                ids => ids.ToList());
+
+            entity.Property(x => x.PausedProjectIds)
+                .HasColumnType("jsonb")
+                .HasConversion(pausedProjectIds, pausedProjectIdsComparer)
+                .IsRequired()
+                .HasDefaultValueSql("'[]'::jsonb");
         });
     }
 }
