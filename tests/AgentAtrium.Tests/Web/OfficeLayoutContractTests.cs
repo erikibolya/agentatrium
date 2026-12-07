@@ -386,6 +386,50 @@ public sealed class OfficeLayoutContractTests
             desk => desk.GetProperty("state").GetString() == "Meeting");
     }
 
+    /// <summary>
+    /// The renderer does not draw the room from the exported <c>MEETING_ROOM</c> constant; it places
+    /// the furniture from its own literals. Pin both the documented field and the literals the
+    /// canvas actually draws, so a moved room or a moved prop fails independently of the constant.
+    /// </summary>
+    [Fact]
+    public void MeetingRoom_FieldAndDrawnFurniture_MatchTheDocumentedCoordinates()
+    {
+        var geometry = ReadRepoFile("web/src/office-geometry.ts");
+        Assert.Contains(
+            "export const MEETING_ROOM: Rect = { x: 1040, y: 128, width: 400, height: 292 };",
+            geometry,
+            StringComparison.Ordinal);
+
+        var renderer = ReadRepoFile("web/src/office-pixel.ts");
+        var documentedFurniture = new (string Name, int X, int Y)[]
+        {
+            ("whiteboard", 1140, 150),
+            ("meeting-table", 1160, 290),
+            ("plant", 1080, 290),
+            ("plant", 1370, 240)
+        };
+
+        foreach (var (name, x, y) in documentedFurniture)
+        {
+            Assert.Contains(
+                $"{{ name: \"{name}\", x: {x}, y: {y} }}",
+                renderer,
+                StringComparison.Ordinal);
+            Assert.InRange(x, 1040, 1439);
+            Assert.InRange(y, 128, 419);
+        }
+
+        Assert.Contains(
+            "label(scene, \"MEETING · DECORATION\", 1262, 140, 9,",
+            renderer,
+            StringComparison.Ordinal);
+
+        // The desk field starts at y 430, below the room's y 128..420 field.
+        Assert.True(
+            GeometryConstant(geometry, "DESK_TOP") >= 420,
+            "the first desk row must stay below the meeting room");
+    }
+
     private static IReadOnlyList<AgentCard> OrderedAgents(
         int count,
         AgentState state = AgentState.Working) =>

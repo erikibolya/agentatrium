@@ -513,6 +513,15 @@ test("independent verification: the drawn meeting room and furniture match the d
 
   // The compact canvas literal lives at (1262, 140), docs/OFFICE_LAYOUT.md section 2.1.
   assert.match(OFFICE_PIXEL_SOURCE, /label\(scene, "MEETING · DECORATION", 1262, 140, 9,/);
+  assert.ok(
+    pointInRect(DOCUMENTED_MEETING_ROOM, 1262, 140),
+    "the meeting label must sit inside the documented room field"
+  );
+
+  // The room's whole field stays inside the 1440 x 810 canvas and above the desk field.
+  assert.ok(DOCUMENTED_MEETING_ROOM.x >= 0 && DOCUMENTED_MEETING_ROOM.y >= 128);
+  assert.ok(DOCUMENTED_MEETING_ROOM.x + DOCUMENTED_MEETING_ROOM.width <= DESIGN_WIDTH);
+  assert.ok(DOCUMENTED_MEETING_ROOM.y + DOCUMENTED_MEETING_ROOM.height <= 430);
 });
 
 test("independent verification: the seven documented ring rows are hard-coded, not read back", () => {

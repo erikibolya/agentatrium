@@ -54,7 +54,7 @@ Exit code `0`. The warnings are the existing `NU1900` private-feed warning and t
 ```
 $ dotnet test AgentAtrium.slnx --no-build --nologo
 ...
-Úspěšné!    - Neúspěšné:     0, Úspěšné:  1349, Přeskočeno:     0, Celkem:  1349, Doba trvání: 4 m 43 s - AgentAtrium.Tests.dll (net10.0)
+Úspěšné!    - Neúspěšné:     0, Úspěšné:  1350, Přeskočeno:     0, Celkem:  1350, Doba trvání: 4 m 50 s - AgentAtrium.Tests.dll (net10.0)
 ```
 
 Exit code `0`.
@@ -63,10 +63,10 @@ Exit code `0`.
 $ dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj --no-build --nologo \
     --filter "FullyQualifiedName~OfficeLayoutContractTests|FullyQualifiedName~ApprovalDeskRegressionTests"
 ...
-Úspěšné!    - Neúspěšné:     0, Úspěšné:    19, Přeskočeno:     0, Celkem:    19, Doba trvání: 168 ms - AgentAtrium.Tests.dll (net10.0)
+Úspěšné!    - Neúspěšné:     0, Úspěšné:    20, Přeskočeno:     0, Celkem:    20, Doba trvání: 186 ms - AgentAtrium.Tests.dll (net10.0)
 ```
 
-The 19 cases are the new tests in `OfficeLayoutContractTests` and `ApprovalDeskRegressionTests`.
+The 20 cases are the new tests in `OfficeLayoutContractTests` and `ApprovalDeskRegressionTests`.
 
 ## 2. Web build and browser geometry tests
 
@@ -114,6 +114,7 @@ and the no-invented-state rule.
 | `ApprovalDesk_PausedSnapshot_KeepsTheLastGoodCountWithoutALiveClaim` | A live snapshot with 3 review tasks, then a paused update, keeps `3`, sets `data-paused="true"` and the paused copy with the last-good time, and never renders `data-live="live"`. |
 | `EveryAgentState_RendersItsDocumentedLabelPoseAndRing` | The seven rows of `OFFICE_LAYOUT.md` 4.2 are hard-coded in the test (colour, shape/width/alpha fragments, chip label, glyph, pose). Seven agents, one per state, render the persisted state, the documented pose, the documented chip label and a ring legend row whose `data-ring-glyph`, `border-color`, uppercase label and shape/motion text match the hard-coded row; labels and glyphs are distinct, so state is never colour-only. |
 | `MeetingRoom_IsDecorationWithTheExactCopyAndNoMeetingOrApprovalState` | `OfficeFloor.MeetingRoom` is decoration-only, the exact accessible sentence and room legend are rendered, the payload has no meeting count/attendees/active state, no desk is the meeting room, and no state is `Meeting`. |
+| `MeetingRoom_FieldAndDrawnFurniture_MatchTheDocumentedCoordinates` | The `MEETING_ROOM` source literal is exactly `(1040, 128, 400, 292)`, and the renderer source draws the whiteboard, meeting table and both plants at the documented literals, all inside the room field, plus the `MEETING · DECORATION` label at `(1262, 140)`; the desk field starts below the room. |
 
 ### Approval-desk regression fence
 
@@ -168,7 +169,7 @@ Neúspěšné!  - Neúspěšné:     5, Úspěšné:     0, Přeskočeno:     0,
 
 The primary failure is the missing approval row: “The rendered office must contain one approval
 desk row.” The paused test fails on the missing `approval` payload property. The six-desk test also
-fails on the pre-change desk tag. The same four test methods pass on the delivered code (19 cases
+fails on the pre-change desk tag. The same four test methods pass on the delivered code (20 cases
 including theories).
 
 ## 5. Findings and limits
@@ -181,9 +182,18 @@ including theories).
   Node test reads the `STATE_RINGS` data. Neither derives its expected colour, shape, label or glyph
   from the helper it is checking, so a regression in a documented row fails.
 - **Meeting room is pinned where it is drawn.** The `MEETING_ROOM` constant is not used by the
-  canvas renderer, so the Node test asserts the hard-coded `(1040, 128, 400, 292)` field and also
-  reads `web/src/office-pixel.ts` to pin the four meeting-room furniture literals and the
-  `MEETING · DECORATION` label at `(1262, 140)` the renderer actually draws.
+  canvas renderer, so both the .NET test and the Node test assert the hard-coded
+  `(1040, 128, 400, 292)` field and also read `web/src/office-pixel.ts` to pin the four meeting-room
+  furniture literals and the `MEETING · DECORATION` label at `(1262, 140)` the renderer actually
+  draws. Each prop and the label are asserted to sit inside the documented field, and the desk field
+  is asserted to start below it.
+- **The independence was mutation-checked, not assumed.** Temporarily changing
+  `OfficeDisplay.StateRingColor(AgentState.Offline)` to `#000000` made
+  `EveryAgentState_RendersItsDocumentedLabelPoseAndRing` fail with
+  `Not found: "border-color:#64748b"`; temporarily moving the whiteboard literal to
+  `x: 1141` made the Node `drawn meeting room and furniture` case fail. Both mutations were reverted
+  and the source rebuilt before the green run above, which shows the tests fail on a wrong delivered
+  colour or position rather than comparing a helper to itself.
 - **Minor copy drift (not changed).** `OfficeFloor.MeetingRoom.Note` is
   `Decoration. Meeting room — decoration only. AgentAtrium does not schedule or record meetings.`
   and the rendered paragraph prefixes `MEETING room: `. It contains the exact documented sentence
