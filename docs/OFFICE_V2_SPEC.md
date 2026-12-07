@@ -636,8 +636,8 @@ that run's session. They never accept input and never send a prompt.
   no composer, no send button, no retry, no interrupt.
 - Cap each message at 8 KB in the view with `Show more`; cap the section at 100 messages; the full
   transcript remains on `/runs/{id}`.
-- Do not show raw user secrets that the page did not already show; the view is local/LAN and
-  read-only, and the M5 auth boundary still applies before any public exposure.
+- Do not show raw user secrets that the page did not already show; the view is read-only, requires
+  the first-party cookie session (`docs/AUTH.md`) and stays on the LAN/VPN.
 - Empty: `No transcript messages recorded.`
 
 #### Generated images

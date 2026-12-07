@@ -22,6 +22,70 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.Account", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AccessFailedCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)");
+
+                    b.Property<bool>("IsBootstrapAdmin")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<DateTimeOffset?>("LastLoginAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LockoutEnd")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("NormalizedEmail")
+                        .IsRequired()
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)");
+
+                    b.Property<DateTimeOffset?>("PasswordChangedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PasswordHash")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("SecurityStamp")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("NormalizedEmail")
+                        .IsUnique();
+
+                    b.ToTable("Accounts");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.AgentInstance", b =>
                 {
                     b.Property<Guid>("Id")
@@ -534,6 +598,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)");
 
+                    b.Property<Guid?>("OwnerAccountId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("RepoPath")
                         .IsRequired()
                         .HasMaxLength(1024)
@@ -571,6 +638,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasIndex("Name")
                         .IsUnique();
+
+                    b.HasIndex("OwnerAccountId");
 
                     b.ToTable("Projects");
                 });
@@ -852,6 +921,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<int>("MaxAttempts")
                         .HasColumnType("integer");
 
+                    b.Property<Guid?>("OwnerAccountId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("ParentTaskId")
                         .HasColumnType("uuid");
 
@@ -897,6 +969,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasIndex("AutonomySessionId");
 
                     b.HasIndex("ClaimedAgentId");
+
+                    b.HasIndex("OwnerAccountId");
 
                     b.HasIndex("ParentTaskId");
 
@@ -1129,7 +1203,14 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasForeignKey("DefaultWorkerId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("AgentAtrium.Core.Domain.Account", "OwnerAccount")
+                        .WithMany()
+                        .HasForeignKey("OwnerAccountId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("DefaultWorker");
+
+                    b.Navigation("OwnerAccount");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.ProjectLoop", b =>
@@ -1192,6 +1273,11 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasForeignKey("AutonomySessionId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("AgentAtrium.Core.Domain.Account", "OwnerAccount")
+                        .WithMany()
+                        .HasForeignKey("OwnerAccountId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("AgentAtrium.Core.Domain.TaskItem", "ParentTask")
                         .WithMany()
                         .HasForeignKey("ParentTaskId")
@@ -1211,6 +1297,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("AutonomyProposal");
 
                     b.Navigation("AutonomySession");
+
+                    b.Navigation("OwnerAccount");
 
                     b.Navigation("ParentTask");
 

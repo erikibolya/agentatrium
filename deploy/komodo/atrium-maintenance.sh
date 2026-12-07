@@ -22,6 +22,8 @@
 #   ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS wait for the new app, default 180
 #   ATRIUM_MAINTENANCE_POLL_SECONDS           status poll interval, default 5
 #   ATRIUM_MAINTENANCE_ACTOR                  actor recorded on the drain, default ci-deploy
+#   ATRIUM_MAINTENANCE_KEY                    deployment key sent in X-Atrium-Maintenance-Key
+#                                             (must match Maintenance:ApiKey in the app)
 #
 # Exit codes: 0 success, 2 unreachable/unconfigured, 3 drain denied/timed out.
 # The caller must fail closed: no restart unless this script exits 0.
@@ -105,6 +107,9 @@ request() {
   local args=()
   if [ -n "$body" ]; then
     args+=(--data-binary "$body")
+  fi
+  if [ -n "${ATRIUM_MAINTENANCE_KEY:-}" ]; then
+    args+=(--header "X-Atrium-Maintenance-Key: ${ATRIUM_MAINTENANCE_KEY}")
   fi
   code="$(curl \
     --silent --show-error \

@@ -33,7 +33,20 @@
         <a href="https://github.com/erikibolya/agentatrium" target="_blank" rel="noreferrer"
            data-testid="app-github"
            class="hidden rounded-xl border border-[#334155] px-3 py-2 text-xs text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">GitHub</a>
-        <div class="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[#334155] bg-[#172033] font-mono text-xs font-bold text-[#e2e8f0]">EI</div>
+        @if (User is not null)
+        {
+            <a href="/account"
+               data-testid="app-account"
+               title="Account"
+               class="flex shrink-0 items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-2 py-1.5 transition hover:border-[#38bdf8]/50">
+                <span class="grid h-7 w-7 place-items-center rounded-lg bg-[#38bdf8]/15 font-mono text-[10px] font-bold text-[#7dd3fc]">@Initials(User)</span>
+                <span data-testid="app-account-name" class="hidden max-w-28 truncate text-[11px] font-semibold text-[#e2e8f0] lg:block">@DisplayName(User)</span>
+            </a>
+        }
+        else
+        {
+            <a href="/login" data-testid="app-signin" class="rounded-xl border border-[#334155] px-3 py-2 text-xs text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Sign in</a>
+        }
     </div>
 </header>
 
@@ -62,4 +75,39 @@
     /// as before.
     /// </summary>
     [Parameter] public RenderFragment? Actions { get; set; }
+
+    /// <summary>Supplied by the app root. Rendering tests that do not provide it see the sign-in link.</summary>
+    [CascadingParameter] private Task<AuthenticationState>? AuthenticationState { get; set; }
+
+    private ClaimsPrincipal? User { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (AuthenticationState is null)
+        {
+            return;
+        }
+
+        var state = await AuthenticationState;
+        User = state.User.Identity?.IsAuthenticated == true ? state.User : null;
+    }
+
+    private static string DisplayName(ClaimsPrincipal user) =>
+        user.FindFirst(AtriumClaimTypes.DisplayName)?.Value
+        ?? user.Identity?.Name
+        ?? "Account";
+
+    private static string Initials(ClaimsPrincipal user)
+    {
+        var name = DisplayName(user).Trim();
+        if (name.Length == 0)
+        {
+            return "?";
+        }
+
+        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length > 1
+            ? string.Concat(char.ToUpperInvariant(parts[0][0]), char.ToUpperInvariant(parts[^1][0]))
+            : name[..Math.Min(2, name.Length)].ToUpperInvariant();
+    }
 }

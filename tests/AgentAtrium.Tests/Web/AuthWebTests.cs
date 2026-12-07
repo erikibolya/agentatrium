@@ -1,0 +1,336 @@
+using System.Net;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Infrastructure.Security;
+using AgentAtrium.Tests.Database;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// Exercises the real HTTP forms, cookie lifecycle and authorization boundary. The factory keeps
+/// the app's authentication wiring and the test database, but removes the external-work workers.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
+{
+    private const string Password = "Atrium-Valid-Password-1!";
+    private const string NewPassword = "Atrium-New-Password-2!";
+
+    private readonly PostgresFixture _fixture = fixture;
+    private AtriumWebFactory _factory = null!;
+    private HttpClient _client = null!;
+
+    public async Task InitializeAsync()
+    {
+        _factory = new AtriumWebFactory(_fixture.ConnectionString);
+        _client = _factory.CreateNoRedirectClient();
+        await _fixture.ResetAsync();
+    }
+
+    public Task DisposeAsync()
+    {
+        _client.Dispose();
+        _factory.Dispose();
+        return Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets()
+    {
+        var app = await _client.GetAsync("/projects");
+        Assert.Equal(HttpStatusCode.Redirect, app.StatusCode);
+        Assert.StartsWith("/login?returnUrl=", app.Headers.Location!.ToString());
+
+        var api = await _client.GetAsync($"/api/loop/{Guid.NewGuid()}");
+        Assert.Equal(HttpStatusCode.Unauthorized, api.StatusCode);
+
+        // The machine maintenance surface has its own deployment key; with no key configured
+        // every request is denied.
+        var maintenance = await _client.GetAsync("/api/maintenance/status");
+        Assert.Equal(HttpStatusCode.Unauthorized, maintenance.StatusCode);
+
+        var health = await _client.GetAsync("/api/health");
+        Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+
+        var login = await _client.GetAsync("/login");
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        Assert.Contains("data-testid=\"login-form\"", await login.Content.ReadAsStringAsync());
+
+        var register = await _client.GetAsync("/register");
+        Assert.Equal(HttpStatusCode.OK, register.StatusCode);
+        Assert.Contains("data-testid=\"register-form\"", await register.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Register_ThroughTheRealForm_HashesPasswordCreatesUserAndLogoutClearsTheCookie()
+    {
+        var token = await AuthFormHelpers.GetTokenAsync(_client, "/register");
+        var response = await PostRegisterAsync(_client, token, "Ada Lovelace", "Ada@Example.COM", Password, Password);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal("/", response.Headers.Location!.ToString());
+
+        var account = await ReadAccountAsync("ada@example.com");
+        Assert.Equal("Ada Lovelace", account.DisplayName);
+        Assert.Equal("Ada@Example.COM", account.Email);
+        Assert.Equal("ada@example.com", account.NormalizedEmail);
+        Assert.Equal(AccountRole.User, account.Role);
+        Assert.False(account.IsBootstrapAdmin);
+        Assert.NotEqual(Password, account.PasswordHash);
+        Assert.DoesNotContain("Atrium-Valid", account.PasswordHash, StringComparison.Ordinal);
+        Assert.True(account.PasswordHash.Length > 40);
+
+        var authCookie = AuthCookieHeader(response);
+        Assert.NotNull(authCookie);
+        Assert.DoesNotContain("secure", authCookie, StringComparison.OrdinalIgnoreCase);
+        var accountPage = await _client.GetAsync("/account");
+        Assert.Equal(HttpStatusCode.OK, accountPage.StatusCode);
+        var accountHtml = await accountPage.Content.ReadAsStringAsync();
+        Assert.Contains("Ada@Example.COM", accountHtml);
+        Assert.Contains("User", accountHtml);
+
+        var logoutToken = AuthFormHelpers.ExtractToken(accountHtml);
+        var logout = await _client.PostAsync("/auth/logout", AuthFormHelpers.Form(logoutToken));
+        Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
+        Assert.Equal("/login?message=signedout", logout.Headers.Location!.ToString());
+
+        var after = await _client.GetAsync("/account");
+        Assert.Equal(HttpStatusCode.Redirect, after.StatusCode);
+        Assert.StartsWith("/login?returnUrl=", after.Headers.Location!.ToString());
+    }
+
+    [Fact]
+    public async Task DuplicateEmailAndWeakPassword_AreRejectedWithoutCreatingAnAccount()
+    {
+        var firstToken = await AuthFormHelpers.GetTokenAsync(_client, "/register");
+        var first = await PostRegisterAsync(
+            _client,
+            firstToken,
+            "Ada Lovelace",
+            "ada@example.com",
+            Password,
+            Password);
+        Assert.Equal(HttpStatusCode.Redirect, first.StatusCode);
+
+        using var duplicateClient = _factory.CreateNoRedirectClient();
+        var duplicateToken = await AuthFormHelpers.GetTokenAsync(duplicateClient, "/register");
+        var duplicate = await PostRegisterAsync(
+            duplicateClient,
+            duplicateToken,
+            "Another Ada",
+            "ADA@EXAMPLE.COM",
+            Password,
+            Password);
+
+        Assert.Equal(HttpStatusCode.Redirect, duplicate.StatusCode);
+        Assert.StartsWith("/register?error=duplicate", duplicate.Headers.Location!.ToString());
+
+        await using (var db = _fixture.CreateDbContext())
+        {
+            Assert.Equal(1, await db.Accounts.CountAsync());
+        }
+
+        var duplicatePage = await _client.GetAsync("/register?error=duplicate");
+        var duplicateHtml = WebUtility.HtmlDecode(await duplicatePage.Content.ReadAsStringAsync());
+        Assert.Contains("couldn't create an account", duplicateHtml, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("already exists", duplicateHtml, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("duplicate", duplicateHtml, StringComparison.OrdinalIgnoreCase);
+
+        using var weakClient = _factory.CreateNoRedirectClient();
+        var weakToken = await AuthFormHelpers.GetTokenAsync(weakClient, "/register");
+        var weak = await PostRegisterAsync(weakClient, weakToken, "Weak User", "weak@example.com", "Short1!", "Short1!");
+        Assert.Equal(HttpStatusCode.Redirect, weak.StatusCode);
+        Assert.StartsWith("/register?error=weak", weak.Headers.Location!.ToString());
+
+        await using (var db = _fixture.CreateDbContext())
+        {
+            Assert.Equal(1, await db.Accounts.CountAsync());
+        }
+    }
+
+    [Fact]
+    public async Task Login_HonoursRememberMeAndOnlyRedirectsToLocalReturnUrls()
+    {
+        await CreateAccountAsync("grace@example.com");
+        using var persistent = _factory.CreateNoRedirectClient();
+
+        var token = await AuthFormHelpers.GetTokenAsync(persistent, "/login");
+        var response = await PostLoginAsync(
+            persistent,
+            token,
+            "grace@example.com",
+            Password,
+            returnUrl: "https://evil.example/steal",
+            rememberMe: true);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal("/", response.Headers.Location!.ToString());
+        Assert.Contains(
+            "expires=",
+            AuthCookieHeader(response) ?? string.Empty,
+            StringComparison.OrdinalIgnoreCase);
+
+        using var session = _factory.CreateNoRedirectClient();
+        var sessionToken = await AuthFormHelpers.GetTokenAsync(session, "/login");
+        var local = await PostLoginAsync(
+            session,
+            sessionToken,
+            "grace@example.com",
+            Password,
+            returnUrl: "/projects",
+            rememberMe: false);
+        Assert.Equal(HttpStatusCode.Redirect, local.StatusCode);
+        Assert.Equal("/projects", local.Headers.Location!.ToString());
+        Assert.DoesNotContain(
+            "expires=",
+            AuthCookieHeader(local) ?? string.Empty,
+            StringComparison.OrdinalIgnoreCase);
+
+        using var protocolRelative = _factory.CreateNoRedirectClient();
+        var protocolToken = await AuthFormHelpers.GetTokenAsync(protocolRelative, "/login");
+        var hostile = await PostLoginAsync(
+            protocolRelative,
+            protocolToken,
+            "grace@example.com",
+            Password,
+            returnUrl: "//evil.example",
+            rememberMe: false);
+        Assert.Equal("/", hostile.Headers.Location!.ToString());
+    }
+
+    [Fact]
+    public async Task AuthForms_RequireAForgeryToken()
+    {
+        await CreateAccountAsync("no-csrf@example.com");
+
+        var missing = await _client.PostAsync(
+            "/auth/login",
+            AuthFormHelpers.Form(
+                token: null,
+                ("email", "no-csrf@example.com"),
+                ("password", Password)));
+
+        Assert.NotEqual(HttpStatusCode.OK, missing.StatusCode);
+        Assert.Null(AuthCookieHeader(missing));
+
+        var after = await _client.GetAsync("/account");
+        Assert.Equal(HttpStatusCode.Redirect, after.StatusCode);
+    }
+
+    [Fact]
+    public async Task PasswordChange_SignsOutEveryOtherSessionAndRotatesTheStamp()
+    {
+        await CreateAccountAsync("katherine@example.com");
+        var before = await ReadAccountAsync("katherine@example.com");
+
+        using var first = _factory.CreateNoRedirectClient();
+        using var second = _factory.CreateNoRedirectClient();
+        await LoginAsync(first, "katherine@example.com", Password);
+        await LoginAsync(second, "katherine@example.com", Password);
+
+        Assert.Equal(HttpStatusCode.OK, (await first.GetAsync("/account")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await second.GetAsync("/account")).StatusCode);
+
+        var accountHtml = await second.GetStringAsync("/account");
+        var changeToken = AuthFormHelpers.ExtractToken(accountHtml);
+        var changed = await second.PostAsync(
+            "/auth/password/change",
+            AuthFormHelpers.Form(
+                changeToken,
+                ("currentPassword", Password),
+                ("newPassword", NewPassword),
+                ("confirmNewPassword", NewPassword)));
+
+        Assert.Equal(HttpStatusCode.Redirect, changed.StatusCode);
+        Assert.Equal("/login?message=password-changed", changed.Headers.Location!.ToString());
+
+        // The first browser still holds a completed cookie, but the stamp no longer matches.
+        var firstAfter = await first.GetAsync("/account");
+        Assert.Equal(HttpStatusCode.Redirect, firstAfter.StatusCode);
+        Assert.StartsWith("/login?returnUrl=", firstAfter.Headers.Location!.ToString());
+        Assert.Contains("expired=1", firstAfter.Headers.Location!.ToString());
+
+        var after = await ReadAccountAsync("katherine@example.com");
+        Assert.NotEqual(before.SecurityStamp, after.SecurityStamp);
+        Assert.NotNull(after.PasswordChangedAt);
+
+        using var oldPassword = _factory.CreateNoRedirectClient();
+        var oldToken = await AuthFormHelpers.GetTokenAsync(oldPassword, "/login");
+        var oldLogin = await PostLoginAsync(oldPassword, oldToken, "katherine@example.com", Password);
+        Assert.StartsWith("/login?error=invalid", oldLogin.Headers.Location!.ToString());
+
+        using var newPasswordClient = _factory.CreateNoRedirectClient();
+        var newToken = await AuthFormHelpers.GetTokenAsync(newPasswordClient, "/login");
+        var newLogin = await PostLoginAsync(newPasswordClient, newToken, "katherine@example.com", NewPassword);
+        Assert.Equal(HttpStatusCode.Redirect, newLogin.StatusCode);
+        Assert.Equal("/", newLogin.Headers.Location!.ToString());
+    }
+
+    private async Task<Account> CreateAccountAsync(string email)
+    {
+        var accounts = _factory.Services.GetRequiredService<AccountManager>();
+        var result = await accounts.RegisterAsync("Test User", email, Password, Password);
+        Assert.Equal(RegistrationStatus.Success, result.Status);
+        return result.Account!;
+    }
+
+    private async Task LoginAsync(HttpClient client, string email, string password)
+    {
+        var token = await AuthFormHelpers.GetTokenAsync(client, "/login");
+        var response = await PostLoginAsync(client, token, email, password);
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal("/", response.Headers.Location!.ToString());
+    }
+
+    private async Task<Account> ReadAccountAsync(string normalizedEmail)
+    {
+        await using var db = _fixture.CreateDbContext();
+        return await db.Accounts.AsNoTracking()
+            .SingleAsync(account => account.NormalizedEmail == normalizedEmail);
+    }
+
+    private static Task<HttpResponseMessage> PostRegisterAsync(
+        HttpClient client,
+        string token,
+        string displayName,
+        string email,
+        string password,
+        string confirmPassword) =>
+        client.PostAsync(
+            "/auth/register",
+            AuthFormHelpers.Form(
+                token,
+                ("displayName", displayName),
+                ("email", email),
+                ("password", password),
+                ("confirmPassword", confirmPassword),
+                ("returnUrl", "/")));
+
+    private static Task<HttpResponseMessage> PostLoginAsync(
+        HttpClient client,
+        string token,
+        string email,
+        string password,
+        string returnUrl = "/",
+        bool rememberMe = false) =>
+        client.PostAsync(
+            "/auth/login",
+            AuthFormHelpers.Form(
+                token,
+                ("email", email),
+                ("password", password),
+                ("returnUrl", returnUrl),
+                ("rememberMe", rememberMe ? "true" : "false")));
+
+    private static string? AuthCookieHeader(HttpResponseMessage response)
+    {
+        if (!response.Headers.TryGetValues("Set-Cookie", out var values))
+        {
+            return null;
+        }
+
+        return values.FirstOrDefault(value =>
+            value.StartsWith("atrium.auth=", StringComparison.OrdinalIgnoreCase));
+    }
+}

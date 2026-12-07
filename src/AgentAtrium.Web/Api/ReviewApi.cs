@@ -132,8 +132,8 @@ public sealed record ReviewResponse(
 public sealed record ReviewErrorResponse(string Error, string Message);
 
 /// <summary>
-/// The review HTTP surface. There is no authentication in M3: like the loop API, it is a
-/// local/LAN control surface and must not be exposed publicly before the M5 auth boundary.
+/// The review HTTP surface. Like the loop API it is protected by the first-party cookie gate; an
+/// anonymous call returns 401 before the handler runs.
 /// </summary>
 public static class ReviewApi
 {

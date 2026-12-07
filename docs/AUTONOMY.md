@@ -914,11 +914,11 @@ with the server key; it cannot override the target.
 
 ## 9. API surface
 
-All endpoints are under `/api/autonomy`, return JSON, use the app's existing error envelope and are
-unauthenticated local/LAN control surfaces until the M5 auth boundary, like `/api/loop` and
-`/api/runs/{id}/review`. They must not be exposed publicly before auth. Mutations require an
-explicit actor; the API always records `human` for these endpoints. An agent token, worker token or
-supervisor caller cannot call a decision endpoint.
+All endpoints are under `/api/autonomy`, return JSON, use the app's existing error envelope and
+follow the first-party cookie boundary like `/api/loop` and `/api/runs/{id}/review`: an anonymous
+API call returns `401`. See `docs/AUTH.md`. Mutations require an explicit actor; the API always
+records `human` for these endpoints. An agent token, worker token or supervisor caller cannot call
+a decision endpoint.
 
 ### 9.1 Endpoints
 
@@ -1362,8 +1362,8 @@ when at least one screenshot was read.
 
 ### 11.5 HTTP surface
 
-Both routes are on the existing local/LAN control surface; they have no authentication and must not
-be published publicly before the M5 auth boundary.
+Both routes follow the first-party cookie boundary; an anonymous API call returns `401`. See
+`docs/AUTH.md`.
 
 | Route | Result |
 |---|---|

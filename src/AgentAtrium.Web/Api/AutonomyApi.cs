@@ -4,8 +4,9 @@ using AgentAtrium.Supervisor;
 namespace AgentAtrium.Web.Api;
 
 /// <summary>
-/// HTTP surface for scheduled autonomy. The endpoints are local/LAN control only until the M5 auth
-/// boundary exists; they never change the project review mode.
+/// HTTP surface for scheduled autonomy. The HTTP gate protects every route here with the
+/// first-party cookie; an anonymous call returns 401 before the handler runs. These endpoints
+/// never change the project review mode.
 /// </summary>
 public static class AutonomyApi
 {

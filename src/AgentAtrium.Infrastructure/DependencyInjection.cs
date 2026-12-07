@@ -3,6 +3,7 @@ using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure.Autonomy;
@@ -12,6 +13,8 @@ using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.OpenCode;
 using AgentAtrium.Infrastructure.Processes;
+using AgentAtrium.Infrastructure.Security;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -104,6 +107,24 @@ public static class DependencyInjection
         services.AddHostedService<OpenCodeLiveProjectionService>();
 
         services.AddHostedService<DatabaseInitializer>();
+
+        // First-party accounts. The password hasher is ASP.NET Core Identity's PBKDF2 hasher; only
+        // the hash is persisted. Bootstrap runs after the migration/seed and creates the first
+        // admin only while the account table is empty.
+        services.AddOptions<AtriumSecurityOptions>()
+            .Bind(configuration.GetSection(AtriumSecurityOptions.SectionName))
+            .Validate(
+                options => options.SessionHours > 0 && options.RememberMeDays > 0,
+                "AgentAtrium:Security session and remember-me lifetimes must be positive.")
+            .Validate(
+                options => (!options.BootstrapAdmin.Enabled && !options.BootstrapAdmin.RecoveryEnabled)
+                    || (!string.IsNullOrWhiteSpace(options.BootstrapAdmin.Email)
+                        && !string.IsNullOrWhiteSpace(options.BootstrapAdmin.Password)),
+                "AgentAtrium:Security:BootstrapAdmin email and password are required when bootstrap or recovery is enabled.")
+            .ValidateOnStart();
+        services.TryAddSingleton<IPasswordHasher<Account>, PasswordHasher<Account>>();
+        services.AddSingleton<AccountManager>();
+        services.AddHostedService<AdminBootstrapService>();
 
         // Ends every autonomy session window in a durable report even when no caller reads it.
         // The sweep is idempotent, so a manual read or a future runner generating the same report

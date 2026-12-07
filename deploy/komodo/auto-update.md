@@ -88,7 +88,11 @@ paste them into a task report.
    gh secret set KOMODO_AUTO_UPDATE_WEBHOOK_URL --repo erikibolya/AgentAtrium
    gh secret set KOMODO_AUTO_UPDATE_WEBHOOK_SECRET --repo erikibolya/AgentAtrium
    gh secret set ATRIUM_MAINTENANCE_URL --repo erikibolya/AgentAtrium
+   gh secret set ATRIUM_MAINTENANCE_KEY --repo erikibolya/AgentAtrium
    ```
+
+   Set the same key in the app environment as `Maintenance__ApiKey`. The maintenance API returns
+   `401` without it; the CI drain fails closed.
 
    The UI equivalent is **Settings → Secrets and variables → Actions → New repository secret**.
 

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Security;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
@@ -8,6 +9,7 @@ namespace AgentAtrium.Infrastructure.Data;
 
 public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) : DbContext(options)
 {
+    public DbSet<Account> Accounts => Set<Account>();
     public DbSet<Project> Projects => Set<Project>();
     public DbSet<Role> Roles => Set<Role>();
     public DbSet<AgentInstance> Agents => Set<AgentInstance>();
@@ -29,6 +31,20 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<Account>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.DisplayName).HasMaxLength(AccountValidation.MaxDisplayNameLength).IsRequired();
+            entity.Property(x => x.Email).HasMaxLength(AccountValidation.MaxEmailLength).IsRequired();
+            entity.Property(x => x.NormalizedEmail).HasMaxLength(AccountValidation.MaxEmailLength).IsRequired();
+            entity.Property(x => x.PasswordHash).HasMaxLength(1024).IsRequired();
+            entity.Property(x => x.SecurityStamp).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.Role).HasConversion<string>().HasMaxLength(16).IsRequired();
+            entity.Property(x => x.IsBootstrapAdmin).HasDefaultValue(false);
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.HasIndex(x => x.NormalizedEmail).IsUnique();
+        });
+
         modelBuilder.Entity<Project>(entity =>
         {
             entity.HasKey(x => x.Id);
@@ -55,6 +71,12 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasIndex(x => x.ArchivedAt)
                 .HasDatabaseName("ix_projects_archived_at")
                 .HasFilter("\"ArchivedAt\" IS NULL");
+
+            entity.HasIndex(x => x.OwnerAccountId);
+            entity.HasOne(x => x.OwnerAccount)
+                .WithMany()
+                .HasForeignKey(x => x.OwnerAccountId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<Role>(entity =>
@@ -147,6 +169,12 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasOne(x => x.Role)
                 .WithMany()
                 .HasForeignKey(x => x.RoleId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasIndex(x => x.OwnerAccountId);
+            entity.HasOne(x => x.OwnerAccount)
+                .WithMany()
+                .HasForeignKey(x => x.OwnerAccountId)
                 .OnDelete(DeleteBehavior.SetNull);
 
             entity.HasIndex(x => x.AutonomySessionId);

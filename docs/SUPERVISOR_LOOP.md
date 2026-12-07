@@ -891,7 +891,7 @@ Source: `SupervisorLoop.cs` (`EvaluateStopConditionsAsync`), `ProjectLoopStore.c
 | Human approve only for a reviewer-approved latest succeeded `Review` run | `DecideAsync` checks task `Review`, latest run, `Succeeded`, reviewer `Approve`, commit/branch/worktree present, no existing decision; in `Human` mode this is the normal path, while `Autonomous` normally merges first but still accepts a human decision if the run is still in `Review` | `InvalidState`, `Conflict`, `ReviewPending`, `Validation`; no transition | `ReviewDecisionCoordinator.cs` |
 | Human reject requires feedback | Human rejection with empty feedback is rejected before any write | `Validation`; max 4 KB | `ReviewDecisionCoordinator.cs` |
 | Human/autonomous decisions are idempotent | Same decision repeated is a successful no-op; different decision is a conflict; approved decision may retry only the prune | `Conflict`; no second merge | `ReviewDecisionCoordinator.cs` |
-| Local/LAN only until M5 auth | `/api/loop/...`, `/api/runs/{id}/review[/decision]`, `/api/runs/{id}/evidence[/file]` and the board/run pages have no authentication in M2/M3; they are a local/LAN control surface | must not be exposed publicly; M5 auth boundary required | `LoopApi.cs`, `ReviewApi.cs`, `ReviewEvidenceApi.cs`, `README.md` |
+| Cookie boundary | `/api/loop/...`, `/api/runs/{id}/review[/decision]`, `/api/runs/{id}/evidence[/file]` and the board/run pages require a first-party cookie session | anonymous API calls return `401`; pages redirect to `/login`; see `docs/AUTH.md` | `LoopApi.cs`, `ReviewApi.cs`, `ReviewEvidenceApi.cs`, `README.md` |
 
 **Read-only is not an OS sandbox.** The reviewer's permissions come from the OpenCode role config;
 the worktree/HEAD check is the fallback. A malicious or misconfigured role that can write outside
@@ -1014,7 +1014,7 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
 | `src/AgentAtrium.Infrastructure/Data/Queue/DapperTaskQueue.cs` | `FOR UPDATE SKIP LOCKED` claim, lease, requeue, recovery |
 | `src/AgentAtrium.Infrastructure/Data/ProjectLoopStore.cs` | human loop transitions and `TryStopAsync` |
 | `src/AgentAtrium.Infrastructure/Git/GitWorktreeService.cs` | worktree, commit, merge, integration, prune |
-| `src/AgentAtrium.Web/Api/LoopApi.cs`, `ReviewApi.cs`, `ReviewEvidenceApi.cs` | unauthenticated local/LAN control surface |
+| `src/AgentAtrium.Web/Api/LoopApi.cs`, `ReviewApi.cs`, `ReviewEvidenceApi.cs` | cookie-protected control surface (`docs/AUTH.md`) |
 
 Relevant tests: `tests/AgentAtrium.Tests/Supervisor/SupervisorLoopTests.cs` (gates, queue-empty,
 budgets, repeated failure), `SupervisorPipelineTests.cs`, `SupervisorPoolTests.cs`,

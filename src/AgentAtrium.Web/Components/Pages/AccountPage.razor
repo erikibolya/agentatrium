@@ -1,0 +1,179 @@
+@page "/account"
+@using System.Security.Claims
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Core.Security
+@using AgentAtrium.Infrastructure.Security
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject AccountManager Accounts
+@inject NavigationManager Navigation
+
+<PageTitle>Account · AgentAtrium</PageTitle>
+
+<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased" data-testid="account-page">
+    <header class="flex shrink-0 items-center justify-between gap-3 border-b border-[#334155] bg-[#111827]/95 px-4 py-2.5 lg:px-6">
+        <a href="/" class="flex items-center gap-3">
+            <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
+            <div>
+                <p class="font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
+                <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Account</p>
+            </div>
+        </a>
+        <div class="flex items-center gap-2">
+            <a href="/" class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Back to board</a>
+            <a href="/projects" class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Projects</a>
+        </div>
+    </header>
+
+    <main class="mx-auto max-w-3xl space-y-4 p-4 lg:p-6">
+        @if (Feedback is not null)
+        {
+            <p data-testid="account-feedback" role="alert" class="rounded-xl border border-red-300/25 bg-red-300/[0.08] px-3 py-2 text-[12px] text-red-100">
+                @Feedback
+            </p>
+        }
+
+        @if (_account is null)
+        {
+            <p class="rounded-2xl border border-[#334155] bg-[#111827]/80 p-5 text-sm text-[#94a3b8]">Loading your account…</p>
+        }
+        else
+        {
+            <section data-testid="account-profile" class="rounded-3xl border border-[#334155] bg-[#111827]/80 p-5 lg:p-6">
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-[#38bdf8]">Profile</p>
+                <h1 class="mt-2 text-2xl font-semibold text-white">@_account.DisplayName</h1>
+                <div class="mt-4 grid gap-3 sm:grid-cols-2">
+                    <div>
+                        <p class="text-[10px] uppercase tracking-[0.16em] text-[#64748b]">Email</p>
+                        <p data-testid="account-email" class="mt-1 text-sm text-[#e2e8f0]">@_account.Email</p>
+                    </div>
+                    <div>
+                        <p class="text-[10px] uppercase tracking-[0.16em] text-[#64748b]">Role</p>
+                        <p data-testid="account-role" class="mt-1 text-sm text-[#e2e8f0]">@RoleLabel</p>
+                    </div>
+                    <div>
+                        <p class="text-[10px] uppercase tracking-[0.16em] text-[#64748b]">Created</p>
+                        <p class="mt-1 text-sm text-[#94a3b8]">@_account.CreatedAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm 'UTC'")</p>
+                    </div>
+                    <div>
+                        <p class="text-[10px] uppercase tracking-[0.16em] text-[#64748b]">Last sign-in</p>
+                        <p class="mt-1 text-sm text-[#94a3b8]">@LastSignIn</p>
+                    </div>
+                </div>
+                @if (_account.IsBootstrapAdmin)
+                {
+                    <p data-testid="account-bootstrap-badge" class="mt-4 inline-flex rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.14em] text-[#7dd3fc]">
+                        Bootstrap administrator · owns pre-auth projects
+                    </p>
+                }
+            </section>
+
+            <section data-testid="account-password" class="rounded-3xl border border-[#334155] bg-[#111827]/80 p-5 lg:p-6">
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-[#38bdf8]">Password</p>
+                <h2 class="mt-2 text-lg font-semibold text-white">Change password</h2>
+                <p class="mt-1 text-[12px] leading-5 text-[#94a3b8]">
+                    Changing the password reissues the account security stamp and signs out every device,
+                    including this one.
+                </p>
+                <p class="mt-3 rounded-xl border border-[#334155] bg-[#0b1120]/60 px-3 py-2 text-[11px] leading-5 text-[#94a3b8]">
+                    @AtriumPasswordPolicy.Description
+                </p>
+
+                <form method="post" action="/auth/password/change" data-testid="account-password-form" class="mt-4 space-y-3">
+                    <AntiforgeryToken />
+                    <label class="block">
+                        <span class="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#94a3b8]">Current password</span>
+                        <input data-testid="account-current-password"
+                               name="currentPassword"
+                               type="password"
+                               autocomplete="current-password"
+                               required
+                               class="mt-1 w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-sm text-white outline-none transition focus:border-[#38bdf8]" />
+                    </label>
+                    <label class="block">
+                        <span class="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#94a3b8]">New password</span>
+                        <input data-testid="account-new-password"
+                               name="newPassword"
+                               type="password"
+                               autocomplete="new-password"
+                               required
+                               class="mt-1 w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-sm text-white outline-none transition focus:border-[#38bdf8]" />
+                    </label>
+                    <label class="block">
+                        <span class="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#94a3b8]">Confirm new password</span>
+                        <input data-testid="account-confirm-password"
+                               name="confirmNewPassword"
+                               type="password"
+                               autocomplete="new-password"
+                               required
+                               class="mt-1 w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-sm text-white outline-none transition focus:border-[#38bdf8]" />
+                    </label>
+                    <button type="submit"
+                            data-testid="account-password-submit"
+                            class="rounded-xl bg-[#38bdf8] px-4 py-2 text-sm font-semibold text-[#0b1120] transition hover:bg-[#7dd3fc]">
+                        Change password
+                    </button>
+                </form>
+            </section>
+
+            <section data-testid="account-sessions" class="rounded-3xl border border-[#334155] bg-[#111827]/80 p-5 lg:p-6">
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-[#38bdf8]">Sessions</p>
+                <h2 class="mt-2 text-lg font-semibold text-white">Sign out</h2>
+                <p class="mt-1 text-[12px] leading-5 text-[#94a3b8]">
+                    Sign out of this browser, or invalidate the security stamp on every device.
+                </p>
+                <div class="mt-4 flex flex-wrap items-center gap-2">
+                    <form method="post" action="/auth/logout" data-testid="account-signout-form">
+                        <AntiforgeryToken />
+                        <button type="submit" data-testid="account-signout" class="rounded-xl border border-[#334155] px-4 py-2 text-sm font-semibold text-[#cbd5e1] transition hover:border-[#38bdf8]/50 hover:text-white">
+                            Sign out
+                        </button>
+                    </form>
+                    <form method="post" action="/auth/sign-out-everywhere" data-testid="account-signout-everywhere-form">
+                        <AntiforgeryToken />
+                        <button type="submit" data-testid="account-signout-everywhere" class="rounded-xl border border-[#f87171]/30 px-4 py-2 text-sm font-semibold text-[#fecaca] transition hover:border-[#f87171]/60 hover:text-white">
+                            Sign out everywhere
+                        </button>
+                    </form>
+                </div>
+            </section>
+        }
+    </main>
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "error")]
+    public string? Error { get; set; }
+
+    private Account? _account;
+
+    private string RoleLabel => _account?.Role == AccountRole.Admin ? "Administrator" : "User";
+
+    private string LastSignIn => _account?.LastLoginAt is { } last
+        ? last.UtcDateTime.ToString("yyyy-MM-dd HH:mm 'UTC'")
+        : "This is the first sign-in";
+
+    private string? Feedback => Error switch
+    {
+        "antiforgery" => "The form expired. Try again.",
+        "current-password" => "The current password is incorrect.",
+        "password-policy" => "The new password does not meet the policy.",
+        _ => null
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        var idValue = state.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!Guid.TryParse(idValue, out var accountId))
+        {
+            Navigation.NavigateTo("/login?expired=1", forceLoad: true);
+            return;
+        }
+
+        _account = await Accounts.FindByIdAsync(accountId);
+        if (_account is null)
+        {
+            Navigation.NavigateTo("/login?expired=1", forceLoad: true);
+        }
+    }
+}

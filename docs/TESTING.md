@@ -1255,3 +1255,35 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Settings Danger zone and typed confirmation | Render `/settings/{projectId}`, open Delete and type a wrong then the exact name | The Danger zone renders Archive/Restore/Delete and the human-only note; the delete dialog renders the name input and required replacement picker; a wrong name renders the mismatch and changes no row; the exact name without a replacement is refused; with a replacement the target rows are gone and the archived replacement is active (`ProjectLifecycleAcceptanceTests.ProjectSettings_DeleteRequiresTheExactNameAndAReplacementForTheLastActiveProject`, `ProjectSettings_DeleteNameMismatchChangesNothing`) |
 | Settings delete blocker | Delete a project with an active run from the rendered dialog | The rendered alert names the offending run id and task title; the project, agents, tasks, runs and other project are unchanged (`ProjectLifecycleAcceptanceTests.ProjectSettings_DeleteWithAnActiveRunIsRefusedInTheRenderedDialog`) |
 | Lifecycle cleanup and orphan audit | Seed a parent/child pair, two runs, events, approvals, loops, a real worktree/branch and evidence/intake; archive, restore, then delete | Archive keeps every row and file; Restore returns the project; an active run and live lease are refused with the run/task name; the confirmed delete removes every `Projects`, `Agents`, `TaskItems`, `Runs`, `RunEvents`, `Approvals` and `ProjectLoops` row, the worktree, `atrium/<taskId>` branch and evidence/intake folders; the checkout, `.git`, README and the other project stay; the SQL/filesystem orphan audit returns zero (`ProjectLifecycleCleanupTests.Archive_StopsTheLoopHidesTheProjectAndKeepsEveryRowAndFile_ThenRestoreReturnsIt`, `Delete_RefusesAnActiveRunAndALiveLease_ThenCleanupRemovesTheProject`, `Delete_RemovesEveryRowAndArtifactLeavesTheCheckoutAndOtherProject_AndOrphanAuditIsZero`, `Delete_LastActiveProject_IsRefusedWithoutReplacementAndSucceedsWithOne`) |
+
+## 4. Authentication and session foundation
+
+The real HTTP host is exercised with `Microsoft.AspNetCore.Mvc.Testing` in
+`AuthWebTests`. The test factory (`AtriumWebFactory`) keeps the migration/seed and bootstrap hosted
+services, points the host at the collection database and removes the supervisor, OpenCode and
+autonomy workers. The tests do not call component methods directly: they GET the rendered page,
+extract the real `__RequestVerificationToken` field, POST the form and use the cookie container.
+
+| Feature | Test | Status |
+|---|---|---|
+| Anonymous pages redirect and anonymous APIs return 401 | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` | ✅ |
+| Registration renders, posts the real form and stores a user with a password hash | `AuthWebTests.Register_ThroughTheRealForm_HashesPasswordCreatesUserAndLogoutClearsTheCookie` | ✅ |
+| Duplicate email is non-enumerating and weak passwords create no account | `AuthWebTests.DuplicateEmailAndWeakPassword_AreRejectedWithoutCreatingAnAccount` | ✅ |
+| Remember-me sets a persistent cookie; safe local return URLs only | `AuthWebTests.Login_HonoursRememberMeAndOnlyRedirectsToLocalReturnUrls` | ✅ |
+| Auth forms reject a request without an antiforgery token | `AuthWebTests.AuthForms_RequireAForgeryToken` | ✅ |
+| Password change rotates the stamp and signs out every other browser | `AuthWebTests.PasswordChange_SignsOutEveryOtherSessionAndRotatesTheStamp` | ✅ |
+| Registration hashes the password and starts as `User` | `AccountManagerTests.Register_HashesPasswordAndCreatesANormalUser` | ✅ |
+| Duplicate normalized email and weak passwords are rejected | `AccountManagerTests.Register_RejectsDuplicateNormalizedEmailAndWeakPasswords` | ✅ |
+| Five failures persist a lockout and block the correct password | `AccountManagerTests.Authenticate_LocksTheAccountAfterRepeatedFailures` | ✅ |
+| Unknown email and wrong password return the same status | `AccountManagerTests.Authenticate_ReturnsTheSameStatusForAnUnknownEmailAndAWrongPassword` | ✅ |
+| Password change replaces the old password and rotates the stamp | `AccountManagerTests.ChangePassword_RotatesTheStampAndReplacesTheOldPassword` | ✅ |
+| Sign-out-everywhere rotates the stamp | `AccountManagerTests.RotateSecurityStamp_InvalidatesEveryExistingCookieStamp` | ✅ |
+| First boot creates one Admin and assigns existing project/task ownership | `AdminBootstrapTests.Bootstrap_CreatesExactlyOneAdminAndAssignsExistingProjectAndTask` | ✅ |
+| Bootstrap cannot create a second Admin; open registration stays `User` | `AdminBootstrapTests.Bootstrap_CannotCreateASecondAdminAndOpenRegistrationStaysAUser` | ✅ |
+| Recovery promotes/resets an existing account without creating another | `AdminBootstrapTests.Recovery_PromotesAnExistingAccountAndRotatesItsCredentialsWithoutCreatingAnother` | ✅ |
+| Disabled bootstrap leaves the account table empty | `AdminBootstrapTests.DisabledBootstrap_LeavesTheAccountTableEmpty` | ✅ |
+| Account migration preserves old project/task rows and bootstrap assigns ownership | `AccountMigrationTests.AccountMigration_PreservesExistingProjectsAndTasksAndBootstrapAssignsOwnership` | ✅ |
+| Machine maintenance surface returns 401 without its deployment key | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` and `MaintenanceApiTests` | ✅ |
+
+See `docs/AUTH.md` for the password policy, cookie settings, bootstrap/recovery runbook and the
+anonymous allowlist.

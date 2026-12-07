@@ -130,10 +130,12 @@ Do this once, in order:
 3. Verify the endpoint and the configuration:
 
    ```bash
-   curl -fsS "$ATRIUM_MAINTENANCE_URL/api/maintenance/status"
+   curl -fsS "$ATRIUM_MAINTENANCE_URL/api/maintenance/status" \
+     -H "X-Atrium-Maintenance-Key: $ATRIUM_MAINTENANCE_KEY"
    ```
 
-   `200` with a JSON report means the bootstrap is complete.
+   `200` with a JSON report means the bootstrap is complete. A `401` means the app key and the
+   GitHub secret do not match.
 4. Set `ATRIUM_MAINTENANCE_ENABLED` back to `true` (or delete it) and set
    `ATRIUM_MAINTENANCE_URL`. From then on the gate is mandatory.
 
@@ -150,13 +152,19 @@ script warns that a restart can lose a live agent turn. Do not use it in normal 
 | `ATRIUM_MAINTENANCE_TIMEOUT_SECONDS` | repository **variable** | Optional drain budget override. |
 | `ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS` | repository **variable** | Optional wait for the new app to report `Resumed`. |
 | `ATRIUM_MAINTENANCE_ENABLED` | repository **variable** | `false` disables the gate. Bootstrap only. |
+| `ATRIUM_MAINTENANCE_KEY` | GitHub Actions **secret** | Deployment key sent as `X-Atrium-Maintenance-Key`; must equal the app's `Maintenance__ApiKey`. |
 | `KOMODO_AUTO_UPDATE_WEBHOOK_URL` / `_SECRET` | GitHub Actions **secrets** | The signed Komodo trigger. |
 
-The runner must be able to reach `ATRIUM_MAINTENANCE_URL`. The maintenance API is unauthenticated,
-so do not expose it to the public internet: use a self-hosted runner on the same LAN/VPN as the app,
-or run the gate from a Holly/Komodo procedure through `gated-deploy.sh`. A GitHub-hosted runner
-cannot reach a LAN-only URL; in that setup the drain step fails closed and no image is published
-until the gate moves to Holly. The same reachability applies to `wait-resumed`.
+The maintenance API returns `401` without the deployment key. Set the same random value in the app
+environment as `Maintenance__ApiKey` and in GitHub Actions as `ATRIUM_MAINTENANCE_KEY`. The CI
+scripts send it on every request. Without the key the drain fails closed and no image is published.
+
+The runner must be able to reach `ATRIUM_MAINTENANCE_URL`. The maintenance API is a machine surface
+with its own key, not a browser session; do not expose it to the public internet without the key and
+network protection. Use a self-hosted runner on the same LAN/VPN as the app, or run the gate from a
+Holly/Komodo procedure through `gated-deploy.sh`. A GitHub-hosted runner cannot reach a LAN-only URL;
+in that setup the drain step fails closed and no image is published until the gate moves to Holly.
+The same reachability applies to `wait-resumed`.
 
 Set the URL without a trailing slash and without credentials:
 
@@ -218,13 +226,14 @@ wait for the new app to resume.
 ## Manual operations
 
 ```bash
-curl -fsS "$ATRIUM_MAINTENANCE_URL/api/maintenance/status"
+KEY_HEADER="X-Atrium-Maintenance-Key: $ATRIUM_MAINTENANCE_KEY"
+curl -fsS "$ATRIUM_MAINTENANCE_URL/api/maintenance/status" -H "$KEY_HEADER"
 curl -fsS -X POST "$ATRIUM_MAINTENANCE_URL/api/maintenance/drain" \
-  -H 'Content-Type: application/json' \
+  -H "$KEY_HEADER" -H 'Content-Type: application/json' \
   -d '{"actor":"human","timeoutSeconds":300,"wait":false}'
 # then poll status; abort if you are not deploying
 curl -fsS -X POST "$ATRIUM_MAINTENANCE_URL/api/maintenance/abort" \
-  -H 'Content-Type: application/json' -d '{"actor":"human"}'
+  -H "$KEY_HEADER" -H 'Content-Type: application/json' -d '{"actor":"human"}'
 ```
 
 The report is the source of truth: `activeRunCount` and `reviewerSessionCount` are live reads, not

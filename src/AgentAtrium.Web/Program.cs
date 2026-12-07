@@ -1,20 +1,145 @@
+using System.Security.Claims;
+using System.Threading.RateLimiting;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Security;
 using AgentAtrium.Core.Worktrees;
 using AgentAtrium.Infrastructure;
 using AgentAtrium.Infrastructure.Git;
 using AgentAtrium.Infrastructure.Processes;
+using AgentAtrium.Infrastructure.Security;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Api;
 using AgentAtrium.Web.Components;
 using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
+builder.Services.AddCascadingAuthenticationState();
+builder.Services.AddAuthorization(options =>
+{
+    // Anything that reaches the authorization middleware without an explicit policy needs a
+    // signed-in account. The public auth pages, health probe and static assets are skipped by the
+    // path boundary below instead of being marked anonymous one endpoint at a time.
+    options.FallbackPolicy = new AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .Build();
+});
+
+var securityOptions = builder.Configuration
+    .GetSection(AtriumSecurityOptions.SectionName)
+    .Get<AtriumSecurityOptions>() ?? new AtriumSecurityOptions();
+var secureCookiePolicy = securityOptions.RequireSecureCookie && !builder.Environment.IsDevelopment()
+    ? CookieSecurePolicy.Always
+    : CookieSecurePolicy.SameAsRequest;
+
+builder.Services.AddAntiforgery(options =>
+{
+    options.Cookie.Name = "atrium.antiforgery";
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SameSite = SameSiteMode.Strict;
+    options.Cookie.SecurePolicy = secureCookiePolicy;
+    options.HeaderName = "X-CSRF-TOKEN";
+});
+
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
+    {
+        options.Cookie.Name = securityOptions.CookieName;
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        options.Cookie.SecurePolicy = secureCookiePolicy;
+        options.Cookie.IsEssential = true;
+        options.Cookie.Path = "/";
+        options.ExpireTimeSpan = TimeSpan.FromHours(Math.Max(1, securityOptions.SessionHours));
+        options.SlidingExpiration = true;
+        options.LoginPath = "/login";
+        options.LogoutPath = "/auth/logout";
+        options.AccessDeniedPath = "/login";
+        options.ReturnUrlParameter = "returnUrl";
+
+        options.Events = new CookieAuthenticationEvents
+        {
+            OnValidatePrincipal = async context =>
+            {
+                var accountIdValue = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+                var stamp = context.Principal?.FindFirstValue(AtriumClaimTypes.SecurityStamp);
+                var accounts = context.HttpContext.RequestServices.GetRequiredService<AccountManager>();
+
+                if (!Guid.TryParse(accountIdValue, out var accountId)
+                    || string.IsNullOrEmpty(stamp))
+                {
+                    context.RejectPrincipal();
+                    await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                    return;
+                }
+
+                var account = await accounts.FindByIdAsync(accountId, context.HttpContext.RequestAborted);
+                if (account is null || !string.Equals(account.SecurityStamp, stamp, StringComparison.Ordinal))
+                {
+                    // Password changes and sign-out-everywhere rotate the stamp, so every old
+                    // cookie stops working on its next request.
+                    context.RejectPrincipal();
+                    await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+                }
+            },
+            OnRedirectToLogin = context =>
+            {
+                if (context.Request.Path.StartsWithSegments("/api"))
+                {
+                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return Task.CompletedTask;
+                }
+
+                var requested = context.Request.Path.StartsWithSegments("/auth")
+                    ? "/account"
+                    : context.Request.PathBase + context.Request.Path + context.Request.QueryString;
+                var target = "/login?returnUrl=" + Uri.EscapeDataString(
+                    ReturnUrl.Normalize(requested, "/"));
+                if (context.Request.Cookies.ContainsKey(options.Cookie.Name))
+                {
+                    target += "&expired=1";
+                }
+
+                context.Response.Redirect(target);
+                return Task.CompletedTask;
+            },
+            OnRedirectToAccessDenied = context =>
+            {
+                if (context.Request.Path.StartsWithSegments("/api"))
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return Task.CompletedTask;
+                }
+
+                context.Response.Redirect("/login?error=access-denied");
+                return Task.CompletedTask;
+            }
+        };
+    });
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy(AtriumRateLimitPolicies.Auth, httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 20,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+});
 
 builder.Services.AddAtriumHttpsRedirection();
 builder.Services.AddAtriumInfrastructure(builder.Configuration);
@@ -74,39 +199,75 @@ if (!app.Environment.IsDevelopment())
         branch => branch.UseHttpsRedirection());
 }
 
-app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
+// The status-code re-execution page is a Blazor page and therefore needs a session. API callers
+// get their real status code and JSON body instead of an HTML re-execution.
+app.UseWhen(
+    context => !context.Request.Path.StartsWithSegments("/api"),
+    branch => branch.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true));
+
+app.UseAuthentication();
+
+// The allowlist is deliberately small and visible: login, registration, health and static assets
+// are the only places an anonymous request may reach. Machine endpoints (workers and the deploy
+// drain) are also allowed through because each validates its own credential and returns 401.
+app.Use(async (context, next) =>
+{
+    if (AtriumAuthPaths.AllowsAnonymous(context.Request.Path)
+        || context.User.Identity?.IsAuthenticated == true)
+    {
+        await next();
+        return;
+    }
+
+    if (context.Request.Path.StartsWithSegments("/api"))
+    {
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        return;
+    }
+
+    var requested = context.Request.Path.StartsWithSegments("/auth")
+        ? "/account"
+        : context.Request.PathBase + context.Request.Path + context.Request.QueryString;
+    var target = "/login?returnUrl=" + Uri.EscapeDataString(
+        ReturnUrl.Normalize(requested, "/"));
+    if (context.Request.Cookies.ContainsKey(securityOptions.CookieName))
+    {
+        target += "&expired=1";
+    }
+
+    context.Response.Redirect(target);
+});
+
+// Explicit UseAuthorization suppresses the framework's automatic global one and keeps the
+// endpoint metadata (RequireAuthorization / AllowAnonymous) consistent with the gate above.
+app.UseAuthorization();
+app.UseRateLimiter();
 app.UseAntiforgery();
 
-app.MapStaticAssets();
-app.MapGet("/api/health", () => Results.Ok(new { status = "ok", service = "agentatrium" }));
+app.MapStaticAssets().AllowAnonymous();
+app.MapGet("/api/health", () => Results.Ok(new { status = "ok", service = "agentatrium" }))
+    .AllowAnonymous();
 
-// Loop control is a local/LAN control surface in M2. There is no authentication yet, so do not
-// publish these endpoints to the internet before the M5 auth boundary exists.
+app.MapAuthApi();
+
+// All human-facing control surfaces require the cookie. The maintenance API is a machine surface
+// and checks its own deployment key; the worker API checks per-worker bearer tokens.
 app.MapLoopApi();
-
-// The deployment drain is called by the image deployer before a restart and by a new process at
-// startup. It pauses every project loop app-wide and reports the work that is still live.
 app.MapMaintenanceApi();
-
-// The review decision surface follows the same local/LAN rule: no app auth in M3, no public route.
 app.MapReviewApi();
-
-// Screenshot evidence is read-only and follows the same local/LAN boundary.
 app.MapReviewEvidenceApi();
-
-// Autonomy reports are generated and regenerated on the same local/LAN control surface. Public
-// exposure waits for the M5 auth boundary.
 app.MapAutonomyReportApi();
-
-// Worker registration and heartbeat. Tokens are per worker; the registry UI is local/LAN only
-// until the M5 auth boundary.
 app.MapWorkerApi();
-
-// Scheduled autonomy control. Start/stop/status only; the scheduler itself runs in the supervisor
-// background worker and never bypasses the normal queue or review gate.
 app.MapAutonomyApi();
 
+// The Blazor endpoint is shared by every page, so page protection is enforced by the HTTP gate
+// above and by AuthorizeRouteView for interactive navigation. APIs keep their own endpoint
+// policies and are not reachable anonymously because they are not in the path allowlist.
 app.MapRazorComponents<App>()
-    .AddInteractiveServerRenderMode();
+    .AddInteractiveServerRenderMode()
+    .AllowAnonymous();
 
 app.Run();
+
+/// <summary>Entry point marker for the integration test host.</summary>
+public partial class Program;

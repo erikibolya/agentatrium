@@ -62,6 +62,15 @@ internal sealed class TemporaryDatabase : IAsyncDisposable
         return new AtriumDbContext(options);
     }
 
+    public IDbContextFactory<AtriumDbContext> CreateFactory()
+    {
+        var options = new DbContextOptionsBuilder<AtriumDbContext>()
+            .UseNpgsql(ConnectionString)
+            .Options;
+
+        return new FixedDbContextFactory(options);
+    }
+
     public async ValueTask DisposeAsync()
     {
         NpgsqlConnection.ClearAllPools();
@@ -78,5 +87,11 @@ internal sealed class TemporaryDatabase : IAsyncDisposable
         {
             // Cleanup must not fail the test. The container is removed at process exit.
         }
+    }
+
+    private sealed class FixedDbContextFactory(DbContextOptions<AtriumDbContext> options)
+        : IDbContextFactory<AtriumDbContext>
+    {
+        public AtriumDbContext CreateDbContext() => new(options);
     }
 }

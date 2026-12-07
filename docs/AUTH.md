@@ -1,0 +1,197 @@
+# Authentication, accounts and the administrator bootstrap
+
+AgentAtrium now has first-party human accounts. This document is the operational contract for the
+account model, the session cookie, the anonymous boundary, the first administrator and recovery.
+
+## 1. What is protected
+
+Anonymous requests may reach only:
+
+- `GET /login` and `GET /register` (the auth pages and their static assets);
+- `POST /auth/login`, `POST /auth/register` and `POST /auth/logout`;
+- `GET /api/health`;
+- static assets under `/_framework`, `/_content`, `/_blazor`, `/js/`, `/css/`, `/office/` and
+  files with a static asset extension.
+
+Every other page redirects to `/login?returnUrl=…`. Every other API returns `401`. The worker API
+and the maintenance API are machine surfaces: they are outside the cookie gate but each validates
+its own credential and returns `401` when it is missing or wrong.
+
+`AtriumAuthPaths` in `src/AgentAtrium.Web/Infrastructure/AtriumAuthPaths.cs` is the complete
+allowlist. Keep it small and review every addition.
+
+## 2. Accounts
+
+An account has a display name, an email address, a normalized lookup email, a password hash, a
+security stamp, a role (`User` or `Admin`), a lockout window and timestamps. Only the hash is
+stored. The hasher is ASP.NET Core Identity's PBKDF2 `PasswordHasher<Account>` from
+`Microsoft.Extensions.Identity.Core`; the plaintext password is never written to the database, a
+log, a test or an evidence file.
+
+Open registration always creates `User`. The registration form has no role field and the server
+does not read one. The only way to get an `Admin` is the environment-gated bootstrap below or the
+break-glass recovery path, both of which require server/secret access.
+
+### Password policy
+
+`AtriumPasswordPolicy` in `src/AgentAtrium.Core/Security/AtriumPasswordPolicy.cs` is the single
+rule set used by registration, password change and bootstrap:
+
+- at least 12 characters;
+- at most 256 characters;
+- at least one uppercase letter, one lowercase letter, one digit and one symbol.
+
+The registration page and the account page show this text. The server validates it again; browser
+`required` attributes are not the authority.
+
+### Normalization and duplicate email
+
+Emails are trimmed and must be a plain address (no `Display Name <address>` form). The original
+casing is kept for display; `NormalizedEmail` is the lower-invariant value used for lookup and the
+unique index. A duplicate registration returns a generic "we couldn't create an account with those
+details" answer, not an account-existence confirmation. The unique index is the final guard against
+a registration race.
+
+### Lockout and rate limiting
+
+Five consecutive failures lock the account for 15 minutes. The counter and lockout are persisted on
+the account. The sign-in form always says "email or password is incorrect" for an invalid address,
+a wrong password and a locked account, so the public page does not enumerate accounts.
+
+The auth form endpoints have a fixed-window rate limit of 20 requests per minute per remote IP. The
+rate limiter returns `429` and never bypasses the account lockout.
+
+## 3. Session cookie
+
+- Name: `atrium.auth` (`AgentAtrium:Security:CookieName`).
+- `HttpOnly`, `SameSite=Lax`, `Path=/`, `IsEssential`.
+- `Secure` in production (`RequireSecureCookie=true`); development and test hosts use
+  `SameAsRequest` so a plain HTTP loopback still works.
+- 8-hour sliding session by default (`SessionHours`).
+- "Remember me" is a persistent cookie for 30 days (`RememberMeDays`).
+- The cookie carries `NameIdentifier`, display name, email, role and a security stamp.
+- On every request the cookie handler re-reads the account and rejects the cookie when the account
+  is gone or the stamp no longer matches.
+
+The security stamp is rotated by a password change and by "sign out everywhere". That invalidates
+every existing cookie on its next request, including the browser that performed the change. The
+current browser is signed out explicitly and sent back to `/login` with a clear message.
+
+Expired or rejected cookies redirect to `/login?returnUrl=…&expired=1`; the page shows
+"Your session expired. Sign in again."
+
+## 4. Return URLs and antiforgery
+
+The login and registration forms carry a `returnUrl`. Only local absolute paths are accepted;
+absolute URLs, protocol-relative URLs (`//host`), backslash tricks and the auth pages themselves
+fall back to `/`. The same normalizer is used by the cookie challenge.
+
+Every auth form renders `<AntiforgeryToken />` and posts to a real endpoint. The endpoint calls
+`IAntiforgery.ValidateRequestAsync` before reading the form; a missing or stale token fails the
+request without creating an account or signing anyone in. The antiforgery cookie is
+`atrium.antiforgery`, `HttpOnly`, `SameSite=Strict` and `Secure` in production.
+
+The auth pages are plain HTML form posts, not a SignalR-only handler, so the cookie and the
+antiforgery token travel in the same HTTP request and can be tested through the real UI path.
+
+## 5. First administrator: bootstrap
+
+Open registration cannot create an administrator. On an installation where the account table is
+empty, set the bootstrap values from the environment (or a secret store) for **one start**:
+
+```bash
+export AgentAtrium__Security__BootstrapAdmin__Enabled=true
+export AgentAtrium__Security__BootstrapAdmin__Email=admin@example.local
+export AgentAtrium__Security__BootstrapAdmin__DisplayName="Administrator"
+export AgentAtrium__Security__BootstrapAdmin__Password='use-a-strong-unique-password'
+dotnet run --project src/AgentAtrium.Web
+```
+
+The startup order is: EF migrations, the normal project/role seed, then
+`AdminBootstrapService`. The service creates the Admin only while `Accounts` is empty. It hashes the
+password, sets `IsBootstrapAdmin`, and assigns every existing project and task whose owner is still
+null to that account. Existing rows are never deleted or recreated. A second start with a different
+bootstrap email does not create a second admin.
+
+After the first successful start:
+
+1. remove `AgentAtrium__Security__BootstrapAdmin__Password` and set
+   `AgentAtrium__Security__BootstrapAdmin__Enabled=false`;
+2. sign in, change the bootstrap password from `/account` (this signs every device out), or keep
+   using the configured password and rotate it like any other secret;
+3. keep the email/display name only if you want recovery to target that account.
+
+Never commit the password. The committed `appsettings.json` contains only the disabled flag and the
+non-secret lifetimes. `.env.example` shows the variable names with a placeholder.
+
+### Recovery / break glass
+
+If the only administrator account still exists but its password is lost, use the recovery mode for
+one deliberate start:
+
+```bash
+export AgentAtrium__Security__BootstrapAdmin__RecoveryEnabled=true
+export AgentAtrium__Security__BootstrapAdmin__Email=admin@example.local
+export AgentAtrium__Security__BootstrapAdmin__Password='a-new-strong-password'
+dotnet run --project src/AgentAtrium.Web
+```
+
+Recovery **never creates an account**. It finds the configured existing email, promotes it to
+`Admin`, marks it as the bootstrap admin and rotates the password and security stamp. Existing
+projects and tasks without an owner are assigned to it. If no account matches, it logs a warning and
+does nothing. Remove the recovery variables and set `RecoveryEnabled=false` immediately after the
+start.
+
+If no account exists at all, use normal bootstrap (`Enabled=true`) instead; it is the only path that
+creates the first admin. If the account table is non-empty and no admin can be recovered, the
+operator must use database access and the documented account model; do not add a web endpoint for
+this.
+
+## 6. Maintenance and worker credentials
+
+`/api/maintenance/*` is a deployment surface, not a human one. It requires a key that matches
+`Maintenance:ApiKey` in the `X-Atrium-Maintenance-Key` header. With no configured key every request
+is `401`. The CI drain scripts send `ATRIUM_MAINTENANCE_KEY` from the repository secret
+`ATRIUM_MAINTENANCE_KEY`; configure the same value in the app environment as
+`Maintenance__ApiKey`.
+
+`/api/worker/*` keeps its per-worker bearer token; the registry endpoints under `/api/workers` are
+human-facing and follow the cookie gate. Worker tokens are stored only as hashes.
+
+## 7. Migration and existing data
+
+The `AddAccountsAndOwnership` migration adds `Accounts`, nullable `Projects.OwnerAccountId` and
+`TaskItems.OwnerAccountId`, their indexes and `ON DELETE SET NULL` foreign keys. It does not rewrite
+or drop existing project/task rows. Ownership is filled by the bootstrap run after the migration.
+The migration test applies `Initial`, inserts an old-shaped project and task, applies all
+migrations, runs the bootstrap and asserts both rows survive with the new owner.
+
+## 8. Local quick start
+
+```bash
+docker compose up -d --wait db
+export AgentAtrium__Security__BootstrapAdmin__Enabled=true
+export AgentAtrium__Security__BootstrapAdmin__Email=admin@example.local
+export AgentAtrium__Security__BootstrapAdmin__DisplayName="Administrator"
+export AgentAtrium__Security__BootstrapAdmin__Password='use-a-strong-unique-password'
+dotnet run --project src/AgentAtrium.Web
+```
+
+Open `http://localhost:5051`, sign in, then open `/account` to change the password and sign out other
+sessions. After the first start, unset the bootstrap password and disable the flag so a restart
+cannot reuse it.
+
+## 9. Tests
+
+The auth acceptance tests are in:
+
+- `tests/AgentAtrium.Tests/Web/AuthWebTests.cs` — real forms, cookies, redirects, 401, duplicate
+  email, weak password, remember-me, safe return URL, antiforgery and password-change logout.
+- `tests/AgentAtrium.Tests/Database/AccountManagerTests.cs` — hash, duplicate, lockout, password
+  change stamp and security-stamp rotation.
+- `tests/AgentAtrium.Tests/Database/AdminBootstrapTests.cs` — first admin, one-time bootstrap,
+  normal registration, recovery and work ownership.
+- `tests/AgentAtrium.Tests/Database/AccountMigrationTests.cs` — migration preserves old rows and
+  bootstrap assigns them.
+
+See `docs/TESTING.md` for the full inventory.

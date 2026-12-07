@@ -130,6 +130,7 @@ jobs:
           ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS: ${{ vars.ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS }}
           ATRIUM_MAINTENANCE_ENABLED: ${{ vars.ATRIUM_MAINTENANCE_ENABLED }}
           ATRIUM_MAINTENANCE_ACTOR: ci-deploy
+          ATRIUM_MAINTENANCE_KEY: ${{ secrets.ATRIUM_MAINTENANCE_KEY }}
         run: bash deploy/komodo/atrium-maintenance.sh drain
 
       # Build without pushing. A build failure is unambiguous: nothing was written to GHCR, so the
@@ -189,6 +190,7 @@ jobs:
           ATRIUM_MAINTENANCE_ENABLED: ${{ vars.ATRIUM_MAINTENANCE_ENABLED }}
           ATRIUM_MAINTENANCE_DRAINED: '1'
           ATRIUM_MAINTENANCE_ACTOR: ci-deploy
+          ATRIUM_MAINTENANCE_KEY: ${{ secrets.ATRIUM_MAINTENANCE_KEY }}
           KOMODO_WEBHOOK_BODY: >-
             {"ref":"${{ github.ref }}","repository":"${{ github.repository }}","after":"${{ github.sha }}","source":"github-actions"}
         run: bash deploy/komodo/trigger-auto-update.sh
@@ -206,6 +208,7 @@ jobs:
           ATRIUM_MAINTENANCE_URL: ${{ secrets.ATRIUM_MAINTENANCE_URL }}
           ATRIUM_MAINTENANCE_ENABLED: ${{ vars.ATRIUM_MAINTENANCE_ENABLED }}
           ATRIUM_MAINTENANCE_ACTOR: ci-deploy
+          ATRIUM_MAINTENANCE_KEY: ${{ secrets.ATRIUM_MAINTENANCE_KEY }}
         run: bash deploy/komodo/atrium-maintenance.sh finish
 
       # A failed or cancelled push may already have updated the tag. That is not proof of "no image

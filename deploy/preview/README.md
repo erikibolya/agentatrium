@@ -2,11 +2,12 @@
 
 > **PREVIEW / LAN-VPN ONLY. NOT PRODUCTION.**
 >
-> This stack has **no application authentication**. It controls shell-capable agents: anyone who
-> can reach the route can start the supervisor. Keep the DNS name and Traefik route on the LAN/VPN
-> only, never public. The M5 auth boundary (users, roles, audit) must land before any public
-> exposure. The real Holly deployment is a **Komodo stack**; this compose file is a preview
-> template and rollback reference, not the long-lived operating configuration.
+> This stack requires a first-party account session. Bootstrap the administrator from the
+> deployment `.env`/secret store for the first start, then remove the password and disable the flag
+> (see `docs/AUTH.md`). It controls shell-capable agents: keep the DNS name and Traefik route on the
+> LAN/VPN only, never public. The Traefik allowlist is defense in depth, not the auth boundary. The
+> real Holly deployment is a **Komodo stack**; this compose file is a preview template and rollback
+> reference, not the long-lived operating configuration.
 
 ## What this preview proves
 
@@ -102,14 +103,14 @@ the explicit middleware is the only forwarded-headers setup.
 ## Network allowlist
 
 The Traefik router also applies `agentatrium-preview-lan`, an `ipAllowList` middleware restricted
-to `192.168.0.0/16`, `10.0.0.0/8` and `172.16.0.0/12`. This is **defense in depth, not application
-authentication**: anyone inside those ranges can still control the unauthenticated app. Check the
-exact source range your VPN uses before relying on it; if Traefik sees a different range (or a
-proxy in front of it), update `traefik.http.middlewares.agentatrium-preview-lan.ipallowlist.sourcerange`
-and test from both a LAN/VPN client and an external one. If Cloudflare proxying is enabled in front
-of Traefik, Traefik sees Cloudflare egress addresses rather than the client; use DNS-only for this
-preview or configure Traefik's trusted forwarded-header IPs deliberately. The M5 auth boundary is
-still required.
+to `192.168.0.0/16`, `10.0.0.0/8` and `172.16.0.0/12`. This is **defense in depth, not the
+application auth boundary**: the app still requires a signed-in account, but keep the network
+allowlist as well. Check the exact source range your VPN uses before relying on it; if Traefik sees
+a different range (or a proxy in front of it), update
+`traefik.http.middlewares.agentatrium-preview-lan.ipallowlist.sourcerange` and test from both a
+LAN/VPN client and an external one. If Cloudflare proxying is enabled in front of Traefik, Traefik
+sees Cloudflare egress addresses rather than the client; use DNS-only for this preview or configure
+Traefik's trusted forwarded-header IPs deliberately.
 
 ## Git identity for runs
 
@@ -178,6 +179,8 @@ The `stat` output is metadata only; never print the auth file contents.
    #   OPENCODE_PASSWORD = a NEW random value for this dedicated server; do not reuse the shared
    #                        OpenCode server's password
    #   POSTGRES_PASSWORD = a new random value used only by this preview stack
+   #   ATRIUM_BOOTSTRAP_PASSWORD = the first administrator password for one start only
+   #   ATRIUM_MAINTENANCE_KEY = a long random value, also set as the CI drain secret
    chmod 600 .env
    ```
 
@@ -299,8 +302,8 @@ The `stat` output is metadata only; never print the auth file contents.
     > **Verify scope:** the preview verifies with `dotnet build AgentAtrium.slnx` because the app
     > container has no Docker socket; the full `dotnet test` suite needs Testcontainers and a
     > Docker-enabled runner, which is later work. The local default seed still uses
-    > `dotnet test AgentAtrium.slnx`. Do not mount the host Docker socket into this unauthenticated
-    > preview app just to make tests pass.
+    > `dotnet test AgentAtrium.slnx`. Do not mount the host Docker socket into this preview app just
+    > to make tests pass.
 
 ## Auth and secrets
 
