@@ -107,7 +107,10 @@ the contract; call it with `ATRIUM_MAINTENANCE_URL` set and only restart when it
 
 A drain failure exits the step with a GitHub warning and the step keeps `continue-on-error: true`,
 so the image publish stays green while the deploy is skipped. If the trigger exits after draining
-but before the webhook, its `EXIT` trap calls `abort` so the loops do not stay paused.
+but before the webhook was accepted — an unreachable or non-2xx Komodo webhook, or any error in
+between — its single `EXIT` trap calls `abort`, so the loops do not stay paused for a deploy that
+never happened. The trigger must keep exactly one `EXIT` trap; a second `trap ... EXIT` replaces it
+and silently disables this resume.
 
 If `ATRIUM_MAINTENANCE_URL` is unset, the script keeps the old best-effort behaviour and logs a
 loud warning: a restart can lose a live agent turn. Do not rely on that path in production.

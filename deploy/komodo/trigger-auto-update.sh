@@ -32,8 +32,15 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 maintenance_script="$script_dir/atrium-maintenance.sh"
 drained=0
 deploy_started=0
+response_file=""
 
 cleanup() {
+  # One trap for the whole script: a later `trap ... EXIT` would replace this handler and a
+  # failed webhook would leave every project paused.
+  if [ -n "$response_file" ]; then
+    rm -f "$response_file"
+  fi
+
   # If the script exits after draining but before Komodo was triggered, the deploy did not
   # happen. Resume the loops instead of leaving every project paused.
   if [ "$drained" -eq 1 ] && [ "$deploy_started" -eq 0 ]; then
@@ -122,7 +129,6 @@ if [ -z "$body" ]; then
 fi
 
 response_file="$(mktemp)"
-trap 'rm -f "$response_file"' EXIT
 
 curl_exit=0
 http_status="$(curl \

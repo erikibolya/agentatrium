@@ -143,6 +143,7 @@ The scheduled Global Auto Update keeps working in every option below; it is neve
 | `curl` timeout or `Could not resolve host` | The GitHub-hosted runner cannot reach Komodo. Expose only `/listener` through a public reverse proxy (keep the UI and API private), or run the job on a self-hosted runner on the same network. Use HTTPS: the signature protects integrity, not the URL or the body's confidentiality. |
 | Step logs a warning but the job is green | Expected. The image publish succeeded; the schedule is the fallback. Check the warning text for the missing secret, HTTP status or curl exit code. |
 | Drain warning: not ready or timed out | An active run or reviewer session was still live. The webhook was not sent and the loops were resumed by `atrium-maintenance.sh abort`. Check `GET /api/maintenance/status` → `remainingWork`, clear or wait for the run/review, then re-run the deploy. Do not restart the app by hand. |
+| `Komodo auto-update webhook could not be reached` after a successful drain | The deploy did not happen. The trigger's `EXIT` trap called `abort`, so the loops are resumed; fix the webhook URL or runner connectivity and re-run. Do not restart the app to "unstick" a drain. |
 | Komodo accepts the hook but nothing deploys | The stack is not enabled for auto-update, the image tag changed but the stack is pinned to another tag, or the procedure failed. Check the Komodo procedure run and the stack's auto-update setting. |
 
 The webhook URL is stored as a secret because it identifies a privileged procedure; it is not

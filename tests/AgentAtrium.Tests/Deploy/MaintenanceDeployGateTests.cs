@@ -142,6 +142,31 @@ public sealed class MaintenanceDeployGateTests
     }
 
     [Fact]
+    public async Task TriggerScript_AbortsTheDrainWhenTheWebhookCannotBeSent()
+    {
+        // A drain that succeeded followed by a webhook that never reaches Komodo is an aborted
+        // deploy: the loops must be resumed instead of staying paused until someone notices.
+        await using var app = await FakeMaintenanceApp.StartAsync(
+            drainState: "Ready",
+            statusState: "Resumed");
+
+        var environment = new Dictionary<string, string>(app.Environment(TimeSpan.FromSeconds(5)))
+        {
+            ["KOMODO_AUTO_UPDATE_ENABLED"] = "true",
+            ["KOMODO_AUTO_UPDATE_WEBHOOK_URL"] = "http://127.0.0.1:1/komodo",
+            ["KOMODO_AUTO_UPDATE_WEBHOOK_SECRET"] = "test-secret"
+        };
+
+        var result = RunScript("deploy/komodo/trigger-auto-update.sh", [], environment);
+
+        // The publish job must stay green: a missed deploy is a warning, not a failed build.
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains(app.Calls, call => call == "POST /api/maintenance/drain");
+        Assert.Contains(app.Calls, call => call == "POST /api/maintenance/abort");
+        Assert.Contains("aborted", result.Stdout, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void Runbook_DocumentsTheKomodoWiringAndTimeoutAbortBehaviour()
     {
         var runbook = ReadRepoFile("deploy/komodo/drain-before-deploy.md");
