@@ -1,6 +1,7 @@
 @using System.Globalization
 @using Microsoft.Extensions.Logging
 @inject IAutonomySessionService Autonomy
+@inject TimeProvider Clock
 @inject ILogger<AutonomySessionBanner> Logger
 @implements IDisposable
 
@@ -114,9 +115,16 @@ else if (Session is { } session)
     private bool _busy;
     private bool _subscribed;
     private Guid? _loadedProjectId;
+    private int _loadVersion;
 
     /// <summary>The persisted session shown by the banner, or null when the project has none.</summary>
     public AutonomySessionCard? Session => _board?.Session;
+
+    /// <summary>
+    /// The current instant the banner renders from. It comes from the shared <see cref="TimeProvider"/>
+    /// so a live board ticks down between reads instead of freezing on the read's timestamp.
+    /// </summary>
+    public DateTimeOffset Now => Clock.GetUtcNow();
 
     protected override void OnInitialized()
     {
@@ -124,14 +132,21 @@ else if (Session is { } session)
         _subscribed = true;
     }
 
+    /// <summary>
+    /// Re-reads the persisted board on every parent refresh, even when the project id is unchanged.
+    /// The live board re-renders every few seconds and the supervisor writes sessions outside this
+    /// circuit, so an unchanged parameter is not a reason to keep a stale row on screen.
+    /// </summary>
     protected override async Task OnParametersSetAsync()
     {
-        if (_loadedProjectId == ProjectId && _board is not null)
+        if (_loadedProjectId != ProjectId)
         {
-            return;
+            // A different project must not inherit the previous project's stop/error message.
+            _message = null;
+            _actionError = null;
+            _loadedProjectId = ProjectId;
         }
 
-        _loadedProjectId = ProjectId;
         await LoadAsync();
     }
 
@@ -153,6 +168,7 @@ else if (Session is { } session)
             var result = await Autonomy.StopAsync(projectId, CancellationToken.None);
             if (result.Succeeded)
             {
+                _loadVersion++;
                 _board = result.Board;
                 _message = result.Message;
             }
@@ -161,6 +177,7 @@ else if (Session is { } session)
                 _actionError = result.Message ?? "The autonomy session was not stopped.";
                 if (result.Board is not null)
                 {
+                    _loadVersion++;
                     _board = result.Board;
                 }
             }
@@ -187,13 +204,28 @@ else if (Session is { } session)
             return;
         }
 
+        // A refresh can overlap the stop action or a previous read. Only the newest read may
+        // replace what is on screen, so an older result never resurrects a stale session.
+        var version = ++_loadVersion;
+
         try
         {
-            _board = await Autonomy.GetBoardAsync(projectId);
+            var board = await Autonomy.GetBoardAsync(projectId);
+            if (version != _loadVersion || ProjectId != projectId)
+            {
+                return;
+            }
+
+            _board = board;
             _loadError = null;
         }
         catch (Exception ex)
         {
+            if (version != _loadVersion)
+            {
+                return;
+            }
+
             Logger.LogWarning(ex, "Could not read autonomy state for project {ProjectId}.", projectId);
             _board = null;
             _loadError = "The database did not answer.";
@@ -230,7 +262,7 @@ else if (Session is { } session)
                 return AutonomyBannerState.Active;
             }
 
-            var now = _board?.Now ?? DateTimeOffset.UtcNow;
+            var now = Now;
             return session.Status switch
             {
                 AutonomySessionStatus.Skipped => AutonomyBannerState.Refused,
@@ -311,7 +343,7 @@ else if (Session is { } session)
                 return 0;
             }
 
-            var remaining = ends - (_board?.Now ?? DateTimeOffset.UtcNow);
+            var remaining = ends - Now;
             return Math.Max(0, (int)Math.Ceiling(remaining.TotalMinutes));
         }
     }

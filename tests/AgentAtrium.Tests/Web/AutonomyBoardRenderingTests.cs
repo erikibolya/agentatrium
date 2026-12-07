@@ -140,6 +140,60 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task Dialog_FollowsTheIncomingProjectIdAndReReadsThatProjectsMode()
+    {
+        var human = await SeedProjectAsync();
+        var autonomous = await SeedProjectAsync(
+            ReviewMode.Autonomous,
+            roleName: $"Orchestrator-{Guid.NewGuid():N}");
+        var projects = new[]
+        {
+            new ProjectSummary(human.Project.Id, human.Project.Name),
+            new ProjectSummary(autonomous.Project.Id, autonomous.Project.Name)
+        };
+
+        await using var host = await DialogHost.StartAsync(Database, human.Project.Id, human.Project.Name);
+        await host.ClickAsync("autonomy-open");
+        Assert.Equal(human.Project.Id, host.Dialog.Component.SelectedProjectId);
+        Assert.Contains("data-review-mode=\"Human\"", host.Html);
+
+        await host.SwitchProjectAsync(projects, autonomous.Project.Id);
+
+        Assert.Equal(autonomous.Project.Id, host.Dialog.Component.SelectedProjectId);
+        Assert.Contains("data-review-mode=\"Autonomous\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-blocking-message\"", host.Html);
+        Assert.DoesNotContain($"value=\"{human.Project.Id}\" selected", host.Html);
+    }
+
+    [Fact]
+    public async Task ActiveSession_BlocksASecondStartAndPersistsNoExtraSchedule()
+    {
+        var graph = await SeedProjectAsync();
+        await SeedSessionAsync(
+            graph.Project.Id,
+            AutonomySessionStatus.Running,
+            stopReason: null,
+            scheduledFor: Now.AddMinutes(-10),
+            endsAt: Now.AddMinutes(50));
+
+        await using var host = await DialogHost.StartAsync(Database, graph.Project.Id, graph.Project.Name);
+        await host.ClickAsync("autonomy-open");
+
+        Assert.Contains("data-testid=\"autonomy-active-session-message\"", host.Html);
+        Assert.Contains("Stop it from the banner before starting another one", host.Html);
+        Assert.Contains(" disabled", TagFor(host.Html, "autonomy-submit"));
+
+        host.Dialog.Component.Start = Now.UtcDateTime.AddMinutes(-1);
+        host.Dialog.Component.End = Now.UtcDateTime.AddMinutes(59);
+        host.Dialog.Component.TimeZoneId = "UTC";
+        await host.ClickAsync("autonomy-submit");
+
+        Assert.Contains("data-testid=\"autonomy-error-project\"", host.Html);
+        Assert.Equal(0, await CountSchedulesAsync());
+        Assert.Equal(1, await CountSessionsAsync());
+    }
+
+    [Fact]
     public async Task OneOffSchedule_SubmitsAndPersistsTheScheduleAndItsFirstSession()
     {
         var graph = await SeedProjectAsync();
@@ -334,6 +388,87 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task Banner_ReReadsOnEveryRefreshAndCountsDownThePersistedWindow()
+    {
+        var graph = await SeedProjectAsync();
+        await SeedSessionAsync(
+            graph.Project.Id,
+            AutonomySessionStatus.Running,
+            stopReason: null,
+            scheduledFor: Now.AddMinutes(-10),
+            endsAt: Now.AddMinutes(50));
+
+        await using var host = await BannerHost.StartAsync(Database, graph.Project.Id);
+        Assert.Contains("data-state=\"active\"", host.Html);
+        Assert.Contains("data-remaining-minutes=\"50\"", host.Html);
+
+        // The live board re-renders every few seconds. Advancing the shared clock and refreshing
+        // with the same project id must move the remaining time and the derived state.
+        host.Clock.Advance(TimeSpan.FromMinutes(48));
+        await host.RefreshAsync();
+
+        Assert.Contains("data-state=\"ending\"", host.Html);
+        Assert.Contains("data-remaining-minutes=\"2\"", host.Html);
+        Assert.Contains(">2m<", host.Html);
+    }
+
+    [Fact]
+    public async Task Banner_ShowsASessionTheSupervisorCreatesAfterTheInitialRender()
+    {
+        var graph = await SeedProjectAsync();
+
+        await using var host = await BannerHost.StartAsync(Database, graph.Project.Id);
+        Assert.DoesNotContain("data-testid=\"autonomy-banner\"", host.Html);
+
+        // The supervisor writes the session outside this circuit; a refresh must pick it up.
+        await SeedSessionAsync(
+            graph.Project.Id,
+            AutonomySessionStatus.Running,
+            stopReason: null,
+            scheduledFor: Now.AddMinutes(-1),
+            endsAt: Now.AddMinutes(59));
+
+        await host.RefreshAsync();
+
+        Assert.Contains("data-testid=\"autonomy-banner\"", host.Html);
+        Assert.Contains("data-state=\"active\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-banner-stop\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Banner_SwitchesToThePersistedTerminalStateOnRefreshWithoutAManualReload()
+    {
+        var graph = await SeedProjectAsync();
+        var session = await SeedSessionAsync(
+            graph.Project.Id,
+            AutonomySessionStatus.Running,
+            stopReason: null,
+            scheduledFor: Now.AddMinutes(-10),
+            endsAt: Now.AddMinutes(50));
+
+        await using var host = await BannerHost.StartAsync(Database, graph.Project.Id);
+        Assert.Contains("data-state=\"active\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-banner-stop\"", host.Html);
+
+        // The supervisor completes the session while the board stays open.
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.AutonomySessions.SingleAsync(candidate => candidate.Id == session.Id);
+            row.Status = AutonomySessionStatus.Completed;
+            row.StopReason = AutonomyStopReason.EndTimeReached;
+            row.EndedAt = Now;
+            row.Summary = "The session completed its proposal.";
+            await db.SaveChangesAsync();
+        }
+
+        await host.RefreshAsync();
+
+        Assert.Contains("data-state=\"report-ready\"", host.Html);
+        Assert.DoesNotContain("data-testid=\"autonomy-banner-stop\"", host.Html);
+        Assert.Contains($"href=\"/autonomy/{session.Id}\"", host.Html);
+    }
+
+    [Fact]
     public async Task NoSession_RendersNoBannerAndInventsNothing_EvenWhenTheLoopIsPaused()
     {
         var graph = await SeedProjectAsync(loopStatus: LoopStatus.Paused);
@@ -433,6 +568,14 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         return await db.AutonomySchedules.AsNoTracking().CountAsync();
     }
 
+    private static string TagFor(string html, string testId)
+    {
+        var start = html.IndexOf($"data-testid=\"{testId}\"", StringComparison.Ordinal);
+        Assert.True(start >= 0, $"No element with data-testid=\"{testId}\".");
+        var end = html.IndexOf('>', start);
+        return html[start..end];
+    }
+
     private async Task<int> CountSessionsAsync()
     {
         await using var db = Database.CreateDbContext();
@@ -441,7 +584,8 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
 
     private async Task<ProjectGraph> SeedProjectAsync(
         ReviewMode reviewMode = ReviewMode.Human,
-        LoopStatus loopStatus = LoopStatus.Running)
+        LoopStatus loopStatus = LoopStatus.Running,
+        string roleName = "Orchestrator")
     {
         await using var db = Database.CreateDbContext();
         var suffix = Guid.NewGuid().ToString("N")[..8];
@@ -450,7 +594,7 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
 
         var role = new Role
         {
-            Name = "Orchestrator",
+            Name = roleName,
             AgentName = "orchestrator",
             SystemPrompt = "test",
             PermissionsJson = "{}"
@@ -638,7 +782,7 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
     {
         private readonly ServiceProvider _provider;
         private readonly ComponentTestRenderer _renderer;
-        private readonly ParameterView _parameters;
+        private ParameterView _parameters;
 
         private DialogHost(
             ServiceProvider provider,
@@ -668,6 +812,25 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
 
             var dialog = await renderer.RenderAsync<AutonomyDevelopmentDialog>(parameters);
             return new DialogHost(provider, renderer, parameters, dialog);
+        }
+
+        /// <summary>Re-renders the same dialog with a new project parameter, as the board does.</summary>
+        public async Task SwitchProjectAsync(IReadOnlyList<ProjectSummary> projects, Guid projectId)
+        {
+            _parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Projects"] = projects,
+                ["ProjectId"] = projectId
+            });
+
+            Task nextRender = Task.CompletedTask;
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                nextRender = _renderer.NextRenderAsync();
+                await Dialog.Component.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
         }
 
         public async Task ClickAsync(string testId)
@@ -717,6 +880,9 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
 
         public string Html => _renderer.GetHtml(_banner.ComponentId);
 
+        /// <summary>The shared clock the banner renders from; advancing it simulates elapsed time.</summary>
+        public ManualTimeProvider Clock => (ManualTimeProvider)_provider.GetRequiredService<TimeProvider>();
+
         public static async Task<BannerHost> StartAsync(DatabaseHarness database, Guid projectId)
         {
             var provider = BuildProvider(database);
@@ -728,6 +894,22 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
 
             var banner = await renderer.RenderAsync<AutonomySessionBanner>(parameters);
             return new BannerHost(provider, renderer, parameters, banner);
+        }
+
+        /// <summary>
+        /// Re-renders the banner with the same project id, which is what the live board's refresh
+        /// does every few seconds. It must re-read the persisted session, not keep a cached row.
+        /// </summary>
+        public async Task RefreshAsync()
+        {
+            Task nextRender = Task.CompletedTask;
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                nextRender = _renderer.NextRenderAsync();
+                await _banner.Component.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
         }
 
         public async Task ClickAsync(string testId)

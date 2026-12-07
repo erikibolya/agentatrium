@@ -14,6 +14,13 @@ public enum AutonomyBannerState
     Refused
 }
 
+/// <summary>Wording shared by the dialog and the service so the UI and server refuse identically.</summary>
+public static class AutonomyMessages
+{
+    public const string ActiveSession =
+        "A session is already active for this project. Stop it from the banner before starting another one.";
+}
+
 /// <summary>One field-level error rendered in the dialog's accessible error summary.</summary>
 public sealed record AutonomyFieldError(string Field, string Message);
 

@@ -85,6 +85,26 @@ public sealed class AutonomySessionService(
                 input.ProjectId is { } projectId ? await GetBoardAsync(projectId, cancellationToken) : null);
         }
 
+        // Server-side guard: a project runs one autonomy session at a time. The runner would accept
+        // a second schedule, so the refusing check lives here where the dialog and any future
+        // caller share it.
+        if (input.ProjectId is { } guardedProjectId)
+        {
+            var current = await GetBoardAsync(guardedProjectId, cancellationToken);
+            if (current is
+                {
+                    Session.Status: AutonomySessionStatus.Planned
+                        or AutonomySessionStatus.Running
+                        or AutonomySessionStatus.WaitingForDecision
+                })
+            {
+                return AutonomyActionResult.Failure(
+                    AutonomyMessages.ActiveSession,
+                    [new AutonomyFieldError("project", AutonomyMessages.ActiveSession)],
+                    current);
+            }
+        }
+
         var startLocal = input.Start!.Value;
         var endLocal = input.End!.Value;
         var timeZoneId = input.TimeZoneId!;

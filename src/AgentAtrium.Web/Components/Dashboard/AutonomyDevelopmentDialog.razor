@@ -70,6 +70,16 @@
                         <p class="mt-1">@blocking</p>
                     </div>
                 }
+                else if (HasActiveSession)
+                {
+                    <div role="status"
+                         data-testid="autonomy-active-session-message"
+                         data-session-id="@(_board?.Session?.Id.ToString() ?? string.Empty)"
+                         class="mt-4 rounded-xl border border-amber-300/25 bg-amber-300/[0.08] px-3 py-2.5 text-[12px] leading-5 text-amber-100">
+                        <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-amber-200/80">Session already running</p>
+                        <p class="mt-1">@AutonomyMessages.ActiveSession</p>
+                    </div>
+                }
 
                 @if (_errors.Count > 0)
                 {
@@ -203,7 +213,7 @@
                                 @onclick="CloseAsync">Cancel</button>
                         <button type="button"
                                 data-testid="autonomy-submit"
-                                disabled="@(_busy || _loading || ProjectsForRender.Count == 0 || IsReviewModeBlocked)"
+                                disabled="@(_busy || _loading || ProjectsForRender.Count == 0 || IsReviewModeBlocked || HasActiveSession)"
                                 class="rounded-xl border border-violet-300/40 bg-violet-300/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-violet-100 transition hover:border-violet-300/70 disabled:cursor-not-allowed disabled:opacity-40"
                                 @onclick="StartAsync">Start autonomy</button>
                     </div>
@@ -254,6 +264,7 @@
     private IReadOnlyList<AutonomyFieldError> _errors = [];
     private string? _message;
     private string? _statusError;
+    private Guid? _appliedProjectIdParameter;
 
     /// <summary>Test/automation seam: the project currently selected in the dialog.</summary>
     public Guid? SelectedProjectId
@@ -331,6 +342,18 @@
 
     private bool IsReviewModeBlocked => _board?.ReviewMode == ReviewMode.Autonomous;
 
+    /// <summary>
+    /// True while a persisted session for the project is still Planned, Running or
+    /// WaitingForDecision. The dialog then refuses a second schedule instead of quietly stacking
+    /// sessions on one project.
+    /// </summary>
+    private bool HasActiveSession => _board is
+    {
+        Session.Status: AutonomySessionStatus.Planned
+            or AutonomySessionStatus.Running
+            or AutonomySessionStatus.WaitingForDecision
+    };
+
     private string? BlockingMessage => IsReviewModeBlocked
         ? AutonomyPrompt.ReviewModeAutonomousMessage
         : null;
@@ -339,12 +362,30 @@
         ? "The project mode is read from PostgreSQL."
         : _board.ReviewMode == ReviewMode.Autonomous
             ? "Autonomous review mode blocks autonomy. Switch Review mode to Human in Settings; this dialog never changes it silently."
-            : _board.CanStart
-                ? "Human review mode. The session will be persisted and started through the autonomy API."
-                : "A session is already active for this project. Stop it before starting another one now.";
+            : HasActiveSession
+                ? AutonomyMessages.ActiveSession
+                : _board.CanStart
+                    ? "Human review mode. The session will be persisted and started through the autonomy API."
+                    : "This project cannot start an autonomy session right now.";
 
-    protected override void OnParametersSet()
+    protected override async Task OnParametersSetAsync()
     {
+        // The board can switch project without remounting the dialog. Follow the incoming
+        // parameter when it actually changes, and re-read that project's mode before the start
+        // action is allowed again.
+        if (ProjectId is { } incoming && incoming != Guid.Empty && incoming != _appliedProjectIdParameter)
+        {
+            _appliedProjectIdParameter = incoming;
+            _projectId = incoming;
+            _errors = [];
+
+            if (_open)
+            {
+                _board = null;
+                await LoadStatusAsync();
+            }
+        }
+
         EnsureDefaults();
     }
 
@@ -398,6 +439,12 @@
         if (IsReviewModeBlocked)
         {
             _errors = [new AutonomyFieldError("reviewMode", AutonomyPrompt.ReviewModeAutonomousMessage)];
+            return;
+        }
+
+        if (HasActiveSession)
+        {
+            _errors = [new AutonomyFieldError("project", AutonomyMessages.ActiveSession)];
             return;
         }
 
