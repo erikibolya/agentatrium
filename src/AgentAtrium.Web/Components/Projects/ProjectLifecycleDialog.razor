@@ -256,11 +256,21 @@
             }
 
             var root = Project.WorktreeRoot.Trim();
-            return DisplayPath(Path.IsPathRooted(root)
+            return DisplayPath(IsRootedPath(root)
                 ? root
                 : Path.Combine(Project.RepoPath, root));
         }
     }
+
+    /// <summary>
+    /// The server can run on Linux while the project and its worktrees are Windows paths. The
+    /// host's Path.IsPathRooted does not recognise "D:/..." or a UNC path on Linux, which would
+    /// make the dialog show the repo path prefixed to the real worktree root.
+    /// </summary>
+    private static bool IsRootedPath(string path) =>
+        Path.IsPathRooted(path)
+        || (path.Length >= 2 && char.IsLetter(path[0]) && path[1] == ':')
+        || path.StartsWith(@"\\", StringComparison.Ordinal);
 
     private static string DisplayPath(string path) => path.Replace('\\', '/');
 
