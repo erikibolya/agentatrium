@@ -161,7 +161,11 @@ public sealed class SupervisorWorker(
         {
             if (mayStart)
             {
-                while (inFlight.Count < coordinator.MaxConcurrentRuns && starts < MaxTicksPerWake)
+                // Builders use the configured capacity; the extra tick is the reviewer lane.
+                // A third builder is rejected by the loop's capacity check, while a due review is
+                // taken before that check, so a full builder pool no longer starves the reviewer.
+                var pipelineBudget = coordinator.MaxConcurrentRuns + 1;
+                while (inFlight.Count < pipelineBudget && starts < MaxTicksPerWake)
                 {
                     starts++;
                     inFlight.Add(RunPipelineAsync(cancellationToken));
