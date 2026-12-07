@@ -113,6 +113,59 @@ public sealed class AutonomySchemaTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task ReportPayloadMigration_RenumbersOldReportsBeforeCreatingTheVersionIndex()
+    {
+        await using var temp = await TemporaryDatabase.CreateAsync(Fixture.ConnectionString);
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await db.Database.MigrateAsync();
+            var previous = db.Database.GetMigrations()
+                .Single(migration => migration.EndsWith("_AddAutonomyDomain", StringComparison.Ordinal));
+            await db.GetService<IMigrator>().MigrateAsync(previous);
+        }
+
+        var project = TestData.NewProject($"autonomy-report-migration-{Guid.NewGuid():N}");
+        var session = NewSession(
+            project,
+            schedule: null,
+            $"manual:{Guid.NewGuid():N}",
+            new DateTimeOffset(2026, 1, 1, 9, 0, 0, TimeSpan.Zero));
+        var createdAt = new DateTimeOffset(2026, 1, 1, 10, 0, 0, TimeSpan.Zero);
+        var reportIds = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+
+        await using (var db = temp.CreateDbContext())
+        {
+            db.AddRange(project, session);
+            await db.SaveChangesAsync();
+
+            // The pre-payload AutonomyReports schema had no version column. Insert three rows for
+            // one session through the old shape, then let the migration assign their versions.
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "AutonomyReports" ("Id", "SessionId", "Kind", "Title", "Body", "CreatedAt")
+                VALUES
+                    ({reportIds[0]}, {session.Id}, {AutonomyReportKind.Outcome.ToString()}, {"old report 1"}, {"body"}, {createdAt}),
+                    ({reportIds[1]}, {session.Id}, {AutonomyReportKind.Outcome.ToString()}, {"old report 2"}, {"body"}, {createdAt.AddMinutes(1)}),
+                    ({reportIds[2]}, {session.Id}, {AutonomyReportKind.Outcome.ToString()}, {"old report 3"}, {"body"}, {createdAt.AddMinutes(2)});
+                """);
+        }
+
+        await using (var db = temp.CreateDbContext())
+        {
+            await db.Database.MigrateAsync();
+        }
+
+        await using var verify = temp.CreateDbContext();
+        var versions = await verify.AutonomyReports.AsNoTracking()
+            .Where(report => report.SessionId == session.Id)
+            .OrderBy(report => report.CreatedAt)
+            .Select(report => report.Version)
+            .ToArrayAsync();
+
+        Assert.Equal([1, 2, 3], versions);
+    }
+
+    [Fact]
     public async Task ReportVersionIndex_RejectsADuplicateVersionForTheSession()
     {
         var project = TestData.NewProject($"autonomy-report-{Guid.NewGuid():N}");

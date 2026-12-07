@@ -200,6 +200,14 @@ public interface IAutonomyReportService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Finds sessions whose window has ended and that have no report yet, then generates one for
+    /// each. The hosted sweep calls this so a session nobody reads still gets its end-of-window
+    /// report. Repeating the sweep creates no new version because the session now has a report.
+    /// </summary>
+    /// <returns>The number of reports newly generated.</returns>
+    Task<int> GenerateDueWindowEndReportsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Creates a report on demand, before or after the window end. An explicit regeneration always
     /// appends a new version; unchanged inputs keep the same content hash.
     /// </summary>

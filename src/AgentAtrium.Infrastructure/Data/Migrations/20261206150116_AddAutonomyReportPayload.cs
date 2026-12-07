@@ -56,6 +56,26 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                 nullable: false,
                 defaultValue: 1);
 
+            // A pre-existing report row has no version history. The column default assigns every
+            // such row version 1, so renumber them per session before the unique index is created;
+            // otherwise a session with more than one old report would fail the migration.
+            migrationBuilder.Sql(
+                """
+                WITH ranked AS (
+                    SELECT "Id",
+                           ROW_NUMBER() OVER (
+                               PARTITION BY "SessionId"
+                               ORDER BY "CreatedAt", "Id"
+                           ) AS version
+                    FROM "AutonomyReports"
+                )
+                UPDATE "AutonomyReports" AS report
+                SET "Version" = ranked.version
+                FROM ranked
+                WHERE report."Id" = ranked."Id"
+                  AND report."Version" <> ranked.version;
+                """);
+
             migrationBuilder.AddColumn<DateTimeOffset>(
                 name: "WindowEnd",
                 table: "AutonomyReports",

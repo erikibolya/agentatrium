@@ -96,6 +96,11 @@ public static class DependencyInjection
 
         services.AddHostedService<DatabaseInitializer>();
 
+        // Ends every autonomy session window in a durable report even when no caller reads it.
+        // The sweep is idempotent, so a manual read or a future runner generating the same report
+        // does not create a duplicate version.
+        services.AddHostedService<AutonomyReportWindowService>();
+
         services.AddSingleton(new CommandRunnerOptions());
         services.AddSingleton<ICommandRunner, ProcessCommandRunner>();
 

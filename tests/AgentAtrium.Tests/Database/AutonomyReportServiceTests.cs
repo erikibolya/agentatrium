@@ -174,6 +174,44 @@ public sealed class AutonomyReportServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task WindowEndSweep_GeneratesForAnEndedSessionNobodyReadAndIsIdempotent()
+    {
+        using var temp = new TemporaryReportRoot();
+        var (store, service) = CreateReportServices(temp, Now);
+        var ended = await AutonomyReportScenarioFactory.SeedAsync(
+            Database,
+            Now,
+            store,
+            worktreePath: temp.Worktree);
+        var open = await AutonomyReportScenarioFactory.SeedAsync(
+            Database,
+            Now,
+            store,
+            sessionEnded: false,
+            scheduledFor: Now.AddHours(-2),
+            scheduleStartAt: Now.AddHours(-2),
+            worktreePath: temp.Worktree);
+
+        var generated = await service.GenerateDueWindowEndReportsAsync();
+
+        Assert.Equal(1, generated);
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.AutonomyReports.AsNoTracking().SingleAsync();
+            Assert.Equal(ended.Session.Id, row.SessionId);
+            Assert.Equal("window_end", row.Trigger);
+            Assert.Equal(1, row.Version);
+        }
+
+        // The open session must not be reported early, and a second sweep must not add a version.
+        Assert.Equal(0, await service.GenerateDueWindowEndReportsAsync());
+        await using var verify = Database.CreateDbContext();
+        Assert.DoesNotContain(
+            await verify.AutonomyReports.AsNoTracking().ToArrayAsync(),
+            report => report.SessionId == open.Session.Id);
+    }
+
+    [Fact]
     public async Task OnDemandReport_IsCreatedBeforeTheWindowEndAndGetThenReadsIt()
     {
         using var temp = new TemporaryReportRoot();
