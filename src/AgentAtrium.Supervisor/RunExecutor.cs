@@ -76,6 +76,15 @@ public sealed class RunExecutor(
     private static readonly TimeSpan InterruptTimeout = TimeSpan.FromSeconds(5);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    /// <summary>Only terminal runs count for budgets, matching the supervisor's project gate.</summary>
+    private static readonly RunStatus[] TerminalRunStatuses =
+    [
+        RunStatus.Succeeded,
+        RunStatus.Failed,
+        RunStatus.TimedOut,
+        RunStatus.Cancelled
+    ];
+
     /// <summary>
     /// Runs one attempt for <paramref name="claim"/>. The returned outcome is a value; the run row
     /// is already terminal on every path that created one.
@@ -320,7 +329,7 @@ public sealed class RunExecutor(
         // (or lease recovery for an orphaned run) remains the terminal-state writer.
         await MarkAgentWorkingAsync(run.Id, run.AgentInstanceId, claim.Task, CancellationToken.None);
 
-        var wait = await WaitForIdleAsync(execution, created.Id, handle, heartbeat, settings);
+        var wait = await WaitForIdleAsync(claim, execution, created.Id, handle, heartbeat, settings);
         if (wait is not null)
         {
             return wait;
@@ -733,7 +742,7 @@ public sealed class RunExecutor(
 
         await MarkAgentWorkingAsync(run.Id, run.AgentInstanceId, claim.Task, CancellationToken.None);
 
-        var wait = await WaitForIdleAsync(execution, created.Id, handle, heartbeat, settings);
+        var wait = await WaitForIdleAsync(claim, execution, created.Id, handle, heartbeat, settings);
         if (wait is not null)
         {
             return wait;
@@ -1645,6 +1654,7 @@ public sealed class RunExecutor(
     }
 
     private async Task<RunOutcome?> WaitForIdleAsync(
+        TaskClaim claim,
         ExecutionState execution,
         string sessionId,
         WorktreeHandle handle,
@@ -1656,18 +1666,82 @@ public sealed class RunExecutor(
         using var waitToken = CancellationTokenSource.CreateLinkedTokenSource(
             heartbeat.Token,
             waitTimeout.Token);
+        using var budgetAbort = CancellationTokenSource.CreateLinkedTokenSource(waitToken.Token);
 
         var timedOut = false;
         OpenCodeException? failure = null;
+        LoopBudgetDecision? budgetStop = null;
+
+        // The API deadline is a backstop beyond the executor-owned timeout. The executor
+        // interrupts explicitly when its token fires, which keeps "interrupt once" observable.
+        var waitTask = openCode.WaitAsync(
+            sessionId,
+            DateTimeOffset.UtcNow + timeout + TimeSpan.FromMinutes(5),
+            budgetAbort.Token);
+
+        // Live budget polling uses the lease heartbeat cadence: the same interval that proves the
+        // worker is alive is frequent enough to stop an overspending session without waiting for
+        // the run timeout. Time comes from TimeProvider so tests drive it deterministically.
+        var pollInterval = TimeSpan.FromTicks(
+            Math.Max(1, TimeSpan.FromSeconds(settings.LeaseSeconds).Ticks / 2));
+
+        while (!waitTask.IsCompleted)
+        {
+            Task completed;
+            try
+            {
+                completed = await Task.WhenAny(
+                    waitTask,
+                    Task.Delay(pollInterval, time, waitToken.Token));
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            if (completed == waitTask || waitToken.IsCancellationRequested)
+            {
+                break;
+            }
+
+            try
+            {
+                budgetStop = await PollLiveBudgetAsync(claim, execution, sessionId, heartbeat.Token);
+            }
+            catch (OperationCanceledException) when (heartbeat.Token.IsCancellationRequested)
+            {
+                break;
+            }
+
+            if (budgetStop is { Exhausted: true })
+            {
+                budgetAbort.Cancel();
+                break;
+            }
+        }
+
+        if (budgetStop is { Exhausted: true } exhausted)
+        {
+            // The session is still running and the accrued cost is already persisted by the poll.
+            // Cancelling the waiter and interrupting once is the whole stop sequence; FailAsync
+            // sees the recorded interrupt and never sends a second one.
+            try
+            {
+                await waitTask.ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is OpenCodeException or OperationCanceledException)
+            {
+                // The waiter was cancelled by this budget stop; its outcome is not a second failure.
+            }
+
+            await InterruptOnceAsync(execution);
+            await CollectPartialEvidenceAsync(execution.RunId, sessionId, handle);
+            return await FailAsync(execution, RunFailureReason.BudgetExhausted, exhausted.Detail);
+        }
 
         try
         {
-            // The API deadline is a backstop beyond the executor-owned timeout. The executor
-            // interrupts explicitly when its token fires, which keeps "interrupt once" observable.
-            await openCode.WaitAsync(
-                sessionId,
-                DateTimeOffset.UtcNow + timeout + TimeSpan.FromMinutes(5),
-                waitToken.Token);
+            await waitTask.ConfigureAwait(false);
         }
         catch (OpenCodeTimeoutException)
         {
@@ -1738,6 +1812,117 @@ public sealed class RunExecutor(
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Reads the live session stats, persists the accrued cost on the run row and evaluates the
+    /// task, project and daily budgets with that cost added to the terminal-run totals. A stats
+    /// read failure is best-effort: the real wait/evidence path will surface a broken lane, and a
+    /// poll must never turn a healthy run into a different failure.
+    /// </summary>
+    private async Task<LoopBudgetDecision?> PollLiveBudgetAsync(
+        TaskClaim claim,
+        ExecutionState execution,
+        string sessionId,
+        CancellationToken cancellationToken)
+    {
+        OpenCodeStats stats;
+        try
+        {
+            stats = await openCode.GetStatsAsync(sessionId, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OpenCodeException ex)
+        {
+            logger.LogDebug(
+                ex,
+                "The live budget poll for run {RunId} could not read OpenCode stats; the next poll will retry.",
+                execution.RunId);
+            return null;
+        }
+
+        await PersistLiveStatsAsync(execution.RunId, stats, cancellationToken);
+        return await EvaluateLiveBudgetAsync(claim, stats.Cost, cancellationToken);
+    }
+
+    /// <summary>Writes the live session cost and tokens so a budget stop keeps the partial spend.</summary>
+    private async Task PersistLiveStatsAsync(
+        Guid runId,
+        OpenCodeStats stats,
+        CancellationToken cancellationToken) =>
+        await UpdateRunAsync(
+            runId,
+            row =>
+            {
+                row.CostUsd = stats.Cost;
+                row.Tokens = stats.Tokens;
+                row.UsageJson = SerializeUsage(stats);
+            },
+            cancellationToken);
+
+    /// <summary>
+    /// The combined task/project/daily decision for a live run. The run itself is still active, so
+    /// it is excluded from every terminal-run sum and its live cost is added exactly once.
+    /// </summary>
+    private async Task<LoopBudgetDecision> EvaluateLiveBudgetAsync(
+        TaskClaim claim,
+        decimal liveCostUsd,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var project = await db.Projects
+            .AsNoTracking()
+            .Where(row => row.Id == claim.ProjectId)
+            .Select(row => new { row.BudgetUsd, row.DailyBudgetUsd })
+            .SingleOrDefaultAsync(cancellationToken);
+
+        if (project is null)
+        {
+            return LoopBudgetDecision.None;
+        }
+
+        var terminalRuns = db.Runs
+            .AsNoTracking()
+            .Where(run => run.Task.ProjectId == claim.ProjectId
+                && TerminalRunStatuses.Contains(run.Status));
+
+        var totalSpent = await terminalRuns.SumAsync(run => run.CostUsd, cancellationToken);
+
+        decimal spentToday = 0m;
+        if (project.DailyBudgetUsd is not null)
+        {
+            var now = time.GetUtcNow();
+            var dayStart = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero);
+            var dayEnd = dayStart.AddDays(1);
+
+            spentToday = await terminalRuns
+                .Where(run => run.StartedAt >= dayStart && run.StartedAt < dayEnd)
+                .SumAsync(run => run.CostUsd, cancellationToken);
+        }
+
+        var taskSpent = await db.Runs
+            .AsNoTracking()
+            .Where(run => run.TaskId == claim.TaskId
+                && TerminalRunStatuses.Contains(run.Status))
+            .SumAsync(run => run.CostUsd, cancellationToken);
+
+        var taskBudget = await db.TaskItems
+            .AsNoTracking()
+            .Where(task => task.Id == claim.TaskId)
+            .Select(task => task.BudgetUsd)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return LoopBudgetCalculator.Evaluate(
+            totalSpent + liveCostUsd,
+            project.BudgetUsd,
+            spentToday + liveCostUsd,
+            project.DailyBudgetUsd,
+            taskSpent + liveCostUsd,
+            taskBudget);
     }
 
     private async Task<RunOutcome?> RunVerifyAsync(

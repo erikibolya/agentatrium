@@ -36,7 +36,8 @@ public sealed class TaskServiceTests(PostgresFixture fixture) : DatabaseTestBase
             AcceptanceCriteria = "The endpoint returns 200 and the verify command passes.",
             RoleId = programmerRoleId,
             Priority = 2,
-            MaxAttempts = 4
+            MaxAttempts = 4,
+            BudgetUsd = 2.50m
         });
 
         Assert.True(result.Succeeded, result.Error);
@@ -50,8 +51,43 @@ public sealed class TaskServiceTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Equal(2, task.Priority);
         Assert.Equal(0, task.Attempts);
         Assert.Equal(4, task.MaxAttempts);
+        Assert.Equal(2.50m, task.BudgetUsd);
         Assert.NotEqual(default, task.AvailableAt);
         Assert.Equal("Add a verified health endpoint", task.Title);
+    }
+
+    [Fact]
+    public async Task CreateAsync_RejectsANegativeTaskBudget()
+    {
+        await Database.SeedAsync();
+        Guid projectId;
+        Guid programmerRoleId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            projectId = await db.Projects.Select(project => project.Id).SingleAsync();
+            programmerRoleId = await db.Roles
+                .Where(role => role.Name == "Programmer")
+                .Select(role => role.Id)
+                .SingleAsync();
+        }
+
+        var service = new TaskService(Database.CreateFactory(), TimeProvider.System);
+        var result = await service.CreateAsync(projectId, new TaskCreateInput
+        {
+            Title = "Negative budget",
+            Description = "x",
+            AcceptanceCriteria = "x",
+            RoleId = programmerRoleId,
+            BudgetUsd = -0.01m
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("zero or greater", result.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(result.TaskId);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.False(await verify.TaskItems.AnyAsync(task => task.Title == "Negative budget"));
     }
 
     [Fact]

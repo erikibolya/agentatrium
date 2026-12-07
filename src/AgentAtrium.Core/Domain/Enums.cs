@@ -82,7 +82,13 @@ public enum TaskStopReason
     ReviewMergeFailed,
 
     /// <summary>An autonomy goal returned a multi-task plan; the proposal was rejected.</summary>
-    AutonomyMultiTaskRejected
+    AutonomyMultiTaskRejected,
+
+    /// <summary>
+    /// A task or loop budget was reached. The run is stopped and the task is blocked; it is never
+    /// retried automatically, because a retry would keep spending.
+    /// </summary>
+    BudgetExhausted
 }
 
 /// <summary>

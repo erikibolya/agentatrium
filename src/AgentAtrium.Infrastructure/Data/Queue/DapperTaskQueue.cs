@@ -775,6 +775,7 @@ public sealed class DapperTaskQueue(
         public DateTime LeaseUntil { get; set; }
         public string? StopReason { get; set; }
         public string? StopDetail { get; set; }
+        public decimal? BudgetUsd { get; set; }
         public string? WorkScope { get; set; }
         public Guid? AutonomySessionId { get; set; }
         public Guid? AutonomyProposalId { get; set; }
@@ -802,6 +803,7 @@ public sealed class DapperTaskQueue(
             LeaseUntil = AsUtc(LeaseUntil),
             StopReason = StopReason is null ? null : Enum.Parse<TaskStopReason>(StopReason),
             StopDetail = StopDetail,
+            BudgetUsd = BudgetUsd,
             WorkScope = WorkScope,
             AutonomySessionId = AutonomySessionId,
             AutonomyProposalId = AutonomyProposalId,
