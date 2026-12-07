@@ -224,7 +224,8 @@ public sealed class SupervisorPipelineTests(PostgresFixture fixture) : DatabaseT
         });
 
         var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
-        Assert.Equal(AgentState.Error, agent.State);
+        // The runs ended, so the agent is available again; the blocked tasks carry the reason.
+        Assert.Equal(AgentState.Idle, agent.State);
         Assert.Null(agent.CurrentTask);
 
         var loopRow = await db.ProjectLoops.AsNoTracking().SingleAsync();

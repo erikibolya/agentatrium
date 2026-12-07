@@ -478,6 +478,7 @@ public sealed class SupervisorRecoveryTests(PostgresFixture fixture) : DatabaseT
             new SupervisorSignal(time),
             events,
             factory,
+            new AgentStateReconciler(factory, time, NullLogger<AgentStateReconciler>.Instance),
             options,
             time,
             NullLogger<SupervisorWorker>.Instance);

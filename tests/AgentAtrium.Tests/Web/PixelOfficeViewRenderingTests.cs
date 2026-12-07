@@ -689,7 +689,7 @@ public sealed class PixelOfficeViewRenderingTests
 
         Assert.Contains("data-testid=\"office-meeting-decoration\"", host.Html);
         Assert.Contains("data-testid=\"office-room-legend\"", host.Html);
-        Assert.Contains("Meeting room · decoration", host.Html);
+        Assert.Contains("Rooms are decoration. Coordination happens in tasks and review.", host.Html);
     }
 
     [Fact]

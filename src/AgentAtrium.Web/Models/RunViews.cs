@@ -21,6 +21,18 @@ public sealed record RunListItem(
     ReviewEvidence? Review = null,
     ReviewDecisionEvidence? Decision = null);
 
+/// <summary>
+/// The read-only project header for a filtered run history. Archived projects are included; an
+/// unknown id returns <see langword="null"/> instead of falling back to another project.
+/// </summary>
+public sealed record RunHistoryProject(
+    Guid Id,
+    string Name,
+    DateTimeOffset? ArchivedAt)
+{
+    public bool IsArchived => ArchivedAt is not null;
+}
+
 /// <summary>One persisted <see cref="RunEvent"/>, ordered by creation time and id.</summary>
 public sealed record RunEventLine(
     Guid Id,
