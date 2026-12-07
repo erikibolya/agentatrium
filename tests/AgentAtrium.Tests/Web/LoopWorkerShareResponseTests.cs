@@ -14,6 +14,7 @@ public sealed class LoopWorkerShareResponseTests
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
     private static readonly Guid ProjectId = Guid.Parse("00000000-0000-0000-0000-000000000001");
     private static readonly Guid WaitingId = Guid.Parse("00000000-0000-0000-0000-000000000002");
+    private static readonly Guid DrainingId = Guid.Parse("00000000-0000-0000-0000-000000000003");
 
     [Fact]
     public void From_ProjectsThePerProjectShareAndWaitingFlag()
@@ -29,7 +30,8 @@ public sealed class LoopWorkerShareResponseTests
             ProjectLoads:
             [
                 new SupervisorProjectShare(ProjectId, Slots: 1, Active: 1),
-                new SupervisorProjectShare(WaitingId, Slots: 1, Active: 0)
+                new SupervisorProjectShare(WaitingId, Slots: 1, Active: 0),
+                new SupervisorProjectShare(DrainingId, Slots: 0, Active: 1, Eligible: false)
             ]);
 
         var view = new LoopStatusView(
@@ -53,16 +55,26 @@ public sealed class LoopWorkerShareResponseTests
 
         var response = LoopStatusResponse.From(view);
 
-        Assert.Equal(2, response.Worker.ProjectShares.Count);
+        Assert.Equal(3, response.Worker.ProjectShares.Count);
 
         var active = response.Worker.ProjectShares.Single(share => share.ProjectId == ProjectId);
         Assert.Equal(1, active.Slots);
         Assert.Equal(1, active.Active);
+        Assert.True(active.Eligible);
         Assert.False(active.Waiting);
 
         var waiting = response.Worker.ProjectShares.Single(share => share.ProjectId == WaitingId);
         Assert.Equal(1, waiting.Slots);
         Assert.Equal(0, waiting.Active);
+        Assert.True(waiting.Eligible);
         Assert.True(waiting.Waiting);
+
+        // A paused project whose long run still holds a slot is visible as ineligible evidence;
+        // that is why an eligible project can report a smaller share than the total capacity.
+        var draining = response.Worker.ProjectShares.Single(share => share.ProjectId == DrainingId);
+        Assert.Equal(0, draining.Slots);
+        Assert.Equal(1, draining.Active);
+        Assert.False(draining.Eligible);
+        Assert.False(draining.Waiting);
     }
 }

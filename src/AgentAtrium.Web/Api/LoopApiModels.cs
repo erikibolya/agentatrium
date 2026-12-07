@@ -60,7 +60,8 @@ public sealed record LoopStatusResponse(
                     load.ProjectId,
                     load.Slots,
                     load.Active,
-                    load.Waiting))
+                    load.Waiting,
+                    load.Eligible))
                 .ToArray()));
 }
 
@@ -85,14 +86,18 @@ public sealed record LoopWorkerResponse(
     IReadOnlyList<LoopProjectShareResponse> ProjectShares);
 
 /// <summary>
-/// The builder-slot share one project holds in the current scheduling decision. A project with
-/// fewer active pipelines than slots is waiting for the next free slot.
+/// The builder-slot share one project holds in the current scheduling decision. An eligible project
+/// with fewer active pipelines than slots (or with zero slots because there are more ready projects
+/// than free slots) is waiting for the next free slot. An ineligible project still holding a
+/// draining run is reported with <see cref="Eligible"/> false and no slots, which explains where a
+/// reserved slot went.
 /// </summary>
 public sealed record LoopProjectShareResponse(
     Guid ProjectId,
     int Slots,
     int Active,
-    bool Waiting);
+    bool Waiting,
+    bool Eligible = true);
 
 public sealed record LoopErrorResponse(string Error, string? Message);
 

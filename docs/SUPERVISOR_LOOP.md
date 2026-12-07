@@ -91,24 +91,32 @@ The pool width is the persisted roster, not a setting:
   pipeline is not a builder slot: the worker counts builder pipelines separately, so a finished
   builder is refilled even while a review session is in flight.
 - **Cross-project fairness.** Each builder pipeline is bound to one project. The worker allocates
-  the free slots with `SupervisorFairShare` before starting a pipeline: every eligible running
-  project receives `capacity / projectCount` slots and the first `capacity % projectCount`
-  projects (oldest first) receive one extra. A project may therefore never take every slot while
-  another eligible project waits. With more projects than slots the oldest projects receive the
-  slots first; a lone project receives the whole capacity. A project that returns `NoWork` or
-  `Idle` (paused/stopped) is excluded for the rest of the pass and its share is released to the
-  remaining projects; a `RanTask` completion clears the exclusions because it may release a
-  dependency or the next same-scope task. The policy is a pure function of the ordered project ids
-  and the capacity, so it is deterministic and covered by `SupervisorFairShareTests`.
+  the free slots with `SupervisorFairShare` before starting a pipeline. The policy first reserves
+  the builder slots still held by projects that are no longer eligible (a paused/stopped project
+  or one excluded for this pass whose run is still draining); the remaining budget is split so
+  every eligible running project receives `budget / projectCount` slots and the first
+  `budget % projectCount` projects (oldest first) receive one extra. A project may therefore never
+  take every slot while another eligible project waits, even when a paused project's long run
+  occupies part of the pool. With more projects than slots the oldest projects receive the slots
+  first, and a project with zero slots is reported as waiting; a lone project receives the whole
+  capacity. A project that returns `NoWork` or `Idle` (paused/stopped) is excluded for the rest of
+  the pass and its share is released to the remaining projects; a `RanTask` completion clears the
+  exclusions because it may release a dependency or the next same-scope task. When the draining
+  project's run ends, its reserved slot joins the next allocation. The policy is a pure function
+  of the ordered project ids, the in-flight counts and the capacity, so it is deterministic and
+  covered by `SupervisorFairShareTests`.
 - A capacity change (a hire raises the roster total) is re-read while the pool is busy on
   `SupervisorWorker.CapacityRefreshInterval` (1 s). The next scheduling decision allocates the new
   slot to the waiting project; runs already in flight are not cancelled or restarted. Pausing or
   stopping a project likewise removes it from the next allocation without touching its in-flight
-  run.
+  run. A deployment drain follows the same rule: the pool pass returns before reconciliation or
+  keep-alive writes and reports `draining`; in-flight runs are left to finish, not killed.
 - The status surfaces the share plan: `SupervisorSnapshot.ProjectLoads` (and the loop API's
-  `Worker.ProjectShares`) lists each eligible project's slots and active pipelines, and
-  `SupervisorSnapshot.WaitingProjects` names the projects that hold a share but have not received a
-  pipeline yet.
+  `Worker.ProjectShares`) lists each eligible project's slots, active pipelines and waiting flag,
+  plus a row for an ineligible project whose run still holds a slot (`Eligible: false`,
+  `Slots: 0`, the held `Active` count). `SupervisorSnapshot.WaitingProjects` names the projects
+  that want a pipeline they do not hold, including a ready project that received zero slots
+  because there are more ready projects than free slots.
 - The queue enforces the stricter per-role and per-agent limit atomically. A role with N agents can
   run N tasks of that role concurrently, each claimed task reserves one idle agent
   (`TaskItems.ClaimedAgentId`), and an agent never holds two active runs (queue predicate plus

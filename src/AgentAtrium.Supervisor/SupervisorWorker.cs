@@ -165,17 +165,29 @@ public sealed class SupervisorWorker(
     /// The worker owns the project allocation, so two pipelines started together cannot both pick the
     /// same oldest project and leave another project waiting: the first allocation gives every
     /// eligible project one guaranteed slot, and spare slots go to the largest deficit, oldest
-    /// project first. A project that returns <see cref="LoopOutcomeKind.NoWork"/> or
-    /// <see cref="LoopOutcomeKind.Idle"/> is excluded for the rest of the pass, which releases its
-    /// share. A <see cref="LoopOutcomeKind.RanTask"/> clears the exclusions because a finished task
-    /// can release dependent or same-scope work in another project. The started-pipeline budget
-    /// (<c>max(32, capacity + 1)</c>) still bounds a pass, so an empty queue cannot spin the worker.
+    /// project first. Slots still held by a project that is no longer eligible are reserved before
+    /// the eligible projects are split, so a draining paused run cannot let the oldest ready
+    /// project take every free slot while a newer ready project waits. A project that returns
+    /// <see cref="LoopOutcomeKind.NoWork"/> or <see cref="LoopOutcomeKind.Idle"/> is excluded for
+    /// the rest of the pass, which releases its share. A <see cref="LoopOutcomeKind.RanTask"/>
+    /// clears the exclusions because a finished task can release dependent or same-scope work in
+    /// another project. The started-pipeline budget (<c>max(32, capacity + 1)</c>) still bounds a
+    /// pass, so an empty queue cannot spin the worker.
     /// </remarks>
     public async Task RunPoolOnceAsync(CancellationToken cancellationToken = default)
     {
         state.MarkAlive(options.Value.WorkerId);
         state.Tick();
         _passHadFailure = false;
+
+        // A deployment drain owns the loop state until the new process resumes. The pool pass must
+        // not run reconciliation writes or restart a queue-empty loop during the drain, and it must
+        // not claim either. Checked before the roster refresh so the drain path has no side effect.
+        if (HaltForMaintenance())
+        {
+            return;
+        }
+
         await RefreshCapacityAsync(cancellationToken);
         await PreparePoolPassAsync(cancellationToken);
 
@@ -319,7 +331,10 @@ public sealed class SupervisorWorker(
         IReadOnlyDictionary<Guid, int> inFlightByProject,
         int capacity)
     {
-        var plan = SupervisorFairShare.Allocate(eligibleProjects, capacity)
+        // Pass the in-flight counts so the plan shows (a) the slots reserved by projects that are
+        // no longer eligible and (b) the effective capacity left for the ready projects. The plan
+        // therefore matches the decision ChooseNext makes in the same pass.
+        var plan = SupervisorFairShare.Allocate(eligibleProjects, capacity, inFlightByProject)
             .Select(share => share with
             {
                 Active = Math.Max(0, inFlightByProject.GetValueOrDefault(share.ProjectId))
@@ -452,6 +467,28 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
+    /// Returns <see langword="true"/> when a deployment drain blocks claims. The caller must not
+    /// reconcile, restart a stopped loop or claim work; the loop row stays Running for the next
+    /// process. A drain that starts while pipelines are already in flight does not cancel them; the
+    /// status keeps showing them until they finish.
+    /// </summary>
+    private bool HaltForMaintenance()
+    {
+        if (maintenanceGate?.ClaimsBlocked != true)
+        {
+            return false;
+        }
+
+        if (!loop.Coordinator.HasInFlight)
+        {
+            state.SetStatus("draining");
+        }
+
+        events.NotifyChanged();
+        return true;
+    }
+
+    /// <summary>
     /// Runs the startup work that must happen before the first claim: lease recovery and agent-state
     /// reconciliation. Public so a test can drive the exact startup path without waiting on timers.
     /// </summary>
@@ -516,14 +553,8 @@ public sealed class SupervisorWorker(
 
         // A deployment drain owns the loop state until the new process resumes. Do not restart a
         // queue-empty loop or run reconciliation writes during the drain; no claim happens either.
-        if (maintenanceGate?.ClaimsBlocked == true)
+        if (HaltForMaintenance())
         {
-            if (!loop.Coordinator.HasInFlight)
-            {
-                state.SetStatus("draining");
-            }
-
-            events.NotifyChanged();
             return LoopOutcome.Idle;
         }
 

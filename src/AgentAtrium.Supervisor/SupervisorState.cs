@@ -237,11 +237,16 @@ public sealed record SupervisorSnapshot(
 
     /// <summary>
     /// The builder-share plan from the last scheduling decision. Empty for a snapshot built
-    /// without pool evidence; a project here with <c>Slots &gt; Active</c> is waiting for a slot.
+    /// without pool evidence; an eligible project here with <c>Active &lt; Slots</c> (including a
+    /// zero-slot project behind the capacity) is waiting for a slot. An ineligible project with an
+    /// <c>Active</c> run shows a slot that is still draining.
     /// </summary>
     public IReadOnlyList<SupervisorProjectShare> Loads => ProjectLoads ?? [];
 
-    /// <summary>Projects that hold a share but have not received a pipeline yet.</summary>
+    /// <summary>
+    /// Projects that want a builder pipeline they do not hold yet, including a ready project that
+    /// received zero slots because there are more ready projects than free slots.
+    /// </summary>
     public IReadOnlyList<Guid> WaitingProjects => Loads
         .Where(load => load.Waiting)
         .Select(load => load.ProjectId)

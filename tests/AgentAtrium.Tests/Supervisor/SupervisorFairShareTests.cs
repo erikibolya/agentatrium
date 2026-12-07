@@ -12,6 +12,7 @@ public sealed class SupervisorFairShareTests
     private static readonly Guid Oldest = Guid.Parse("00000000-0000-0000-0000-000000000001");
     private static readonly Guid Middle = Guid.Parse("00000000-0000-0000-0000-000000000002");
     private static readonly Guid Newest = Guid.Parse("00000000-0000-0000-0000-000000000003");
+    private static readonly Guid Paused = Guid.Parse("00000000-0000-0000-0000-0000000000ff");
 
     [Fact]
     public void Allocate_TwoProjectsAndCapacityTwo_GivesEveryProjectOneSlot()
@@ -46,7 +47,29 @@ public sealed class SupervisorFairShareTests
 
         Assert.Equal(1, shares.Single(share => share.ProjectId == Oldest).Slots);
         Assert.Equal(1, shares.Single(share => share.ProjectId == Middle).Slots);
-        Assert.Equal(0, shares.Single(share => share.ProjectId == Newest).Slots);
+        var newest = shares.Single(share => share.ProjectId == Newest);
+        Assert.Equal(0, newest.Slots);
+        Assert.True(newest.Waiting, "A zero-slot ready project is still waiting for a slot.");
+    }
+
+    [Fact]
+    public void Allocate_WithAPausedProjectHoldingASlot_ReservesThatSlotBeforeTheSplit()
+    {
+        // The paused project's long run still uses one of the three pool slots. The two ready
+        // projects must split the remaining two, not the full capacity.
+        var shares = SupervisorFairShare.Allocate(
+            [Oldest, Newest],
+            capacity: 3,
+            new Dictionary<Guid, int> { [Paused] = 1 });
+
+        Assert.Equal(1, shares.Single(share => share.ProjectId == Oldest).Slots);
+        Assert.Equal(1, shares.Single(share => share.ProjectId == Newest).Slots);
+
+        var paused = shares.Single(share => share.ProjectId == Paused);
+        Assert.False(paused.Eligible);
+        Assert.Equal(0, paused.Slots);
+        Assert.Equal(1, paused.Active);
+        Assert.False(paused.Waiting);
     }
 
     [Fact]
@@ -115,6 +138,25 @@ public sealed class SupervisorFairShareTests
             capacity: 3);
 
         Assert.Equal(Oldest, next);
+    }
+
+    [Fact]
+    public void ChooseNext_WithAPausedProjectHoldingASlot_DoesNotStarveTheNewerProject()
+    {
+        // Capacity 3, one slot held by a paused project's long run. The remaining two slots are
+        // the eligible budget: alpha and beta each get one, so alpha cannot take both.
+        var inFlight = new Dictionary<Guid, int> { [Paused] = 1 };
+
+        var first = SupervisorFairShare.ChooseNext([Oldest, Newest], inFlight, capacity: 3);
+        Assert.Equal(Oldest, first);
+        inFlight[first!.Value] = 1;
+
+        var second = SupervisorFairShare.ChooseNext([Oldest, Newest], inFlight, capacity: 3);
+        Assert.Equal(Newest, second);
+        inFlight[second!.Value] = 1;
+
+        var third = SupervisorFairShare.ChooseNext([Oldest, Newest], inFlight, capacity: 3);
+        Assert.Null(third);
     }
 
     [Fact]
