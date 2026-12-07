@@ -307,6 +307,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.UtilizationThresholdPercent).IsRequired();
             entity.Property(x => x.QueueWaitThresholdMinutes).IsRequired();
             entity.Property(x => x.ExtraAgents).IsRequired();
+            entity.Property(x => x.AgentCostPerPeriodUsd).HasPrecision(18, 2).IsRequired();
+            entity.Property(x => x.ValuePerCompletedTaskUsd).HasPrecision(18, 2).IsRequired();
             entity.Property(x => x.UpdatedAt).IsRequired();
             entity.Property(x => x.UpdatedBy).HasMaxLength(32).IsRequired();
         });

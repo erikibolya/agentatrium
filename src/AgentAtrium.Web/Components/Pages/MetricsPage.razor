@@ -167,7 +167,7 @@
             <section class="mt-4" aria-labelledby="role-heading">
                 <div class="flex flex-wrap items-end justify-between gap-2">
                     <h2 id="role-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#94a3b8]">Per role · queue, capacity and utilization</h2>
-                    <span class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]">Capacity = agents × range length</span>
+                    <span class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]">Utilization = busy ÷ agents × elapsed range</span>
                 </div>
                 @if (dashboard.Roles.Count == 0)
                 {
@@ -186,6 +186,7 @@
                                     <th scope="col" class="px-3 py-3 font-medium">At capacity</th>
                                     <th scope="col" class="px-3 py-3 font-medium">Avg wait</th>
                                     <th scope="col" class="px-3 py-3 font-medium">Max wait</th>
+                                    <th scope="col" class="px-3 py-3 font-medium">At-capacity wait</th>
                                     <th scope="col" class="px-3 py-3 font-medium">Busy</th>
                                     <th scope="col" class="px-3 py-3 font-medium">Idle</th>
                                     <th scope="col" class="px-3 py-3 font-medium">Utilization</th>
@@ -203,6 +204,7 @@
                                         <td class="px-3 py-3 font-mono text-[12px] text-[#cbd5e1]">@role.CapacityWaitCount</td>
                                         <td class="px-3 py-3 font-mono text-[12px] text-[#94a3b8]">@MetricsDisplay.Duration(role.AverageQueueWait)</td>
                                         <td class="px-3 py-3 font-mono text-[12px] text-[#94a3b8]">@MetricsDisplay.Duration(role.MaxQueueWait)</td>
+                                        <td data-testid="metrics-capacity-wait" class="px-3 py-3 font-mono text-[12px] text-[#cbd5e1]">@role.CapacityWaitLabel</td>
                                         <td class="px-3 py-3 font-mono text-[12px] text-[#94a3b8]">@MetricsDisplay.Duration(role.BusyTime)</td>
                                         <td class="px-3 py-3 font-mono text-[12px] text-[#94a3b8]">@MetricsDisplay.Duration(role.IdleTime)</td>
                                         <td class="px-3 py-3">
@@ -221,6 +223,9 @@
                         </table>
                     </div>
                 }
+                <p class="mt-2 text-[11px] leading-5 text-[#64748b]">
+                    Avg wait is Ready → run start and includes retry backoff. At-capacity wait is only the part where every agent of the role was busy, which is the evidence the hire check uses.
+                </p>
             </section>
 
             <section class="mt-4 grid gap-3 xl:grid-cols-2" aria-label="Metrics charts">
@@ -237,8 +242,8 @@
                         <h2 id="hiring-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#94a3b8]">Hiring projection · evidence only</h2>
                         <p class="mt-1 max-w-3xl text-[12px] leading-5 text-[#94a3b8]">
                             A hire appears only when the role has at least @dashboard.Thresholds.MinCompletedTasks completed tasks in the lookback,
-                            and utilization ≥ @dashboard.Thresholds.UtilizationThresholdPercent% or average queue wait ≥ @dashboard.Thresholds.QueueWaitThresholdMinutes min
-                            on at least @dashboard.Thresholds.EffectiveSustainedDays of @dashboard.Thresholds.LookbackDays days.
+                            and utilization ≥ @dashboard.Thresholds.UtilizationThresholdPercent% or average at-capacity wait ≥ @dashboard.Thresholds.QueueWaitThresholdMinutes min
+                            on at least @dashboard.Thresholds.EffectiveSustainedDays of @dashboard.Thresholds.LookbackDays days. Retry backoff is never counted as capacity evidence.
                         </p>
                     </div>
                     <a href="/settings#metrics-thresholds" class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Edit thresholds</a>
@@ -266,7 +271,8 @@
                     {
                         <li>@note</li>
                     }
-                    <li>Hiring projection: projected throughput = completed per period × (agents + extra) ÷ agents, capped at observed demand (completed + current backlog). Queue drain = backlog ÷ daily throughput. Extra cost = extra completions × observed cost per completed task; break-even is the extra completions that spend covers. Confidence rises with sample size, sustained overload and utilization.</li>
+                    <li>Hiring projection: projected throughput = completed per period × (agents + extra) ÷ agents, capped at observed demand (completed + current backlog). Queue drain = backlog ÷ daily throughput. Extra cost = extra completions × observed variable cost per completed task + extra agents × configured fixed agent cost per period. Break-even = fixed added spend ÷ (configured value per completed task − observed variable cost); when no task value is configured the card says “not modelled” instead of inventing a number. Confidence rises with sample size, sustained overload and utilization.</li>
+                    <li>A role is never recommended a hire on retry backoff alone: the wait threshold applies to the at-capacity wait, and the role must have a backlog or unsatisfied demand before extra capacity can add throughput.</li>
                 </ul>
             </section>
         }

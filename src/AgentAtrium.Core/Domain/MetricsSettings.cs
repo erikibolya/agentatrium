@@ -31,6 +31,18 @@ public sealed class MetricsSettings
     /// <summary>How many agents a justified recommendation proposes adding.</summary>
     public int ExtraAgents { get; set; } = 1;
 
+    /// <summary>
+    /// Fixed cost of one additional agent per period. Zero means the model has no fixed cost to
+    /// recover; the card then says the break-even is not modelled instead of inventing one.
+    /// </summary>
+    public decimal AgentCostPerPeriodUsd { get; set; }
+
+    /// <summary>
+    /// Assumed value of one completed task. Without a value the break-even cannot be calculated
+    /// and the card says so explicitly.
+    /// </summary>
+    public decimal ValuePerCompletedTaskUsd { get; set; }
+
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     public string UpdatedBy { get; set; } = MetricsSettingsActors.Human;
@@ -43,7 +55,9 @@ public sealed class MetricsSettings
         SustainedWindowDays,
         UtilizationThresholdPercent,
         QueueWaitThresholdMinutes,
-        ExtraAgents);
+        ExtraAgents,
+        AgentCostPerPeriodUsd,
+        ValuePerCompletedTaskUsd);
 
     public MetricsSettingsUpdate ToUpdate() => new()
     {
@@ -52,7 +66,9 @@ public sealed class MetricsSettings
         SustainedWindowDays = SustainedWindowDays,
         UtilizationThresholdPercent = UtilizationThresholdPercent,
         QueueWaitThresholdMinutes = QueueWaitThresholdMinutes,
-        ExtraAgents = ExtraAgents
+        ExtraAgents = ExtraAgents,
+        AgentCostPerPeriodUsd = AgentCostPerPeriodUsd,
+        ValuePerCompletedTaskUsd = ValuePerCompletedTaskUsd
     };
 }
 
@@ -71,6 +87,8 @@ public sealed class MetricsSettingsUpdate
     public int UtilizationThresholdPercent { get; set; } = 85;
     public int QueueWaitThresholdMinutes { get; set; } = 20;
     public int ExtraAgents { get; set; } = 1;
+    public decimal AgentCostPerPeriodUsd { get; set; }
+    public decimal ValuePerCompletedTaskUsd { get; set; }
 }
 
 /// <summary>Validation shared by the store and its tests.</summary>
@@ -80,6 +98,7 @@ public static class MetricsSettingsValidation
     public const int MaxLookbackDays = 365;
     public const int MaxSustainedWindowDays = 90;
     public const int MaxExtraAgents = 5;
+    public const decimal MaxCostUsd = 100_000m;
 
     /// <summary>Returns null when valid, otherwise a human-readable reason.</summary>
     public static string? Validate(MetricsSettingsUpdate update)
@@ -119,6 +138,16 @@ public static class MetricsSettingsValidation
         if (update.ExtraAgents < 1 || update.ExtraAgents > MaxExtraAgents)
         {
             return $"The proposed number of extra agents must be between 1 and {MaxExtraAgents}.";
+        }
+
+        if (update.AgentCostPerPeriodUsd < 0m || update.AgentCostPerPeriodUsd > MaxCostUsd)
+        {
+            return $"The fixed agent cost per period must be between 0 and {MaxCostUsd:0} USD.";
+        }
+
+        if (update.ValuePerCompletedTaskUsd < 0m || update.ValuePerCompletedTaskUsd > MaxCostUsd)
+        {
+            return $"The value per completed task must be between 0 and {MaxCostUsd:0} USD.";
         }
 
         return null;

@@ -77,9 +77,9 @@ public sealed class HiringRecommendationTests
                 averageWaitMinutes: 55,
                 overloadedDays: 9,
                 averageCost: 1.25m,
-                projectBudget: 100m,
+                projectBudget: 200m,
                 projectSpent: 10m),
-            Thresholds);
+            Thresholds with { AgentCostPerPeriodUsd = 10m, ValuePerCompletedTaskUsd = 5m });
 
         Assert.Equal(HiringOutcome.Hire, recommendation.Outcome);
         Assert.True(recommendation.CanHire);
@@ -92,12 +92,83 @@ public sealed class HiringRecommendationTests
         Assert.NotNull(recommendation.CurrentQueueDrainDays);
         Assert.True(recommendation.ProjectedQueueDrainDays < recommendation.CurrentQueueDrainDays);
         Assert.Equal(1.25m, recommendation.CostPerCompletedTask);
+        Assert.True(recommendation.ExtraVariableCostPerPeriod > 0m);
+        Assert.Equal(10m, recommendation.ExtraFixedCostPerPeriod);
         Assert.True(recommendation.ExtraCostPerPeriod > 0m);
+        Assert.True(recommendation.BreakEvenConfigured);
+        Assert.NotNull(recommendation.BreakEvenExtraTasksPerPeriod);
         Assert.True(recommendation.BreakEvenExtraTasksPerPeriod > 0);
         Assert.True(recommendation.WithinProjectBudget);
         Assert.Contains("linear capacity scaling", recommendation.Assumptions);
         Assert.Contains("persisted run cost", recommendation.Assumptions);
-        Assert.Contains("break-even is a task count", recommendation.Assumptions);
+        Assert.Contains("break-even = fixed added spend", recommendation.Assumptions);
+        Assert.Contains("Capacity wait", recommendation.Assumptions);
+    }
+
+    [Fact]
+    public void ZeroAtCapacityWaitsWithHighAverageWait_DoesNotRecommendAHire()
+    {
+        // The role is idle (low utilization) and no run ever waited for a free agent. A large
+        // average wait here is retry backoff, not capacity evidence, so a hire would be false.
+        var recommendation = HiringRecommendationCalculator.Evaluate(
+            Evidence(
+                completed: 30,
+                runs: 45,
+                backlog: 8,
+                utilization: 3.9,
+                averageWaitMinutes: 90,
+                capacityWaitMinutes: 0,
+                capacityWaitRuns: 0,
+                overloadedDays: 0),
+            Thresholds);
+
+        Assert.Equal(HiringOutcome.NoHire, recommendation.Outcome);
+        Assert.Equal("No hire needed", recommendation.Headline);
+        Assert.False(recommendation.CanHire);
+        Assert.Contains("average capacity wait is 0 min", recommendation.Explanation);
+        Assert.Contains("Retry backoff is excluded", recommendation.Explanation);
+    }
+
+    [Fact]
+    public void HireWithoutAValueAssumption_SaysBreakEvenIsNotModelled()
+    {
+        var recommendation = HiringRecommendationCalculator.Evaluate(
+            Evidence(
+                completed: 30,
+                runs: 45,
+                backlog: 20,
+                utilization: 96,
+                averageWaitMinutes: 55,
+                overloadedDays: 9,
+                averageCost: 1.25m),
+            Thresholds);
+
+        Assert.Equal(HiringOutcome.Hire, recommendation.Outcome);
+        Assert.False(recommendation.BreakEvenConfigured);
+        Assert.Null(recommendation.BreakEvenExtraTasksPerPeriod);
+        Assert.Contains("Not modelled", recommendation.BreakEvenLabel);
+        Assert.Contains("not modelled", recommendation.Explanation);
+    }
+
+    [Fact]
+    public void ConfiguredEconomics_ComputesARealBreakEvenAndPayback()
+    {
+        var recommendation = HiringRecommendationCalculator.Evaluate(
+            Evidence(
+                completed: 30,
+                runs: 45,
+                backlog: 20,
+                utilization: 96,
+                averageWaitMinutes: 55,
+                overloadedDays: 9,
+                averageCost: 1.25m),
+            Thresholds with { AgentCostPerPeriodUsd = 10m, ValuePerCompletedTaskUsd = 5m });
+
+        // Fixed cost 10 / net value per task (5 - 1.25 = 3.75) = 2.67 extra tasks per period.
+        Assert.Equal((double)(10m / 3.75m), recommendation.BreakEvenExtraTasksPerPeriod!.Value, 3);
+        Assert.NotNull(recommendation.BreakEvenPaybackPeriods);
+        Assert.True(recommendation.BreakEvenReached);
+        Assert.Contains("covered by the projected gain", recommendation.BreakEvenLabel);
     }
 
     [Fact]
@@ -168,7 +239,9 @@ public sealed class HiringRecommendationTests
         decimal averageCost = 0.5m,
         int agentCount = 1,
         decimal? projectBudget = 100m,
-        decimal projectSpent = 0m) =>
+        decimal projectSpent = 0m,
+        double? capacityWaitMinutes = null,
+        int capacityWaitRuns = 0) =>
         new(
             Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
             "Programmer",
@@ -187,5 +260,7 @@ public sealed class HiringRecommendationTests
             Period: TimeSpan.FromDays(7),
             CurrentPeriodCost: averageCost * Math.Max(1, completed / 4m),
             projectBudget,
-            projectSpent);
+            projectSpent,
+            TimeSpan.FromMinutes(capacityWaitMinutes ?? averageWaitMinutes),
+            capacityWaitRuns);
 }

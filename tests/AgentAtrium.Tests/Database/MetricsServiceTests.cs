@@ -180,14 +180,18 @@ public sealed class MetricsServiceTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(TimeSpan.FromMinutes(70), programmer.BusyTime);
         Assert.Equal(TimeSpan.FromMinutes(13.75), programmer.AverageQueueWait);
         Assert.Equal(TimeSpan.FromMinutes(30), programmer.MaxQueueWait);
-        Assert.Equal(70d / 1440d * 100d, programmer.UtilizationPercent!.Value, 3);
+        // Today is measured only through "now" (12:00), so the capacity denominator is 12 h,
+        // not the full future day. The runs are sequential, so no wait was capacity-caused.
+        Assert.Equal(70d / 720d * 100d, programmer.UtilizationPercent!.Value, 3);
+        Assert.Equal(TimeSpan.Zero, programmer.AverageCapacityWait);
+        Assert.Equal(0, programmer.CapacityWaitCount);
         Assert.Equal(2.25m, programmer.Cost);
 
         var designer = Assert.Single(dashboard.Roles, role => role.RoleName == "Designer");
         Assert.Equal(1, designer.QueueDepth);
         Assert.Equal(1, designer.Runs);
         Assert.Equal(TimeSpan.FromMinutes(60), designer.AverageQueueWait);
-        Assert.Equal(10d / 1440d * 100d, designer.UtilizationPercent!.Value, 3);
+        Assert.Equal(10d / 720d * 100d, designer.UtilizationPercent!.Value, 3);
 
         Assert.Single(dashboard.QueueDepthTrend);
         Assert.Equal(2, dashboard.QueueDepthTrend[0].Value);
@@ -196,18 +200,10 @@ public sealed class MetricsServiceTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
-    public async Task GetAsync_RequiresSustainedEvidenceBeforeRecommendingAHire()
+    public async Task GetAsync_WithSustainedCapacityWait_RecommendsAHireWithBenefitAndBreakEven()
     {
-        var (project, _) = await SeedMetricsAsync(
-            new MetricsSettings
-            {
-                MinCompletedTasks = 2,
-                LookbackDays = 7,
-                SustainedWindowDays = 1,
-                UtilizationThresholdPercent = 100,
-                QueueWaitThresholdMinutes = 20,
-                ExtraAgents = 1
-            });
+        var project = await SeedOverloadedProgrammerAsync();
+
         var dashboard = await CreateService().GetAsync(new MetricsQuery(
             project.Id,
             Preset: MetricsPeriodPreset.Today,
@@ -219,13 +215,136 @@ public sealed class MetricsServiceTests(PostgresFixture fixture) : DatabaseTestB
         Assert.True(programmer.CanHire);
         Assert.Contains("Hire 1 more Programmer", programmer.Headline);
         Assert.True(programmer.ProjectedThroughputPerPeriod > programmer.CurrentThroughputPerPeriod);
+        Assert.True(programmer.ExtraVariableCostPerPeriod > 0m);
+        Assert.Equal(10m, programmer.ExtraFixedCostPerPeriod);
         Assert.True(programmer.ExtraCostPerPeriod > 0m);
-        Assert.True(programmer.BreakEvenExtraTasksPerPeriod > 0);
+        Assert.True(programmer.BreakEvenConfigured);
+        Assert.NotNull(programmer.BreakEvenExtraTasksPerPeriod);
+        Assert.True(programmer.BreakEvenReached);
+        Assert.Contains("covered by the projected gain", programmer.BreakEvenLabel);
         Assert.Equal("Medium", programmer.Confidence);
 
-        var designer = Assert.Single(dashboard.Hiring, hire => hire.RoleName == "Designer");
-        Assert.Equal(HiringOutcome.NotEnoughData, designer.Outcome);
-        Assert.Equal("Not enough data", designer.Headline);
+        var role = Assert.Single(dashboard.Roles, row => row.RoleName == "Programmer");
+        Assert.Equal(TimeSpan.FromMinutes(40), role.AverageCapacityWait);
+        Assert.Equal(2, role.CapacityWaitCount);
+        Assert.Equal(TimeSpan.FromMinutes(70), role.AverageQueueWait);
+        Assert.True(role.UtilizationPercent < 100);
+    }
+
+    [Fact]
+    public async Task GetAsync_WithOnlyRetryBackoffWait_SaysNoHireNeeded()
+    {
+        var project = await SeedOverloadedProgrammerAsync(sequential: true);
+
+        var dashboard = await CreateService().GetAsync(new MetricsQuery(
+            project.Id,
+            Preset: MetricsPeriodPreset.Today,
+            TimeZoneId: "UTC"));
+
+        Assert.NotNull(dashboard);
+        var programmer = Assert.Single(dashboard.Hiring, hire => hire.RoleName == "Programmer");
+        // The tasks waited a long time between attempts, but the single agent was never busy
+        // when they wanted to start. That is not capacity evidence.
+        Assert.Equal(HiringOutcome.NoHire, programmer.Outcome);
+        Assert.Equal("No hire needed", programmer.Headline);
+        Assert.Contains("average capacity wait is 0 min", programmer.Explanation);
+        Assert.Contains("Retry backoff is excluded", programmer.Explanation);
+
+        var role = Assert.Single(dashboard.Roles, row => row.RoleName == "Programmer");
+        Assert.True(role.AverageQueueWait >= TimeSpan.FromMinutes(20));
+        Assert.Equal(TimeSpan.Zero, role.AverageCapacityWait);
+        Assert.Equal(0, role.CapacityWaitCount);
+    }
+
+    [Fact]
+    public async Task GetAsync_OpenRunIsCountedToNowNotToTheFutureEndOfThePreset()
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var project = new Project
+        {
+            Name = $"metrics-open-run-{suffix}",
+            RepoPath = "/tmp/agentatrium-metrics",
+            DefaultBranch = "dev",
+            BudgetUsd = 25m,
+            CreatedAt = Now.AddDays(-30)
+        };
+        var role = new Role
+        {
+            Name = "Programmer",
+            AgentName = $"programmer-{suffix}",
+            SystemPrompt = "test",
+            PermissionsJson = "{}"
+        };
+        var agent = new AgentInstance
+        {
+            Project = project,
+            Role = role,
+            DisplayName = "Milo",
+            Initials = "MI",
+            Color = "#a3e635",
+            DeskIndex = 0
+        };
+        var task = NewTask("open-run", role, WorkItemStatus.Running, Now.AddHours(-2));
+        task.Project = project;
+        var openRun = new Run
+        {
+            Task = task,
+            Agent = agent,
+            Status = RunStatus.Running,
+            Attempt = 1,
+            StartedAt = Now.AddHours(-1),
+            EndedAt = null,
+            CostUsd = 0.25m
+        };
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.AddRange(project, role, agent, task, openRun);
+            await db.SaveChangesAsync();
+        }
+
+        var dashboard = await CreateService().GetAsync(new MetricsQuery(
+            project.Id,
+            Preset: MetricsPeriodPreset.Today,
+            TimeZoneId: "UTC"));
+
+        Assert.NotNull(dashboard);
+        var row = Assert.Single(dashboard.Roles, roleRow => roleRow.RoleName == "Programmer");
+
+        // Today's range ends at midnight, but the run has only been open for one hour. Counting
+        // it to the future end would show 12 busy hours and understate idle capacity.
+        Assert.Equal(TimeSpan.FromHours(1), row.BusyTime);
+        Assert.Equal(TimeSpan.FromHours(11), row.IdleTime);
+        Assert.Equal(1d / 12d * 100d, row.UtilizationPercent!.Value, 3);
+    }
+
+    [Fact]
+    public async Task GetAsync_DoesNotPlotQueueDepthForBucketsThatHaveNotStarted()
+    {
+        var (project, _) = await SeedMetricsAsync();
+        var service = CreateService();
+
+        var month = await service.GetAsync(new MetricsQuery(
+            project.Id,
+            Preset: MetricsPeriodPreset.ThisMonth,
+            TimeZoneId: "UTC"));
+        var future = await service.GetAsync(new MetricsQuery(
+            project.Id,
+            Preset: MetricsPeriodPreset.Custom,
+            CustomFrom: new DateOnly(2026, 12, 10),
+            CustomTo: new DateOnly(2026, 12, 12),
+            TimeZoneId: "UTC"));
+
+        Assert.NotNull(month);
+        // 1–6 December have started; 7–31 December have not and must not repeat today's queue.
+        Assert.Equal(6, month.QueueDepthTrend.Count);
+        Assert.Equal("06 Dec", month.QueueDepthTrend[^1].Label);
+        Assert.DoesNotContain(month.QueueDepthTrend, point => point.Label == "07 Dec");
+
+        Assert.NotNull(future);
+        Assert.Empty(future.QueueDepthTrend);
+        Assert.Empty(future.CompletedTrend);
+        Assert.Empty(future.CostTrend);
     }
 
     [Fact]
@@ -288,6 +407,8 @@ public sealed class MetricsServiceTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(85, defaults.UtilizationThresholdPercent);
         Assert.Equal(20, defaults.QueueWaitThresholdMinutes);
         Assert.Equal(1, defaults.ExtraAgents);
+        Assert.Equal(0m, defaults.AgentCostPerPeriodUsd);
+        Assert.Equal(0m, defaults.ValuePerCompletedTaskUsd);
 
         var saved = await store.SaveAsync(new MetricsSettingsUpdate
         {
@@ -296,12 +417,16 @@ public sealed class MetricsServiceTests(PostgresFixture fixture) : DatabaseTestB
             SustainedWindowDays = 5,
             UtilizationThresholdPercent = 90,
             QueueWaitThresholdMinutes = 30,
-            ExtraAgents = 2
+            ExtraAgents = 2,
+            AgentCostPerPeriodUsd = 12.5m,
+            ValuePerCompletedTaskUsd = 4.75m
         });
 
         Assert.True(saved.Succeeded);
         Assert.Equal(12, saved.Settings!.MinCompletedTasks);
         Assert.Equal(2, saved.Settings.ExtraAgents);
+        Assert.Equal(12.5m, saved.Settings.AgentCostPerPeriodUsd);
+        Assert.Equal(4.75m, saved.Settings.ValuePerCompletedTaskUsd);
         Assert.Equal(MetricsSettingsActors.Human, saved.Settings.UpdatedBy);
 
         var invalid = await store.SaveAsync(new MetricsSettingsUpdate
@@ -416,6 +541,86 @@ public sealed class MetricsServiceTests(PostgresFixture fixture) : DatabaseTestB
         }
 
         return (project, new MetricsSeed(programmer, designer));
+    }
+
+    /// <summary>
+    /// One Programmer agent and three completed tasks. In the overlapping variant the runs overlap
+    /// so the role is fully occupied while later runs wait; in the sequential variant the same
+    /// waits are only retry/creation gaps with a free agent.
+    /// </summary>
+    private async Task<Project> SeedOverloadedProgrammerAsync(bool sequential = false)
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var project = new Project
+        {
+            Name = $"metrics-overload-{suffix}",
+            RepoPath = "/tmp/agentatrium-metrics",
+            DefaultBranch = "dev",
+            BudgetUsd = 200m,
+            CreatedAt = Now.AddDays(-30)
+        };
+        var role = new Role
+        {
+            Name = "Programmer",
+            AgentName = $"programmer-{suffix}",
+            SystemPrompt = "test",
+            PermissionsJson = "{}"
+        };
+        var agent = new AgentInstance
+        {
+            Project = project,
+            Role = role,
+            DisplayName = "Milo",
+            Initials = "MI",
+            Color = "#a3e635",
+            DeskIndex = 0
+        };
+
+        var t1 = NewTask("overload-1", role, WorkItemStatus.Done, Now.AddHours(-4), Now.AddHours(-1));
+        // Sequential: each task becomes eligible only after the previous run has released the
+        // agent, so the wait is a scheduling/backoff gap, never a saturated role.
+        var t2 = NewTask(
+            "overload-2",
+            role,
+            WorkItemStatus.Done,
+            sequential ? Now.AddHours(-2.5) : Now.AddHours(-3.5),
+            Now.AddMinutes(-30));
+        var t3 = NewTask(
+            "overload-3",
+            role,
+            WorkItemStatus.Done,
+            sequential ? Now.AddHours(-1.5) : Now.AddHours(-2.5),
+            Now);
+        var queued = NewTask("overload-4", role, WorkItemStatus.Ready, Now.AddMinutes(-30));
+        foreach (var task in new[] { t1, t2, t3, queued })
+        {
+            task.Project = project;
+        }
+
+        var run1 = NewRun(t1, agent, Now.AddHours(-3), sequential ? Now.AddHours(-2.5) : Now.AddHours(-1), 1m);
+        var run2 = NewRun(t2, agent, sequential ? Now.AddHours(-2) : Now.AddHours(-2), sequential ? Now.AddHours(-1.5) : Now.AddMinutes(-30), 1m);
+        var run3 = NewRun(t3, agent, sequential ? Now.AddHours(-1) : Now.AddMinutes(-90), sequential ? Now.AddMinutes(-30) : Now, 1m);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.AddRange(project, role, agent);
+            db.AddRange(t1, t2, t3, queued);
+            db.AddRange(run1, run2, run3);
+            db.MetricsSettings.Add(new MetricsSettings
+            {
+                MinCompletedTasks = 2,
+                LookbackDays = 7,
+                SustainedWindowDays = 1,
+                UtilizationThresholdPercent = 100,
+                QueueWaitThresholdMinutes = 20,
+                ExtraAgents = 1,
+                AgentCostPerPeriodUsd = 10m,
+                ValuePerCompletedTaskUsd = 100m
+            });
+            await db.SaveChangesAsync();
+        }
+
+        return project;
     }
 
     private static TaskItem NewTask(

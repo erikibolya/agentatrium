@@ -342,6 +342,8 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
             component.Component.MetricsDraft.UtilizationThresholdPercent = 88;
             component.Component.MetricsDraft.QueueWaitThresholdMinutes = 12;
             component.Component.MetricsDraft.ExtraAgents = 2;
+            component.Component.MetricsDraft.AgentCostPerPeriodUsd = 9.5m;
+            component.Component.MetricsDraft.ValuePerCompletedTaskUsd = 3.25m;
             await component.Component.SaveProjectAsync();
             await component.Component.SaveMetricsAsync();
         });
@@ -358,6 +360,8 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         Assert.Equal(88, metrics.UtilizationThresholdPercent);
         Assert.Equal(12, metrics.QueueWaitThresholdMinutes);
         Assert.Equal(2, metrics.ExtraAgents);
+        Assert.Equal(9.5m, metrics.AgentCostPerPeriodUsd);
+        Assert.Equal(3.25m, metrics.ValuePerCompletedTaskUsd);
     }
 
     [Fact]
@@ -395,7 +399,10 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
             }));
 
         Assert.Equal(seed.Graph.Role.Id, component.Component.NewAgentDraft.RoleId);
-        Assert.Contains(seed.Graph.Role.Name, WebUtility.HtmlDecode(renderer.GetHtml(component.ComponentId)));
+        var html = WebUtility.HtmlDecode(renderer.GetHtml(component.ComponentId));
+        Assert.Contains(seed.Graph.Role.Name, html);
+        // The hire link opens the add-agent form instead of only preselecting the role.
+        Assert.Contains("data-testid=\"settings-add-agent-panel\" open", html);
     }
 
     private ProjectSettingsService CreateService() =>

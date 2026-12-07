@@ -227,7 +227,7 @@
                     }
                 </div>
 
-                <details data-testid="settings-add-agent-panel" class="group mt-3 rounded-2xl border border-dashed border-[#334155] bg-white/[0.02]">
+                <details data-testid="settings-add-agent-panel" open="@_hirePanelOpen" class="group mt-3 rounded-2xl border border-dashed border-[#334155] bg-white/[0.02]">
                     <summary class="flex cursor-pointer list-none items-center justify-between p-3 [&::-webkit-details-marker]:hidden">
                         <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Add an agent</span>
                         <span class="rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2 py-1 text-[11px] font-semibold text-[#7dd3fc]">+ Add agent</span>
@@ -331,7 +331,8 @@
                         <h2 class="mt-1 text-xl font-semibold text-white">Evidence thresholds</h2>
                         <p class="mt-1 max-w-2xl text-[11px] leading-5 text-slate-500">
                             The metrics page recommends a hire only when a role clears the sample, the sustained window and
-                            the utilization or queue-wait threshold. A missing evidence case says <span class="font-mono">No hire needed</span>
+                            the utilization or at-capacity-wait threshold. Retry backoff is never counted as capacity evidence.
+                            A missing evidence case says <span class="font-mono">No hire needed</span>
                             or <span class="font-mono">Not enough data</span>; these values never create work.
                         </p>
                     </div>
@@ -366,17 +367,27 @@
                     <label>
                         <span class="@LabelClass">Utilization threshold (%)</span>
                         <input data-testid="settings-metrics-utilization" class="@InputClass" type="number" min="1" max="100" @bind="_metrics.UtilizationThresholdPercent" />
-                        <span class="mt-1 block text-[10px] text-slate-500">Busy run time divided by agent capacity.</span>
+                        <span class="mt-1 block text-[10px] text-slate-500">Busy run time divided by agent capacity over the elapsed window.</span>
                     </label>
                     <label>
-                        <span class="@LabelClass">Queue wait threshold (min)</span>
+                        <span class="@LabelClass">At-capacity wait threshold (min)</span>
                         <input data-testid="settings-metrics-wait" class="@InputClass" type="number" min="0" max="1440" @bind="_metrics.QueueWaitThresholdMinutes" />
-                        <span class="mt-1 block text-[10px] text-slate-500">Average Ready-to-run-start wait that counts as overloaded.</span>
+                        <span class="mt-1 block text-[10px] text-slate-500">Average wait while every agent was busy; retry backoff is excluded.</span>
                     </label>
                     <label>
                         <span class="@LabelClass">Extra agents to propose</span>
                         <input data-testid="settings-metrics-extra" class="@InputClass" type="number" min="1" max="5" @bind="_metrics.ExtraAgents" />
                         <span class="mt-1 block text-[10px] text-slate-500">Used by the projected throughput and cost.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Fixed agent cost / period (USD)</span>
+                        <input data-testid="settings-metrics-agent-cost" class="@InputClass" type="number" min="0" step="0.01" @bind="_metrics.AgentCostPerPeriodUsd" />
+                        <span class="mt-1 block text-[10px] text-slate-500">0 means no fixed spend to recover; break-even is then “not modelled”.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Value per completed task (USD)</span>
+                        <input data-testid="settings-metrics-task-value" class="@InputClass" type="number" min="0" step="0.01" @bind="_metrics.ValuePerCompletedTaskUsd" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Used only for break-even, never for throughput or the hire trigger.</span>
                     </label>
                     <div class="flex items-end xl:col-span-3">
                         <button type="submit" data-testid="settings-metrics-save" class="@ButtonClass" disabled="@_metricsBusy">Save thresholds</button>
@@ -521,6 +532,9 @@
     public ProjectSettingsView? CurrentSettings => _settings;
     private bool _metricsBusy;
 
+    /// <summary>Opened automatically when a metrics recommendation links here with a role.</summary>
+    private bool _hirePanelOpen;
+
     protected override async Task OnParametersSetAsync()
     {
         await LoadAsync();
@@ -600,6 +614,8 @@
         var preselectedRole = requestedRole is { } hireRole && settings.Roles.Any(role => role.Id == hireRole)
             ? hireRole
             : settings.Roles.FirstOrDefault()?.Id ?? Guid.Empty;
+        _hirePanelOpen = requestedRole is { } requested &&
+                         settings.Roles.Any(role => role.Id == requested);
         _newAgent = new AgentSettingsInput
         {
             RoleId = preselectedRole,

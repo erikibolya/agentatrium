@@ -43,21 +43,29 @@ and the page shows the zone it actually used. `RangeLabel` displays the exact re
   1. `TaskItems.CreatedAt`,
   2. the previous run's end for the same task, and
   3. the last persisted `task.transitioned` event whose `to` is `Ready` at or before the run start.
-  Negative values are clamped to zero. Retry backoff is included; it is **not** separated from a
-  wait caused by role capacity. The limitation is shown on the page.
-- **At-capacity waits**: a run whose queue wait is at least the configured wait threshold and whose
-  role already had `agentCount` other runs active at the run start.
+  Negative values are clamped to zero. This total wait includes retry backoff.
+- **Capacity wait**: the part of that wait interval in which the role already had `agentCount`
+  runs active. It is computed by a start/end sweep over the role's runs (an open run is active
+  only to "now") and intersecting the saturated intervals with each wait. Retry backoff, and a
+  wait while an agent was free, are **not** capacity wait. Only capacity wait feeds the hiring
+  trigger.
+- **At-capacity waits**: the number of distinct tasks that had a non-zero capacity wait in the
+  range.
 
 ## Utilization and queue depth
 
-- **Busy time** for a role: run intervals clipped to the selected range, summed.
-- **Capacity**: `agentCount × range length`.
-- **Utilization**: `busy ÷ capacity × 100`, null when the role has no agents.
+- **Busy time** for a role: run intervals clipped to the **elapsed** part of the range
+  (`StartUtc → min(EndUtc, now)`), summed. An open run ends at `now`; a Today/This week/This month
+  preset must never count the rest of the future period as busy.
+- **Capacity**: `agentCount × elapsed range length`.
+- **Utilization**: `busy ÷ capacity × 100`, null when the role has no agents or no time has
+  elapsed. Idle is `capacity − busy`, never negative.
 - **Current queue depth**: `Ready` tasks with `Attempts < MaxAttempts` for the role.
 - **Queue-depth trend**: for each bucket end, replay persisted `task.transitioned` events for each
-  task and count rows whose status was `Ready`. Rows without transition evidence use their current
-  queued state, which is documented on the page. This is a reconstruction, not a second source of
-  truth.
+  task and count rows whose status was `Ready`. Buckets that have not started yet are omitted and
+  the current bucket is measured to `now`, so today's queue is not repeated into the future. Rows
+  without transition evidence use their current queued state, which is documented on the page.
+  This is a reconstruction, not a second source of truth.
 
 ## Cost
 
@@ -76,15 +84,19 @@ and the page shows the zone it actually used. `RangeLabel` displays the exact re
 | `LookbackDays` | 28 | Window for demand, utilization and cost |
 | `SustainedWindowDays` | 7 | Overloaded days required inside the lookback |
 | `UtilizationThresholdPercent` | 85 | Busy ÷ capacity that counts as overloaded |
-| `QueueWaitThresholdMinutes` | 20 | Average queue wait that counts as overloaded |
+| `QueueWaitThresholdMinutes` | 20 | Average **capacity** wait that counts as overloaded |
 | `ExtraAgents` | 1 | Agents proposed by a justified hire |
+| `AgentCostPerPeriodUsd` | 0 | Fixed cost of one extra agent per period for break-even; 0 means no fixed spend to recover |
+| `ValuePerCompletedTaskUsd` | 0 | Assumed value of one completed task; without it break-even says “not modelled” |
 
 The pure `HiringRecommendationCalculator` decides in this order:
 
 1. **No work** (0 completed, 0 runs, 0 current backlog) → `No hire needed`.
 2. **Sample below `MinCompletedTasks`** → `Not enough data`.
 3. **No sustained overload** (fewer overloaded days than `SustainedWindowDays`, or neither the
-   utilization nor the wait threshold is exceeded over the lookback) → `No hire needed`.
+   utilization nor the **capacity-wait** threshold is exceeded over the lookback) → `No hire
+   needed`. A high average total wait caused only by retry backoff or a free-agent gap never
+   recommends a hire.
 4. **Role has work but no agent at all** → `Hire` (unambiguous capacity evidence).
 5. **Projected benefit is zero** (the role has agents, but observed demand is already satisfied
    and the current backlog is zero, so the capped projection cannot gain throughput) →
@@ -92,10 +104,11 @@ The pure `HiringRecommendationCalculator` decides in this order:
 6. Otherwise → `Hire`, with projection, assumptions, confidence and cost.
 
 A day is overloaded when at least one run started that day and either its utilization is at or above
-the utilization threshold or its average queue wait is at or above the wait threshold. An overloaded
-day with no runs is not counted. Overload alone is not enough: if the capped projection yields no
-extra throughput (no backlog and demand already satisfied), the card returns `No hire needed` with
-the zero benefit stated, rather than prompting a hire.
+the utilization threshold or its average **capacity wait** is at or above the wait threshold. The
+current day's utilization is divided by the elapsed part of the day, not a full 24 hours. An
+overloaded day with no runs is not counted. Overload alone is not enough: if the capped projection
+yields no extra throughput (no backlog and demand already satisfied), the card returns `No hire
+needed` with the zero benefit stated, rather than prompting a hire.
 
 Projection formulas:
 
@@ -107,19 +120,30 @@ projectedThroughput      = max(currentThroughput, min(demandThroughput, capacity
 throughputGainPercent    = (projectedThroughput − currentThroughput) ÷ currentThroughput × 100
 currentDrainDays         = currentBacklog ÷ (currentThroughput ÷ periodDays)
 projectedDrainDays       = currentBacklog ÷ (projectedThroughput ÷ periodDays)
-extraCostPerPeriod       = (projectedThroughput − currentThroughput) × observedCostPerCompletedTask
+extraVariableCost        = (projectedThroughput − currentThroughput) × observedCostPerCompletedTask
+extraFixedCost           = extraAgents × AgentCostPerPeriodUsd
+extraCostPerPeriod       = extraVariableCost + extraFixedCost
 projectedPeriodCost      = currentPeriodCost + extraCostPerPeriod
-breakEvenExtraTasks      = ceil(projectedThroughput − currentThroughput)
+netValuePerExtraTask     = ValuePerCompletedTaskUsd − observedCostPerCompletedTask
+breakEvenExtraTasks      = extraFixedCost ÷ netValuePerExtraTask      (only when both are > 0)
+breakEvenPaybackPeriods  = breakEvenExtraTasks ÷ (projectedThroughput − currentThroughput)
+breakEvenReached         = (projectedThroughput − currentThroughput) ≥ breakEvenExtraTasks
 ```
+
+Break-even is a real cost/value calculation, not the projected gain renamed. The fixed added spend
+(the configured per-agent cost) is recovered by the net value of each extra completion (configured
+task value minus observed variable run cost). When `ValuePerCompletedTaskUsd` is 0 the card says
+“Not modelled — set a task value and per-agent cost in settings”; when the value does not exceed
+the observed variable cost it says “Not achievable”. Neither case invents a number.
 
 Assumptions, shown in every card:
 
 - linear capacity scaling at the same task mix, capped by observed demand;
-- cost is the observed average per completed task from persisted `Run.CostUsd`; no fixed
-  subscription or per-agent overhead is modelled, so added spend is variable and break-even is a
-  task count;
-- utilization is run time ÷ agent capacity; queue wait is Ready/previous-run-end → run start, with
-  retry backoff included;
+- variable cost is the observed average per completed task from persisted `Run.CostUsd`; fixed
+  agent cost and task value are explicit settings, not guesses;
+- utilization is run time ÷ agent capacity over the elapsed window, so an open run stops at now;
+- capacity wait is the saturated slice of Ready/previous-run-end → run start; retry backoff is
+  excluded from the hire trigger;
 - the project budget check compares project spend to date + projected period cost with
   `Project.BudgetUsd`.
 
@@ -127,14 +151,16 @@ Confidence: High when the sample is at least twice the minimum, overloaded days 
 window by two and utilization is at least the threshold + 10 points; Medium when the sample and
 sustained window pass; otherwise the card is not a hire.
 
-A justified card links to `/settings/{projectId}?hireRole={roleId}`; the settings page preselects
-that role on the add-agent form. `No hire needed` and `Not enough data` cards carry no hire link.
+A justified card links to `/settings/{projectId}?hireRole={roleId}`; the settings page opens the
+add-agent form with that role preselected. `No hire needed` and `Not enough data` cards carry no
+hire link.
 
 ## Indexes
 
 Migration `AddMetricsDashboard` adds `ix_tasks_project_created`,
 `ix_tasks_project_completed` (partial), `ix_runs_started_ended` and `ix_approvals_kind_created`, plus
-the `MetricsSettings` table. The service still projects one project's rows once and aggregates in
+the `MetricsSettings` table. Migration `AddMetricsHiringEconomics` adds the two decimal break-even
+settings with a default of 0. The service still projects one project's rows once and aggregates in
 memory, which is appropriate for the single-team scale; the indexes keep the range filters cheap.
 
 ## Tests
@@ -144,12 +170,14 @@ memory, which is appropriate for the single-team scale; the indexes keep the ran
 - `tests/AgentAtrium.Tests/Metrics/MetricsStatisticsTests.cs` — average, median, utilization,
   overlap, formatting.
 - `tests/AgentAtrium.Tests/Metrics/HiringRecommendationTests.cs` — no-work, low-sample,
-  sufficient-capacity, non-sustained, sustained hire, zero-benefit no-hire, demand cap, no-agent
-  role, budget overrun.
+  sufficient-capacity, non-sustained, sustained hire, zero-capacity-wait with high retry wait,
+  zero-benefit no-hire, demand cap, no-agent role, budget overrun, real break-even and
+  “not modelled” without a value assumption.
 - `tests/AgentAtrium.Tests/Database/MetricsServiceTests.cs` — real PostgreSQL counts, period math,
   range-scoped blocked/cancelled counts, total vs agent work vs queue wait, per-role utilization,
-  hire/no-hire/low-sample, empty project, settings defaults/validation.
+  open run clipped to now, future buckets omitted, capacity-wait hire vs retry-backoff no-hire,
+  empty project, settings defaults/validation.
 - `tests/AgentAtrium.Tests/Web/MetricsPageRenderingTests.cs` — page, navigation, filters, cards,
-  role table, accessible charts, hire/no-hire text and the Hire link.
+  role table including at-capacity wait, accessible charts, hire/no-hire text and the Hire link.
 - `tests/AgentAtrium.Tests/Web/ProjectSettingsServiceTests.cs` — threshold save through the real
-  form and the `hireRole` preselection.
+  form, the economics settings and the `hireRole` preselection with the add-agent form opened.

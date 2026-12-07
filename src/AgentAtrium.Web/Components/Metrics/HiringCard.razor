@@ -63,10 +63,11 @@
             <div data-testid="hiring-cost" class="rounded-xl border border-[#334155] bg-[#0f172a]/60 p-3">
                 <p class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Extra cost / period</p>
                 <p class="mt-1 text-[13px] font-semibold text-white">@MetricsDisplay.Cost(Hire.ExtraCostPerPeriod) · projected @MetricsDisplay.Cost(Hire.ProjectedPeriodCost)</p>
+                <p class="mt-1 text-[10px] leading-4 text-[#94a3b8]">Run cost @MetricsDisplay.Cost(Hire.ExtraVariableCostPerPeriod) + fixed agents @MetricsDisplay.Cost(Hire.ExtraFixedCostPerPeriod)</p>
             </div>
             <div data-testid="hiring-breakeven" class="rounded-xl border border-[#334155] bg-[#0f172a]/60 p-3">
                 <p class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Break-even</p>
-                <p class="mt-1 text-[13px] font-semibold text-white">@Hire.BreakEvenExtraTasksPerPeriod extra task(s) / period</p>
+                <p class="mt-1 text-[13px] font-semibold @(Hire.BreakEvenConfigured && !Hire.BreakEvenReached ? "text-[#fecaca]" : "text-white")">@Hire.BreakEvenLabel</p>
             </div>
         </div>
 

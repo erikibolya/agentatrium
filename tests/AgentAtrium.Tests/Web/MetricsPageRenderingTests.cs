@@ -52,6 +52,9 @@ public sealed class MetricsPageRenderingTests
         Assert.Contains("data-testid=\"metrics-utilization\"", html);
         Assert.Contains("16.7%", html);
         Assert.Contains("At capacity", html);
+        Assert.Contains("At-capacity wait", html);
+        Assert.Contains("data-testid=\"metrics-capacity-wait\"", html);
+        Assert.Contains("12 m 00 s", html);
         Assert.Contains("Cost / done", html);
         Assert.Contains(">Idle<", html);
 
@@ -210,8 +213,10 @@ public sealed class MetricsPageRenderingTests
                 TimeSpan.FromDays(1),
                 8m,
                 100m,
-                10m),
-            HiringThresholds.Default);
+                10m,
+                TimeSpan.FromMinutes(55),
+                6),
+            HiringThresholds.Default with { AgentCostPerPeriodUsd = 10m, ValuePerCompletedTaskUsd = 5m });
         var noHire = HiringRecommendationCalculator.Evaluate(
             new RoleHiringEvidence(
                 DesignerId,
@@ -271,7 +276,8 @@ public sealed class MetricsPageRenderingTests
             5,
             6.5m,
             2.166m,
-            TimeSpan.FromMinutes(25));
+            TimeSpan.FromMinutes(25),
+            TimeSpan.FromMinutes(12));
 
         return new MetricsDashboard(
             ProjectId,

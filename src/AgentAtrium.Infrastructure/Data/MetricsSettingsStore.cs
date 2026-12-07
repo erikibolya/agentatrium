@@ -51,6 +51,8 @@ public sealed class MetricsSettingsStore(
         row.UtilizationThresholdPercent = update.UtilizationThresholdPercent;
         row.QueueWaitThresholdMinutes = update.QueueWaitThresholdMinutes;
         row.ExtraAgents = update.ExtraAgents;
+        row.AgentCostPerPeriodUsd = update.AgentCostPerPeriodUsd;
+        row.ValuePerCompletedTaskUsd = update.ValuePerCompletedTaskUsd;
         row.UpdatedAt = time.GetUtcNow();
         row.UpdatedBy = MetricsSettingsActors.Human;
 

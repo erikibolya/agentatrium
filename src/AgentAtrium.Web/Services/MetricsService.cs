@@ -68,6 +68,10 @@ public sealed class MetricsService(
         var lookbackFirstDay = localToday.AddDays(-(lookbackDays - 1));
         var lookbackStart = MetricsPeriodResolver.StartOfLocalDay(lookbackFirstDay, timeZone);
         var dataEnd = range.EndUtc > now ? range.EndUtc : now;
+        // Utilization is measured over the part of the range that has actually elapsed. A preset
+        // such as Today ends in the future; an open run must stop at "now", not at midnight.
+        var observedEnd = range.EndUtc < now ? range.EndUtc : now;
+        var observedDuration = observedEnd > range.StartUtc ? observedEnd - range.StartUtc : TimeSpan.Zero;
 
         var roles = await db.Roles
             .AsNoTracking()
@@ -175,7 +179,7 @@ public sealed class MetricsService(
                 group => group.Key,
                 group => group.OrderBy(run => run.StartedAt).ThenBy(run => run.Id).ToArray());
 
-        var queueWaits = BuildQueueWaits(tasks, runsByTask, transitionsByTask);
+        var timings = BuildRunTimings(tasks, runsByTask, transitionsByTask, agentCounts, now);
         var runsInRange = runs
             .Where(run => run.StartedAt >= range.StartUtc && run.StartedAt < range.EndUtc)
             .ToArray();
@@ -185,32 +189,43 @@ public sealed class MetricsService(
             completedInRange,
             runs,
             runsInRange,
-            queueWaits,
+            timings,
             transitions,
             reviews,
             range);
 
-        var buckets = MetricsBuckets.Build(range);
+        // Buckets that have not started yet are not observed. Plotting them would repeat today's
+        // state into the future, so the trends stop at the last started bucket and the current
+        // bucket is measured to "now".
+        var buckets = MetricsBuckets.Build(range)
+            .Where(bucket => bucket.StartUtc < now)
+            .ToArray();
+
         var completedTrend = buckets
-            .Select(bucket => new MetricChartPoint(
-                bucket.Label,
-                completedInRange.Count(task => task.CompletedAt >= bucket.StartUtc && task.CompletedAt < bucket.EndUtc),
-                MetricsDisplay.Number(completedInRange.Count(task => task.CompletedAt >= bucket.StartUtc && task.CompletedAt < bucket.EndUtc))))
+            .Select(bucket =>
+            {
+                var bucketEnd = bucket.EndUtc < now ? bucket.EndUtc : now;
+                var count = completedInRange.Count(task => task.CompletedAt >= bucket.StartUtc && task.CompletedAt < bucketEnd);
+                return new MetricChartPoint(bucket.Label, count, MetricsDisplay.Number(count));
+            })
             .ToArray();
 
         var queueDepthTrend = buckets
-            .Select(bucket => new MetricChartPoint(
-                bucket.Label,
-                CountReadyAt(tasks, transitionsByTask, bucket.EndUtc),
-                CountReadyAt(tasks, transitionsByTask, bucket.EndUtc).ToString(CultureInfo.InvariantCulture)))
+            .Select(bucket =>
+            {
+                var at = bucket.EndUtc < now ? bucket.EndUtc : now;
+                var count = CountReadyAt(tasks, transitionsByTask, at);
+                return new MetricChartPoint(bucket.Label, count, count.ToString(CultureInfo.InvariantCulture));
+            })
             .ToArray();
 
         var queueWaitTrend = buckets
             .Select(bucket =>
             {
+                var bucketEnd = bucket.EndUtc < now ? bucket.EndUtc : now;
                 var bucketWaits = runsInRange
-                    .Where(run => run.StartedAt >= bucket.StartUtc && run.StartedAt < bucket.EndUtc)
-                    .Select(run => queueWaits.GetValueOrDefault(run.Id))
+                    .Where(run => run.StartedAt >= bucket.StartUtc && run.StartedAt < bucketEnd)
+                    .Select(run => timings.GetValueOrDefault(run.Id).QueueWait)
                     .ToArray();
                 var average = bucketWaits.Length == 0 ? 0d : bucketWaits.Average(wait => wait.TotalMinutes);
                 return new MetricChartPoint(
@@ -221,14 +236,14 @@ public sealed class MetricsService(
             .ToArray();
 
         var costTrend = buckets
-            .Select(bucket => new MetricChartPoint(
-                bucket.Label,
-                (double)runsInRange
-                    .Where(run => run.StartedAt >= bucket.StartUtc && run.StartedAt < bucket.EndUtc)
-                    .Sum(run => run.CostUsd),
-                MetricsDisplay.Cost(runsInRange
-                    .Where(run => run.StartedAt >= bucket.StartUtc && run.StartedAt < bucket.EndUtc)
-                    .Sum(run => run.CostUsd))))
+            .Select(bucket =>
+            {
+                var bucketEnd = bucket.EndUtc < now ? bucket.EndUtc : now;
+                var cost = runsInRange
+                    .Where(run => run.StartedAt >= bucket.StartUtc && run.StartedAt < bucketEnd)
+                    .Sum(run => run.CostUsd);
+                return new MetricChartPoint(bucket.Label, (double)cost, MetricsDisplay.Cost(cost));
+            })
             .ToArray();
 
         var relevantRoles = roles
@@ -246,10 +261,10 @@ public sealed class MetricsService(
                 tasks,
                 runs,
                 runsInRange,
-                queueWaits,
+                timings,
                 range,
-                now,
-                thresholds))
+                observedEnd,
+                observedDuration))
             .ToArray();
 
         var hiring = relevantRoles
@@ -258,7 +273,7 @@ public sealed class MetricsService(
                 agentCounts.GetValueOrDefault(role.Id),
                 tasks,
                 runs,
-                queueWaits,
+                timings,
                 range,
                 lookbackStart,
                 lookbackFirstDay,
@@ -410,13 +425,22 @@ public sealed class MetricsService(
             .ToArray();
     }
 
-    private static Dictionary<Guid, TimeSpan> BuildQueueWaits(
+    /// <summary>
+    /// Total queue wait and the capacity part of it, per run. Total wait is the later of creation,
+    /// the previous run's end and the last Ready transition; it includes retry backoff. Capacity
+    /// wait is the slice of that interval in which every agent of the role was already busy, so
+    /// backoff and a free-agent queue do not count as capacity evidence.
+    /// </summary>
+    private static Dictionary<Guid, RunTiming> BuildRunTimings(
         IReadOnlyList<TaskRow> tasks,
         IReadOnlyDictionary<Guid, RunRow[]> runsByTask,
-        IReadOnlyDictionary<Guid, TaskTransitionRow[]> transitionsByTask)
+        IReadOnlyDictionary<Guid, TaskTransitionRow[]> transitionsByTask,
+        IReadOnlyDictionary<Guid, int> agentCounts,
+        DateTimeOffset now)
     {
         var taskById = tasks.ToDictionary(task => task.Id);
-        var waits = new Dictionary<Guid, TimeSpan>();
+        var timings = new Dictionary<Guid, RunTiming>();
+        var runById = new Dictionary<Guid, RunRow>();
 
         foreach (var (taskId, taskRuns) in runsByTask)
         {
@@ -437,7 +461,7 @@ public sealed class MetricsService(
                         continue;
                     }
 
-                    var previousStop = previous.EndedAt ?? previous.StartedAt;
+                    var previousStop = previous.EndedAt ?? (previous.StartedAt < now ? now : previous.StartedAt);
                     if (previous.StartedAt <= run.StartedAt && previousStop > previousEnd)
                     {
                         previousEnd = previousStop;
@@ -456,11 +480,130 @@ public sealed class MetricsService(
                     entry = run.StartedAt;
                 }
 
-                waits[run.Id] = run.StartedAt - entry;
+                timings[run.Id] = new RunTiming(run.StartedAt - entry, TimeSpan.Zero);
+                runById[run.Id] = run;
             }
         }
 
-        return waits;
+        foreach (var roleGroup in runById.Values.GroupBy(run => run.RoleId))
+        {
+            var agentCount = agentCounts.GetValueOrDefault(roleGroup.Key);
+            if (agentCount <= 0)
+            {
+                continue;
+            }
+
+            var saturated = BuildSaturatedIntervals(roleGroup, agentCount, now);
+            if (saturated.Count == 0)
+            {
+                continue;
+            }
+
+            foreach (var run in roleGroup)
+            {
+                if (!timings.TryGetValue(run.Id, out var timing))
+                {
+                    continue;
+                }
+
+                var waitStart = run.StartedAt - timing.QueueWait;
+                var capacityWait = OverlapWith(saturated, waitStart, run.StartedAt);
+                if (capacityWait > timing.QueueWait)
+                {
+                    capacityWait = timing.QueueWait;
+                }
+
+                timings[run.Id] = timing with { CapacityWait = capacityWait };
+            }
+        }
+
+        return timings;
+    }
+
+    /// <summary>
+    /// Intervals in which the role had at least <paramref name="agentCount"/> runs active. An open
+    /// run is active only up to <paramref name="now"/>, never through a future range end.
+    /// </summary>
+    private static List<(DateTimeOffset Start, DateTimeOffset End)> BuildSaturatedIntervals(
+        IEnumerable<RunRow> runs,
+        int agentCount,
+        DateTimeOffset now)
+    {
+        var events = new List<(DateTimeOffset At, int Delta)>();
+        foreach (var run in runs)
+        {
+            if (run.StartedAt >= now)
+            {
+                continue;
+            }
+
+            var end = run.EndedAt is { } ended
+                ? (ended < now ? ended : now)
+                : now;
+            if (end <= run.StartedAt)
+            {
+                continue;
+            }
+
+            events.Add((run.StartedAt, +1));
+            events.Add((end, -1));
+        }
+
+        // At the same instant, a finishing run frees capacity before the next one starts; sorting
+        // ends before starts keeps the occupancy count honest.
+        events.Sort((left, right) => left.At == right.At
+            ? left.Delta.CompareTo(right.Delta)
+            : left.At.CompareTo(right.At));
+
+        var intervals = new List<(DateTimeOffset Start, DateTimeOffset End)>();
+        var active = 0;
+        DateTimeOffset? saturatedSince = null;
+
+        foreach (var (at, delta) in events)
+        {
+            var before = active;
+            active += delta;
+
+            if (before < agentCount && active >= agentCount)
+            {
+                saturatedSince = at;
+            }
+            else if (before >= agentCount && active < agentCount && saturatedSince is { } start)
+            {
+                if (at > start)
+                {
+                    intervals.Add((start, at));
+                }
+
+                saturatedSince = null;
+            }
+        }
+
+        return intervals;
+    }
+
+    private static TimeSpan OverlapWith(
+        IReadOnlyList<(DateTimeOffset Start, DateTimeOffset End)> intervals,
+        DateTimeOffset start,
+        DateTimeOffset end)
+    {
+        if (end <= start)
+        {
+            return TimeSpan.Zero;
+        }
+
+        var total = TimeSpan.Zero;
+        foreach (var (intervalStart, intervalEnd) in intervals)
+        {
+            var from = intervalStart > start ? intervalStart : start;
+            var to = intervalEnd < end ? intervalEnd : end;
+            if (to > from)
+            {
+                total += to - from;
+            }
+        }
+
+        return total;
     }
 
     private static MetricStatSummary BuildSummary(
@@ -468,7 +611,7 @@ public sealed class MetricsService(
         IReadOnlyList<TaskRow> completed,
         IReadOnlyList<RunRow> allRuns,
         IReadOnlyList<RunRow> runsInRange,
-        IReadOnlyDictionary<Guid, TimeSpan> queueWaits,
+        IReadOnlyDictionary<Guid, RunTiming> timings,
         IReadOnlyList<TaskTransitionRow> transitions,
         IReadOnlyList<ReviewVerdict> reviews,
         MetricsPeriodRange range)
@@ -532,7 +675,7 @@ public sealed class MetricsService(
             .Where(duration => duration >= TimeSpan.Zero)
             .ToArray();
 
-        var waits = runsInRange.Select(run => queueWaits.GetValueOrDefault(run.Id)).ToArray();
+        var waits = runsInRange.Select(run => timings.GetValueOrDefault(run.Id).QueueWait).ToArray();
         var reviewers = reviews.Count;
         var rejected = reviews.Count(verdict => verdict is ReviewVerdict.Reject or ReviewVerdict.Error);
 
@@ -570,10 +713,10 @@ public sealed class MetricsService(
         IReadOnlyList<TaskRow> tasks,
         IReadOnlyList<RunRow> allRuns,
         IReadOnlyList<RunRow> runsInRange,
-        IReadOnlyDictionary<Guid, TimeSpan> queueWaits,
+        IReadOnlyDictionary<Guid, RunTiming> timings,
         MetricsPeriodRange range,
-        DateTimeOffset now,
-        HiringThresholds thresholds)
+        DateTimeOffset observedEnd,
+        TimeSpan observedDuration)
     {
         var roleRuns = allRuns.Where(run => run.RoleId == role.Id).ToArray();
         var roleRunsInRange = runsInRange.Where(run => run.RoleId == role.Id).ToArray();
@@ -582,36 +725,30 @@ public sealed class MetricsService(
         var queueDepth = roleTasks.Count(task =>
             task.Status == WorkItemStatus.Ready && task.Attempts < task.MaxAttempts);
 
+        // Busy time is clipped to the elapsed part of the range. An open run ends at "now", so a
+        // Today/This week/This month preset does not count the rest of the future period as busy.
         var busy = roleRuns.Aggregate(
             TimeSpan.Zero,
-            (total, run) => total + MetricsStatistics.Overlap(run.StartedAt, run.EndedAt, range.StartUtc, range.EndUtc));
-        var capacity = agentCount > 0
-            ? TimeSpan.FromTicks(range.Duration.Ticks * agentCount)
+            (total, run) => total + MetricsStatistics.Overlap(run.StartedAt, run.EndedAt, range.StartUtc, observedEnd));
+        var capacity = agentCount > 0 && observedDuration > TimeSpan.Zero
+            ? TimeSpan.FromTicks(observedDuration.Ticks * agentCount)
             : TimeSpan.Zero;
         var idle = capacity > busy ? capacity - busy : TimeSpan.Zero;
 
         var waits = roleRunsInRange
-            .Select(run => queueWaits.GetValueOrDefault(run.Id))
+            .Select(run => timings.GetValueOrDefault(run.Id).QueueWait)
+            .ToArray();
+        var capacityWaits = roleRunsInRange
+            .Select(run => timings.GetValueOrDefault(run.Id).CapacityWait)
             .ToArray();
 
-        var capacityWaitTasks = new HashSet<Guid>();
-        foreach (var run in roleRunsInRange)
-        {
-            var wait = queueWaits.GetValueOrDefault(run.Id);
-            if (wait.TotalMinutes < thresholds.QueueWaitThresholdMinutes || agentCount <= 0)
-            {
-                continue;
-            }
-
-            var concurrent = roleRuns.Count(other =>
-                other.Id != run.Id &&
-                other.StartedAt < run.StartedAt &&
-                (other.EndedAt ?? now) > run.StartedAt);
-            if (concurrent >= agentCount)
-            {
-                capacityWaitTasks.Add(run.TaskId);
-            }
-        }
+        // A task "waited because the role was at capacity" only when some part of its wait
+        // overlapped a fully occupied role. Retry backoff and a free-agent queue do not count.
+        var capacityWaitTasks = roleRunsInRange
+            .Where(run => timings.GetValueOrDefault(run.Id).CapacityWait > TimeSpan.Zero)
+            .Select(run => run.TaskId)
+            .Distinct()
+            .Count();
 
         var cost = roleRunsInRange.Sum(run => run.CostUsd);
         var runDurations = roleRunsInRange
@@ -625,17 +762,18 @@ public sealed class MetricsService(
             role.Name,
             agentCount,
             queueDepth,
-            capacityWaitTasks.Count,
+            capacityWaitTasks,
             MetricsStatistics.Average(waits),
             waits.Length == 0 ? null : waits.Max(),
             busy,
             idle,
-            MetricsStatistics.UtilizationPercent(busy, agentCount, range.Duration),
+            MetricsStatistics.UtilizationPercent(busy, agentCount, observedDuration),
             completed,
             roleRunsInRange.Length,
             cost,
             completed == 0 ? null : cost / completed,
-            MetricsStatistics.Average(runDurations));
+            MetricsStatistics.Average(runDurations),
+            MetricsStatistics.Average(capacityWaits));
     }
 
     private static HiringRecommendation BuildHiringEvidence(
@@ -643,7 +781,7 @@ public sealed class MetricsService(
         int agentCount,
         IReadOnlyList<TaskRow> tasks,
         IReadOnlyList<RunRow> allRuns,
-        IReadOnlyDictionary<Guid, TimeSpan> queueWaits,
+        IReadOnlyDictionary<Guid, RunTiming> timings,
         MetricsPeriodRange range,
         DateTimeOffset lookbackStart,
         DateOnly lookbackFirstDay,
@@ -667,10 +805,19 @@ public sealed class MetricsService(
         var utilization = MetricsStatistics.UtilizationPercent(busy, agentCount, lookbackDuration);
 
         var waits = lookbackRuns
-            .Select(run => queueWaits.GetValueOrDefault(run.Id))
+            .Select(run => timings.GetValueOrDefault(run.Id).QueueWait)
             .ToArray();
         var averageWait = MetricsStatistics.Average(waits) ?? TimeSpan.Zero;
         var maxWait = waits.Length == 0 ? TimeSpan.Zero : waits.Max();
+
+        // Capacity evidence only: the slice of each wait in which every agent of the role was
+        // busy. Retry backoff between attempts is explicitly not a capacity signal.
+        var capacityWaits = lookbackRuns
+            .Select(run => timings.GetValueOrDefault(run.Id).CapacityWait)
+            .ToArray();
+        var averageCapacityWait = MetricsStatistics.Average(capacityWaits) ?? TimeSpan.Zero;
+        var capacityWaitRuns = lookbackRuns.Count(run =>
+            timings.GetValueOrDefault(run.Id).CapacityWait > TimeSpan.Zero);
 
         var buckets = MetricsBuckets.Build(
             new MetricsPeriodRange(
@@ -685,8 +832,12 @@ public sealed class MetricsService(
         var overloadedDays = 0;
         foreach (var bucket in buckets)
         {
+            // The current day is measured only to now. A full 24-hour denominator would hide an
+            // overload that is already visible in the elapsed part of the day.
+            var dayEnd = bucket.EndUtc < now ? bucket.EndUtc : now;
+            var dayWindow = dayEnd > bucket.StartUtc ? dayEnd - bucket.StartUtc : TimeSpan.Zero;
             var dayRuns = lookbackRuns
-                .Where(run => run.StartedAt >= bucket.StartUtc && run.StartedAt < bucket.EndUtc)
+                .Where(run => run.StartedAt >= bucket.StartUtc && run.StartedAt < dayEnd)
                 .ToArray();
             if (dayRuns.Length == 0)
             {
@@ -695,17 +846,17 @@ public sealed class MetricsService(
 
             var dayBusy = lookbackRuns.Aggregate(
                 TimeSpan.Zero,
-                (total, run) => total + MetricsStatistics.Overlap(run.StartedAt, run.EndedAt, bucket.StartUtc, bucket.EndUtc));
+                (total, run) => total + MetricsStatistics.Overlap(run.StartedAt, run.EndedAt, bucket.StartUtc, dayEnd));
             var dayUtilization = MetricsStatistics.UtilizationPercent(
                 dayBusy,
                 agentCount,
-                bucket.EndUtc - bucket.StartUtc);
-            var dayAverageWait = MetricsStatistics.Average(
-                dayRuns.Select(run => queueWaits.GetValueOrDefault(run.Id)).ToArray());
+                dayWindow);
+            var dayAverageCapacityWait = MetricsStatistics.Average(
+                dayRuns.Select(run => timings.GetValueOrDefault(run.Id).CapacityWait).ToArray());
 
             var utilizationOver = dayUtilization is { } percent &&
                                   percent >= thresholds.UtilizationThresholdPercent;
-            var waitOver = dayAverageWait is { } wait &&
+            var waitOver = dayAverageCapacityWait is { } wait &&
                            wait.TotalMinutes >= thresholds.QueueWaitThresholdMinutes;
 
             if (utilizationOver || waitOver)
@@ -739,7 +890,9 @@ public sealed class MetricsService(
             range.Duration,
             roleRow.Cost,
             projectBudget,
-            projectSpent);
+            projectSpent,
+            averageCapacityWait,
+            capacityWaitRuns);
 
         return HiringRecommendationCalculator.Evaluate(evidence, thresholds);
     }
@@ -824,10 +977,11 @@ public sealed class MetricsService(
     private static IReadOnlyList<string> BuildNotes() =>
     [
         "Task duration is CompletedAt minus CreatedAt: a task that sat in Backlog is measured from creation, not from the moment it became Ready.",
-        "Queue wait is the run start minus the later of the last persisted Ready transition and the previous run's end. Retry backoff is included and is not separated from capacity wait.",
+        "Queue wait is the run start minus the later of the last persisted Ready transition and the previous run's end, so retry backoff is included. Capacity wait is only the part of that interval in which every agent of the role was already busy; the two are shown separately.",
         "Blocked and cancelled counts come from persisted task.transitioned events; a legacy row without an event is not counted.",
-        "Utilization clips run time to the selected range and divides it by the role's agent capacity (agents × range length). Busy time is actual run time, not wall-clock time from task start to Done.",
+        "Utilization clips run time to the elapsed part of the range (start → now, never a future range end) and divides it by the role's agent capacity over the same elapsed window. An open run ends at now. Busy time is actual run time, not wall-clock time from task start to Done.",
         "Cost is the persisted Run.CostUsd of runs started in the range. Cost per completed task uses completed tasks in the same range.",
+        "Trend charts stop at the last bucket that has started, and the current bucket is measured to now. Future buckets are omitted because they have not been observed; no value is back-projected into them.",
         "Queue depth at a past point is reconstructed from created times and persisted task transitions; rows without transition evidence use their current queued state as a documented approximation."
     ];
 
@@ -857,4 +1011,6 @@ public sealed class MetricsService(
         string From,
         string To,
         string? StopReason);
+
+    private readonly record struct RunTiming(TimeSpan QueueWait, TimeSpan CapacityWait);
 }

@@ -467,6 +467,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<int>("Id")
                         .HasColumnType("integer");
 
+                    b.Property<decimal>("AgentCostPerPeriodUsd")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
                     b.Property<int>("ExtraAgents")
                         .HasColumnType("integer");
 
@@ -492,6 +496,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.Property<int>("UtilizationThresholdPercent")
                         .HasColumnType("integer");
+
+                    b.Property<decimal>("ValuePerCompletedTaskUsd")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
 
                     b.HasKey("Id");
 

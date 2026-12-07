@@ -69,13 +69,20 @@ public sealed record MetricRoleRow(
     int Runs,
     decimal Cost,
     decimal? CostPerCompletedTask,
-    TimeSpan? AverageRunDuration)
+    TimeSpan? AverageRunDuration,
+    TimeSpan? AverageCapacityWait = null)
 {
     public string UtilizationLabel => UtilizationPercent is { } value
         ? string.Create(CultureInfo.InvariantCulture, $"{value:0.#}%")
         : "—";
 
     public bool HasCapacity => AgentCount > 0;
+
+    /// <summary>
+    /// Capacity wait is the part of Ready-to-run-start wait during which every agent of the role
+    /// was busy. It is separated from retry backoff, which is not a capacity signal.
+    /// </summary>
+    public string CapacityWaitLabel => MetricsDisplay.Duration(AverageCapacityWait);
 }
 
 /// <summary>
