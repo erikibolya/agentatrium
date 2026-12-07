@@ -938,6 +938,7 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         services.AddSingleton(new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System));
         services.AddSingleton<ITaskQueue>(new DapperTaskQueue(Database.CreateFactory()));
         services.AddSingleton<LoopControlService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IAutonomySessionService, StubAutonomySessionService>();
         services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
         services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
         services.AddSingleton<AgentAtrium.Web.Services.ITaskIntakeService>(new StubTaskIntakeService());

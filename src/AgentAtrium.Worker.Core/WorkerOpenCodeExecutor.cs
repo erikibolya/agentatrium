@@ -13,6 +13,7 @@ public sealed class WorkerOpenCodeExecutor : IWorkerCommandExecutor, IDisposable
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly HttpClient _http;
     private readonly OpenCodeRunApi _api;
+    private readonly OpenCodeLiveProbe _live;
     private readonly WorkerPathMapper _paths;
 
     public WorkerOpenCodeExecutor(WorkerConfig config)
@@ -38,6 +39,7 @@ public sealed class WorkerOpenCodeExecutor : IWorkerCommandExecutor, IDisposable
         }
 
         _api = new OpenCodeRunApi(_http, NullLogger<OpenCodeRunApi>.Instance);
+        _live = new OpenCodeLiveProbe(_http);
         _paths = new WorkerPathMapper(config.PathMappings);
     }
 
@@ -101,6 +103,12 @@ public sealed class WorkerOpenCodeExecutor : IWorkerCommandExecutor, IDisposable
                 var payload = Deserialize<SessionPayload>(payloadJson);
                 await _api.InterruptAsync(payload.SessionId, cancellationToken);
                 return "null";
+            }
+            case WorkerCommandKinds.OpenCodeLive:
+            {
+                return JsonSerializer.Serialize(
+                    await _live.ReadAsync(cancellationToken),
+                    JsonOptions);
             }
             default:
                 throw new InvalidOperationException($"Unknown worker command '{kind}'.");

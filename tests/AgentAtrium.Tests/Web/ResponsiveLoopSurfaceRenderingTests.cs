@@ -334,6 +334,7 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
             Microsoft.Extensions.Options.Options.Create(new SupervisorOptions { WorkerId = "narrow-test" }),
             NullLogger<SupervisorSettingsStore>.Instance));
         services.AddSingleton<LoopControlService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IAutonomySessionService, StubAutonomySessionService>();
         services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
         services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
         services.AddSingleton<AgentAtrium.Web.Services.ITaskService>(new StubTaskService());

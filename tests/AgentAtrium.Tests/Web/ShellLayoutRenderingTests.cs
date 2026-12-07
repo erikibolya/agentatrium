@@ -118,17 +118,37 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             "data-testid=\"app-header\"",
             "header");
 
-        var expected = NormalizeHeader(board);
+        var expected = NormalizeHeader(RemoveHeaderActions(board));
 
-        // The one header is byte-for-byte the same once the current-tab state and the selected
-        // option marker are normalised away.
-        Assert.Equal(expected, NormalizeHeader(office));
-        Assert.Equal(expected, NormalizeHeader(runs));
-        Assert.Equal(expected, NormalizeHeader(detail));
+        // The one header is byte-for-byte the same once the current-tab state, the selected
+        // option marker and the Home-owned action slot are normalised away.
+        Assert.Equal(expected, NormalizeHeader(RemoveHeaderActions(office)));
+        Assert.Equal(expected, NormalizeHeader(RemoveHeaderActions(runs)));
+        Assert.Equal(expected, NormalizeHeader(RemoveHeaderActions(detail)));
 
         // Fixed height and one sticky row, so the header cannot grow or jump between categories.
         Assert.StartsWith("<header data-testid=\"app-header\" class=\"sticky top-0 z-40 flex h-16 shrink-0", board);
         Assert.DoesNotContain("flex-wrap", board);
+
+        // Home owns the project action slot: the Autonomous development trigger sits between the
+        // navigation and the project switcher on Board and Office, and the slot stays empty on
+        // the pages that do not start a session.
+        foreach (var header in new[] { board, office })
+        {
+            var actions = header.IndexOf("data-testid=\"app-header-actions\"", StringComparison.Ordinal);
+            var nav = header.IndexOf("data-testid=\"app-nav\"", StringComparison.Ordinal);
+            var switcher = header.IndexOf("data-testid=\"project-switcher\"", StringComparison.Ordinal);
+            Assert.True(actions > nav && switcher > actions,
+                "The action slot must sit between the navigation and the project switcher.");
+            var slot = header[actions..header.LastIndexOf('<', switcher)];
+            Assert.Contains("data-testid=\"autonomy-open\"", slot);
+        }
+
+        foreach (var header in new[] { runs, detail })
+        {
+            Assert.Contains("data-testid=\"app-header-actions\"", header);
+            Assert.DoesNotContain("data-testid=\"autonomy-open\"", header);
+        }
 
         // Brand, navigation and project switcher keep the same order inside the header.
         foreach (var header in new[] { board, office, runs, detail })
@@ -151,6 +171,43 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             Assert.Contains("data-testid=\"nav-office\"", navMarkup);
             Assert.Contains("data-testid=\"nav-runs\"", navMarkup);
         }
+    }
+
+    [Fact]
+    public async Task Header_KeepsTheBackdropBlurOffTheHeaderElementSoFixedOverlaysCoverTheViewport()
+    {
+        var graph = await SeedGraphAsync();
+        var directory = new TwoProjectDirectory(graph.Project.Id, graph.Project.Name, Guid.NewGuid());
+
+        var board = await RenderPageAsync(typeof(Home), directory, new Dictionary<string, object?>());
+        var header = ExtractElement(board, "data-testid=\"app-header\"", "header");
+
+        // A backdrop-filter on the <header> makes it the containing block for every fixed-position
+        // descendant, which pinned the Autonomous development overlay to the 64 px header box and
+        // pushed the dialog's title, project/start/end fields and review-mode alert off screen.
+        // The blur therefore lives on an absolute layer, not on the header element itself.
+        var headerClasses = ClassTokens(header);
+        Assert.DoesNotContain("backdrop-blur", headerClasses);
+
+        var layerStart = header.IndexOf("aria-hidden=\"true\"", StringComparison.Ordinal);
+        Assert.True(layerStart >= 0, "The header renders no backdrop layer.");
+        var layer = header[layerStart..];
+        layer = layer[..(layer.IndexOf('>') + 1)];
+        var layerClasses = ClassTokens(layer);
+        Assert.Contains("absolute", layerClasses);
+        Assert.Contains("inset-0", layerClasses);
+        Assert.Contains("-z-10", layerClasses);
+        Assert.Contains("backdrop-blur", layerClasses);
+
+        // The header is sticky, which is already a positioned box, so the absolute layer resolves
+        // against the header without adding `relative` and moving the navigation.
+        Assert.Contains("sticky", ClassTokens(header));
+
+        // The utilities the layer needs must exist in the generated stylesheet, so a stylesheet
+        // that was not rebuilt cannot silently drop the blur or the stacking order.
+        var css = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
+        Assert.Contains(".backdrop-blur{", css);
+        Assert.Contains(".-z-10{", css);
     }
 
     [Fact]
@@ -418,6 +475,24 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             "Panel order must be project, team, supervisor, OpenCode in both views.");
     }
 
+    /// <summary>
+    /// Drops the Home-owned action slot so the shared header skeleton can be compared across
+    /// pages. The slot is asserted separately: it must exist on every page and only Home fills it.
+    /// </summary>
+    private static string RemoveHeaderActions(string header)
+    {
+        var marker = header.IndexOf("data-testid=\"app-header-actions\"", StringComparison.Ordinal);
+        if (marker < 0)
+        {
+            return header;
+        }
+
+        var start = header.LastIndexOf('<', marker);
+        var switcher = header.IndexOf("data-testid=\"project-switcher\"", StringComparison.Ordinal);
+        Assert.True(start >= 0 && switcher > start, "The action slot must precede the project switcher.");
+        return header[..start] + header[header.LastIndexOf('<', switcher)..];
+    }
+
     /// <summary>Removes the current-tab state so the same header can be compared across views.</summary>
     private static string NormalizeHeader(string header) =>
         Regex.Replace(
@@ -582,6 +657,7 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
         services.AddSingleton<ITaskService>(new StubTaskService());
         services.AddSingleton<ITaskRetryService>(new StubTaskRetryService());
+        services.AddSingleton<IAutonomySessionService, StubAutonomySessionService>();
         services.AddSingleton<DashboardService>();
         services.AddSingleton<IDashboardService>(services => services.GetRequiredService<DashboardService>());
         services.AddSingleton<NavigationManager>(new RecordingNavigationManager());
