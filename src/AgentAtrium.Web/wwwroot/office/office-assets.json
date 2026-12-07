@@ -1,10 +1,11 @@
 {
   "pack": "AgentAtrium Office Pack",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "author": "AgentAtrium contributors; furniture, floors and props by Coppercrumb",
   "licence": "MIT for the code and original AgentAtrium art; Coppercrumb art used under the purchased licence",
   "credit": "Furniture, floors and props: Cozy Office & Workplace by Coppercrumb (https://coppercrumb.itch.io/cozy-office-workplace), used under the purchased licence. Re-composed for AgentAtrium.",
   "source": "web/tools/import-coppercrumb-assets.py",
+  "characterSource": "web/tools/generate-office-assets.py --characters-only",
   "characterCell": {
     "width": 32,
     "height": 48,
@@ -23,21 +24,79 @@
       "water-cooler",
       "window-gaze",
       "walk-a",
-      "walk-b"
+      "walk-b",
+      "offline",
+      "error"
     ]
   },
+  "animations": [
+    {
+      "id": "monitor-typing",
+      "file": "monitor-typing.png",
+      "frameWidth": 32,
+      "frameHeight": 16,
+      "frameCount": 4,
+      "fps": 6,
+      "source": "animations/monitor_typing.png"
+    },
+    {
+      "id": "monitor-dual-work",
+      "file": "monitor-dual-work.png",
+      "frameWidth": 48,
+      "frameHeight": 16,
+      "frameCount": 4,
+      "fps": 6,
+      "source": "animations/monitor_dual_work.png"
+    },
+    {
+      "id": "coffee-brew",
+      "file": "coffee-brew.png",
+      "frameWidth": 16,
+      "frameHeight": 32,
+      "frameCount": 4,
+      "fps": 5,
+      "source": "animations/coffee_machine_brew.png"
+    },
+    {
+      "id": "water-bubbles",
+      "file": "water-bubbles.png",
+      "frameWidth": 16,
+      "frameHeight": 48,
+      "frameCount": 4,
+      "fps": 4,
+      "source": "animations/water_cooler_bubbles.png"
+    },
+    {
+      "id": "copier-print",
+      "file": "copier-print.png",
+      "frameWidth": 32,
+      "frameHeight": 48,
+      "frameCount": 4,
+      "fps": 4,
+      "source": "animations/copier_print.png"
+    },
+    {
+      "id": "server-blink",
+      "file": "server-blink.png",
+      "frameWidth": 32,
+      "frameHeight": 48,
+      "frameCount": 4,
+      "fps": 4,
+      "source": "animations/server_rack_blink.png"
+    }
+  ],
   "files": [
     {
       "file": "room-shell.png",
       "width": 1440,
       "height": 810,
-      "sha256": "dc719825327219ee911000a153400f2f201bdd6229efb2cedc1c378b99d626ff"
+      "sha256": "73730ccca24e00796fe99e28b56ae6329d5b4e750fec73d94492f91a7c772fa2"
     },
     {
       "file": "characters.png",
-      "width": 480,
+      "width": 544,
       "height": 144,
-      "sha256": "8d2e2e95020a67f4f6287fc0efa32c63a717dbe0f88ea2e50525d206602cf346"
+      "sha256": "e3c4d2790bf869448767071d15ee6e3a45f19c75d589313fb28284880e6f0dc7"
     },
     {
       "file": "desk.png",
@@ -128,6 +187,108 @@
       "width": 48,
       "height": 32,
       "sha256": "b129d19bfe5a59122b352b5135b52e39764ad863881768cdac90ee122da125f6"
+    },
+    {
+      "file": "door.png",
+      "width": 32,
+      "height": 48,
+      "sha256": "2010e92bb9188015145e21976a391435ddd8967660e8deeac7907fae32c0d794"
+    },
+    {
+      "file": "copier.png",
+      "width": 32,
+      "height": 48,
+      "sha256": "390df663a9082f665f0d0bed4a8c7097de8e23530664663248693d7d343e5df3"
+    },
+    {
+      "file": "server-rack.png",
+      "width": 32,
+      "height": 48,
+      "sha256": "3721d4a36f45ac9fc6cccfdbe738be1259b13e40c714abc7c750fd4944107907"
+    },
+    {
+      "file": "monitor.png",
+      "width": 32,
+      "height": 16,
+      "sha256": "f78404f0954a28a41d03b5b38745ace2cf8ae258e895b116d140f52454e9d671"
+    },
+    {
+      "file": "monitor-dual.png",
+      "width": 48,
+      "height": 16,
+      "sha256": "5d15dfd112e1d8b16447dd3fc452712466f15ceff303c22a74da91be0c50d84d"
+    },
+    {
+      "file": "keyboard.png",
+      "width": 16,
+      "height": 16,
+      "sha256": "d71bc825c43afc0502faeb1518f7f1db0a4e29f1590daaa59607e884c161bf48"
+    },
+    {
+      "file": "mouse-pad.png",
+      "width": 16,
+      "height": 16,
+      "sha256": "f735e4d9db2fddb05626777f64680d09c6ddb824799fbda4b7590913d1c42cee"
+    },
+    {
+      "file": "mug.png",
+      "width": 16,
+      "height": 16,
+      "sha256": "076b985c1ee2cc14604d51777145a9eb2ae986a9f81cca822df3b987e8ebad7b"
+    },
+    {
+      "file": "pen-cup.png",
+      "width": 16,
+      "height": 16,
+      "sha256": "d2400a39fa8ce0bfacf7200ee65106ecc43e2673b47fa73c0803524971955c7c"
+    },
+    {
+      "file": "phone.png",
+      "width": 16,
+      "height": 16,
+      "sha256": "6028cba9df4817eb244e714e5cb983e37aa2e82a30459b00c9d56094b112a138"
+    },
+    {
+      "file": "papers.png",
+      "width": 32,
+      "height": 16,
+      "sha256": "6dd9b8572542b25a3c8976a0393f23bccc82d168b3162f6385e36f91201f4752"
+    },
+    {
+      "file": "monitor-typing.png",
+      "width": 128,
+      "height": 16,
+      "sha256": "c76188ee649d9f0aaae5e2459bb209480608b79f9745bf8bcc6547e93423a522"
+    },
+    {
+      "file": "monitor-dual-work.png",
+      "width": 192,
+      "height": 16,
+      "sha256": "3d07b79277970d6c8e069e971a95d773ac675461ea30890ae27cc6d47b6e2af4"
+    },
+    {
+      "file": "coffee-brew.png",
+      "width": 64,
+      "height": 32,
+      "sha256": "761bf37fb639780ae687eea2014a42ff383f239488717c22fd1058acc59ba0e4"
+    },
+    {
+      "file": "water-bubbles.png",
+      "width": 64,
+      "height": 48,
+      "sha256": "89f836843707fa25607f47b110540d6d3bcbcd959e30f4aa1027760e5bbdeaa3"
+    },
+    {
+      "file": "copier-print.png",
+      "width": 128,
+      "height": 48,
+      "sha256": "59101a53c42bc28d5ce54255f8d4196ec21ed1ef8c441fdf41277f2022bc965a"
+    },
+    {
+      "file": "server-blink.png",
+      "width": 128,
+      "height": 48,
+      "sha256": "e96f1c5ad6dd7eb201d309e355a6ea1dc215b72d0ce12deff112ae877defcc77"
     },
     {
       "file": "clock.png",
