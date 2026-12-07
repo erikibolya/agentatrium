@@ -6,9 +6,14 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Tests.Database;
+using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Web.Mcp;
 using AgentAtrium.Web.Models;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Server;
 
@@ -136,6 +141,78 @@ public sealed class AtriumMcpAuthTests
 
         Assert.Throws<InvalidOperationException>(() => AtriumMcpOptions.Validate(options));
     }
+
+    [Fact]
+    public void NoToken_RefusesTheLoopbackFallbackForForwardedRequests()
+    {
+        var options = new AtriumMcpOptions { AllowLoopbackWithoutToken = true };
+
+        // A proxy that rewrote the peer address to loopback still represents a remote client.
+        Assert.False(AtriumMcpAuth.IsAuthorized(
+            options,
+            null,
+            IPAddress.Loopback,
+            receivedForwardedHeaders: true));
+        Assert.True(AtriumMcpAuth.IsAuthorized(
+            options,
+            null,
+            IPAddress.Loopback,
+            receivedForwardedHeaders: false));
+    }
+
+    /// <summary>
+    /// A container on the trusted Traefik network can send "X-Forwarded-For: 127.0.0.1". The
+    /// forwarded-headers middleware rewrites RemoteIpAddress to loopback, but the peer captured
+    /// before it must stay non-loopback and the loopback fallback must refuse the request.
+    /// </summary>
+    [Fact]
+    public async Task SpoofedForwardedLoopback_FromAProxyNetworkPeer_IsStillRefused()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ForwardedHeaders:KnownNetworks"] = AtriumForwardedHeaders.DefaultTraefikNetwork
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddLogging();
+        var provider = services.BuildServiceProvider();
+
+        var context = new DefaultHttpContext
+        {
+            RequestServices = provider
+        };
+        context.Connection.RemoteIpAddress = IPAddress.Parse("172.28.5.5");
+        context.Request.Headers["X-Forwarded-For"] = "127.0.0.1";
+        context.Request.Headers["X-Forwarded-Proto"] = "https";
+
+        IPAddress? capturedOriginal = null;
+        IPAddress? capturedRewritten = null;
+
+        // UseAtriumForwardedHeaders captures the peer itself, so the ordering cannot be broken by a
+        // host that forgets the explicit capture call.
+        var app = new ApplicationBuilder(provider);
+        app.UseAtriumForwardedHeaders();
+        app.Use(async (ctx, next) =>
+        {
+            capturedOriginal = ctx.GetOriginalClientIpAddress();
+            capturedRewritten = ctx.Connection.RemoteIpAddress;
+            await next();
+        });
+
+        await app.Build()(context);
+
+        Assert.Equal("127.0.0.1", capturedRewritten?.ToString());
+        Assert.Equal("172.28.5.5", capturedOriginal?.ToString());
+
+        var options = new AtriumMcpOptions { AllowLoopbackWithoutToken = true };
+        Assert.False(AtriumMcpAuth.IsAuthorized(
+            options,
+            null,
+            capturedOriginal,
+            receivedForwardedHeaders: true));
+    }
 }
 
 /// <summary>
@@ -244,6 +321,25 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
         });
 
         Assert.True(initialize.RootElement.TryGetProperty("result", out _));
+    }
+
+    /// <summary>
+    /// A request that carries forwarding headers reached the app through a proxy. Even if it spoofs
+    /// a loopback client, the tokenless loopback fallback must refuse it.
+    /// </summary>
+    [Fact]
+    public async Task NoTokenOnLoopback_RefusesAForwardedRequest()
+    {
+        await using var host = await AtriumMcpHost.StartAsync(Database, token: null, Now);
+
+        var response = await PostInitializeAsync(
+            host.Client,
+            request => request.Headers.Add("X-Forwarded-For", "127.0.0.1"));
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+
+        // The direct loopback call without forwarding headers still uses the preview boundary.
+        using var direct = await PostInitializeAsync(host.Client);
+        Assert.Equal(HttpStatusCode.OK, direct.StatusCode);
     }
 
     [Fact]
@@ -727,7 +823,9 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal(seed.Project.Id, document.RootElement.GetProperty("items")[0].GetProperty("id").GetGuid());
     }
 
-    private static async Task<HttpResponseMessage> PostInitializeAsync(HttpClient client)
+    private static async Task<HttpResponseMessage> PostInitializeAsync(
+        HttpClient client,
+        Action<HttpRequestMessage>? configure = null)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, "/mcp")
         {
@@ -746,6 +844,7 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
         };
         request.Headers.Accept.ParseAdd("application/json");
         request.Headers.Accept.ParseAdd("text/event-stream");
+        configure?.Invoke(request);
         return await client.SendAsync(request);
     }
 

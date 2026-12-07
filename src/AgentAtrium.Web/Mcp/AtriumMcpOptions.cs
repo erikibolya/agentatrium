@@ -67,7 +67,8 @@ public static class AtriumMcpAuth
     public static bool IsAuthorized(
         AtriumMcpOptions options,
         string? authorizationHeader,
-        IPAddress? remoteAddress)
+        IPAddress? remoteAddress,
+        bool receivedForwardedHeaders = false)
     {
         ArgumentNullException.ThrowIfNull(options);
 
@@ -85,7 +86,11 @@ public static class AtriumMcpAuth
                    CryptographicOperations.FixedTimeEquals(expectedBytes, presentedBytes);
         }
 
+        // The loopback fallback is a direct local call only. A request that carried forwarding
+        // headers reached us through a proxy, so its client is not local even when the proxy
+        // rewrote RemoteIpAddress to a loopback value.
         return options.AllowLoopbackWithoutToken &&
+               !receivedForwardedHeaders &&
                remoteAddress is not null &&
                IPAddress.IsLoopback(remoteAddress);
     }

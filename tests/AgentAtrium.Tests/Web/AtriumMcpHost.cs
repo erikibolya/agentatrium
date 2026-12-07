@@ -4,6 +4,7 @@ using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Web.Mcp;
 using AgentAtrium.Web.Services;
@@ -89,6 +90,7 @@ internal sealed class AtriumMcpHost : IAsyncDisposable
         builder.Services.AddAtriumMcp(builder.Configuration);
 
         var app = builder.Build();
+        app.UseAtriumClientOrigin();
         app.UseAtriumMcpAuthentication();
         app.MapAtriumMcp();
         await app.StartAsync();

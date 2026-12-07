@@ -61,6 +61,10 @@ builder.Services.AddSingleton<ICommandRunner>(services => services.GetRequiredSe
 
 var app = builder.Build();
 
+// Capture the raw peer address before forwarded headers rewrite it. The MCP loopback boundary
+// trusts only a direct local connection, never a spoofed X-Forwarded-For from the proxy network.
+app.UseAtriumClientOrigin();
+
 // Behind Traefik the TLS connection ends at the proxy and the app is reached over HTTP. Consume
 // the forwarded scheme before HSTS/https redirection so an HTTPS request is not redirected again.
 app.UseAtriumForwardedHeaders();

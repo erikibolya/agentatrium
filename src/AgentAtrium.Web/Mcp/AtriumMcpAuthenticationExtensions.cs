@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AgentAtrium.Web.Infrastructure;
 using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Web.Mcp;
@@ -25,10 +26,20 @@ public static class AtriumMcpAuthenticationExtensions
             context => context.Request.Path.StartsWithSegments(path),
             branch => branch.Use(async (context, next) =>
             {
+                // Use the peer captured before UseForwardedHeaders so a spoofed
+                // "X-Forwarded-For: 127.0.0.1" from a trusted proxy network cannot pass as local.
+                // A rewritten address (or a forwarded header) marks the request as proxied.
+                var originalAddress = context.GetOriginalClientIpAddress();
+                var wasForwarded =
+                    context.Request.Headers.ContainsKey("X-Forwarded-For") ||
+                    (originalAddress is not null &&
+                     context.Connection.RemoteIpAddress is not null &&
+                     !originalAddress.Equals(context.Connection.RemoteIpAddress));
                 if (!AtriumMcpAuth.IsAuthorized(
                         options,
                         context.Request.Headers.Authorization.ToString(),
-                        context.Connection.RemoteIpAddress))
+                        originalAddress,
+                        wasForwarded))
                 {
                     context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                     context.Response.Headers.WWWAuthenticate = "Bearer";

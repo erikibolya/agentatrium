@@ -1249,7 +1249,8 @@ Every new control, command or endpoint adds a row here and a test that exercises
 ## 4. MCP read-only server
 
 The MCP endpoint is tested through a real loopback Kestrel host that maps the same
-`UseAtriumMcpAuthentication` middleware and `MapAtriumMcp` endpoint as the application. The host
+`UseAtriumClientOrigin` capture, `UseAtriumMcpAuthentication` middleware and `MapAtriumMcp`
+endpoint as the application. The host
 uses the real read services, the real PostgreSQL database and a manual clock; it does not run the
 supervisor worker.
 
@@ -1259,10 +1260,12 @@ supervisor worker.
 | No mutation/control verb in a tool name | `McpCatalogTests.ToolCatalog_HasNoMutationOrControlVerb` | ✅ |
 | Tool type depends only on read services | `McpCatalogTests.ToolType_DependsOnlyOnReadServices` | ✅ |
 | Bearer exact-match and loopback-only fallback | `AtriumMcpAuthTests.ConfiguredToken_RequiresAnExactBearerMatch` / `NoToken_AcceptsOnlyLoopback` | ✅ |
+| Forwarded request cannot spoof the loopback fallback (`X-Forwarded-For: 127.0.0.1` from the proxy network) | `AtriumMcpAuthTests.SpoofedForwardedLoopback_FromAProxyNetworkPeer_IsStillRefused` / `NoToken_RefusesTheLoopbackFallbackForForwardedRequests` | ✅ |
 | Short configured token is a startup error | `AtriumMcpAuthTests.ShortConfiguredToken_IsRejectedAtStartup` | ✅ |
 | Real MCP handshake, server info and `tools/list` annotations | `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` | ✅ |
 | Missing/wrong bearer token refused before the transport | `McpServerTests.MissingOrWrongBearerToken_IsRefusedBeforeTheTransport` | ✅ |
 | No-token loopback preview boundary | `McpServerTests.NoTokenOnLoopback_UsesThePreviewBoundary` | ✅ |
+| No-token boundary refuses a forwarded request and still accepts the direct local call | `McpServerTests.NoTokenOnLoopback_RefusesAForwardedRequest` | ✅ |
 | Project/task filters (project, status, priority, role, parent, search), pagination, task acceptance and dependency detail | `McpServerTests.ProjectsAndTasks_ApplyFiltersSearchAndPagination` | ✅ |
 | Queue claimable/backoff/dependency/scope/exhausted/blocked/review/active groups | `McpServerTests.Queue_GroupsClaimableAndWaitStates` | ✅ |
 | Run filters, run/event pagination, secret-field exclusion and event payload redaction | `McpServerTests.Runs_ApplyFiltersAndScrubEventPayloads` | ✅ |

@@ -270,8 +270,9 @@ The catalog is closed and generated from `AtriumMcpTools`; the read-only annotat
 constructor's read-service allowlist are asserted by `McpCatalogTests`. `LoopQueryService` reads the
 durable loop with `ProjectLoopStore.GetAsync` instead of `GetOrCreateAsync`, so an MCP read cannot
 create a loop row; the test proves the table stays empty. Authentication is a bearer token
-(`Atrium:Mcp:Token`, 24+ characters) or, without a token, loopback only; the middleware refuses
-before the transport. Run detail omits prompts, provider session ids, raw verify streams and worktree
+(`Atrium:Mcp:Token`, 24+ characters) or, without a token, a direct loopback connection only; the
+peer is captured before `UseForwardedHeaders`, so a proxied or forwarded request cannot spoof the
+loopback boundary. The middleware refuses before the transport. Run detail omits prompts, provider session ids, raw verify streams and worktree
 paths, and event payloads are scrubbed and bounded. Deployment, client configs, limits and metric
 formulas are in `docs/MCP.md`.
 

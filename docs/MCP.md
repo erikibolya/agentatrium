@@ -36,7 +36,7 @@ Authentication is checked **before** the MCP transport sees a request
 | Configuration | Behaviour |
 |---|---|
 | `Atrium:Mcp:Token` / `Atrium__Mcp__Token` set | Every request must send `Authorization: Bearer <token>`. Comparison is constant-time. A missing or wrong token is `401` with `WWW-Authenticate: Bearer`. |
-| No token, `AllowLoopbackWithoutToken=true` (default) | Only loopback callers (`127.0.0.1`, `::1`) are accepted. This is the local development/preview boundary. |
+| No token, `AllowLoopbackWithoutToken=true` (default) | Only a **direct** loopback caller (`127.0.0.1`, `::1`) is accepted. The peer address is captured before forwarded headers, and a request that carries `X-Forwarded-For` or whose address was rewritten by the proxy is refused. This is the local development/preview boundary. |
 | No token, `AllowLoopbackWithoutToken=false` | Every request is refused. |
 | `Atrium:Mcp:Enabled=false` | The endpoint is not mapped and requests read `404`. |
 
@@ -45,6 +45,12 @@ A configured token must be at least **24 characters**; startup validation fails 
 Behind Traefik the app sees the proxy address, not the original client, so the loopback fallback is
 not a remote-access strategy. Any deployment reached through the LAN/VPN proxy must configure a
 token. The app has no OAuth server and does not implement MCP OAuth discovery; use the bearer token.
+
+`Program.cs` registers `UseAtriumClientOrigin()` **before** `UseAtriumForwardedHeaders()`. The MCP
+guard compares that pre-forwarded peer address and refuses the loopback fallback whenever the
+address was rewritten or the request carries `X-Forwarded-For`. Without this, a container on the
+trusted Traefik network could send `X-Forwarded-For: 127.0.0.1` and be treated as local when no
+token is configured. A token, when set, ignores the address entirely and is the only credential.
 
 Configuration example (never commit the token):
 
@@ -300,10 +306,10 @@ Limitations:
 | What | Test |
 |---|---|
 | Closed read-only catalog and read-only service dependencies | `McpCatalogTests` |
-| Bearer exact-match, loopback-only fallback and short-token refusal | `AtriumMcpAuthTests` |
+| Bearer exact-match, loopback-only fallback, forwarded-request refusal and short-token refusal | `AtriumMcpAuthTests` (`SpoofedForwardedLoopback_FromAProxyNetworkPeer_IsStillRefused`) |
 | Real Streamable HTTP handshake, tools/list annotations and no mutation tool | `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` |
 | Auth refusal before the transport | `McpServerTests.MissingOrWrongBearerToken_IsRefusedBeforeTheTransport` |
-| Loopback preview boundary | `McpServerTests.NoTokenOnLoopback_UsesThePreviewBoundary` |
+| Loopback preview boundary and forwarded-request refusal | `McpServerTests.NoTokenOnLoopback_UsesThePreviewBoundary`, `McpServerTests.NoTokenOnLoopback_RefusesAForwardedRequest` |
 | Project/task filters (project, status, priority, role, parent, search), pagination and task detail | `McpServerTests.ProjectsAndTasks_ApplyFiltersSearchAndPagination` |
 | Queue categories, stop reason and dependency/scope waits | `McpServerTests.Queue_GroupsClaimableAndWaitStates` |
 | Run filters, run/event pagination, secret exclusion and event redaction | `McpServerTests.Runs_ApplyFiltersAndScrubEventPayloads` |
