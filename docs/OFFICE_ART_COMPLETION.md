@@ -1,0 +1,656 @@
+# Office art completion — decision contract
+
+Status: **decided**. Decision date: 2026-12-07. This is the contract for the remaining art pass of
+the Office v2 remake. It settles the character question, inventories the environment, publishes the
+pose map and the animation storyboard, and defines how the result is accepted.
+
+It is a documentation decision. It does not change the room layout, the persisted state model, the
+task/review loop, the meeting decision or the 3D roadmap, and it adds no agent state, meeting, task,
+run, route, schema field or client-invented activity.
+
+Relationship to the other documents:
+
+- `docs/OFFICE_V2_SPEC.md` remains the product/architecture direction. This document resolves the
+  art-completion points in its sections 2.2, 2.4, 2.5, 2.7, 3.5 and 6.
+- `docs/OFFICE.md` remains the behaviour and component contract; its scene list is extended by
+  section 2 of this document (doors, copier, server rack, desk props, six strips).
+- `docs/OFFICE_ASSETS.md` remains the provenance, modification and hash registry.
+- `docs/ASSET_LICENCES.md` remains the licence registry. This pass adds no licence row: every new
+  file is composed from the already-recorded purchased Coppercrumb pack or is original
+  AgentAtrium art.
+- `docs/MEETING.md` remains binding: the meeting room is decoration and never receives an agent,
+  bubble, count or state.
+
+Companion decision: `docs/MEETING.md`.
+
+## 1. Decision: keep the AgentAtrium chibi characters
+
+**AgentAtrium keeps its own 32 × 48 chibi character sheet. The Coppercrumb pack characters
+(40 premade characters × 10 animations) are not used for the office floor.**
+
+Reasons, in order of weight:
+
+1. **The idle life needs poses the pack does not have.** The six persisted idle activities are
+   coffee, newspaper in the lounge, the fridge, table tennis, the water cooler and the window.
+   The chibi sheet already has a column for every one of them. The pack kit's ten animations
+   (`idle`, `walk`, `sit`, `carry`, `run`, `wave`, `cheer`, `phone`, `sleep`, `pickup`) contain no
+   drinking, reading, fridge, racket, cup or window-gaze pose. Switching would turn every activity
+   into a generic walk plus a floating prop, which is less honest than the current art and would
+   weaken the only visible difference between "Idle at the desk" and "Idle on an activity".
+2. **The sheet is one file that already matches the renderer.** It is 15 columns × 3 rows of
+   32 × 48 cells, drawn at 2× (64 × 96) on a 300 px pod with the desk at 96 × 64 and the plaque
+   below. Replacing it changes the character proportion, the desk proportion, the plaque
+   clearance and every geometry assertion for no product gain.
+3. **The two real pose gaps are fixable inside the sheet.** Offline and Error only share a frame
+   today because the sheet has no column for them. This contract adds two columns
+   (`offline`, `error`) rather than swapping the whole character system (section 3).
+4. **Ownership and coherence.** The chibi sheet is original AgentAtrium MIT art, drawn with the
+   same palette as the plaques, chips and state chrome. The pack characters are licensed and
+   allowed, but their 16 px adult proportion and separate action sheets would read as a second
+   art style inside one room.
+5. **Cost.** The pack path means 40 character sheets (or an atlas plus a stable picker), a
+   per-character action-sheet lookup, a new 24 × 32 seated action frame grid, a new desk/character
+   proportion, and re-baselined geometry and visual tests. The chibi path means two new columns
+   and six animation strips. The recommendation in the task brief is the chibi sheet; this
+   contract adopts it.
+
+The pack is **not** rejected on licence grounds. It stays the source for walls, floors, rugs,
+windows, doors, furniture, machines and desk props, as it is today. The costed reversal is in
+Appendix A so a later decision does not have to rediscover it.
+
+## 2. Environment inventory
+
+Every element the room draws has exactly one source: an exact Coppercrumb sprite name (composed
+into a committed runtime file) or **AgentAtrium original** (repository MIT art or canvas code).
+Nothing is "unknown" or "to be decided".
+
+### 2.1 Canvas, grid, scale and light
+
+| Rule | Value |
+|---|---|
+| Design canvas | 1440 × 810 logical px, 16:9. The camera fits it into the stage; the stage is pillarboxed or letterboxed, never cropped. |
+| Pixel grid | Sprite placements are whole pixels and chrome rectangles round to 2 px; floor and rug tiles are baked at 3× = 48 px. |
+| Sprite scales | `1×` = native committed pixels, `2×` = each source pixel is a 2 × 2 block. No other scale on a sprite. |
+| Filtering | Nearest neighbour on every texture, `antialias: false`, `roundPixels: true`, no mipmaps. Blur is a defect, not a style. |
+| Light | One hard key light from the upper left. Shadows are short, hard and dithered to the lower right (the desk shadow strip is the model). No gradients, no soft drops, no photographic texture. |
+| Palette | The environment keeps the pack's warm/muted palette (cream wall, honey oak, teal lounge, warm checker kitchen, terracotta recreation, sage meeting). Lime, amber, red, violet, green and slate stay reserved for live/state chrome; environment art never uses a state colour as a fill. |
+| Text | Canvas text is the system monospace stack (no bundled font). Labels are uppercase and use `ink`/`inkSoft`. |
+
+### 2.2 Walls
+
+| Element | Source | Placement and scale | Animates |
+|---|---|---|---|
+| Wall band | **AgentAtrium original** — baked into `room-shell.png` | `y = 0…128` across the full width: cream `#f7eede`, a `#ead9be` cap strip at `y = 0…8`, an 8 × 4 plaster tick every 64 px at `y = 10`, a 4 px trim `#b9a483` line at `y = 112…116` and a 4 px base `#d0ba9a` line at `y = 124…128`. | No |
+| Wall sign | **AgentAtrium original** canvas chrome | 196 × 54 at `(744, 26)`; project name centred in a green slate board with a lime top edge; the read state (`LIVE` / `PAUSED` / `NO READ`) with `SnapshotAt` time at `y = 90`. Text changes only when the snapshot changes. | No |
+| Room labels | **AgentAtrium original** canvas text | `LOUNGE` at `(208, 140)`, `KITCHEN` at `(614, 140)`, `REC` at `(968, 140)`, `MEETING · DECORATION` at `(1262, 140)`; 9–10 px, `inkSoft`, uppercase. | No |
+| Decoration legend | **AgentAtrium original** view chrome | The `Meeting room · decoration` line stays in the office chrome, not on the wall. | No |
+
+The pack wall tiles (`wall_base_cream`, `wall_cap_cream`, `wall_paint_cream`, `wall_tile_white`,
+`wall_wood_panel`, `wall_acoustic`, `wall_brick`) are **not** used. The committed shell already
+reads as one quiet room; repainting it would re-hash the whole scene and is a repaint, not a
+completion. `room-shell.png` stays byte-identical in this pass.
+
+### 2.3 Floors
+
+All baked into `room-shell.png` from the pack at 3× (48 px tiles) by
+`web/tools/import-coppercrumb-assets.py`; none animates.
+
+| Zone | Pack tile | Baked rect (design px) |
+|---|---|---|
+| Main floor | `floor_wood_oak_a` | `(0, 128)` → `(1440, 810)` |
+| Lounge | `floor_carpet_teal_a` | `(32, 140)` → `(384, 430)` |
+| Kitchen | `floor_tile_warm` | `(404, 140)` → `(824, 400)` |
+| Recreation | `floor_terrazzo` | `(848, 140)` → `(1088, 400)` |
+| Meeting | `floor_terrazzo` | `(1104, 140)` → `(1416, 430)` |
+| Walkway | `floor_carpet_taupe_a` | `(0, 744)` → `(1440, 810)` with a trim edge at `y = 744` and a base line at `y = 806` |
+| Thresholds | **AgentAtrium original** 6 px `#d0ba9a` lines | `x = 390`, `832`, `1092`, from `y = 140` to `y = 430` |
+
+### 2.4 Rugs
+
+Baked at 3× into `room-shell.png`; none animates.
+
+| Room | Pack sprite | Baked placement |
+|---|---|---|
+| Lounge | `rug_persian` | 3× (384 × 240), cropped to 352 × 240 at `(32, 160)` |
+| Recreation | `rug_stripe` | 3× (240 × 144) at `(848, 150)` |
+| Meeting | `rug_warm_round` | 3× (240 × 144) at `(1140, 250)` |
+
+No other rug (`rug_auto_*`) is used.
+
+### 2.5 Windows
+
+| Element | Source | Placement and scale | Animates |
+|---|---|---|---|
+| Window × 3 | `window_city` → `window.png` (48 × 32 at 1×, drawn 2×) | `(80, 20)`, `(520, 20)`, `(960, 20)`; 96 × 64 each; inside the wall band, clear of the sign and the clock. | No |
+
+`window_wide`, `window_blinds`, `window_curtains`, `window_interior_blinds` and `window_night` are
+not used.
+
+### 2.6 Doors
+
+| Element | Source | Placement and scale | Animates |
+|---|---|---|---|
+| Corridor door | `door_office` → `door.png` (32 × 48 at 1×, drawn 2×) | `(1176, 16)`; 64 × 96 in the top wall, between the sign and the clock. | No |
+
+The floor is open plan: the room thresholds stay floor zoning lines, and no free-standing door is
+placed on them. The pack `door_office` sprite is used once, in the only real wall. Doors are
+decoration: no state, no hotspot, no click target, no pathfinding target. `doormat`, `sign_exit`
+and `glass_door` are not used.
+
+### 2.7 Furniture
+
+Composed at 1× (pack pixels) and drawn at 2× unless stated; placement is the sprite's top-left.
+
+| Element | Pack sprite → runtime file | Placement | Size drawn | Animates |
+|---|---|---|---|---|
+| Desk (one per agent) | `desk_wood` → `desk.png` | `(x + 102, y)` per desk; `x`/`y` from the existing pod grid | 96 × 64 | No |
+| Desk chair | `chair_office_back` → `chair.png` | `(x + 134, y − 22)` | 32 × 64 | No |
+| Sofa | `sofa_lounge` → `sofa.png` | `(180, 280)` | 128 × 64 | No |
+| Bookshelf | `shelf_books` → `bookshelf.png` | `(40, 140)` | 64 × 96 | No |
+| Ficus plant × 3 | `plant_ficus` → `plant.png` | `(350, 250)`, `(1080, 290)`, `(1370, 240)` | 64 × 96 | No |
+| Coffee table | `table_coffee` → `coffee-table.png` | `(235, 356)` | 64 × 64 | No |
+| Kitchen counter | `counter_break` → `counter.png` | `(492, 268)` | 96 × 64 | No |
+| Fridge | `fridge_office` → `fridge.png` | `(760, 152)` | 64 × 96 | No |
+| Vending machine | `vending_machine` → `vending-machine.png` | `(416, 150)` | 64 × 96 | No |
+| Whiteboard | `whiteboard` → `whiteboard.png` | `(1140, 150)` | 128 × 64 | No |
+| Meeting table | `table_meeting` → `meeting-table.png` | `(1160, 290)` | 192 × 96 | No |
+| Table-tennis table | `ping_pong` → `table-tennis.png` | `(880, 250)` | 128 × 96 | No |
+
+The meeting room keeps its current furniture (whiteboard, long table, plant). Meeting chairs are
+**not added** in this pass: the room stays as committed and remains decoration. The table-tennis
+table is used by idle life only and never represents a task.
+
+### 2.8 Machines
+
+The still sprite and its animation strip share the same frame size, so a strip replaces the still
+at the same top-left with no jump.
+
+| Element | Pack sprite → runtime file | Placement | Size drawn | Animates |
+|---|---|---|---|---|
+| Coffee machine | `coffee_machine` → `coffee-machine.png` | `(690, 216)` | 32 × 64 | Yes — `coffee-brew` |
+| Water cooler | `water_cooler` → `water-cooler.png` | `(456, 258)` | 32 × 96 | Yes — `water-bubbles` |
+| Copier | `copier` → `copier.png` | `(690, 300)` | 64 × 96 | Yes — `copier-print` |
+| Server rack | `server_rack` → `server-rack.png` | `(1010, 300)` | 64 × 96 | Yes — `server-blink` |
+
+All four stand inside a room zone, never on a desk aisle and never over a plaque. The copier sits
+between the counter and the fridge; the server rack sits in the recreation corner. `microwave`,
+`kettle`, `lockers`, `safe_box`, `server_rack_open` and `printer_desk` are not used.
+
+### 2.9 Desk props
+
+One kit per desk, placed relative to the desk origin `(x, y)`. The desk is 96 × 64 at 2×, so the
+kit is deliberately small: the monitor occupies the back band (`y + 2…34`) and the rest sits in
+the front band (`y + 34…66`), where the plaque card (`y + 64…100`) covers the bottom few pixels of
+the keyboard and mug. Draw order per desk: character → desk → monitor → keyboard → mouse pad →
+papers → mug → plaque → chip → selection ring.
+
+| Prop | Pack sprite → runtime file | Placement | Scale | Size | Animates |
+|---|---|---|---|---|---|
+| Monitor (single) | `monitor` → `monitor.png` | `(x + 118, y + 2)` | 2× | 64 × 32 | Yes — `monitor-typing` |
+| Monitor (dual) | `monitor_dual` → `monitor-dual.png` | `(x + 102, y + 2)` | 2× | 96 × 32 | Yes — `monitor-dual-work` |
+| Keyboard | `keyboard` → `keyboard.png` | `(x + 136, y + 36)` | 2× | 32 × 32 | No |
+| Mouse pad | `mouse_pad` → `mouse-pad.png` | `(x + 170, y + 44)` | 1× | 16 × 16 | No |
+| Papers | `desk_papers` → `papers.png` | `(x + 102, y + 34)` | 1× | 32 × 16 | No |
+| Mug | `mug_desk` → `mug.png` | `(x + 102, y + 50)` | 1× | 16 × 16 | No |
+
+All six placements are disjoint or touching; none is under a monitor or another prop.
+
+- The monitor variant is seeded from the stable agent id and never changes between renders:
+  `dual = hash(agentId) % 2 == 0`, else single. This is the same class of decision as the
+  skin/hair variant; it is not state.
+- The monitor is the only state-carrying prop. A non-Working desk draws its still monitor plus a
+  state tint (section 3.2). A Working desk draws the strip (section 4).
+- The plaque is AgentAtrium, not the pack `nameplate`. `phone_desk`, `pen_cup`, `lamp_desk`,
+  `plant_desk`, `notes_wall`, `poster_*`, `photos_wall`, `calendar_wall`, `corkboard`, `trash_bin`,
+  `bins_recycle`, `coat_rack`, `pc_tower` and `router` are not used, to keep the desk readable at
+  Fit. One monitor plus four small props per desk is the maximum; do not add a fifth without
+  moving the plaque.
+
+### 2.10 Clock
+
+| Element | Source | Placement and scale | Animates |
+|---|---|---|---|
+| Wall clock | **AgentAtrium original** — `clock.png` 28 × 28, drawn 2× (56 × 56) | `(1300, 36)`; hands drawn procedurally from `SnapshotAt` with the centre at `(1328, 64)`; hour hand 10 px, minute hand 16 px, 4 px hub. | No. The hands move only when the snapshot time changes; the clock never ticks on its own and never uses `Date.now()`. |
+
+The pack `clock_office` sprite is not used; the original clock carries the real read time.
+
+### 2.11 Not used
+
+The pack's characters, pets, seasonal set, lighting overlays, items/UI, emotes, RPG Maker layout,
+demo maps, previews, atlas, `shadow/*` overlays, `floor_server`, `rug_auto_*`, the wall tiles and
+the remaining sprites are not part of the scene. They stay outside the repository; only the
+composed runtime files are committed.
+
+### 2.12 Placement rules
+
+The completion does not redesign the room and moves nothing that already exists. It adds elements
+into floor space that is already empty:
+
+- the single door fills a gap in the top wall between the third window and the clock;
+- the copier (`690, 300`) fills the kitchen floor between the counter/coffee machine and the
+  kitchen threshold;
+- the server rack (`1010, 300`) fills the recreation corner clear of the table-tennis table and
+  the plant;
+- the desk monitor and four small props sit inside the existing 96 × 64 desk.
+
+Invariants for the implementer:
+
+1. No new sprite overlaps another sprite's footprint (touching edges are allowed). The declared
+   depth overlaps are only: the desk over the seated character's lower body, a character in front
+   of a prop, and the plaque card over the bottom pixels of the desk's keyboard and mug.
+2. No prop crosses its own desk bounds (the plaque and chip are chrome, not props), enters a
+   neighbouring desk's hit area, or covers a plaque's name, role or chip.
+3. No prop sits on a threshold line, in the walkway band (`y ≥ 744`) or over the `MEETING ·
+   DECORATION` label.
+4. Nothing is added to the meeting room except its existing furniture.
+5. The room shell is not regenerated with a different wall, floor or rug composition.
+
+Known constraints carried over unchanged (layout, not art): the desk grid is still 4 columns ×
+300 + 45 gap at `y = 430` with a 110 px row step, and the third row can reach into the walkway
+band. A non-idle second-row character can therefore reach into the row above, and the current
+draw order lets it overlap that row's plaque. Fixing the row step or the walkway overlap is a
+separate layout task: this contract must not change the grid, must not add a draw-order trick that
+hides the condition, and must not hide it in evidence. The reference capture uses the committed
+demo seed, whose second row is idle (section 6.1).
+
+## 3. Pose map
+
+### 3.1 Character sheet contract
+
+The sheet stays AgentAtrium's own procedural chibi sheet. It grows from 15 to **17 columns** and
+stays 3 rows:
+
+- committed file `src/AgentAtrium.Web/wwwroot/office/characters.png`;
+- cell 32 × 48; the committed sheet is 480 × 144 today and becomes **544 × 144**;
+- rows are the three appearance variants (skin/hair/shirt) selected stably from the agent id;
+- columns are appended, so no existing index changes:
+
+| Index | Column | Index | Column |
+|---|---|---|---|
+| 0 | `idle` | 9 | `table-tennis` |
+| 1 | `working-a` | 10 | `fridge` |
+| 2 | `working-b` | 11 | `water-cooler` |
+| 3 | `thinking` | 12 | `window-gaze` |
+| 4 | `waiting` | 13 | `walk-a` |
+| 5 | `done` | 14 | `walk-b` |
+| 6 | `coffee` | **15** | **`offline`** (new) |
+| 7 | `newspaper-a` | **16** | **`error`** (new) |
+| 8 | `newspaper-b` | — | — |
+
+The sheet is regenerated only through the characters-only path
+(`python web/tools/generate-office-assets.py --characters-only`), which must write `characters.png`
+and nothing else. The full legacy run still exists for v1 fallbacks and must never be pointed at
+`wwwroot/office`.
+
+**New pose `offline` (column 15).** Drawn over the shared base body: replace the top of the shirt
+with a 14 × 3 slumped shoulder bar at `(9, 20)` in `#788492`; close the eyes by painting skin over
+each 2 × 2 eye at `(12, 11)` and `(18, 11)` and a 2 × 1 dark line at `y = 12`; a 4 × 1 grey mouth
+at `(14, 16)`; a three-glyph grey `Zzz` ascending to the upper right in `#94a3b8` (large Z at
+`23,3` 5 × 1 with its diagonal at `26,4`, `25,5`, `24,6` and a 5 × 1 base at `23,7`; middle z at
+`27,9` 4 × 1 with `29,10`, `28,11` and a 4 × 1 base at `27,12`; small z at `23,13` 3 × 1 with
+`24,14` and a 3 × 1 base at `23,15`). Arms stay down. It must read as asleep, not as idle.
+
+**New pose `error` (column 16).** Drawn over the shared base body: both arms raised to the head —
+4 × 12 shirt at `(4, 12)` and `(24, 12)`, 4 × 4 skin at `(4, 8)` and `(24, 8)`; the eyes become a
+red line (skin over each 2 × 2 eye at `(12, 11)` and `(18, 11)`, then a 2 × 1 `#c9735f` line at
+`y = 11`); a red alert mark above the head — 2 × 4 at `(14, 0)` and 2 × 2 at `(14, 5)` in
+`#c9735f`. It must read as frustration/alert, not as the `waiting` raised hand (which is one hand
+at `x = 22…26`) and not as the `thinking` chin hand (which is at `x = 20…24`).
+
+These two columns are the whole fix for the current gaps. No other column changes.
+
+### 3.2 Seven persisted states
+
+The pose is a pure function of the persisted `AgentState`. There is no client-set state, no
+"looks busy" override and no animation that outlives its state. "Chip" is the desk apron chip; the
+sidebar and the accessible roster always show the same persisted label.
+
+| `AgentState` | Pose id | Sheet column | Visible pose | Loop | Monitor | Chip | Selected bubble |
+|---|---|---|---|---|---|---|---|
+| `Working` | `working-type` | 1 ↔ 2 at 4 fps | Both hands on the keys, two typing frames (the desk hides the forearms; the monitor strip is the visible work cue) | 2 frames, 4 fps | `monitor-typing` or `monitor-dual-work`, no tint | `Working`, lime `#b8f36b` | Persisted current-task title, if selected |
+| `Thinking` | `thinking-chin` | 3 | Hand at the chin | Static pose; three violet dots step at 4 fps | Violet screen tint `#a78bfa` at 0.25, plus three abstract 1 px lines | `Thinking`, violet | Dots only, never invented thought text |
+| `WaitingForApproval` | `waiting-hand` | 4 | One hand raised, palm out | Static pose; 4-step amber pulse on the chip's 5 × 5 marker at 4 fps (alpha 0.55/0.75/0.95/0.75) | Amber tint `#fbbf24` at 0.28 with a 3 px amber status bar | `Needs you`, amber | `Waiting for approval` plus the persisted task title |
+| `Error` | `error-alert` | 16 | Both hands on the head, red eyes, red `!` | Static pose; one 1.2 s red monitor flash on entry, then still | Red tint `#f87171` at 0.32 with a 3 px red status bar; the entry flash brightens the bar, then it stays red and still | `Error`, red | `Error` plus the persisted `LatestRun.FailureReason` when present |
+| `Done` | `done-check` | 5 | Both arms up with the green check | One 1.2 s green check draw on the monitor, then the still frame | Green tint `#34d399` at 0.25 with a 3 px green bar | `Done`, green | `Done` plus the persisted task title |
+| `Idle` | `idle-seated` | 0 | Seated, calm | Static at the desk; the six idle activities take over when the plan sends the agent to a prop | Slate tint `#94a3b8` at 0.18, screen dim | `Idle`, slate chip at 0.22 fill | None |
+| `Offline` | `offline-slump` | 15 | Slumped shoulders, closed eyes, grey `Zzz` | Static (`Zzz` is in the frame, no bob) | Near-black tint `#0b1116` at 0.62; screen off | `Offline`, slate chip at 0.22 fill with a 1 px slate outline; plaque dimmed to 0.65 | None; a persisted failure reason belongs to the sidebar, not the floor |
+
+Unknown or unparseable state values fall back to the `offline-slump` visual and the chip
+`UNKNOWN`; the accessible text is `Unknown state`. Never guess `Working`.
+
+### 3.3 The two gaps this fixes
+
+| Gap today | Fix |
+|---|---|
+| `Offline` falls through to the `idle` column, so an offline agent looks like a calm idle agent | Dedicated `offline` column 15 (slumped shoulders, closed eyes, `Zzz`), near-black screen, slate outline chip, dimmed plaque. Distinguishable from `Idle` at Fit and at 2×. |
+| `Error` renders the `waiting` column, so an error looks like an approval request | Dedicated `error` column 16 (both hands on the head, red eyes, red `!`), red screen bar, red chip. Distinguishable from `WaitingForApproval` (one raised hand, amber) and from `Done` (green check, both arms up). |
+
+The seven pose ids are therefore pairwise distinct columns: 1/2, 3, 4, 16, 5, 0, 15. A test must
+assert exactly that, so a later edit cannot silently collapse two states onto one column.
+
+### 3.4 Six idle activities
+
+The idle plan is unchanged: it is seeded server-side from the stable agent id, the persisted
+`Idle` state and `StateChangedAt`, and it never writes or fetches. The canvas only maps the current
+slot to a column and a floor spot. All six activity poses already exist; no new art is added for
+them.
+
+| Plan slot id | Floor tag | Sheet column | Spot `(x, y)` (feet) | Notes |
+|---|---|---|---|---|
+| `coffee` | `COFFEE` | 6 `coffee` | `(620, 372)` | Mug in hand; the coffee machine brews while the agent is present (section 4.2) |
+| `lounge` | `LOUNGE` | 7 `newspaper-a` → 8 `newspaper-b` | `(250, 388)` | Sits on the sofa; switches to `newspaper-b` after 50 % of the slot (page turn); no third frame |
+| `fridge` | `FRIDGE` | 10 `fridge` | `(800, 372)` | In front of the fridge's right edge, clear of the copier |
+| `tableTennis` | `TABLE TENNIS` | 9 `table-tennis` | left `(900, 420)`, right `(1048, 420)` | Only with a second `Idle` agent; `partnerAgentId` picks the end deterministically; never invents a person |
+| `waterCooler` | `WATER COOLER` | 11 `water-cooler` | `(470, 372)` | Cup in hand; the cooler bubbles while the agent is present |
+| `windowGaze` | `WINDOW` | 12 `window-gaze` | `(150, 300)` | Stands at the left window; static |
+
+Travel uses columns 13 `walk-a` and 14 `walk-b`, alternating per slot progress, for the first 12 %
+of the slot. The activity tag sits above the character; the desk keeps the plaque, the state chip
+and the dimmed monitor, and the lanyard badge travels with the character. The persisted label is
+always `Idle`; the activity tag is decorative and `aria-hidden`.
+
+### 3.5 Rules
+
+- A real state change wins in the same render: cancel the activity, restore the agent to its desk
+  and draw the new pose. Never leave an agent in the kitchen while the chip says `Working`.
+- `StateChangedAt` sets one-shot phase only (`Done` check, `Error` flash), clamped to
+  `[0, 5 minutes]`. A null timestamp is phase 0, never `Date.now()`.
+- Selection: a lime plaque, a solid lime ring, a marker and a pulsing ring around the character
+  (the ring is chrome, not a pose). Under reduced motion the ring is solid.
+- The lanyard badge stays in the persisted agent colour at the character's chest.
+- The bubble is selected-only, bounded to two lines, escaped, never invented.
+
+### 3.6 Tests for the pose map
+
+- One render/table assertion per state: pose id, sheet column, chip label and colour, monitor tint,
+  bubble text.
+- The seven columns are pairwise distinct; `Offline = 15`, `Error = 16`, `Idle = 0`,
+  `WaitingForApproval = 4`.
+- Unknown state maps to the Offline visual and `UNKNOWN`.
+- A state change from each state to every other state cancels the previous idle activity and
+  renders the new pose in the same render.
+- The character sheet is 544 × 144 with 17 columns; the manifest and `OfficeAssetManifestTests`
+  agree.
+
+## 4. Animation storyboard
+
+### 4.1 Stepped clock
+
+One shared rule, in one small module used by the canvas and the Node tests:
+
+```
+fps      = clamp(round(sheet.fps), 4, 8)
+frame    = floor(max(0, elapsedSeconds) * fps) mod sheet.frameCount
+```
+
+- 4–8 fps, integer, never interpolated: a still frame must be complete and unambiguous.
+- Loop phase is scene elapsed seconds, which starts at 0 when the scene is rebuilt. One-shot phases
+  use elapsed since `StateChangedAt` (section 3.5).
+- `prefers-reduced-motion: reduce` is always frame 0; the scene listens for a change of the media
+  query and updates without a rebuild.
+- The ticker pauses while `document.visibilityState === "hidden"` and resumes with one immediate
+  frame; no animation runs in a background tab.
+- No animation starts, stops or changes speed because of a click, hover or camera move.
+
+### 4.2 The six strips
+
+Every strip is a horizontal 1× sheet composed from the pack's animation PNG and committed as its
+own runtime file. Frame zero is the leftmost column.
+
+| Id | Pack sheet → runtime file | Frame | Frames | FPS | Trigger (persisted state or visible idle activity) |
+|---|---|---|---|---|---|
+| `monitor-typing` | `animations/monitor_typing.png` → `monitor-typing.png` | 32 × 16 | 4 | 6 | That desk's persisted state is `Working` and its seeded monitor is single |
+| `monitor-dual-work` | `animations/monitor_dual_work.png` → `monitor-dual-work.png` | 48 × 16 | 4 | 6 | That desk's persisted state is `Working` and its seeded monitor is dual |
+| `coffee-brew` | `animations/coffee_machine_brew.png` → `coffee-brew.png` | 16 × 32 | 4 | 5 | An `Idle` agent's current visible slot is `coffee` and the character has arrived at the machine (past the 12 % walk-in) |
+| `water-bubbles` | `animations/water_cooler_bubbles.png` → `water-bubbles.png` | 16 × 48 | 4 | 4 | An `Idle` agent's current visible slot is `waterCooler` and the character is at the cooler |
+| `copier-print` | `animations/copier_print.png` → `copier-print.png` | 32 × 48 | 4 | 4 | At least one agent is in persisted `WaitingForApproval`; duty cycle 4 s on / 8 s off from scene elapsed, still in the off window |
+| `server-blink` | `animations/server_rack_blink.png` → `server-blink.png` | 32 × 48 | 4 | 4 | At least one agent is in persisted `Working` or `Thinking`; otherwise the still rack |
+
+All six are 4 frames and inside 4–8 fps. The manifest records `frameWidth`, `frameHeight`,
+`frameCount` and `fps` for each, and the asset test asserts them (section 6.4).
+
+Trigger semantics:
+
+- A trigger reads only the same `DashboardSnapshot` the floor already has, plus the seeded idle
+  plan. It never fetches, never calls `dotNet`, never writes and never uses a wall clock to choose
+  an activity.
+- The copier is a duty-cycled ambience, not a claim that a person printed something: it runs while
+  a run waits for a human decision. The server rack runs while compute is in flight. Both stop the
+  same render the state changes.
+- The coffee machine and the water cooler run only while the character is visibly at the prop; if
+  no idle agent is there, they show the still sprite. They never invent a visitor.
+- `Idle` at the desk does not start any machine.
+- A desk that is `Idle` but away keeps its dim monitor; its monitor strip is not running.
+
+### 4.3 Reduced motion and honesty
+
+`prefers-reduced-motion: reduce`:
+
+- every strip shows frame 0;
+- `Working` shows `working-a` only, no typing alternation;
+- the `Thinking` dots and the `WaitingForApproval` pulse are static;
+- `Done` and `Error` show their settled frame, no entry one-shot;
+- `Idle` agents stay at their desk in `idle-seated`, and the activity is shown by the floor tag
+  next to the plaque only — no travel, no walk frames;
+- the selection ring is solid;
+- the clock, the plaque and the chip keep their persisted values.
+
+None of this changes a state. The office is read-only; the canvas never writes a run, a task, a
+meeting or an agent state, and the sidebar/mirror never show an activity as a status.
+
+### 4.4 Non-strip motion (kept)
+
+- `Working` typing pair: 2 frames at 4 fps (already in the sheet).
+- Selection ring pulse: chrome only.
+- Clock: static per snapshot.
+- No other looping canvas motion. No confetti, no weather, no walk loops outside an idle activity.
+
+### 4.5 Tests for the storyboard
+
+- `animationFrame` steps at exactly the sheet fps, wraps, freezes at frame 0 for reduced motion and
+  clamps an invalid fps into 4–8.
+- Each strip's manifest record matches its PNG width (`frames × frameWidth`) and its fps is 4–8.
+- Monitor strips run only on `Working`; coffee/water only with a visible matching activity;
+  copier only with `WaitingForApproval`; server only with `Working`/`Thinking`.
+- A state change turns a running strip back into the still sprite in the same render.
+- Reduced motion selects frame 0 for all six and leaves idle agents at the desk.
+
+## 5. Asset pipeline, provenance and manifest
+
+This pass adds runtime files but no licence row: every new image is either composed from the
+already-recorded `coppercrumb-office` pack or generated by AgentAtrium's own MIT scripts.
+
+New runtime files (all in `src/AgentAtrium.Web/wwwroot/office/`):
+
+| Group | Files |
+|---|---|
+| Doors | `door.png` |
+| Machines | `copier.png`, `server-rack.png` |
+| Desk props | `monitor.png`, `monitor-dual.png`, `keyboard.png`, `mouse-pad.png`, `papers.png`, `mug.png` |
+| Strips | `monitor-typing.png`, `monitor-dual-work.png`, `coffee-brew.png`, `water-bubbles.png`, `copier-print.png`, `server-blink.png` |
+| Changed | `characters.png` becomes 544 × 144 |
+| Unchanged | `room-shell.png` and every existing furniture/machine file |
+
+Requirements:
+
+1. `web/tools/import-coppercrumb-assets.py` gains a strip map and the new sprite map, composes the
+   files at 1×, and leaves `build_shell()` unchanged so the shell hash does not move. It writes the
+   same manifest records, adds `offline` and `error` to the `characterCell` pose list, and adds an
+   `animations` array with `frameWidth`, `frameHeight`, `frames` and `fps` for the six strips.
+2. `web/tools/generate-office-assets.py` gains `--characters-only`, the two new pose branches and
+   the 17-pose list. Without the flag it still builds the legacy v1 set and must never be run over
+   the v2 scene.
+3. `docs/OFFICE_ASSETS.md` is updated in the same change: pack version 2.1.0, the 17-column
+   character sheet, one hash row per new file and the character sheet, the animation metadata
+   table with the trigger column from section 4.2, and the regeneration commands. The credit line
+   is unchanged.
+4. `docs/ASSET_LICENCES.md` needs no new row; the existing `coppercrumb-office` glob covers the
+   composed files. The raw pack is still not redistributed.
+5. `THIRD_PARTY_NOTICES.md` keeps the existing Coppercrumb credit; no new attribution is required.
+6. `src/AgentAtrium.Web/wwwroot/office/office-assets.json` is regenerated by the tool, not edited
+   by hand.
+7. `OfficeAssetManifestTests` is updated for the new file list, the 544 px character width and the
+   new hashes. The existing assertions for the pack name, credit and `2.0.0` version move to
+   `2.1.0` together with the manifest.
+8. The JS bundle `wwwroot/js/office-pixel.js` is rebuilt from source by `npm run build:js`; the
+   committed bundle is the build output.
+
+## 6. Visual acceptance plan
+
+### 6.1 Capture recipe
+
+Preconditions, in order: `npm ci --prefix web`, `npm run build --prefix web` (assets and bundle),
+`dotnet build AgentAtrium.slnx`, `dotnet test AgentAtrium.slnx`, the local Postgres container
+healthy, `dotnet run --project src/AgentAtrium.Web`, then `http://localhost:5051/office` (or the
+port the launch profile prints).
+
+- Browser viewport exactly **1440 × 810 CSS px**, device pixel ratio 1, Office mode.
+- Use the committed demo seed as the reference roster where the local database allows it: six
+  agents with at least one `Working`, one `Thinking`, one `WaitingForApproval` and two `Idle`. The
+  two idle agents exercise the activity poses and leave the second desk row clear, so the known
+  110 px row-step constraint (section 2.12) does not mask a plaque in the reference capture. If
+  the local roster differs, capture what the app really shows and never fabricate a state.
+- Wait for one successful live read and at least two animation steps (≥ 500 ms) before capturing.
+- Captures are images of the running application. Never draw, edit, recreate or upscale a
+  screenshot and present it as a render.
+- Store the images with their captions in the implementation task's evidence folder, not in the
+  repository.
+
+### 6.2 The two mandatory captures
+
+| File | Camera | What it proves |
+|---|---|---|
+| `office-fit-1440x810.png` | `Fit` at 1440 × 810, whole office stage in frame | Composition: every desk with name, role and chip; six social zones; doors, windows, clock, machines and desk props in place; one coherent room; no missing or fallback sprite anywhere. |
+| `office-detail-2x.png` | Camera at the exact **2.0** integer step, 640 × 360 CSS px clip centred on one `Working` desk | Detail: monitor frame, character, keyboard, mouse pad, mug, desk and plaque at 2×; whole-pixel blocks, no blur, no fallback rectangle, the plaque not covered. |
+
+Zoom note: `OFFICE_V2_SPEC.md` §2.5 already requires the toolbar's integer steps
+(0.5, 0.75, 1, 1.5, 2, 3). The detail capture uses the 2.0 step; if the toolbar does not expose it
+yet, that is a blocker to fix, not a reason to upscale the Fit image.
+
+Optional extra when the local roster actually contains the missing states: a seven-state contact
+sheet captured the same way, with real persisted agents only. Never seed a fake state in production
+code, the seeder or the snapshot to produce a screenshot.
+
+### 6.3 Acceptance checklist (Fit and 2×)
+
+1. **No missing textures.** No `#3b4850` 64 × 64 fallback rectangle and no `#64748b` 28 × 56
+   character fallback anywhere; every expected prop, machine, door and strip is drawn.
+2. **No blur.** At the 2.0 step every sprite pixel is a whole screen-pixel block (4 × 4 screen px
+   for a 2×-drawn sprite, 2 × 2 for a 1× prop) with hard edges and no partial pixels; the Fit
+   capture is the documented fractional Fit (currently ≈ 0.717 at a 1080 × 643 stage) and is
+   judged for composition, not pixel sharpness. No smoothing anywhere.
+3. **No occlusion of information.** Every plaque's name, role and chip are readable in the captured
+   frame; no new prop or animation covers a plaque or another desk's information. The 110 px desk
+   row step is the known layout constraint from section 2.12 and is not changed here.
+4. **One coherent room.** Cream wall, honey oak floor, the four room floor zones (three pack tile
+   types), three rugs, the single door, three windows, the clock and the four machines sit inside
+   their zones; one light from the upper left; the state colours appear only in chrome; no gradient,
+   blur or photographic texture; no prop on an aisle or a threshold.
+5. **States are distinct.** Each state present on the floor has its own pose and chip; `Offline` is
+   not a bare idle and `Error` is not the waiting hand; `Thinking`, `WaitingForApproval` and `Done`
+   show their own monitor tone.
+6. **Animation is stepped.** Two captures 250 ms apart at the 2× step differ in the monitor contents
+   (no interpolation, no 60 fps shimmer); the coffee/water machines move only while an idle
+   character is visibly there.
+7. **Reduced motion.** With the media emulation set to `reduce`, all six strips freeze on frame 0,
+   idle agents stay at their desks and the ring is solid; the chip and plaque still read.
+8. **Honesty.** No invented task, run, meeting, greeting, count or activity text anywhere on the
+   canvas; the meeting room still says `MEETING · DECORATION` and has no agent.
+
+### 6.4 Automated gates
+
+The remake is not done until these exist and pass:
+
+- `web/test/office-assets.test.mjs` — every runtime sprite and strip named by the canvas exists in
+  `office-assets.json` with the documented dimensions and SHA-256; the character sheet is 17
+  columns × 3 rows; each strip is `frameWidth × frames` wide; every fps is 4–8.
+- `web/test/office-animation.test.mjs` — the stepped clock at 4–8 fps, wrap, reduced motion and
+  invalid-fps clamping.
+- `web/test/office-state.test.mjs` (or the C# pose-map tests) — the seven distinct columns, the two
+  new poses, the unknown-state fallback and the six activity columns.
+- `OfficeAssetManifestTests` — pack credit, version, every composed file, characters 544 × 144.
+- `PixelOfficeViewRenderingTests` — the payload and the desk props stay deterministic; the monitor
+  variant is stable per agent; a state change updates the pose in one render.
+- The existing office suite (`OfficeV2AcceptanceTests`, `HomeLiveRenderingTests`,
+  `OfficeSidebarRenderingTests`, `OfficePreviewPageTests`, `UiPolishContractTests`,
+  `web/test/office-geometry.test.mjs`) stays green.
+- `dotnet build AgentAtrium.slnx` and `dotnet test AgentAtrium.slnx` are green.
+
+### 6.5 Definition of done
+
+- [ ] The chibi sheet is the chosen character system and the seven states use seven distinct
+      columns, with `offline` and `error` added.
+- [ ] Every environment row in section 2 exists on the floor with the named source and placement.
+- [ ] The six strips exist with the documented sheet, frame count, 4–8 fps and trigger, and freeze
+      on frame 0 under reduced motion.
+- [ ] The Fit 1440 × 810 screenshot and the 2× detail crop are captured from the running app and
+      pass the section 6.3 checklist.
+- [ ] The manifest, `docs/OFFICE_ASSETS.md`, the character sheet and the asset tests agree.
+- [ ] No state, meeting, task, run, route, schema field or 3D feature is added.
+
+## 7. Explicitly not changed
+
+- **States.** Exactly `Offline`, `Idle`, `Thinking`, `Working`, `WaitingForApproval`, `Error`,
+  `Done`. No new state, no "busy", no "meeting", no "away", no "on break".
+- **Meetings.** The room stays decoration. No attendee, count, bubble, history, endpoint or idle
+  action targets it (`docs/MEETING.md`).
+- **Tasks and runs.** No invented work, no demo activity, no client-written state. The canvas
+  remains a projection of the same `DashboardSnapshot`.
+- **3D.** Flat 2D with a slight front elevation only.
+- **Layout.** The desk grid, pod order, plaque positions, room rects and thresholds stay as
+  committed. Nothing that already exists moves; section 2.12 only adds elements into empty floor.
+- **Routes and data.** No new page, endpoint, table, column or background service.
+
+## 8. Implementation touchpoints
+
+For the reviewer, the touched files are expected to be:
+
+- `web/tools/generate-office-assets.py` — two poses, 17-pose list, `--characters-only`.
+- `web/tools/import-coppercrumb-assets.py` — doors, machines, desk props, six strips, manifest
+  `animations`, shell untouched.
+- `src/AgentAtrium.Web/wwwroot/office/*.png` and `office-assets.json` — regenerated composition.
+- `web/src/office-idle.ts` — the 17 columns and the state/activity maps.
+- `web/src/office-animation.ts` (new) — the stepped clock and reduced-motion reader.
+- `web/src/office-assets.ts` (new) — the sprite and strip manifest view.
+- `web/src/office-pixel.ts` — doors, machines, desk props, the six strips and the trigger rules.
+- `web/package.json` — the new Node tests in `npm test`.
+- `tests/AgentAtrium.Tests/Web/OfficeAssetManifestTests.cs` — file list, character size, version.
+- `tests/AgentAtrium.Tests/Web/PixelOfficeViewRenderingTests.cs` — pose and prop assertions.
+- `docs/OFFICE.md`, `docs/OFFICE_ASSETS.md`, `docs/TESTING.md` — the scene list, provenance and
+  test inventory rows.
+
+## Appendix A — if the pack characters were chosen (costed, not chosen)
+
+This is the reversal plan the task asks for, recorded so a later decision can be priced. It is
+**not** part of this completion.
+
+Keeping plaques, the state chip, the accessible roster and the seven-state rule, the pack sheets
+(`characters/premade/<name>.png`, 96 × 1280, 16 × 32 frames, 40 rows = 10 animations × 4
+directions, plus `office_actions/sheets/<name>.png` with seated typing, seated talking and carrying
+files at 24 × 32) would map as follows. "fps used" is clamped into the office's 4–8 range.
+
+| Persisted state | Pack animation | Frames | fps used | Gap that needs art or an overlay |
+|---|---|---|---|---|
+| `Offline` | `sleep` (rows 32–35) | 4 | 4 (native 3) | Grey tint and a `Zzz` overlay; the pack has none |
+| `Idle` (at desk) | `sit` (rows 8–11) | 1 | — | No idle-at-desk variation |
+| `Thinking` | `phone` (rows 28–31) | 4 | 4 | The pack has no thought pose; keep the canvas violet dots |
+| `Working` | `office_actions` seated typing | 4 | 6 | Use `monitor_typing` / `monitor_dual_work` strips as in section 4 |
+| `WaitingForApproval` | `wave` (rows 20–23) | 4 | 7 | One hand; keep the amber chip |
+| `Error` | `sit` | 1 | — | No error pose; a red overlay would be the only signal |
+| `Done` | `cheer` (rows 24–27) | 4 | 7 | Good fit; keep the green check chrome |
+
+| Idle activity | Pack animation | Frames | fps used | Gap |
+|---|---|---|---|---|
+| `coffee` | `walk` + `carry` (mug prop) | 6 + 6 | 8 | No pour or sip frame; the mug prop must be drawn |
+| `lounge` | `walk` + `sit` | 6 + 1 | 8 | No newspaper or page turn; a paper prop and a flip overlay are needed |
+| `fridge` | `walk` + `carry` | 6 + 6 | 8 | No door-open or snack frame |
+| `tableTennis` | `walk` + `carry` (racket prop) | 6 + 6 | 8 | No paddle or rally frame; the rally would read as carrying |
+| `waterCooler` | `walk` + `carry` (cup prop) | 6 + 6 | 8 | No fill, drink or rinse frame |
+| `windowGaze` | `walk` + `idle` | 6 + 4 | 8 / 4 | Good fit |
+
+What else would change: a per-agent character picker over 40 sheets (or an atlas), a 24 × 32
+seated frame grid and a 16 × 32 standing grid, a smaller character on a 96 × 64 desk (the height
+drops from 96 px to 64 px at 2×), re-baselined plaque clearance and character geometry, new visual
+baselines and new asset-manifest rows for 40 sheets. The six idle poses the chibi sheet already
+has would become prop overlays. That cost, plus the loss of the coffee/newspaper/fridge/table
+tennis/water/window poses, is why the chibi sheet is kept.
