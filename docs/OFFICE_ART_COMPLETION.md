@@ -315,6 +315,22 @@ sidebar and the accessible roster always show the same persisted label.
 | `Idle` | `idle-seated` | 0 | Seated, calm | Static at the desk; the six idle activities take over when the plan sends the agent to a prop | Slate tint `#94a3b8` at 0.18, screen dim | `Idle`, slate chip at 0.22 fill | None |
 | `Offline` | `offline-slump` | 15 | Slumped shoulders, closed eyes, grey `Zzz` | Static (`Zzz` is in the frame, no bob) | Near-black tint `#0b1116` at 0.62; screen off | `Offline`, slate chip at 0.22 fill with a 1 px slate outline; plaque dimmed to 0.65 | None; a persisted failure reason belongs to the sidebar, not the floor |
 
+Monitor tint geometry, so the implementer does not guess it: draw the still monitor at its table
+position, then add the tint over the lit screen only — never over the bezel, the stand or the
+plaque. With the pack sprite at 2×, the single monitor's screen is the rect
+`(x + 136, y + 6, 30, 20)`; the dual monitor has two, `(x + 120, y + 6, 30, 20)` and
+`(x + 152, y + 6, 30, 20)`. The state colour fills those rects at the alpha in the table;
+`Working` draws the strip and no tint. The 3 px status bar is the bottom three pixels of the lit
+screen (`…, y + 23, 30, 3`), drawn on both screens of a dual monitor. `Thinking` adds its three
+abstract 1 px lines inside the first lit screen at `y + 11`, `y + 15` and `y + 19`, each starting
+4 px in from the screen's left edge with widths 14, 9 and 12. The tint never enlarges the sprite
+or moves a plaque pixel.
+
+`docs/OFFICE.md` currently says "WaitingForApproval and Error raise a hand". This section
+supersedes that one sentence: `Error` moves to both hands on the head (column 16) and
+`WaitingForApproval` keeps the single raised hand (column 4). The implementer updates that
+sentence in `docs/OFFICE.md`; the rest of its behaviour contract is unchanged.
+
 Unknown or unparseable state values fall back to the `offline-slump` visual and the chip
 `UNKNOWN`; the accessible text is `Unknown state`. Never guess `Working`.
 
@@ -348,6 +364,10 @@ Travel uses columns 13 `walk-a` and 14 `walk-b`, alternating per slot progress, 
 of the slot. The activity tag sits above the character; the desk keeps the plaque, the state chip
 and the dimmed monitor, and the lanyard badge travels with the character. The persisted label is
 always `Idle`; the activity tag is decorative and `aria-hidden`.
+
+The spot in the table is the base. The existing stable jitter (up to ±16 px on x and ±12 px on y,
+hashed from `seed|agentId|activity`) and the `flip` bit (hashed from `seed|agentId|face`) are kept
+unchanged; this contract does not re-derive or remove them.
 
 ### 3.5 Rules
 
@@ -384,8 +404,9 @@ frame    = floor(max(0, elapsedSeconds) * fps) mod sheet.frameCount
 ```
 
 - 4–8 fps, integer, never interpolated: a still frame must be complete and unambiguous.
-- Loop phase is scene elapsed seconds, which starts at 0 when the scene is rebuilt. One-shot phases
-  use elapsed since `StateChangedAt` (section 3.5).
+- Loop phase is the canvas session's elapsed seconds: it starts at 0 when the session is created and
+  keeps running across scene rebuilds, so a selection or snapshot update does not restart a strip
+  mid-step. One-shot phases use elapsed since `StateChangedAt` (section 3.5).
 - `prefers-reduced-motion: reduce` is always frame 0; the scene listens for a change of the media
   query and updates without a rebuild.
 - The ticker pauses while `document.visibilityState === "hidden"` and resumes with one immediate
@@ -478,8 +499,12 @@ Requirements:
    same manifest records, adds `offline` and `error` to the `characterCell` pose list, and adds an
    `animations` array with `frameWidth`, `frameHeight`, `frames` and `fps` for the six strips.
 2. `web/tools/generate-office-assets.py` gains `--characters-only`, the two new pose branches and
-   the 17-pose list. Without the flag it still builds the legacy v1 set and must never be run over
-   the v2 scene.
+   the 17-pose list. With the flag it writes only `characters.png` — no manifest, no other sprite.
+   Without the flag it keeps its current full legacy v1 behaviour; that run is not used for the v2
+   scene because it would overwrite the composed furniture. The regeneration order is fixed: run
+   `python web/tools/generate-office-assets.py --characters-only`, then
+   `python web/tools/import-coppercrumb-assets.py` (which re-hashes `characters.png` into
+   `office-assets.json`), then `npm run build:js`.
 3. `docs/OFFICE_ASSETS.md` is updated in the same change: pack version 2.1.0, the 17-column
    character sheet, one hash row per new file and the character sheet, the animation metadata
    table with the trigger column from section 4.2, and the regeneration commands. The credit line
@@ -638,6 +663,10 @@ files at 24 × 32) would map as follows. "fps used" is clamped into the office's
 | `WaitingForApproval` | `wave` (rows 20–23) | 4 | 7 | One hand; keep the amber chip |
 | `Error` | `sit` | 1 | — | No error pose; a red overlay would be the only signal |
 | `Done` | `cheer` (rows 24–27) | 4 | 7 | Good fit; keep the green check chrome |
+
+Because `Idle` and `Error` would both use `sit`, the reversal must add the red error overlay, the
+red chip and the alert chrome on top of the pack frame; the pack alone cannot satisfy the
+seven-distinct-states rule. That is a requirement of the reversal, not an optional gap.
 
 | Idle activity | Pack animation | Frames | fps used | Gap |
 |---|---|---|---|---|
