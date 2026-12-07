@@ -216,6 +216,119 @@ public sealed class ProjectLoopStore
     }
 
     /// <summary>
+    /// Pauses a <see cref="LoopStatus.Running"/> loop for an app deployment. The reason is
+    /// <see cref="LoopStopReason.PausedForDeploy"/> so a later process can tell this pause from a
+    /// human pause and resume it after the new image is healthy.
+    /// </summary>
+    public Task<ProjectLoopTransitionResult> PauseForDeployAsync(
+        Guid projectId,
+        string actor,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        actor = ValidateActor(actor);
+
+        return ApplyAsync(
+            projectId,
+            [LoopStatus.Running],
+            async _ =>
+            {
+                await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+                return await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "ProjectLoops"
+                    SET "Status" = {LoopStatus.Paused.ToString()},
+                        "StopReason" = {LoopStopReason.PausedForDeploy.ToString()},
+                        "StopDetail" = {$"Paused for an app deploy by {actor}."},
+                        "UpdatedAt" = {now},
+                        "UpdatedBy" = {actor}
+                    WHERE "ProjectId" = {projectId}
+                      AND "Status" = {LoopStatus.Running.ToString()}
+                    """,
+                    cancellationToken);
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Resumes a <see cref="LoopStatus.Paused"/> loop, but only when it carries
+    /// <see cref="LoopStopReason.PausedForDeploy"/>. A human pause is never overridden by the
+    /// deployment startup path.
+    /// </summary>
+    public Task<ProjectLoopTransitionResult> ResumeAfterDeployAsync(
+        Guid projectId,
+        string actor,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        actor = ValidateActor(actor);
+
+        return ApplyAsync(
+            projectId,
+            [LoopStatus.Paused],
+            async current =>
+            {
+                if (current.StopReason != LoopStopReason.PausedForDeploy)
+                {
+                    return 0;
+                }
+
+                var deadline = ResumeDeadline(current, now, _maxLoopDuration);
+                await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+                return await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "ProjectLoops"
+                    SET "Status" = {LoopStatus.Running.ToString()},
+                        "DeadlineAt" = {deadline},
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL,
+                        "UpdatedAt" = {now},
+                        "UpdatedBy" = {actor}
+                    WHERE "ProjectId" = {projectId}
+                      AND "Status" = {LoopStatus.Paused.ToString()}
+                      AND "StopReason" = {LoopStopReason.PausedForDeploy.ToString()}
+                    """,
+                    cancellationToken);
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Returns the project ids whose loop is Running or paused by an unfinished deploy. The drain
+    /// pauses the Running ones and keeps the already-deploy-paused ones in its report.
+    /// </summary>
+    public async Task<IReadOnlyList<Guid>> FindDrainCandidatesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+        return await db.ProjectLoops
+            .AsNoTracking()
+            .Where(loop => loop.Status == LoopStatus.Running
+                || (loop.Status == LoopStatus.Paused
+                    && loop.StopReason == LoopStopReason.PausedForDeploy))
+            .OrderBy(loop => loop.ProjectId)
+            .Select(loop => loop.ProjectId)
+            .ToListAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Returns the project ids whose loop is paused by a deployment drain, including loops left
+    /// behind by a drain row that never finished (for example a crash before the resume).
+    /// </summary>
+    public async Task<IReadOnlyList<Guid>> FindDeployPausedAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+        return await db.ProjectLoops
+            .AsNoTracking()
+            .Where(loop => loop.Status == LoopStatus.Paused
+                && loop.StopReason == LoopStopReason.PausedForDeploy)
+            .OrderBy(loop => loop.ProjectId)
+            .Select(loop => loop.ProjectId)
+            .ToListAsync(cancellationToken);
+    }
+
+    /// <summary>
     /// Stops a Running or Paused loop with <see cref="LoopStopReason.StoppedByHuman"/> and the
     /// supplied human-readable <paramref name="detail"/>. The start time and deadline are kept as
     /// history and the actor/time are recorded.

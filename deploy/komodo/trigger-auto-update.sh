@@ -13,12 +13,35 @@
 # Optional:
 #   KOMODO_WEBHOOK_BODY          JSON payload; defaults to a dev push body
 #   KOMODO_AUTO_UPDATE_ENABLED   "false" disables the trigger without editing CI
+#   ATRIUM_MAINTENANCE_URL       base URL of the app's maintenance API (drain gate)
+#   ATRIUM_MAINTENANCE_TIMEOUT_SECONDS   drain wait budget, default 300
+#
+# When ATRIUM_MAINTENANCE_URL is set, the app is drained before the Komodo webhook is sent and
+# the script waits for the new process to report that it resumed its loops. A drain that is not
+# ready aborts the deploy: the webhook is not sent and the paused loops are resumed through
+# POST /api/maintenance/abort. Without the URL the old best-effort behaviour remains, with a loud
+# warning that a restart can interrupt a live run.
 #
 # Exit status is always 0 unless the signing self-test fails. A missing,
 # unreachable or rejecting Komodo only logs a warning: the publish job must
 # stay green and Komodo's 15-minute Global Auto Update schedule is the fallback.
 
 set -u
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+maintenance_script="$script_dir/atrium-maintenance.sh"
+drained=0
+deploy_started=0
+
+cleanup() {
+  # If the script exits after draining but before Komodo was triggered, the deploy did not
+  # happen. Resume the loops instead of leaving every project paused.
+  if [ "$drained" -eq 1 ] && [ "$deploy_started" -eq 0 ]; then
+    ATRIUM_MAINTENANCE_URL="${ATRIUM_MAINTENANCE_URL:-}" \
+      bash "$maintenance_script" abort || true
+  fi
+}
+trap cleanup EXIT
 
 signature_for() {
   local body="$1"
@@ -77,6 +100,21 @@ if [ -z "$secret" ]; then
   exit 0
 fi
 
+maintenance_url="${ATRIUM_MAINTENANCE_URL:-}"
+if [ -n "$maintenance_url" ]; then
+  echo "Draining active Atrium work before the Komodo deploy..."
+  if ! ATRIUM_MAINTENANCE_URL="$maintenance_url" \
+    ATRIUM_MAINTENANCE_TIMEOUT_SECONDS="${ATRIUM_MAINTENANCE_TIMEOUT_SECONDS:-300}" \
+    ATRIUM_MAINTENANCE_ACTOR="${ATRIUM_MAINTENANCE_ACTOR:-ci-deploy}" \
+    bash "$maintenance_script" drain; then
+    echo "::warning::Atrium drain was not ready; the Komodo deploy was aborted instead of restarting mid-run. The 15-minute schedule remains the fallback but must be gated the same way before it is relied on."
+    exit 0
+  fi
+  drained=1
+else
+  echo "::warning::ATRIUM_MAINTENANCE_URL is not set; the Komodo deploy cannot drain active runs or reviewer sessions. A restart may lose a live agent turn. Configure the drain gate as described in deploy/komodo/drain-before-deploy.md."
+fi
+
 body="${KOMODO_WEBHOOK_BODY:-}"
 if [ -z "$body" ]; then
   # Komodo's GitHub listener reads the branch from "ref" and strips refs/heads/.
@@ -107,7 +145,16 @@ fi
 
 case "$http_status" in
   2??)
+    deploy_started=1
     echo "Komodo auto-update webhook accepted (HTTP $http_status)."
+    if [ "$drained" -eq 1 ]; then
+      echo "Waiting for the new Atrium app to resume the loops paused for the deploy..."
+      if ! ATRIUM_MAINTENANCE_URL="$maintenance_url" \
+        ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS="${ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS:-180}" \
+        bash "$maintenance_script" wait-resumed; then
+        echo "::warning::The new Atrium process did not confirm the resume. Startup recovery should still resume the loops; check GET /api/maintenance/status. Do not start another deploy until it reports Resumed."
+      fi
+    fi
     ;;
   *)
     echo "::warning::Komodo auto-update webhook returned HTTP ${http_status:-unknown}. The 15-minute schedule remains the fallback."

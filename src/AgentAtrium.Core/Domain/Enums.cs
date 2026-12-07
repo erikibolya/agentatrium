@@ -58,6 +58,9 @@ public enum LoopStopReason
     OpenCodeUnavailable,
     StoppedByHuman,
     PausedByHuman,
+
+    /// <summary>A deployment drain paused the loop; the next app process resumes it.</summary>
+    PausedForDeploy,
     MaxAttempts,
     UnexpectedError
 }

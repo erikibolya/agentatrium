@@ -1,0 +1,589 @@
+using System.Globalization;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Reviews;
+using AgentAtrium.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Supervisor;
+
+/// <summary>One drain request from the deployer or a human.</summary>
+public sealed record MaintenanceDrainRequest(
+    string? Actor = null,
+    int? TimeoutSeconds = null,
+    string? Reason = null);
+
+/// <summary>
+/// App-wide deployment drain. It blocks new claims, pauses every running project loop, waits for
+/// active runs and reviewer sessions to disappear, and records which loops it paused so the next
+/// app process (the new image) resumes exactly those loops. The loop status is never fabricated:
+/// every report is a fresh read of the durable rows and the live supervisor gate.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A drain is app-wide, not per project. A deploy restarts one process that hosts every project
+/// loop, so pausing only the Atrium project would still lose a run in any other project.
+/// </para>
+/// <para>
+/// The drain waits for two kinds of live work: a run in <see cref="RunStatus.Starting"/>,
+/// <see cref="RunStatus.Running"/> or <see cref="RunStatus.WaitingForApproval"/>, and a reviewer
+/// session, defined as a <see cref="WorkItemStatus.Review"/> task whose latest run succeeded and
+/// has neither a reviewer verdict nor a decision. The reviewer verdict is written only after the
+/// reviewer OpenCode session ends, so a missing verdict is the live reviewer gate. A run waiting
+/// for a human decision is durable and is not counted.
+/// </para>
+/// <para>
+/// A timeout is not a ready signal. It records <see cref="MaintenanceDrainState.TimedOut"/> with
+/// the remaining work and leaves every loop paused; only an explicit abort/resume (or the startup
+/// recovery of the next process) resumes them.
+/// </para>
+/// </remarks>
+public sealed class MaintenanceCoordinator(
+    IDbContextFactory<AtriumDbContext> factory,
+    ProjectLoopStore loops,
+    MaintenanceDrainStore drains,
+    MaintenanceGate gate,
+    SupervisorSignal signal,
+    SupervisorEvents events,
+    AtriumInstance instance,
+    IOptions<MaintenanceOptions> options,
+    TimeProvider time,
+    ILogger<MaintenanceCoordinator> logger)
+{
+    private static readonly RunStatus[] ActiveRunStatuses =
+    [
+        RunStatus.Starting,
+        RunStatus.Running,
+        RunStatus.WaitingForApproval
+    ];
+
+    private readonly SemaphoreSlim _mutex = new(1, 1);
+    private const int MaxPersistedMessageLength = 2000;
+
+    /// <summary>Deploy actors include the CI deployer and a human rolling a drain back.</summary>
+    public static string NormalizeActor(string? actor)
+    {
+        var value = string.IsNullOrWhiteSpace(actor) ? "deploy" : actor.Trim();
+        return value.Length <= 64 ? value : value[..64];
+    }
+
+    /// <summary>
+    /// Reports the newest drain together with the live active-run and reviewer-session counts.
+    /// With no drain row the state is <c>Idle</c>; the counts are still app-wide and honest.
+    /// </summary>
+    public async Task<MaintenanceStatusView> GetStatusAsync(CancellationToken cancellationToken = default)
+    {
+        var latest = await drains.GetLatestAsync(cancellationToken);
+        return await BuildStatusAsync(latest, cancellationToken);
+    }
+
+    /// <summary>
+    /// Starts a drain (or reuses a Draining/Ready one), pauses every running loop for the deploy
+    /// and returns the fresh status. The claim gate is closed before the first database write, so a
+    /// supervisor tick that was already in flight cannot claim another task after the drain starts.
+    /// </summary>
+    public async Task<MaintenanceStatusView> BeginDrainAsync(
+        MaintenanceDrainRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var actor = NormalizeActor(request.Actor);
+
+        await _mutex.WaitAsync(cancellationToken);
+        try
+        {
+            // Close the in-memory gate before reading rows; pausing the durable loops alone leaves
+            // a window where an in-flight tick can still claim. The gate is set after the mutex so
+            // a cancelled request cannot leave claims blocked without starting a drain.
+            gate.BlockClaims();
+
+            var latest = await drains.GetLatestAsync(cancellationToken);
+            if (latest is { State: MaintenanceDrainState.Draining or MaintenanceDrainState.Ready })
+            {
+                // A concurrent/repeated request joins the existing drain. Re-pause any loop a human
+                // started while the drain was active; the claim gate keeps it from running work.
+                await PauseDrainCandidatesAsync(latest.Id, actor, request.Reason, cancellationToken);
+                return await BuildStatusAsync(latest.Id, cancellationToken);
+            }
+
+            var counts = await LoadActiveWorkAsync(cancellationToken);
+            var now = time.GetUtcNow();
+            var timeout = ResolveTimeout(request.TimeoutSeconds);
+            var row = await drains.CreateAsync(
+                actor,
+                instance.Id,
+                now,
+                now.AddSeconds(timeout),
+                counts.ActiveRuns.Count,
+                counts.ReviewerSessions.Count,
+                cancellationToken);
+
+            logger.LogInformation(
+                "Deployment drain {DrainId} started by {Actor} with a {Timeout}s budget; {ActiveRuns} active run(s) and {Reviews} reviewer session(s) still live.",
+                row.Id,
+                actor,
+                timeout,
+                counts.ActiveRuns.Count,
+                counts.ReviewerSessions.Count);
+
+            await PauseDrainCandidatesAsync(row.Id, actor, request.Reason, cancellationToken);
+            return await BuildStatusAsync(row.Id, cancellationToken);
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    /// <summary>
+    /// Waits until the drain has no active run or reviewer session, or its deadline elapses. The
+    /// returned state is always durable: Ready only with zero live work, TimedOut with the
+    /// remaining work, or a state another caller already committed.
+    /// </summary>
+    public async Task<MaintenanceStatusView> WaitForDrainAsync(
+        Guid drainId,
+        CancellationToken cancellationToken = default)
+    {
+        var pollDelay = TimeSpan.FromMilliseconds(Math.Max(25, options.Value.PollMilliseconds));
+
+        while (true)
+        {
+            var row = await drains.GetAsync(drainId, cancellationToken);
+            if (row is null)
+            {
+                return await GetStatusAsync(cancellationToken);
+            }
+
+            if (row.State != MaintenanceDrainState.Draining)
+            {
+                return await BuildStatusAsync(row.Id, cancellationToken);
+            }
+
+            var counts = await LoadActiveWorkAsync(cancellationToken);
+            if (counts.ActiveRuns.Count == 0 && counts.ReviewerSessions.Count == 0)
+            {
+                await drains.TryTransitionAsync(
+                    row.Id,
+                    [MaintenanceDrainState.Draining],
+                    MaintenanceDrainState.Ready,
+                    time.GetUtcNow(),
+                    "No active run or reviewer session remains; it is safe to restart the app.",
+                    cancellationToken: cancellationToken);
+                return await BuildStatusAsync(row.Id, cancellationToken);
+            }
+
+            var now = time.GetUtcNow();
+            if (now >= row.DeadlineAt)
+            {
+                var message = BuildTimeoutMessage(row, counts, now);
+                await drains.TryTransitionAsync(
+                    row.Id,
+                    [MaintenanceDrainState.Draining],
+                    MaintenanceDrainState.TimedOut,
+                    now,
+                    message,
+                    cancellationToken: cancellationToken);
+
+                logger.LogWarning(
+                    "Deployment drain {DrainId} timed out with {ActiveRuns} active run(s) and {Reviews} reviewer session(s); loops remain paused: {Message}",
+                    row.Id,
+                    counts.ActiveRuns.Count,
+                    counts.ReviewerSessions.Count,
+                    message);
+
+                return await BuildStatusAsync(row.Id, cancellationToken);
+            }
+
+            await Task.Delay(pollDelay, time, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Resumes the loops this deploy paused and marks the drain Resumed. Used after a successful
+    /// deploy when the new process did not recover the drain itself, and by a human/CI that
+    /// completed the deploy. Idempotent.
+    /// </summary>
+    public Task<MaintenanceStatusView> ResumeAsync(
+        string actor,
+        CancellationToken cancellationToken = default) =>
+        EndDrainAsync(actor, aborted: false, cancellationToken);
+
+    /// <summary>
+    /// Cancels the deploy and resumes the loops this drain paused. The report records any work
+    /// that was still live, so an aborted deploy is never silent. Idempotent.
+    /// </summary>
+    public Task<MaintenanceStatusView> AbortAsync(
+        string actor,
+        CancellationToken cancellationToken = default) =>
+        EndDrainAsync(actor, aborted: true, cancellationToken);
+
+    /// <summary>
+    /// Startup recovery for a new app process. If the newest drain was created by a different
+    /// process and is Draining, Ready or TimedOut, this process resumes the loops it paused and
+    /// marks the drain Resumed. Orphan loops left paused by a crash are repaired as well, but a
+    /// drain owned by the current process is never touched.
+    /// </summary>
+    public async Task<MaintenanceStatusView> RecoverAfterRestartAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await _mutex.WaitAsync(cancellationToken);
+        try
+        {
+            var latest = await drains.GetLatestAsync(cancellationToken);
+            var now = time.GetUtcNow();
+            var isOtherProcess = latest is not null
+                && !string.Equals(latest.InstanceId, instance.Id, StringComparison.Ordinal);
+
+            // A drain owned by this process is still active; a startup recovery call (only the
+            // hosted service in a real host) must not open the gate under it.
+            var ownActiveDrain = latest is not null
+                && !isOtherProcess
+                && latest.State is MaintenanceDrainState.Draining
+                    or MaintenanceDrainState.Ready
+                    or MaintenanceDrainState.TimedOut;
+
+            if (isOtherProcess
+                && latest!.State is MaintenanceDrainState.Draining
+                    or MaintenanceDrainState.Ready
+                    or MaintenanceDrainState.TimedOut)
+            {
+                // Hold claims while paused loops are being resumed.
+                gate.BlockClaims();
+                var resumed = await ResumeDeployPausedLoopsAsync("startup", cancellationToken);
+                var message = latest.State switch
+                {
+                    MaintenanceDrainState.Draining =>
+                        $"The app restarted while a drain was still in progress; resumed {resumed} loop(s). Active runs from the previous process were not retried by the drain.",
+                    MaintenanceDrainState.Ready =>
+                        $"New app process resumed {resumed} loop(s) paused for the deploy.",
+                    _ =>
+                        $"The previous drain timed out; the new app process resumed {resumed} loop(s). Any remaining work is reported below."
+                };
+
+                await drains.MarkResumedAsync(latest.Id, "startup", now, message, cancellationToken);
+                logger.LogInformation(
+                    "Deployment drain {DrainId} was recovered by new instance {InstanceId}: {Message}",
+                    latest.Id,
+                    instance.Id,
+                    message);
+                latest = await drains.GetAsync(latest.Id, cancellationToken);
+            }
+            else if (latest is null
+                     || latest.State is MaintenanceDrainState.Resumed or MaintenanceDrainState.Aborted)
+            {
+                // A crash can leave a deploy-paused loop without a usable drain row. Resuming it is
+                // safe because no drain in this process owns it; human pauses have another reason.
+                var resumed = await ResumeDeployPausedLoopsAsync("startup", cancellationToken);
+                if (resumed > 0)
+                {
+                    logger.LogWarning(
+                        "Resumed {Count} loop(s) left paused by an earlier deploy without an active drain row.",
+                        resumed);
+                }
+            }
+
+            if (!ownActiveDrain)
+            {
+                gate.AllowClaims();
+                signal.Signal();
+                events.NotifyChanged();
+            }
+
+            return await BuildStatusAsync(latest, cancellationToken);
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    private async Task<MaintenanceStatusView> EndDrainAsync(
+        string actor,
+        bool aborted,
+        CancellationToken cancellationToken)
+    {
+        actor = NormalizeActor(actor);
+
+        await _mutex.WaitAsync(cancellationToken);
+        try
+        {
+            var latest = await drains.GetLatestAsync(cancellationToken);
+            var counts = await LoadActiveWorkAsync(cancellationToken);
+            var now = time.GetUtcNow();
+
+            var resumed = await ResumeDeployPausedLoopsAsync(actor, cancellationToken);
+            MaintenanceDrain? row = latest;
+
+            if (latest is not null)
+            {
+                var target = aborted
+                    ? MaintenanceDrainState.Aborted
+                    : MaintenanceDrainState.Resumed;
+                var message = aborted
+                    ? BuildAbortMessage(actor, resumed, counts)
+                    : $"Deploy complete; resumed {resumed} loop(s) paused for the deploy.";
+
+                var changed = await drains.TryTransitionAsync(
+                    latest.Id,
+                    [
+                        MaintenanceDrainState.Draining,
+                        MaintenanceDrainState.Ready,
+                        MaintenanceDrainState.TimedOut
+                    ],
+                    target,
+                    now,
+                    message,
+                    resumedBy: actor,
+                    cancellationToken: cancellationToken);
+
+                // A second abort/resume is idempotent; the recorded state and report stay as they
+                // were. Either way the fresh row is what the caller sees.
+                row = await drains.GetAsync(latest.Id, cancellationToken);
+
+                if (!changed)
+                {
+                    logger.LogInformation(
+                        "Deployment drain {DrainId} was already {State}; the {Target} request kept the recorded outcome.",
+                        latest.Id,
+                        latest.State,
+                        target);
+                }
+            }
+
+            gate.AllowClaims();
+            signal.Signal();
+            events.NotifyChanged();
+
+            logger.LogInformation(
+                "Deployment drain ended: aborted={Aborted}, actor={Actor}, resumed {Count} loop(s), {ActiveRuns} active run(s), {Reviews} reviewer session(s).",
+                aborted,
+                actor,
+                resumed,
+                counts.ActiveRuns.Count,
+                counts.ReviewerSessions.Count);
+
+            return await BuildStatusAsync(row, cancellationToken);
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    private async Task PauseDrainCandidatesAsync(
+        Guid drainId,
+        string actor,
+        string? reason,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var candidates = await loops.FindDrainCandidatesAsync(cancellationToken);
+        foreach (var projectId in candidates)
+        {
+            await loops.PauseForDeployAsync(projectId, actor, now, cancellationToken);
+        }
+
+        var paused = await loops.FindDeployPausedAsync(cancellationToken);
+        var counts = await LoadActiveWorkAsync(cancellationToken);
+        var detail = string.IsNullOrWhiteSpace(reason) ? string.Empty : $" Reason: {reason.Trim()}";
+        var message = paused.Count == 0
+            ? $"No running project loop was paused; the claim gate blocks new work for the deploy.{detail}"
+            : $"Paused {paused.Count} project loop(s) for the deploy; {counts.ActiveRuns.Count} active run(s) and {counts.ReviewerSessions.Count} reviewer session(s) still live.{detail}";
+
+        await drains.RecordPausedProjectsAsync(
+            drainId,
+            paused,
+            counts.ActiveRuns.Count,
+            counts.ReviewerSessions.Count,
+            message,
+            cancellationToken);
+
+        // The durable pause is committed; wake the supervisor so a sleeping tick observes it.
+        signal.Signal();
+        events.NotifyChanged();
+    }
+
+    private async Task<int> ResumeDeployPausedLoopsAsync(
+        string actor,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var paused = await loops.FindDeployPausedAsync(cancellationToken);
+        var resumed = 0;
+
+        foreach (var projectId in paused)
+        {
+            var result = await loops.ResumeAfterDeployAsync(projectId, actor, now, cancellationToken);
+            if (result.Succeeded)
+            {
+                resumed++;
+            }
+        }
+
+        if (resumed > 0)
+        {
+            logger.LogInformation(
+                "Resumed {Count} project loop(s) paused for a deployment (actor {Actor}).",
+                resumed,
+                actor);
+        }
+
+        return resumed;
+    }
+
+    private async Task<MaintenanceStatusView> BuildStatusAsync(
+        Guid drainId,
+        CancellationToken cancellationToken)
+    {
+        var row = await drains.GetAsync(drainId, cancellationToken);
+        return await BuildStatusAsync(row, cancellationToken);
+    }
+
+    private async Task<MaintenanceStatusView> BuildStatusAsync(
+        MaintenanceDrain? row,
+        CancellationToken cancellationToken)
+    {
+        var counts = await LoadActiveWorkAsync(cancellationToken);
+
+        if (row is null)
+        {
+            return MaintenanceStatusView.Idle(
+                gate.ClaimsBlocked,
+                counts.ActiveRuns.Count,
+                counts.ReviewerSessions.Count,
+                counts.ActiveRuns,
+                counts.ReviewerSessions);
+        }
+
+        return new MaintenanceStatusView(
+            row.State.ToString(),
+            row.Id,
+            row.Actor,
+            row.InstanceId,
+            row.StartedAt,
+            row.DeadlineAt,
+            row.UpdatedAt,
+            row.CompletedAt,
+            row.ResumedAt,
+            row.ResumedBy,
+            row.Message,
+            gate.ClaimsBlocked,
+            counts.ActiveRuns.Count,
+            counts.ReviewerSessions.Count,
+            row.InitialActiveRunCount,
+            row.InitialReviewerSessionCount,
+            counts.ActiveRuns,
+            counts.ReviewerSessions,
+            row.PausedProjectIds,
+            MaintenanceStatusView.BuildRemainingWork(counts.ActiveRuns, counts.ReviewerSessions));
+    }
+
+    private async Task<DrainCounts> LoadActiveWorkAsync(CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var activeRuns = await db.Runs
+            .AsNoTracking()
+            .Where(run => ActiveRunStatuses.Contains(run.Status))
+            .OrderBy(run => run.StartedAt)
+            .ThenBy(run => run.Id)
+            .Select(run => new MaintenanceActiveRun(
+                run.Id,
+                run.TaskId,
+                run.Task.Title,
+                run.Task.ProjectId,
+                run.Task.Project.Name,
+                run.Status,
+                run.StartedAt))
+            .ToListAsync(cancellationToken);
+
+        // Mirrors the reviewer gap: the latest run succeeded, no verdict is recorded yet and no
+        // decision exists. A verdict already recorded means the reviewer session ended; a run
+        // waiting for the human decision is durable and does not hold the deploy.
+        var reviewRows = await db.TaskItems
+            .AsNoTracking()
+            .Where(task => task.Status == WorkItemStatus.Review)
+            .Select(task => new
+            {
+                task.Id,
+                task.Title,
+                task.ProjectId,
+                ProjectName = task.Project.Name,
+                LatestRun = task.Runs
+                    .OrderByDescending(run => run.Attempt)
+                    .ThenByDescending(run => run.StartedAt)
+                    .ThenByDescending(run => run.Id)
+                    .Select(run => new
+                    {
+                        run.Id,
+                        run.Status,
+                        HasReview = run.Approvals.Any(approval =>
+                            approval.Kind == ReviewSchema.ReviewKind),
+                        HasDecision = run.Approvals.Any(approval =>
+                            approval.Kind == ReviewSchema.DecisionKind)
+                    })
+                    .FirstOrDefault()
+            })
+            .ToListAsync(cancellationToken);
+
+        var reviewerSessions = reviewRows
+            .Where(row => row.LatestRun is
+            {
+                Status: RunStatus.Succeeded,
+                HasDecision: false,
+                HasReview: false
+            })
+            .OrderBy(row => row.Title)
+            .ThenBy(row => row.Id)
+            .Select(row => new MaintenanceReviewSession(
+                row.Id,
+                row.Title,
+                row.ProjectId,
+                row.ProjectName,
+                row.LatestRun!.Id))
+            .ToList();
+
+        return new DrainCounts(activeRuns, reviewerSessions);
+    }
+
+    private int ResolveTimeout(int? requestedSeconds)
+    {
+        var maximum = Math.Max(1, options.Value.MaxDrainTimeoutSeconds);
+        var value = requestedSeconds ?? options.Value.DrainTimeoutSeconds;
+        return Math.Clamp(value, 1, maximum);
+    }
+
+    private static string BuildTimeoutMessage(
+        MaintenanceDrain row,
+        DrainCounts counts,
+        DateTimeOffset now)
+    {
+        var waited = now - row.StartedAt;
+        var remaining = MaintenanceStatusView.BuildRemainingWork(
+            counts.ActiveRuns,
+            counts.ReviewerSessions);
+
+        return CapMessage(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Drain timed out after {waited.TotalSeconds:0}s with {counts.ActiveRuns.Count} active run(s) and {counts.ReviewerSessions.Count} reviewer session(s) remaining. Loops stay paused; the deploy must not restart the app. Remaining: {string.Join("; ", remaining)}"));
+    }
+
+    private static string BuildAbortMessage(
+        string actor,
+        int resumed,
+        DrainCounts counts) =>
+        CapMessage(string.Create(
+            CultureInfo.InvariantCulture,
+            $"Deploy aborted by {actor}; resumed {resumed} loop(s) paused for the deploy. Still reported: {counts.ActiveRuns.Count} active run(s) and {counts.ReviewerSessions.Count} reviewer session(s). Remaining: {string.Join("; ", MaintenanceStatusView.BuildRemainingWork(counts.ActiveRuns, counts.ReviewerSessions))}"));
+
+    /// <summary>Keeps a persisted report within the 2000-character column.</summary>
+    private static string CapMessage(string message) =>
+        message.Length <= MaxPersistedMessageLength
+            ? message
+            : message[..(MaxPersistedMessageLength - 3)] + "...";
+
+    private sealed record DrainCounts(
+        IReadOnlyList<MaintenanceActiveRun> ActiveRuns,
+        IReadOnlyList<MaintenanceReviewSession> ReviewerSessions);
+}

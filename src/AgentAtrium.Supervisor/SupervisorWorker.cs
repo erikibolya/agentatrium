@@ -51,7 +51,8 @@ public sealed class SupervisorWorker(
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<SupervisorWorker> logger,
-    SupervisorSettingsStore? settings = null) : BackgroundService
+    SupervisorSettingsStore? settings = null,
+    MaintenanceGate? maintenanceGate = null) : BackgroundService
 {
     /// <summary>
     /// Maximum number of pipelines one poll or signal may start. The queue claim is finite, but
@@ -289,6 +290,19 @@ public sealed class SupervisorWorker(
     {
         state.MarkAlive(options.Value.WorkerId);
         state.Tick();
+
+        // A deployment drain owns the loop state until the new process resumes. Do not restart a
+        // queue-empty loop or run reconciliation writes during the drain; no claim happens either.
+        if (maintenanceGate?.ClaimsBlocked == true)
+        {
+            if (!loop.Coordinator.HasInFlight)
+            {
+                state.SetStatus("draining");
+            }
+
+            events.NotifyChanged();
+            return LoopOutcome.Idle;
+        }
 
         // A stale Error left by an older build or a crash is repaired on every tick. The task keeps
         // its stop reason; only the agent's availability is corrected.

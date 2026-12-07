@@ -27,6 +27,9 @@ jobs:
       - name: Test Komodo webhook signing
         run: bash deploy/komodo/trigger-auto-update.sh --self-test
 
+      - name: Test Atrium deploy drain parsing
+        run: bash deploy/komodo/atrium-maintenance.sh --self-test
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
@@ -131,6 +134,10 @@ jobs:
           KOMODO_AUTO_UPDATE_WEBHOOK_URL: ${{ secrets.KOMODO_AUTO_UPDATE_WEBHOOK_URL }}
           KOMODO_AUTO_UPDATE_WEBHOOK_SECRET: ${{ secrets.KOMODO_AUTO_UPDATE_WEBHOOK_SECRET }}
           KOMODO_AUTO_UPDATE_ENABLED: ${{ vars.KOMODO_AUTO_UPDATE_ENABLED }}
+          ATRIUM_MAINTENANCE_URL: ${{ secrets.ATRIUM_MAINTENANCE_URL }}
+          ATRIUM_MAINTENANCE_TIMEOUT_SECONDS: ${{ vars.ATRIUM_MAINTENANCE_TIMEOUT_SECONDS }}
+          ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS: ${{ vars.ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS }}
+          ATRIUM_MAINTENANCE_ENABLED: ${{ vars.ATRIUM_MAINTENANCE_ENABLED }}
           KOMODO_WEBHOOK_BODY: >-
             {"ref":"${{ github.ref }}","repository":"${{ github.repository }}","after":"${{ github.sha }}","source":"github-actions"}
         run: bash deploy/komodo/trigger-auto-update.sh

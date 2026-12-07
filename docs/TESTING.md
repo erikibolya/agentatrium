@@ -1071,12 +1071,16 @@ The integration tests start their own `postgres:17` container through Testcontai
 7. asset existence check
 8. `bash deploy/komodo/trigger-auto-update.sh --self-test` (checks the Komodo webhook HMAC
    against a known vector before any dev merge can use it)
+9. `bash deploy/komodo/atrium-maintenance.sh --self-test` (checks the drain status parsing the
+   deploy gate depends on)
 
 A green push to `dev` then runs `publish-image`; after the image push succeeds, the
-`Trigger Komodo auto-update` step sends a signed webhook. It is best effort, so an unconfigured or
-unreachable Komodo warns instead of failing the publish, and the 15-minute Komodo schedule remains
-the fallback. `KomodoAutoUpdateWorkflowTests` keeps the step order, the secret references, the
-fail-open script and the rotation/disable runbook from drifting.
+`Trigger Komodo auto-update` step first drains the app through the maintenance API, sends a
+signed webhook only when the drain is `Ready`, and waits for the new process to report `Resumed`.
+A drain timeout aborts the deploy and resumes the loops; it warns instead of failing the publish
+because the image is already in GHCR. `MaintenanceDeployGateTests` keeps the gate order, the
+timeout/abort path and the runbook from drifting; `MaintenanceCoordinatorTests` and
+`MaintenanceApiTests` cover the wait, timeout, pause-without-claim and new-process resume paths.
 
 The generated CSS and JS are committed so a clean checkout runs without Node. CI only verifies that the built files exist and are non-empty; it does not diff them against the committed files.
 
@@ -1103,6 +1107,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Seed configuration | Preview first start | `AgentAtrium:Seed` overrides project name/path/branch/setup/verify, the model and agent name for every role, and can suppress demo tasks/runs/events; defaults unchanged when absent; invalid model or blank agent name rejected clearly before any database call; a seeded project is untouched on rerun |
 | Preview deployment | Build and start `deploy/preview` on Holly | Manual runbook `deploy/preview/komodo.md`; image builds with the SDK and exact-200 healthcheck; dedicated isolated OpenCode badge is live over Basic auth; `/api/health` answers through Traefik; private-range IP allowlist; dedicated git identity; project `AgentAtrium Preview`; worktrees under the preview clone |
 | Dev image publish → Komodo auto-update | Merge a green change to `dev` | `publish-image` pushes `ghcr.io/erikibolya/agentatrium:dev` first, then the dev-only trigger sends a signed `X-Hub-Signature-256` request; an unset secret, timeout or non-2xx response only logs a warning and the publish stays green; the 15-minute Global Auto Update schedule remains the fallback; the GHCR URL/secret are Actions secrets; `deploy/komodo/auto-update.md` covers setup, rotation and disabling; `KomodoAutoUpdateWorkflowTests` and the CI signing self-test cover the contract |
+| App-deploy drain | Call `POST /api/maintenance/drain` while a run and a reviewer session are live, resolve them one at a time, then deploy | `Draining` reports both counts and the paused project; the wait does not finish after only the run ends; it returns `Ready` with zero counts only after the reviewer verdict exists; `TimedOut` returns 409 with the remaining run ids and keeps loops `PausedForDeploy`; `abort`/`resume` restore the loop and clear the gate; a supervisor tick during the drain returns Idle without asking the work source; a new app instance resumes only deploy-paused loops and never a human pause; the trigger calls drain before the Komodo webhook and waits for `Resumed`; `MaintenanceCoordinatorTests`, `MaintenanceApiTests` and `MaintenanceDeployGateTests` cover it (including the shell gate against a loopback HTTP app) and `deploy/komodo/drain-before-deploy.md` documents the wiring and timeout/abort rule |
 | Forwarded headers | Open the preview through Traefik | Direct HTTP redirects to `https://<host>:443`; `X-Forwarded-Proto: https` is honored and not redirected; only loopback and `ForwardedHeaders__KnownNetworks` (`172.28.0.0/16`) are trusted; the app publishes no host port |
 | Supervisor loop | Start a project loop | Paused or stopped loops stay idle without asking for work; the real queue work source claims one ready task and hands over the exact claim; a mismatched project or a claim-less item is ignored; a claim runs the executor and then the lifecycle and carries both results; an empty queue stops the loop with `QueueEmpty`, detail and the supervisor actor; the worker ticks on the poll interval, immediately bursts on `RanTask` until empty/NoWork/Stopped (bounded and yielding), reports worker id and the active task while the pipeline runs, records `error` on a failed tick and marks itself stopped on cancellation; expired leases are recovered on startup before the first claim and on the independent recovery interval even while the loop is Stopped, without claiming or stealing a live lease, and a failed recovery keeps the worker retrying |
 | Supervisor pipeline (M2 exit) | Start a loop with five ready tasks on a toy repo | Five tasks reach `Done`; five `Succeeded` runs carry verify evidence, commit, branch and retained worktree; five branches stay; the agent cost is added once per run; the agent ends `Idle` with `CurrentTask = null`; the loop stops `QueueEmpty`; a failed task retries and blocks through the same loop without stopping earlier |

@@ -80,6 +80,12 @@ public static class ProjectLoopActors
 {
     public const string Human = "human";
     public const string Supervisor = "supervisor";
+
+    /// <summary>
+    /// The deployment drain pauses loops with this actor. The next app process resumes only loops
+    /// carrying <see cref="LoopStopReason.PausedForDeploy"/>; a human pause is never overridden.
+    /// </summary>
+    public const string Deploy = "deploy";
     public const string Migration = "migration";
     public const string Seed = "seed";
 }
