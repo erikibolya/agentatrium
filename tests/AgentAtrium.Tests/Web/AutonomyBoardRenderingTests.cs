@@ -71,12 +71,15 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         await using var host = await DialogHost.StartAsync(Database, graph.Project.Id, graph.Project.Name);
         await host.ClickAsync("autonomy-open");
 
-        host.Dialog.Component.Start = null;
-        host.Dialog.Component.End = null;
-        host.Dialog.Component.Cadence = string.Empty;
+        // Type into the rendered controls, then submit through the real button. The timezone is a
+        // closed select, so a forged/unknown value can only arrive through tampering; setting it
+        // here proves the server-side validation still rejects it.
+        await host.SetInputAsync("autonomy-start", string.Empty);
+        await host.SetInputAsync("autonomy-end", string.Empty);
+        await host.SetInputAsync("autonomy-cadence", string.Empty);
+        await host.SetInputAsync("autonomy-budget", "-1");
+        await host.SetInputAsync("autonomy-max-proposals", "11");
         host.Dialog.Component.TimeZoneId = "Nowhere/Nope";
-        host.Dialog.Component.BudgetCapUsd = -1m;
-        host.Dialog.Component.MaxProposals = 11;
 
         await host.ClickAsync("autonomy-submit");
 
@@ -100,9 +103,9 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         await using var host = await DialogHost.StartAsync(Database, graph.Project.Id, graph.Project.Name);
         await host.ClickAsync("autonomy-open");
 
-        host.Dialog.Component.Start = Now.UtcDateTime.AddHours(1);
-        host.Dialog.Component.End = Now.UtcDateTime;
-        host.Dialog.Component.TimeZoneId = "UTC";
+        await host.SetInputAsync("autonomy-start", Now.UtcDateTime.AddHours(1).ToString("yyyy-MM-ddTHH:mm"));
+        await host.SetInputAsync("autonomy-end", Now.UtcDateTime.ToString("yyyy-MM-ddTHH:mm"));
+        await host.SetInputAsync("autonomy-timezone", "UTC");
 
         await host.ClickAsync("autonomy-submit");
 
@@ -123,13 +126,14 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         Assert.Contains("Autonomy is blocked in Autonomous review mode", host.Html);
         Assert.Contains("Switch Review mode to Human in Settings", host.Html);
 
-        host.Dialog.Component.Start = Now.UtcDateTime;
-        host.Dialog.Component.End = Now.UtcDateTime.AddMinutes(60);
-        host.Dialog.Component.TimeZoneId = "UTC";
-        await host.ClickAsync("autonomy-submit");
+        // The submit control is disabled in this mode, so the browser would never fire its
+        // handler. Assert the visible block plus the disabled control and the untouched
+        // persisted mode instead of pretending to click a control a user cannot activate.
+        await host.SetInputAsync("autonomy-start", Now.UtcDateTime.ToString("yyyy-MM-ddTHH:mm"));
+        await host.SetInputAsync("autonomy-end", Now.UtcDateTime.AddMinutes(60).ToString("yyyy-MM-ddTHH:mm"));
+        await host.SetInputAsync("autonomy-timezone", "UTC");
 
-        Assert.Contains("data-testid=\"autonomy-error-reviewMode\"", host.Html);
-        Assert.Contains("Autonomy is blocked in Autonomous review mode", host.Html);
+        Assert.Contains(" disabled", TagFor(host.Html, "autonomy-submit"));
         Assert.Equal(0, await CountSchedulesAsync());
         Assert.Equal(0, await CountSessionsAsync());
 
@@ -183,12 +187,11 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         Assert.Contains("Stop it from the banner before starting another one", host.Html);
         Assert.Contains(" disabled", TagFor(host.Html, "autonomy-submit"));
 
-        host.Dialog.Component.Start = Now.UtcDateTime.AddMinutes(-1);
-        host.Dialog.Component.End = Now.UtcDateTime.AddMinutes(59);
-        host.Dialog.Component.TimeZoneId = "UTC";
-        await host.ClickAsync("autonomy-submit");
+        await host.SetInputAsync("autonomy-start", Now.UtcDateTime.AddMinutes(-1).ToString("yyyy-MM-ddTHH:mm"));
+        await host.SetInputAsync("autonomy-end", Now.UtcDateTime.AddMinutes(59).ToString("yyyy-MM-ddTHH:mm"));
+        await host.SetInputAsync("autonomy-timezone", "UTC");
 
-        Assert.Contains("data-testid=\"autonomy-error-project\"", host.Html);
+        Assert.Contains(" disabled", TagFor(host.Html, "autonomy-submit"));
         Assert.Equal(0, await CountSchedulesAsync());
         Assert.Equal(1, await CountSessionsAsync());
     }
@@ -211,9 +214,9 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
             scheduledFor: Now.AddMinutes(-1),
             endsAt: Now.AddMinutes(59));
 
-        host.Dialog.Component.Start = Now.UtcDateTime.AddMinutes(-1);
-        host.Dialog.Component.End = Now.UtcDateTime.AddMinutes(59);
-        host.Dialog.Component.TimeZoneId = "UTC";
+        await host.SetInputAsync("autonomy-start", Now.UtcDateTime.AddMinutes(-1).ToString("yyyy-MM-ddTHH:mm"));
+        await host.SetInputAsync("autonomy-end", Now.UtcDateTime.AddMinutes(59).ToString("yyyy-MM-ddTHH:mm"));
+        await host.SetInputAsync("autonomy-timezone", "UTC");
         await host.ClickAsync("autonomy-submit");
 
         Assert.Contains("data-testid=\"autonomy-error-project\"", host.Html);
@@ -230,13 +233,13 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         await host.ClickAsync("autonomy-open");
 
         var start = Now.UtcDateTime.AddMinutes(-1);
-        host.Dialog.Component.Start = start;
-        host.Dialog.Component.End = start.AddMinutes(60);
-        host.Dialog.Component.Cadence = "one-off";
-        host.Dialog.Component.TimeZoneId = "UTC";
-        host.Dialog.Component.BudgetCapUsd = 10m;
-        host.Dialog.Component.MaxProposals = 1;
-        host.Dialog.Component.Objective = "Improve the login flow.";
+        await host.SetInputAsync("autonomy-start", start.ToString("yyyy-MM-ddTHH:mm"));
+        await host.SetInputAsync("autonomy-end", start.AddMinutes(60).ToString("yyyy-MM-ddTHH:mm"));
+        await host.SetInputAsync("autonomy-cadence", "one-off");
+        await host.SetInputAsync("autonomy-timezone", "UTC");
+        await host.SetInputAsync("autonomy-budget", "10");
+        await host.SetInputAsync("autonomy-max-proposals", "1");
+        await host.SetInputAsync("autonomy-objective", "Improve the login flow.");
 
         await host.ClickAsync("autonomy-submit");
 
@@ -281,12 +284,12 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         await host.ClickAsync("autonomy-open");
 
         var start = Now.UtcDateTime.AddMinutes(-1);
-        host.Dialog.Component.Start = start;
-        host.Dialog.Component.End = start.AddMinutes(120);
-        host.Dialog.Component.Cadence = cadence;
-        host.Dialog.Component.TimeZoneId = "UTC";
-        host.Dialog.Component.BudgetCapUsd = 15m;
-        host.Dialog.Component.MaxProposals = 2;
+        await host.SetInputAsync("autonomy-start", start.ToString("yyyy-MM-ddTHH:mm"));
+        await host.SetInputAsync("autonomy-end", start.AddMinutes(120).ToString("yyyy-MM-ddTHH:mm"));
+        await host.SetInputAsync("autonomy-cadence", cadence);
+        await host.SetInputAsync("autonomy-timezone", "UTC");
+        await host.SetInputAsync("autonomy-budget", "15");
+        await host.SetInputAsync("autonomy-max-proposals", "2");
 
         await host.ClickAsync("autonomy-submit");
 
@@ -1018,6 +1021,27 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
 
                 nextRender = _renderer.NextRenderAsync();
                 await Dialog.Component.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        /// <summary>
+        /// Types into the rendered control the browser would dispatch a change for. This exercises
+        /// the real <c>@bind</c> path instead of assigning the component's backing property.
+        /// </summary>
+        public async Task SetInputAsync(string testId, string value)
+        {
+            Task nextRender = Task.CompletedTask;
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                nextRender = _renderer.NextRenderAsync();
+                await _renderer.DispatchEventAsync(
+                    Dialog.ComponentId,
+                    "data-testid",
+                    testId,
+                    "onchange",
+                    new ChangeEventArgs { Value = value });
             });
 
             await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
