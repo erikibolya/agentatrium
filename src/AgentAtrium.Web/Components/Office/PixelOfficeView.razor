@@ -185,6 +185,13 @@
     /// </summary>
     [Parameter] public string LiveState { get; set; } = "unknown";
 
+    /// <summary>
+    /// The project rendered beside the canvas. The shared shell owns the left project panel now,
+    /// so the canvas component no longer draws it, but the parameter stays part of the public
+    /// contract for hosts and tests that pass it.
+    /// </summary>
+    [Parameter] public Guid? ProjectId { get; set; }
+
     [Parameter] public Guid? SelectedAgentId { get; set; }
     [Parameter] public EventCallback<Guid> OnSelectAgent { get; set; }
 

@@ -5,6 +5,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Web.Components.Office;
 using AgentAtrium.Web.Models;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -314,6 +315,9 @@ public sealed class PixelOfficeViewRenderingTests
         var services = new ServiceCollection();
         OfficeTestSupport.AddLoopServices(services);
         services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
+        services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+        services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
         services.AddRazorComponents();
 
         await using var provider = services.BuildServiceProvider();
