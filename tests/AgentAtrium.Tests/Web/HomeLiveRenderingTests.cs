@@ -1,4 +1,4 @@
-#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+﻿#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
@@ -188,7 +188,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("data-testid=\"opencode-offline\"", html);
         Assert.Contains("data-connected=\"false\"", html);
         Assert.Contains("OpenCode is offline", rendered);
-        Assert.Contains("OpenCode offline", rendered);
+        Assert.Contains(">Offline<", rendered);
         Assert.DoesNotContain("data-testid=\"opencode-session\"", html);
         Assert.DoesNotContain("data-testid=\"opencode-tool-timeline\"", html);
         Assert.DoesNotContain(">Reasoning<", rendered);
@@ -1644,7 +1644,7 @@ public sealed class HomeLiveRenderingTests
 
         await host.InvokeAsync(host.Page.ShowOfficeAsync);
         Assert.Contains("data-testid=\"office\"", host.Html);
-        Assert.DoesNotContain("data-testid=\"board-project-sidebar\"", host.Html);
+        Assert.Contains("data-testid=\"project-panel\"", host.Html);
         Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", host.Html);
         Assert.DoesNotContain("data-testid=\"task-run-panel\"", host.Html);
 
@@ -1665,7 +1665,7 @@ public sealed class HomeLiveRenderingTests
         var rendered = WebUtility.HtmlDecode(html);
 
         Assert.Contains("data-testid=\"board\"", html);
-        Assert.Contains("data-testid=\"board-project-sidebar\"", html);
+        Assert.Contains("data-testid=\"project-panel\"", html);
         Assert.Contains("data-testid=\"board-detail-sidebar\"", html);
         Assert.Contains("data-testid=\"task-run-panel\"", html);
         Assert.Contains($"data-run-id=\"{RunIdB}\"", html);
@@ -1675,7 +1675,7 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
-    public async Task Home_OfficeMode_RendersFullBleedOfficeAndHidesTheBoardSidebars()
+    public async Task Home_OfficeMode_RendersFullBleedOfficeWithTheSharedProjectPanel()
     {
         var snapshot = BuildSnapshot(
             "Office project",
@@ -1690,7 +1690,7 @@ public sealed class HomeLiveRenderingTests
         await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.Zero);
 
         Assert.Contains("data-testid=\"board\"", host.Html);
-        Assert.Contains("data-testid=\"board-project-sidebar\"", host.Html);
+        Assert.Contains("data-testid=\"project-panel\"", host.Html);
         Assert.Contains("data-testid=\"board-detail-sidebar\"", host.Html);
 
         await host.InvokeAsync(host.Page.ShowOfficeAsync);
@@ -1705,7 +1705,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("data-live=\"live\"", officeHtml);
         Assert.DoesNotContain("mx-auto max-w-[1700px]", officeHtml);
         Assert.DoesNotContain("data-testid=\"board\"", officeHtml);
-        Assert.DoesNotContain("data-testid=\"board-project-sidebar\"", officeHtml);
+        Assert.Contains("data-testid=\"project-panel\"", officeHtml);
         Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", officeHtml);
         Assert.DoesNotContain("data-testid=\"board-panel\"", officeHtml);
         Assert.DoesNotContain("data-testid=\"board-tab-active\"", officeHtml);
@@ -1784,7 +1784,7 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("data-live=\"paused\"", html);
         Assert.Contains("Postgres is unreachable", rendered);
         Assert.DoesNotContain("data-live=\"live\"", html);
-        Assert.DoesNotContain("data-testid=\"board-project-sidebar\"", html);
+        Assert.Contains("data-testid=\"project-panel\"", html);
         Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", html);
 
         var paused = host.Js.Module.CallsFor("update").Last();
