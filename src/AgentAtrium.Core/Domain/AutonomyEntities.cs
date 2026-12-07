@@ -157,6 +157,25 @@ public sealed class AutonomyReport
     public string Title { get; set; } = string.Empty;
     public string Body { get; set; } = string.Empty;
 
+    /// <summary>The stable schema marker, currently <c>autonomy-report/v1</c>.</summary>
+    public string SchemaVersion { get; set; } = "autonomy-report/v1";
+
+    /// <summary>Monotonic version within the session; the first generated report is version 1.</summary>
+    public int Version { get; set; } = 1;
+
+    /// <summary>SHA-256 of the canonical payload without the generated time.</summary>
+    public string ContentHash { get; set; } = string.Empty;
+
+    /// <summary><c>window_end</c> or <c>on_demand</c>.</summary>
+    public string Trigger { get; set; } = "on_demand";
+
+    public DateTimeOffset? WindowStart { get; set; }
+    public DateTimeOffset? WindowEnd { get; set; }
+    public DateTimeOffset GeneratedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>The complete <c>autonomy-report/v1</c> payload as JSON.</summary>
+    public string PayloadJson { get; set; } = "{}";
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 

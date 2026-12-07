@@ -372,8 +372,20 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.Kind).HasConversion<string>().HasMaxLength(32).IsRequired();
             entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
             entity.Property(x => x.Body).IsRequired();
+            entity.Property(x => x.SchemaVersion).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.Version).IsRequired();
+            entity.Property(x => x.ContentHash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Trigger).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.GeneratedAt).IsRequired();
+            entity.Property(x => x.PayloadJson).HasColumnType("jsonb").IsRequired();
             entity.Property(x => x.CreatedAt).IsRequired();
             entity.HasIndex(x => new { x.SessionId, x.CreatedAt });
+
+            // One row per session version. A retried or racing generation can never overwrite an
+            // existing version; the service retries with the next version or reports a conflict.
+            entity.HasIndex(x => new { x.SessionId, x.Version })
+                .IsUnique()
+                .HasDatabaseName("ux_autonomy_reports_session_version");
 
             entity.HasOne(x => x.Session)
                 .WithMany(x => x.Reports)
