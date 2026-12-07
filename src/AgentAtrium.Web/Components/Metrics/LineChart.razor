@@ -3,7 +3,9 @@
 @using AgentAtrium.Web.Models
 
 @{
-    var max = Points.Count == 0 ? 0d : Points.Max(point => point.Value);
+    var present = Points.Where(point => point.HasValue).ToArray();
+    var allHaveValues = Points.Count > 0 && present.Length == Points.Count;
+    var max = present.Length == 0 ? 0d : present.Max(point => point.Value);
     var chartMax = max <= 0 ? 1d : max;
     const double width = 640;
     const double height = 210;
@@ -17,13 +19,36 @@
     var labelEvery = Points.Count <= 8 ? 1 : (int)Math.Ceiling(Points.Count / 6d);
     var figureId = $"chart-{TestId}";
 
+    // A bucket without an observation is a gap: the line breaks there so a missing average is
+    // never drawn as the value zero, and the gap is named in the screen-reader table.
+    var segments = new List<List<int>>();
+    var currentSegment = new List<int>();
+    for (var index = 0; index < Points.Count; index++)
+    {
+        if (!Points[index].HasValue)
+        {
+            if (currentSegment.Count > 0)
+            {
+                segments.Add(currentSegment);
+                currentSegment = new List<int>();
+            }
+
+            continue;
+        }
+
+        currentSegment.Add(index);
+    }
+
+    if (currentSegment.Count > 0)
+    {
+        segments.Add(currentSegment);
+    }
+
     string Fmt(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
     double X(int index) => left + step * index;
     double Y(double value) => top + plotHeight - (value <= 0 ? 0 : Math.Clamp(value / chartMax, 0, 1) * plotHeight);
-    var polyline = string.Join(" ", Points.Select((point, index) => $"{Fmt(X(index))},{Fmt(Y(point.Value))}"));
-    var area = Points.Count == 0
-        ? string.Empty
-        : $"{Fmt(X(0))},{Fmt(top + plotHeight)} {polyline} {Fmt(X(Points.Count - 1))},{Fmt(top + plotHeight)}";
+    string PointsText(IReadOnlyList<int> indices) =>
+        string.Join(" ", indices.Select(index => $"{Fmt(X(index))},{Fmt(Y(Points[index].Value))}"));
 }
 
 <figure data-testid="@TestId" class="rounded-2xl border border-[#334155] bg-[#172033] p-4" aria-labelledby="@($"{figureId}-title")">
@@ -35,13 +60,13 @@
         }
     </figcaption>
 
-    @if (Points.Count == 0)
+    @if (present.Length == 0)
     {
         <p data-testid="@($"{TestId}-empty")" class="mt-4 rounded-xl border border-dashed border-[#334155] px-3 py-6 text-center text-[12px] text-[#94a3b8]">@EmptyText</p>
     }
     else
     {
-        @if (max <= 0)
+        @if (allHaveValues && max <= 0)
         {
             <p data-testid="@($"{TestId}-zero")" class="mt-2 text-[11px] text-[#94a3b8]">All values are zero for this range.</p>
         }
@@ -58,19 +83,32 @@
                 @AxisText(left - 6, y + 3, "end", chartMax * line / 4d)
             }
 
-            <polygon points="@area" fill="@Accent" opacity="0.12" />
-            <polyline points="@polyline" fill="none" stroke="@Accent" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />
+            @foreach (var segment in segments)
+            {
+                var pointsText = PointsText(segment);
+                @if (segment.Count > 1)
+                {
+                    var first = segment[0];
+                    var last = segment[^1];
+                    var area = $"{Fmt(X(first))},{Fmt(top + plotHeight)} {pointsText} {Fmt(X(last))},{Fmt(top + plotHeight)}";
+                    <polygon points="@area" fill="@Accent" opacity="0.12" />
+                    <polyline points="@pointsText" fill="none" stroke="@Accent" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />
+                }
+
+                @foreach (var index in segment)
+                {
+                    var point = Points[index];
+                    <circle data-testid="@($"{TestId}-point-{index}")" cx="@Fmt(X(index))" cy="@Fmt(Y(point.Value))" r="3" fill="@Accent">
+                        <title>@($"{point.Label}: {point.Display ?? point.Value.ToString("0.##", CultureInfo.InvariantCulture)}")</title>
+                    </circle>
+                }
+            }
 
             @for (var index = 0; index < Points.Count; index++)
             {
-                var point = Points[index];
-                <circle data-testid="@($"{TestId}-point-{index}")" cx="@Fmt(X(index))" cy="@Fmt(Y(point.Value))" r="3" fill="@Accent">
-                    <title>@($"{point.Label}: {point.Display ?? point.Value.ToString("0.##", CultureInfo.InvariantCulture)}")</title>
-                </circle>
-
                 @if (index % labelEvery == 0)
                 {
-                    @BucketText(X(index), height - 12, point.Label)
+                    @BucketText(X(index), height - 12, Points[index].Label)
                 }
             }
         </svg>
@@ -83,7 +121,7 @@
             <tbody>
                 @foreach (var point in Points)
                 {
-                    <tr><th scope="row">@point.Label</th><td>@(point.Display ?? point.Value.ToString("0.##", CultureInfo.InvariantCulture))</td></tr>
+                    <tr><th scope="row">@point.Label</th><td>@(point.HasValue ? point.Display ?? point.Value.ToString("0.##", CultureInfo.InvariantCulture) : "No runs started")</td></tr>
                 }
             </tbody>
         </table>

@@ -27,8 +27,16 @@ public sealed record MetricsQuery(
     DateOnly? CustomTo = null,
     string? TimeZoneId = null);
 
-/// <summary>One labelled value in an accessible chart.</summary>
-public sealed record MetricChartPoint(string Label, double Value, string? Display = null);
+/// <summary>
+/// One labelled value in an accessible chart. <paramref name="HasValue"/> is false when the
+/// bucket has no observation (for example no run started, so average queue wait is undefined);
+/// the line chart renders such a bucket as a gap instead of pretending the value is zero.
+/// </summary>
+public sealed record MetricChartPoint(
+    string Label,
+    double Value,
+    string? Display = null,
+    bool HasValue = true);
 
 /// <summary>The range-level throughput, duration, review and cost summary.</summary>
 public sealed record MetricStatSummary(

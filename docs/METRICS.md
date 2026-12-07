@@ -66,13 +66,21 @@ and the page shows the zone it actually used. `RangeLabel` displays the exact re
   the current bucket is measured to `now`, so today's queue is not repeated into the future. Rows
   without transition evidence use their current queued state, which is documented on the page.
   This is a reconstruction, not a second source of truth.
+- **Queue-wait trend**: the average total queue wait of runs that started in each bucket. A bucket
+  with no run start has no defined average, so it is rendered as a **gap** (the line breaks) and
+  the accessible table says `No runs started`; it is never plotted as zero. A completed count of
+  zero, by contrast, is a real zero and stays on the baseline.
 
 ## Cost
 
 - **Cost in period**: sum of `Run.CostUsd` for runs whose `StartedAt` is inside the range.
-- **Cost per completed task**: period cost ÷ completed tasks in the same range.
-- **Role cost per completed task**: the role's period cost ÷ the role's completed tasks.
-- The hiring lookback uses the same rule over the lookback window.
+- **Cost per completed task**: period cost ÷ completed tasks in the same range. It is `—` when
+  nothing completed; dividing by runs instead would put a per-run figure under a per-completion
+  label.
+- **Role cost per completed task**: the role's period cost ÷ the role's completed tasks, with the
+  same `—` rule.
+- The hiring lookback uses the same rule over the lookback window, so a role with runs but no
+  completed task shows `—` for `Cost / completed`.
 
 ## Hiring recommendation — never a default prompt
 
@@ -171,13 +179,15 @@ memory, which is appropriate for the single-team scale; the indexes keep the ran
   overlap, formatting.
 - `tests/AgentAtrium.Tests/Metrics/HiringRecommendationTests.cs` — no-work, low-sample,
   sufficient-capacity, non-sustained, sustained hire, zero-capacity-wait with high retry wait,
-  zero-benefit no-hire, demand cap, no-agent role, budget overrun, real break-even and
-  “not modelled” without a value assumption.
+  zero-benefit no-hire, demand cap, no-agent role, budget overrun, real break-even,
+  “not modelled” without a value assumption, and no per-completion cost when nothing completed.
 - `tests/AgentAtrium.Tests/Database/MetricsServiceTests.cs` — real PostgreSQL counts, period math,
-  range-scoped blocked/cancelled counts, total vs agent work vs queue wait, per-role utilization,
-  open run clipped to now, future buckets omitted, capacity-wait hire vs retry-backoff no-hire,
-  empty project, settings defaults/validation.
-- `tests/AgentAtrium.Tests/Web/MetricsPageRenderingTests.cs` — page, navigation, filters, cards,
-  role table including at-capacity wait, accessible charts, hire/no-hire text and the Hire link.
+  range-scoped blocked/cancelled counts, total vs agent work vs queue wait, queue-wait gaps for
+  buckets without runs, per-role utilization, undefined cost per completion, open run clipped to
+  now, future buckets omitted, capacity-wait hire vs retry-backoff no-hire, a seven-day sustained
+  default-window hire, empty project, settings defaults/validation.
+- `tests/AgentAtrium.Tests/Web/MetricsPageRenderingTests.cs` — page, navigation, filters, the
+  finished-success card, cards, role table including at-capacity wait, accessible charts and
+  queue-wait gaps, stale-read wording, hire/no-hire text and the Hire link.
 - `tests/AgentAtrium.Tests/Web/ProjectSettingsServiceTests.cs` — threshold save through the real
   form, the economics settings and the `hireRole` preselection with the add-agent form opened.

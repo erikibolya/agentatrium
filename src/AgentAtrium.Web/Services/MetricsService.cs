@@ -227,11 +227,18 @@ public sealed class MetricsService(
                     .Where(run => run.StartedAt >= bucket.StartUtc && run.StartedAt < bucketEnd)
                     .Select(run => timings.GetValueOrDefault(run.Id).QueueWait)
                     .ToArray();
-                var average = bucketWaits.Length == 0 ? 0d : bucketWaits.Average(wait => wait.TotalMinutes);
+                if (bucketWaits.Length == 0)
+                {
+                    // No run started in this bucket, so the average wait is undefined, not zero.
+                    // The line chart draws a gap and names the bucket instead of a false zero.
+                    return new MetricChartPoint(bucket.Label, 0d, "No runs started", HasValue: false);
+                }
+
+                var average = bucketWaits.Average(wait => wait.TotalMinutes);
                 return new MetricChartPoint(
                     bucket.Label,
                     average,
-                    bucketWaits.Length == 0 ? "—" : MetricsStatistics.FormatDuration(TimeSpan.FromMinutes(average)));
+                    MetricsStatistics.FormatDuration(TimeSpan.FromMinutes(average)));
             })
             .ToArray();
 
@@ -866,11 +873,10 @@ public sealed class MetricsService(
         }
 
         var cost = lookbackRuns.Sum(run => run.CostUsd);
-        var averageCostPerCompleted = completed > 0
-            ? cost / completed
-            : lookbackRuns.Length > 0
-                ? cost / lookbackRuns.Length
-                : 0m;
+        // Cost per *completed* task is undefined when nothing completed in the lookback. Falling
+        // back to cost ÷ runs would report a per-run number under a per-completion label, so the
+        // card shows "—" instead.
+        decimal? averageCostPerCompleted = completed > 0 ? cost / completed : null;
 
         var evidence = new RoleHiringEvidence(
             role.Id,
@@ -982,6 +988,8 @@ public sealed class MetricsService(
         "Utilization clips run time to the elapsed part of the range (start → now, never a future range end) and divides it by the role's agent capacity over the same elapsed window. An open run ends at now. Busy time is actual run time, not wall-clock time from task start to Done.",
         "Cost is the persisted Run.CostUsd of runs started in the range. Cost per completed task uses completed tasks in the same range.",
         "Trend charts stop at the last bucket that has started, and the current bucket is measured to now. Future buckets are omitted because they have not been observed; no value is back-projected into them.",
+        "A queue-wait bucket with no run start is a gap, not a zero: the chart breaks the line and the screen-reader table names the bucket “No runs started”, because an average over zero runs is undefined.",
+        "Cost per completed task is shown only when at least one task completed in the window. With runs but no completions the page shows “—”, never cost ÷ runs under a per-completion label.",
         "Queue depth at a past point is reconstructed from created times and persisted task transitions; rows without transition evidence use their current queued state as a documented approximation."
     ];
 

@@ -40,6 +40,8 @@ public sealed class MetricsPageRenderingTests
         Assert.Contains(">4<", html);
         Assert.Contains("data-testid=\"stat-completed-value\"", html);
         Assert.Contains("data-testid=\"stat-blocked-value\"", html);
+        Assert.Contains("data-testid=\"stat-finished-rate-value\"", html);
+        Assert.Contains("Finished success", html);
         Assert.Contains("data-testid=\"stat-avg-task-value\"", html);
         Assert.Contains("data-testid=\"stat-queue-wait-value\"", html);
         Assert.Contains("data-testid=\"stat-cost-value\"", html);
@@ -68,6 +70,55 @@ public sealed class MetricsPageRenderingTests
         Assert.Contains("data-testid=\"chart-completed-bar-0\"", html);
         Assert.Contains("data-testid=\"chart-cost-point-0\"", html);
         Assert.Contains("aria-label=\"Queue depth over time chart", html);
+    }
+
+    [Fact]
+    public async Task MetricsPage_QueueWaitGap_IsADrawnGapNotAZero()
+    {
+        var dashboard = Dashboard() with
+        {
+            QueueWaitTrend =
+            [
+                new MetricChartPoint("01 Dec", 15, "15 m 00 s"),
+                new MetricChartPoint("02 Dec", 0, "No runs started", HasValue: false),
+                new MetricChartPoint("03 Dec", 20, "20 m 00 s")
+            ]
+        };
+
+        var html = WebUtility.HtmlDecode(await RenderAsync(new StubMetricsService(dashboard)));
+
+        // The observed buckets keep their points and the line; the empty bucket is a gap with an
+        // explicit label, never a zero point at the baseline.
+        Assert.Contains("data-testid=\"chart-queue-wait-point-0\"", html);
+        Assert.DoesNotContain("data-testid=\"chart-queue-wait-point-1\"", html);
+        Assert.Contains("data-testid=\"chart-queue-wait-point-2\"", html);
+        Assert.Contains("No runs started", html);
+        Assert.DoesNotContain("data-testid=\"chart-queue-wait-zero\"", html);
+    }
+
+    [Fact]
+    public async Task MetricsPage_ReadFailure_SaysTheLastSuccessfulReadIsShown()
+    {
+        var service = new FailingAfterFirstMetricsService(Dashboard());
+        var (renderer, rendered) = await RenderForInteractionAsync(service);
+
+        var first = WebUtility.HtmlDecode(renderer.GetHtml(rendered.ComponentId));
+        Assert.Contains("data-testid=\"metrics-role-table\"", first);
+        Assert.DoesNotContain("last successful read", first);
+
+        // A later read fails; the component keeps the last good dashboard, so the message must say
+        // that instead of claiming no numbers are shown.
+        await renderer.DispatchEventAsync(
+            rendered.ComponentId,
+            "data-testid",
+            "metrics-preset",
+            "onchange",
+            new ChangeEventArgs { Value = "ThisMonth" });
+
+        var afterFailure = WebUtility.HtmlDecode(renderer.GetHtml(rendered.ComponentId));
+        Assert.Contains("data-testid=\"metrics-error\"", afterFailure);
+        Assert.Contains("last successful read is still shown", afterFailure);
+        Assert.Contains("data-testid=\"metrics-role-table\"", afterFailure);
     }
 
     [Fact]
@@ -383,6 +434,27 @@ public sealed class MetricsPageRenderingTests
 
             return ValueTask.FromResult(default(TValue)!);
         }
+    }
+
+    private sealed class FailingAfterFirstMetricsService(MetricsDashboard dashboard) : IMetricsService
+    {
+        private int _reads;
+
+        public Task<MetricsDashboard?> GetAsync(MetricsQuery query, CancellationToken cancellationToken = default)
+        {
+            _reads++;
+            return _reads == 1
+                ? Task.FromResult<MetricsDashboard?>(dashboard)
+                : Task.FromException<MetricsDashboard?>(new InvalidOperationException("database unavailable"));
+        }
+
+        public Task<MetricsSettings> GetSettingsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(MetricsSettings.Defaults());
+
+        public Task<MetricsSettingsResult> SaveSettingsAsync(
+            MetricsSettingsUpdate update,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new MetricsSettingsResult(MetricsSettings.Defaults(), null));
     }
 
     private sealed class StubMetricsService(MetricsDashboard dashboard) : IMetricsService

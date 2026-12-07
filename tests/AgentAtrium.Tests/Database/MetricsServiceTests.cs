@@ -192,11 +192,35 @@ public sealed class MetricsServiceTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(1, designer.Runs);
         Assert.Equal(TimeSpan.FromMinutes(60), designer.AverageQueueWait);
         Assert.Equal(10d / 720d * 100d, designer.UtilizationPercent!.Value, 3);
+        // The designer has runs but no completed task, so cost per completion is undefined.
+        Assert.Null(designer.CostPerCompletedTask);
 
         Assert.Single(dashboard.QueueDepthTrend);
         Assert.Equal(2, dashboard.QueueDepthTrend[0].Value);
         Assert.Contains(dashboard.CompletedTrend, point => point.Value == 2);
         Assert.Contains(dashboard.CostTrend, point => point.Value == 2.5d);
+    }
+
+    [Fact]
+    public async Task GetAsync_QueueWaitTrendUsesGapsForBucketsWithoutRuns()
+    {
+        var (project, _) = await SeedMetricsAsync();
+        var month = await CreateService().GetAsync(new MetricsQuery(
+            project.Id,
+            Preset: MetricsPeriodPreset.ThisMonth,
+            TimeZoneId: "UTC"));
+
+        Assert.NotNull(month);
+        // Runs started on 05 and 06 December only. The earlier buckets have no run start, so the
+        // average wait is undefined and must be a gap rather than a plotted zero.
+        Assert.Equal(6, month.QueueWaitTrend.Count);
+        var gap = Assert.Single(month.QueueWaitTrend, point => point.Label == "03 Dec");
+        Assert.False(gap.HasValue);
+        Assert.Equal("No runs started", gap.Display);
+        Assert.Contains(month.QueueWaitTrend, point => point.Label == "05 Dec" && point.HasValue);
+        Assert.Contains(month.QueueWaitTrend, point => point.Label == "06 Dec" && point.HasValue);
+        // Completed counts are genuinely zero in an empty bucket, so they stay real zero points.
+        Assert.All(month.CompletedTrend, point => Assert.True(point.HasValue));
     }
 
     [Fact]
@@ -229,6 +253,34 @@ public sealed class MetricsServiceTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(2, role.CapacityWaitCount);
         Assert.Equal(TimeSpan.FromMinutes(70), role.AverageQueueWait);
         Assert.True(role.UtilizationPercent < 100);
+    }
+
+    [Fact]
+    public async Task GetAsync_WithDefaultSevenDaySustainedWindow_RecommendsAHireFromPersistedEvidence()
+    {
+        var project = await SeedSustainedWeekOverloadAsync();
+
+        var dashboard = await CreateService().GetAsync(new MetricsQuery(
+            project.Id,
+            Preset: MetricsPeriodPreset.ThisMonth,
+            TimeZoneId: "UTC"));
+
+        Assert.NotNull(dashboard);
+        var programmer = Assert.Single(dashboard.Hiring, hire => hire.RoleName == "Programmer");
+        // Seven distinct overloaded days against the default seven-day sustained window, using
+        // only persisted tasks, runs and agent rows — not a one-day shortcut.
+        Assert.Equal(HiringOutcome.Hire, programmer.Outcome);
+        Assert.Equal(7, programmer.OverloadedDays);
+        Assert.Equal(7, programmer.SustainedWindowDays);
+        Assert.Contains("Hire 1 more Programmer", programmer.Headline);
+        Assert.True(programmer.CanHire);
+        Assert.True(programmer.ProjectedThroughputPerPeriod > programmer.CurrentThroughputPerPeriod);
+        Assert.True(programmer.ExtraVariableCostPerPeriod > 0m);
+        Assert.Equal(10m, programmer.ExtraFixedCostPerPeriod);
+        Assert.True(programmer.BreakEvenConfigured);
+        Assert.True(programmer.BreakEvenReached);
+        Assert.Equal("Medium", programmer.Confidence);
+        Assert.Null(dashboard.EmptyReason);
     }
 
     [Fact]
@@ -612,6 +664,99 @@ public sealed class MetricsServiceTests(PostgresFixture fixture) : DatabaseTestB
                 LookbackDays = 7,
                 SustainedWindowDays = 1,
                 UtilizationThresholdPercent = 100,
+                QueueWaitThresholdMinutes = 20,
+                ExtraAgents = 1,
+                AgentCostPerPeriodUsd = 10m,
+                ValuePerCompletedTaskUsd = 100m
+            });
+            await db.SaveChangesAsync();
+        }
+
+        return project;
+    }
+
+    /// <summary>
+    /// One Programmer agent with two overlapping runs on each of the last seven full days. The
+    /// second run on each day waits one hour while the only agent is busy, so every day is
+    /// overloaded on capacity wait without relying on a one-day sustained window. The persisted
+    /// settings keep the default seven-day sustained window and eight-completed-task sample.
+    /// </summary>
+    private async Task<Project> SeedSustainedWeekOverloadAsync()
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var project = new Project
+        {
+            Name = $"metrics-sustained-{suffix}",
+            RepoPath = "/tmp/agentatrium-metrics",
+            DefaultBranch = "dev",
+            BudgetUsd = 200m,
+            CreatedAt = Now.AddDays(-30)
+        };
+        var role = new Role
+        {
+            Name = "Programmer",
+            AgentName = $"programmer-{suffix}",
+            SystemPrompt = "test",
+            PermissionsJson = "{}"
+        };
+        var agent = new AgentInstance
+        {
+            Project = project,
+            Role = role,
+            DisplayName = "Milo",
+            Initials = "MI",
+            Color = "#a3e635",
+            DeskIndex = 0
+        };
+
+        var tasks = new List<TaskItem>();
+        var runs = new List<Run>();
+
+        for (var offset = 7; offset >= 1; offset--)
+        {
+            var day = Now.AddDays(-offset);
+            var dayStart = new DateTimeOffset(day.Year, day.Month, day.Day, 0, 0, 0, TimeSpan.Zero);
+            var first = NewTask(
+                $"sustained-{offset}-a",
+                role,
+                WorkItemStatus.Done,
+                dayStart.AddHours(7),
+                dayStart.AddHours(10));
+            var second = NewTask(
+                $"sustained-{offset}-b",
+                role,
+                WorkItemStatus.Done,
+                dayStart.AddHours(7),
+                dayStart.AddHours(11));
+            first.Project = project;
+            second.Project = project;
+            tasks.Add(first);
+            tasks.Add(second);
+
+            runs.Add(NewRun(first, agent, dayStart.AddHours(8), dayStart.AddHours(10), 0.5m));
+            runs.Add(NewRun(second, agent, dayStart.AddHours(9), dayStart.AddHours(11), 0.5m));
+        }
+
+        // A real backlog keeps observed demand above the current capacity, so the projection has
+        // an actual throughput benefit instead of a zero-gain hire prompt.
+        var queued1 = NewTask("sustained-queued-1", role, WorkItemStatus.Ready, Now.AddHours(-2));
+        var queued2 = NewTask("sustained-queued-2", role, WorkItemStatus.Ready, Now.AddHours(-1));
+        queued1.Project = project;
+        queued2.Project = project;
+        tasks.Add(queued1);
+        tasks.Add(queued2);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.AddRange(project, role, agent);
+            db.AddRange(tasks);
+            db.AddRange(runs);
+            db.MetricsSettings.Add(new MetricsSettings
+            {
+                MinCompletedTasks = 8,
+                LookbackDays = 28,
+                SustainedWindowDays = 7,
+                UtilizationThresholdPercent = 85,
                 QueueWaitThresholdMinutes = 20,
                 ExtraAgents = 1,
                 AgentCostPerPeriodUsd = 10m,

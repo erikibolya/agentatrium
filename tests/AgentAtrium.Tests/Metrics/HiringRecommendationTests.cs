@@ -198,6 +198,21 @@ public sealed class HiringRecommendationTests
     }
 
     [Fact]
+    public void NoCompletedTasks_ReportsNoCostPerCompletedTask()
+    {
+        // Runs exist but nothing completed in the window. A cost-per-run number under a
+        // "Cost / completed" label would be wrong, so the figure is absent and the assumptions say
+        // why instead of inventing a per-completion cost.
+        var recommendation = HiringRecommendationCalculator.Evaluate(
+            Evidence(completed: 0, runs: 4, backlog: 0, averageCost: null),
+            Thresholds);
+
+        Assert.Equal(HiringOutcome.NotEnoughData, recommendation.Outcome);
+        Assert.Null(recommendation.CostPerCompletedTask);
+        Assert.Contains("no observed per-completion cost", recommendation.Assumptions);
+    }
+
+    [Fact]
     public void RoleWithoutAnyAgent_WithRealWork_IsAHire()
     {
         var recommendation = HiringRecommendationCalculator.Evaluate(
@@ -236,7 +251,7 @@ public sealed class HiringRecommendationTests
         double? utilization = 20,
         double averageWaitMinutes = 1,
         int overloadedDays = 0,
-        decimal averageCost = 0.5m,
+        decimal? averageCost = 0.5m,
         int agentCount = 1,
         decimal? projectBudget = 100m,
         decimal projectSpent = 0m,
@@ -255,10 +270,10 @@ public sealed class HiringRecommendationTests
             overloadedDays,
             ObservedDays: 28,
             averageCost,
-            CostInLookback: averageCost * completed,
+            CostInLookback: (averageCost ?? 0m) * completed,
             Lookback: TimeSpan.FromDays(28),
             Period: TimeSpan.FromDays(7),
-            CurrentPeriodCost: averageCost * Math.Max(1, completed / 4m),
+            CurrentPeriodCost: (averageCost ?? 0m) * Math.Max(1, completed / 4m),
             projectBudget,
             projectSpent,
             TimeSpan.FromMinutes(capacityWaitMinutes ?? averageWaitMinutes),

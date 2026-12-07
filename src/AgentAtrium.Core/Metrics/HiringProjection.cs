@@ -60,7 +60,7 @@ public sealed record RoleHiringEvidence(
     TimeSpan MaxQueueWait,
     int OverloadedDays,
     int ObservedDays,
-    decimal AverageCostPerCompletedTask,
+    decimal? AverageCostPerCompletedTask,
     decimal CostInLookback,
     TimeSpan Lookback,
     TimeSpan Period,
@@ -94,7 +94,7 @@ public sealed record HiringRecommendation(
     double ThroughputGainPercent,
     double? CurrentQueueDrainDays,
     double? ProjectedQueueDrainDays,
-    decimal CostPerCompletedTask,
+    decimal? CostPerCompletedTask,
     decimal ExtraVariableCostPerPeriod,
     decimal ExtraFixedCostPerPeriod,
     decimal ExtraCostPerPeriod,
@@ -325,7 +325,10 @@ public static class HiringRecommendationCalculator
 
         // Cost is split so the card can explain itself: the extra completions carry the observed
         // variable run cost, and the extra agents carry the configured fixed cost per period.
-        var extraVariableCost = (decimal)gain * evidence.AverageCostPerCompletedTask;
+        // A hire always has completed tasks (the minimum sample gates it), so the observed cost
+        // is defined here; the nullable field only protects the no-sample cards.
+        var observedCostPerCompleted = evidence.AverageCostPerCompletedTask ?? 0m;
+        var extraVariableCost = (decimal)gain * observedCostPerCompleted;
         var extraFixedCost = extra * thresholds.AgentCostPerPeriodUsd;
         var extraCost = extraVariableCost + extraFixedCost;
         var projectedCost = evidence.CurrentPeriodCost + extraCost;
@@ -337,7 +340,7 @@ public static class HiringRecommendationCalculator
         var breakEvenConfigured = thresholds.HasValueAssumption;
         if (breakEvenConfigured)
         {
-            var netValuePerTask = thresholds.ValuePerCompletedTaskUsd - evidence.AverageCostPerCompletedTask;
+            var netValuePerTask = thresholds.ValuePerCompletedTaskUsd - observedCostPerCompleted;
             if (netValuePerTask > 0m)
             {
                 breakEvenTasks = extraFixedCost <= 0m
@@ -374,7 +377,7 @@ public static class HiringRecommendationCalculator
 
         var detail = string.Create(
             CultureInfo.InvariantCulture,
-            $"{explanation} Adding {extra} agent(s) ({evidence.AgentCount} → {evidence.AgentCount + extra}) is projected to complete {projectedThroughput:0.##} tasks per period instead of {currentThroughput:0.##} (+{gainPercent:0.#}%), and to drain the current {evidence.CurrentBacklog}-task queue in {FormatDays(drainAfter)} instead of {FormatDays(drainNow)}. The added throughput carries ${extraVariableCost:0.00} variable run cost and ${extraFixedCost:0.00} fixed agent cost per period, ${extraCost:0.00} in total at the observed ${evidence.AverageCostPerCompletedTask:0.00} per completed task. Break-even: {BreakEvenText(breakEvenTasks, breakEvenReached, thresholds)}.");
+            $"{explanation} Adding {extra} agent(s) ({evidence.AgentCount} → {evidence.AgentCount + extra}) is projected to complete {projectedThroughput:0.##} tasks per period instead of {currentThroughput:0.##} (+{gainPercent:0.#}%), and to drain the current {evidence.CurrentBacklog}-task queue in {FormatDays(drainAfter)} instead of {FormatDays(drainNow)}. The added throughput carries ${extraVariableCost:0.00} variable run cost and ${extraFixedCost:0.00} fixed agent cost per period, ${extraCost:0.00} in total at the observed ${observedCostPerCompleted:0.00} per completed task. Break-even: {BreakEvenText(breakEvenTasks, breakEvenReached, thresholds)}.");
 
         if (!withinBudget)
         {
@@ -471,10 +474,16 @@ public static class HiringRecommendationCalculator
             evidence.ProjectSpentToDateUsd + evidence.CurrentPeriodCost <= budget);
     }
 
-    private static string BuildAssumptions(RoleHiringEvidence evidence, HiringThresholds thresholds) =>
-        string.Create(
+    private static string BuildAssumptions(RoleHiringEvidence evidence, HiringThresholds thresholds)
+    {
+        var observedCost = evidence.AverageCostPerCompletedTask is { } average
+            ? $"the observed average ${average:0.00} per completed task from persisted run cost"
+            : "no observed per-completion cost yet because the role has no completed task in the window";
+
+        return string.Create(
             CultureInfo.InvariantCulture,
-            $"Assumes linear capacity scaling: {evidence.AgentCount} agent(s) completing {evidence.CompletedTasks} task(s) can scale to {evidence.AgentCount + thresholds.ExtraAgents} agents at the same task mix, capped by observed demand (completed + current backlog). Cost uses the observed average ${evidence.AverageCostPerCompletedTask:0.00} per completed task from persisted run cost plus a configured ${thresholds.AgentCostPerPeriodUsd:0.00} fixed cost per extra agent per period; break-even = fixed added spend ÷ (${thresholds.ValuePerCompletedTaskUsd:0.00} value per completed task − observed variable cost), so it is only claimed when a task value is configured. Utilization is run time divided by agent capacity over the observed (elapsed) part of the window, so an open run stops at the current time. Capacity wait is the part of Ready-to-run-start wait during which every agent of the role was busy; retry backoff and merely sitting in the queue while agents were free are excluded. Lookback {Math.Max(1d, evidence.Lookback.TotalDays):0} days; thresholds: {thresholds.MinCompletedTasks} completed tasks, {thresholds.UtilizationThresholdPercent}% utilization, {thresholds.QueueWaitThresholdMinutes} min capacity wait, sustained over {thresholds.EffectiveSustainedDays} day(s).");
+            $"Assumes linear capacity scaling: {evidence.AgentCount} agent(s) completing {evidence.CompletedTasks} task(s) can scale to {evidence.AgentCount + thresholds.ExtraAgents} agents at the same task mix, capped by observed demand (completed + current backlog). Cost uses {observedCost} plus a configured ${thresholds.AgentCostPerPeriodUsd:0.00} fixed cost per extra agent per period; break-even = fixed added spend ÷ (${thresholds.ValuePerCompletedTaskUsd:0.00} value per completed task − observed variable cost), so it is only claimed when a task value is configured. Utilization is run time divided by agent capacity over the observed (elapsed) part of the window, so an open run stops at the current time. Capacity wait is the part of Ready-to-run-start wait during which every agent of the role was busy; retry backoff and merely sitting in the queue while agents were free are excluded. Lookback {Math.Max(1d, evidence.Lookback.TotalDays):0} days; thresholds: {thresholds.MinCompletedTasks} completed tasks, {thresholds.UtilizationThresholdPercent}% utilization, {thresholds.QueueWaitThresholdMinutes} min capacity wait, sustained over {thresholds.EffectiveSustainedDays} day(s).");
+    }
 
     private static string FormatDays(double? days) =>
         days is null ? "—" : string.Create(CultureInfo.InvariantCulture, $"{days:0.#} d");

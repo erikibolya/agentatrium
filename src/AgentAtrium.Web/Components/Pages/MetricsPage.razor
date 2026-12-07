@@ -138,13 +138,14 @@
 
             <section class="mt-4" aria-labelledby="throughput-heading">
                 <h2 id="throughput-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#94a3b8]">Throughput · @dashboard.Range.PresetLabel</h2>
-                <div class="mt-2 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+                <div class="mt-2 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-7">
                     <StatCard Key="created" Label="Created" Value="@dashboard.Summary.Created.ToString("N0")" Tone="text-white" Hint="Tasks created in range" />
                     <StatCard Key="completed" Label="Completed" Value="@dashboard.Summary.Completed.ToString("N0")" Tone="text-[#34d399]" Hint="Done with CompletedAt in range" />
                     <StatCard Key="blocked" Label="Failed / blocked" Value="@dashboard.Summary.Blocked.ToString("N0")" Tone="text-[#f87171]" Hint="Persisted transitions to Blocked" />
                     <StatCard Key="cancelled" Label="Cancelled" Value="@dashboard.Summary.Cancelled.ToString("N0")" Tone="text-[#94a3b8]" Hint="Persisted transitions to Cancelled" />
                     <StatCard Key="approved" Label="Reviewer approved" Value="@dashboard.Summary.ReviewerApproved.ToString("N0")" Tone="text-[#a3e635]" Hint="review approvals in range" />
                     <StatCard Key="rate" Label="Completion rate" Value="@MetricsDisplay.Percent(dashboard.Summary.CompletionRatePercent)" Tone="text-[#7dd3fc]" Hint="Completed ÷ created" />
+                    <StatCard Key="finished-rate" Label="Finished success" Value="@MetricsDisplay.Percent(dashboard.Summary.FinishedSuccessRatePercent)" Tone="text-[#34d399]" Hint="Completed ÷ finished (completed + blocked + cancelled)" />
                 </div>
             </section>
 
@@ -372,7 +373,9 @@
         catch (Exception exception)
         {
             Logger.LogError(exception, "The metrics dashboard could not be read.");
-            _error = "The metrics dashboard could not be read from the database. No numbers are shown rather than stale or invented ones.";
+            _error = _dashboard is null
+                ? "The metrics dashboard could not be read from the database. No numbers are shown rather than stale or invented ones."
+                : "The metrics dashboard could not be refreshed from the database. The last successful read is still shown and may be out of date.";
         }
         finally
         {
