@@ -267,8 +267,10 @@ re-read the row and update it, so the later click still wins. The supervisor onl
 
 Every human-readable date, time, duration, number, percentage, currency amount and timezone label
 is formatted with the selected UI culture from `CultureInfo.CurrentCulture` (request-scoped, set by
-§3.1). No human-facing `ToString` may pass `CultureInfo.InvariantCulture` or a hardcoded pattern.
-Machine-readable output is the opposite: see §6.3.
+§3.1). The display helpers are `UiFormat` (`src/AgentAtrium.Web/Models/UiFormat.cs`, new) for
+dates, numbers, percentages, currency and the timezone label, `TaskTiming` for task timing and
+`RunDisplay` for run timing. No human-facing `ToString` may pass `CultureInfo.InvariantCulture` or
+a hardcoded pattern. Machine-readable output is the opposite: see §6.3.
 
 ### 6.2 Display contract
 
@@ -287,18 +289,22 @@ Machine-readable output is the opposite: see §6.3.
 
 - Times are 24-hour in both modes; do not introduce AM/PM in English. Seconds appear only where
   the current view already shows them (live indicator, run events), not in compact cards.
-- Durations use `TaskTiming.Duration` and `RunViews.Duration` as the single implementation points.
-  Localize the unit labels and keep the numeric grouping/decimal separator from the culture. Use a
-  plural helper for the long form: Czech has `one` (1), `few` (2–4), `many` (fractional) and
-  `other` (0, 5+); English has `one` and `other`.
+- Durations use `TaskTiming.Duration` (`src/AgentAtrium.Web/Models/TaskTiming.cs`) and
+  `RunDisplay.Duration` (`src/AgentAtrium.Web/Models/RunViews.cs`) as the single implementation
+  points. Localize the unit labels and keep the numeric grouping/decimal separator from the
+  culture. Use a plural helper for the long form: Czech has `one` (1), `few` (2–4), `many`
+  (fractional) and `other` (0, 5+); English has `one` and `other`.
 - Currency stays USD in both modes; only the separators and the `USD` label position are
   culture-formatted. The stored amount and its precision do not change.
-- The **office timezone label** is the clock label used by the office and the autonomy banner. It
-  renders the zone's localized `TimeZoneInfo.DisplayName` under the selected culture, plus the
-  translated `Local time` / `Místní čas` where the office uses the browser's zone. The persisted
-  IANA id (`Europe/Prague`, `UTC`) is never translated and stays verbatim in `data-timezone` and in
-  the database. If the platform has no localized display name, show the raw id with the translated
-  surrounding label; never invent a zone.
+- The **office timezone label** is the clock label used by the office toolbar
+  (`PixelOfficeView.razor` and `DeskView.razor`, `LiveTime`, backed by `OfficeDisplay.Timestamp`)
+  and the schedule label used by `AutonomySessionBanner.razor` and `AutonomySessionPage.razor`
+  (which currently append the raw `zone.Id`). It renders the zone's localized
+  `TimeZoneInfo.DisplayName` under the selected culture, plus the translated `Local time` /
+  `Místní čas` where the office clock uses the browser's zone (`Clock.LocalTimeZone`). The persisted
+  IANA id (`Europe/Prague`, `UTC`) is never translated and stays verbatim in `data-timezone`, in
+  the schedule label and in the database. If the platform has no localized display name, show the
+  raw id with the translated surrounding label; never invent a zone.
 - A user-entered date/time in the autonomy form keeps its machine value format
   (`yyyy-MM-ddTHH:mm`); only the label and surrounding copy are localized.
 - Sorting, grouping and comparisons are unchanged. Never compare localized strings; compare the
@@ -437,11 +443,14 @@ the Czech technical abbreviation and is not expanded in the title chip.
 
 The following are stable identifiers and must remain byte-identical in both modes:
 
-1. **`data-testid` names and `data-*` values.** Every existing name is listed in
-   `docs/PROJECT_LIFECYCLE.md` §10.3 (`app-nav`, `nav-board`, `nav-office`, `nav-runs`,
-   `theme-toggle`, `task-run-evidence`, `project-archive-dialog`, …). This feature adds exactly two
-   new names, `language-toggle` and `language-error`; neither is translated. A translated
-   `data-testid` breaks every automation and is a defect.
+1. **`data-testid` names and `data-*` values.** The project-lifecycle names (`project-card`,
+   `project-archive-dialog`, `danger-delete-project`, …) are listed in
+   `docs/PROJECT_LIFECYCLE.md` §10.3; the shared chrome IDs (`app-nav`, `nav-board`, `nav-office`,
+   `nav-runs`, `theme-toggle`, `task-run-evidence`) are pinned by the components and
+   `docs/UI_POLISH.md`. This feature adds exactly two new names, `language-toggle` and
+   `language-error`; neither is translated. A translated `data-testid` breaks every automation and
+   is a defect. Add both new names to the `docs/TESTING.md` inventory, not to the
+   project-lifecycle table.
 2. **API routes, JSON field names, query parameters, enum names and enum values.** This includes
    `status`, `disposition`, `verdict`, `severity`, `stopReason`, `failureReason`, event types,
    loop actors and the `/api/*` payloads. API `message` text is not translated per request; it is
@@ -569,8 +578,11 @@ All tests below are required before this feature is merged. Add a row for each t
 - Every placeholder in a key appears with the same name and count in both languages; formatting
   placeholders keep their type.
 - A key used in Razor is present in both resources; an orphan resource key is reported.
-- `UiFormat`/`TaskTiming`/`RunViews` produce the §6 table for `en-GB` and `cs-CZ`, including
-  `1 234,5`, `7. 12. 2026`, `1 h 12 min` and the Czech plural forms for 0, 1, 2, 5 and 1.5.
+- The formatting helpers produce the §6 table for `en-GB` and `cs-CZ`, including `1 234,5`,
+  `7. 12. 2026`, `1 h 12 min` and the Czech plural forms for 0, 1, 2, 5 and 1.5. Durations are
+  covered through `TaskTiming.Duration` and `RunDisplay.Duration`; dates, numbers, percentages,
+  currency and the timezone label are covered through the new `UiFormat` helper
+  (`src/AgentAtrium.Web/Models/UiFormat.cs`).
 - No human-facing `ToString(CultureInfo.InvariantCulture)` remains in a Razor view or display
   helper; machine attributes still use it.
 
@@ -643,11 +655,15 @@ All tests below are required before this feature is merged. Add a row for each t
 - `docs/SPEC.md` §11 — the UI design system, shared header, Board/Office/Runs/Settings surfaces.
 - `docs/TESTING.md` — policy, layers, fixture patterns and the feature → test inventory that this
   change must extend.
-- `docs/PROJECT_LIFECYCLE.md` §10.3 — the authoritative `data-testid` and required `data-*` contract.
+- `docs/PROJECT_LIFECYCLE.md` §10.3 — the authoritative project-lifecycle `data-testid` and required
+  `data-*` contract.
 - `docs/UI_POLISH.md` — the 64 px shared header, navigation placement, theme toggle and responsive
   rules.
 - `src/AgentAtrium.Web/Components/Layout/AppHeader.razor`,
   `AppNavigation.razor`, `ThemeToggle.razor`, `src/AgentAtrium.Web/Components/App.razor`.
+- `src/AgentAtrium.Web/Models/TaskTiming.cs`, `RunViews.cs` (`RunDisplay`) and the new `UiFormat.cs`;
+  `src/AgentAtrium.Web/Components/Office/OfficeDisplay.cs`, `PixelOfficeView.razor`, `DeskView.razor`
+  and `Components/Dashboard/AutonomySessionBanner.razor` for formatting call sites.
 - `src/AgentAtrium.Core/Prompts/TaskPromptRenderer.cs`,
   `src/AgentAtrium.Core/Reviews/ReviewPromptRenderer.cs`,
   `src/AgentAtrium.Core/Prompts/OrchestratorPromptRenderer.cs`,
