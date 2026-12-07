@@ -147,11 +147,17 @@ public sealed class UiPolishContractTests
         var canvas = ReadRepoFile("web/src/office-pixel.ts");
         var geometry = ReadRepoFile("web/src/office-geometry.ts");
 
-        Assert.Contains("export const DESIGN_WIDTH = 1600;", geometry);
-        Assert.Contains("export const DESIGN_HEIGHT = 900;", geometry);
-        Assert.Contains("export const PIXEL = 4;", geometry);
-        Assert.Contains("export const DESK_WIDTH = 268;", geometry);
-        Assert.Contains("export const DESK_HEIGHT = 112;", geometry);
+        Assert.Contains("export const DESIGN_WIDTH = 1440;", geometry);
+        Assert.Contains("export const DESIGN_HEIGHT = 810;", geometry);
+        Assert.Contains("export const PIXEL = 2;", geometry);
+        Assert.Contains("export const DESK_WIDTH = 300;", geometry);
+        Assert.Contains("export const DESK_HEIGHT = 108;", geometry);
+        Assert.Contains("export const DESK_COLUMNS = 4;", geometry);
+        Assert.Contains("export const APPROVAL_MIN_Y = 680;", geometry);
+        Assert.Contains("export function approvalHitRect", geometry);
+        Assert.Contains("export function worldHeight", geometry);
+        Assert.Contains("export const STATE_RINGS", geometry);
+        Assert.Contains("officeHitAreas", geometry);
         Assert.Contains("Assets.load", canvas);
         Assert.Contains("SPRITE_FILES", canvas);
         Assert.Contains("LOUNGE", canvas);
@@ -186,6 +192,36 @@ public sealed class UiPolishContractTests
             .Single();
 
         Assert.Equal("/office", route.Template);
+    }
+
+    [Fact]
+    public void OfficeLayoutDoc_IsLinkedFromOfficeAndSpec()
+    {
+        var layout = ReadRepoFile("docs/OFFICE_LAYOUT.md");
+        var office = ReadRepoFile("docs/OFFICE.md");
+        var spec = ReadRepoFile("docs/SPEC.md");
+
+        Assert.Contains("[OFFICE_LAYOUT.md](OFFICE_LAYOUT.md)", office);
+        Assert.Contains("docs/OFFICE_LAYOUT.md", spec);
+
+        foreach (var token in new[]
+                 {
+                     "1440 x 810",
+                     "52.5",
+                     "397.5",
+                     "742.5",
+                     "1087.5",
+                     "No tasks in review.",
+                     "MEETING · DECORATION",
+                     "Meeting room — decoration only. AgentAtrium does not schedule or record meetings.",
+                     "Rooms are decoration. Coordination happens in tasks and review.",
+                     "approval",
+                     "hit-target",
+                     "status rings"
+                 })
+        {
+            Assert.Contains(token, layout, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     private static string ReadRepoFile(string relativePath)

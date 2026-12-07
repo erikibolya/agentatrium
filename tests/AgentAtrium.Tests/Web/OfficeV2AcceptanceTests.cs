@@ -784,7 +784,7 @@ public sealed class OfficeV2MeetingAcceptanceTests
 
         Assert.Contains("data-testid=\"office-room-legend\"", html);
         Assert.Contains("data-decoration=\"true\"", html);
-        Assert.Contains("Meeting room · decoration", html);
+        Assert.Contains("Rooms are decoration. Coordination happens in tasks and review.", html);
         Assert.Contains("data-testid=\"office-meeting-decoration\"", html);
         Assert.Contains("MEETING room: Decoration.", WebUtility.HtmlDecode(html));
 
