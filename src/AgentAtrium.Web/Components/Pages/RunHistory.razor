@@ -121,5 +121,7 @@
         _runs = await RunQuery.ListAsync(projectId: Project);
     }
 
-    private static string RunUrl(Guid runId) => $"/runs/{runId}";
+    private string RunUrl(Guid runId) => Project is { } project
+        ? $"/runs/{runId}?project={project}"
+        : $"/runs/{runId}";
 }

@@ -137,7 +137,7 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
                 "Header order must be brand, navigation, project switcher, GitHub, avatar.");
 
             var navMarkup = header[nav..header.IndexOf("</nav>", nav, StringComparison.Ordinal)];
-            Assert.Equal(1, Regex.Matches(navMarkup, "aria-current=\"page\"").Count);
+            Assert.Single(Regex.Matches(navMarkup, "aria-current=\"page\""));
             Assert.Contains("href=\"/\"", navMarkup);
             Assert.Contains("href=\"/office\"", navMarkup);
             Assert.Contains("href=\"/runs\"", navMarkup);
@@ -195,6 +195,33 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("data-testid=\"desk\"", host.Html);
         Assert.Contains($"data-agent-id=\"{snapshot.Agents[0].Id}\"", host.Html);
         Assert.DoesNotContain("data-testid=\"project-panel\"", host.Html);
+    }
+
+    [Fact]
+    public async Task RunsAndRunDetail_KeepTheSelectedProjectInTheHeaderAndTheRunLinks()
+    {
+        var graph = await SeedGraphAsync();
+        var runId = await SeedRunAsync(graph);
+        var directory = new TwoProjectDirectory(graph.Project.Id, graph.Project.Name, Guid.NewGuid());
+
+        var runs = await RenderPageAsync(
+            typeof(RunHistory),
+            directory,
+            new Dictionary<string, object?> { ["Project"] = graph.Project.Id });
+        var detail = await RenderPageAsync(
+            typeof(RunDetailPage),
+            directory,
+            new Dictionary<string, object?> { ["Id"] = runId, ["Project"] = graph.Project.Id });
+
+        // The project chosen in the shared switcher stays selected on both run pages, and the row
+        // link carries it into the detail, so the project control never appears to jump between
+        // Runs and a run.
+        var runsSwitcher = ExtractElement(runs, "data-testid=\"project-switcher\"", "select");
+        var detailSwitcher = ExtractElement(detail, "data-testid=\"project-switcher\"", "select");
+        Assert.Contains($"<option value=\"{graph.Project.Id}\" selected", runsSwitcher);
+        Assert.Contains($"<option value=\"{graph.Project.Id}\" selected", detailSwitcher);
+        Assert.Contains($"href=\"/runs/{runId}?project={graph.Project.Id}\"", runs);
+        Assert.Contains($"href=\"/runs?project={graph.Project.Id}\"", detail);
     }
 
     private static void AssertPanelOrder(string panel)

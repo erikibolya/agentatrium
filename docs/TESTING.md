@@ -228,6 +228,7 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | The one fixed header keeps the same brand, navigation, project switcher and geometry on Board, Office, Runs and run detail | `ShellLayoutRenderingTests.Header_HasTheSameDomAndGeometryOnBoardOfficeRunsAndRunDetail` | ✅ |
 | Board and Office render the identical 320 px left project/team/loop panel; the office has no right project panel; switching views does not move the header or project controls | `ShellLayoutRenderingTests.BoardAndOffice_RenderTheSameLeftPanel_AndTheOfficeHasNoRightProjectPanel` / `SwitchingBoardAndOffice_DoesNotMoveTheHeaderOrTheProjectControls` | ✅ |
 | Runs header keeps Board, Office and Runs visible on `/runs` and `/runs/{id}` | `RunPageRenderingTests.RunsHeader_KeepsBoardOfficeAndRunsVisibleOnBothRunPages` | ✅ |
+| Runs and run detail keep the selected project in the header switcher and carry it through the run links | `ShellLayoutRenderingTests.RunsAndRunDetail_KeepTheSelectedProjectInTheHeaderAndTheRunLinks` | ✅ |
 | Board header uses the same Board/Office/Runs navigation | `RunPageRenderingTests.BoardHeader_LinksToTheRunsHistoryAndRendersPersistedAvatars` | ✅ |
 | The `/office` route renders Home with the office view on first render and highlights Office | `HomeLiveRenderingTests.Home_OfficeInitialView_RendersTheOfficeForTheSharedOfficeRoute` | ✅ |
 | Switching Board/Office replaces the address bar without resetting the live circuit | `HomeLiveRenderingTests.Home_ViewSwitch_ReplacesTheAddressableUrlWithoutANavigation` | ✅ |
