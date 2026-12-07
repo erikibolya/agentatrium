@@ -120,6 +120,20 @@ public sealed class DashboardService(
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
+        // "Last seen" and "stale" must describe the same read. With more than one worker the
+        // minimum across all reads can belong to a fresh worker while another worker is the one
+        // whose refresh is still running, so the card would pair a fresh timestamp with the stale
+        // flag. When a read is stale, show the oldest stale read (the weakest link in the merged
+        // session list); otherwise the oldest read is the honest freshness of the projection.
+        var staleReads = results
+            .Where(result => result.Reachable && result.Stale)
+            .ToArray();
+        var lastSeen = staleReads.Length > 0
+            ? staleReads.Min(result => result.Live.FetchedAt)
+            : results.Count == 0
+                ? (DateTimeOffset?)null
+                : results.Min(result => result.Live.FetchedAt);
+
         return snapshot with
         {
             OpenCode = new OpenCodeHealth(
@@ -131,10 +145,8 @@ public sealed class DashboardService(
             OpenCodeStreamConnected = results.Count > 0 && online.Length == results.Count,
             OpenCodeWorkerId = results.Count == 1 ? results[0].WorkerId : null,
             OpenCodeWorkerName = names.Length == 0 ? null : string.Join(", ", names),
-            OpenCodeWorkerFetchedAt = results.Count == 0
-                ? null
-                : results.Min(result => result.Live.FetchedAt),
-            OpenCodeWorkerStale = results.Any(result => result.Reachable && result.Stale),
+            OpenCodeWorkerFetchedAt = lastSeen,
+            OpenCodeWorkerStale = staleReads.Length > 0,
             Supervisor = supervisor.Snapshot()
         };
     }

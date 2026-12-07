@@ -631,6 +631,77 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task GetSnapshot_WithTwoActiveWorkers_ShowsTheStaleWorkersOwnLastSeenTime()
+    {
+        var (staleWorker, freshWorker) = await SeedTwoActiveWorkerRunsAsync("erik-pc", "atlas-2");
+        var staleFetchedAt = DateTimeOffset.UtcNow.AddSeconds(-5);
+        var freshFetchedAt = DateTimeOffset.UtcNow.AddSeconds(-8);
+
+        // The stale read is newer than the fresh read on the clock: its bridge call answered late.
+        // Picking the minimum across workers would pair the fresh worker's timestamp with the
+        // stale flag; the card must show the read it is actually refreshing.
+        var workerLive = new FixedWorkerLiveService(requests =>
+        [
+            new WorkerLiveResult(
+                staleWorker.Id,
+                staleWorker.Name,
+                new WorkerOpenCodeLive(
+                    true,
+                    "1.4.2",
+                    "OpenCode API reachable",
+                    [WorkerSession("ses_stale_worker", staleFetchedAt)],
+                    staleFetchedAt),
+                Reachable: true,
+                Stale: true),
+            new WorkerLiveResult(
+                freshWorker.Id,
+                freshWorker.Name,
+                new WorkerOpenCodeLive(
+                    true,
+                    "1.4.2",
+                    "OpenCode API reachable",
+                    [WorkerSession("ses_fresh_worker", freshFetchedAt)],
+                    freshFetchedAt),
+                Reachable: true)
+        ]);
+
+        var snapshot = await CreateService(
+                Database.CreateFactory(),
+                new CountingOpenCodeClient(0),
+                workerLive: workerLive)
+            .GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        Assert.True(snapshot.OpenCodeWorkerStale);
+        Assert.Equal(staleFetchedAt, snapshot.OpenCodeWorkerFetchedAt);
+        Assert.Equal("erik-pc, atlas-2", snapshot.OpenCodeWorkerName);
+        Assert.Null(snapshot.OpenCodeWorkerId);
+        Assert.Equal(2, snapshot.SessionCount);
+        Assert.Equal(
+            ["ses_stale_worker", "ses_fresh_worker"],
+            snapshot.LiveSessions!.Select(session => session.SessionId).ToArray());
+        Assert.All(snapshot.LiveSessions!, session => Assert.True(session.Connected));
+    }
+
+    private static OpenCodeLiveSession WorkerSession(string sessionId, DateTimeOffset at) =>
+        new(
+            sessionId,
+            "Fix the live stream",
+            @"D:\dev\AgentAtrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: false,
+            IsReasoning: false,
+            LastEventAt: at,
+            Connected: false,
+            CostUsd: 0.1m,
+            InputTokens: 10,
+            OutputTokens: 5,
+            Tools: [new OpenCodeLiveTool("bash", "running", "call_bash", at)],
+            EventCount: 2);
+
+    [Fact]
     public async Task GetSnapshot_WithAnActiveWorkerRunAndNoWorkerSession_IsAnHonestEmptyState()
     {
         await SeedActiveRunAsync("erik-pc");
@@ -751,6 +822,71 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         await db.SaveChangesAsync();
 
         return (graph, worker, run);
+    }
+
+    private async Task<(WorkerNode Stale, WorkerNode Fresh)> SeedTwoActiveWorkerRunsAsync(
+        string firstName,
+        string secondName)
+    {
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        var now = DateTimeOffset.UtcNow;
+
+        var first = new WorkerNode
+        {
+            Name = firstName,
+            TokenHash = Convert.ToHexString(Guid.NewGuid().ToByteArray()),
+            LastSeenAt = now
+        };
+        var second = new WorkerNode
+        {
+            Name = secondName,
+            TokenHash = Convert.ToHexString(Guid.NewGuid().ToByteArray()),
+            LastSeenAt = now
+        };
+        db.Workers.AddRange(first, second);
+
+        var firstTask = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+        firstTask.Status = WorkItemStatus.Running;
+
+        var secondTask = new TaskItem
+        {
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            Title = "second worker task",
+            Description = "test",
+            AcceptanceCriteria = "test",
+            Status = WorkItemStatus.Running,
+            Priority = 3,
+            CreatedAt = now,
+            AvailableAt = now.AddMinutes(-1)
+        };
+        db.TaskItems.Add(secondTask);
+
+        db.Runs.AddRange(
+            new Run
+            {
+                TaskId = firstTask.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Running,
+                Attempt = 1,
+                WorkerId = first.Id,
+                OpenCodeSessionId = "ses_stale_worker",
+                StartedAt = now.AddMinutes(-1)
+            },
+            new Run
+            {
+                TaskId = secondTask.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Running,
+                Attempt = 1,
+                WorkerId = second.Id,
+                OpenCodeSessionId = "ses_fresh_worker",
+                StartedAt = now.AddMinutes(-1)
+            });
+
+        await db.SaveChangesAsync();
+        return (first, second);
     }
 
     private async Task SeedActiveLocalRunAsync()
