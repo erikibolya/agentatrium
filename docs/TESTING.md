@@ -153,6 +153,8 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | A running loop with only finished runs still stops with `QueueEmpty` | `SupervisorLoopTests.ExecuteOnce_WithOnlyFinishedRuns_StillStopsWithQueueEmpty` | ✅ |
 | A Ready task in retry backoff returns `NoWork`, keeps the row Running and does not stop with `QueueEmpty` | `SupervisorLoopTests.ExecuteOnce_WithOnlyARetryBackoffTask_ReturnsNoWorkAndKeepsTheLoopRunning` | ✅ |
 | A task in Review is not an empty queue: the loop returns a review wait and stays Running | `ReviewGateTests.ExecuteOnce_Success_LeavesTheTaskInReviewAndPersistsTheReviewerVerdict` | ✅ |
+| A due review is advanced before a Ready task is claimed, so a work queue cannot starve the reviewer | `SupervisorLoopTests.ExecuteOnce_WithADueReviewAndReadyWork_ReviewsInsteadOfClaiming` | ✅ |
+| A review in flight does not block a builder claim, and a second tick never starts a duplicate reviewer | `SupervisorLoopTests.ExecuteOnce_WithAReviewInFlight_StillClaimsAReadyTask` / `ExecuteOnce_WithAReviewInFlight_DoesNotStartASecondReviewer` | ✅ |
 | After the backoff elapses the same loop claims and runs the retry instead of stopping | `SupervisorLoopTests.ExecuteOnce_AfterTheRetryBackoffElapses_RunsTheRetryInsteadOfStopping` | ✅ |
 | A due Ready row that the work source did not claim is a wait, not a stop | `SupervisorLoopTests.ExecuteOnce_WhenAReadyTaskIsAlreadyDueButNotClaimed_ReturnsNoWorkInsteadOfStopping` | ✅ |
 | An exhausted legacy Ready row is ignored and the loop still reaches `QueueEmpty` | `SupervisorLoopTests.ExecuteOnce_WithOnlyAnExhaustedReadyTask_StopsWithQueueEmpty` | ✅ |

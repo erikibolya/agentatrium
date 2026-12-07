@@ -652,6 +652,50 @@ internal sealed class RecordingReviewGate : IReviewGate
 }
 
 /// <summary>
+/// Review gate double that holds the reviewer session open until the test releases it. It proves
+/// the loop reserves one reviewer lane while a builder pipeline continues, and that a second tick
+/// does not start a duplicate session.
+/// </summary>
+internal sealed class BlockingReviewGate : IReviewGate
+{
+    private readonly TaskCompletionSource<bool> _started =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<bool> _release =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _calls;
+
+    public Task Started => _started.Task;
+
+    public int Calls => Volatile.Read(ref _calls);
+
+    public Task<ReviewGateResult> ReviewAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        CancellationToken cancellationToken = default) =>
+        ReviewAsync(outcome, claim.TaskId, cancellationToken);
+
+    public async Task<ReviewGateResult> ReviewAsync(
+        RunOutcome outcome,
+        Guid taskId,
+        CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref _calls);
+        _started.TrySetResult(true);
+        await _release.Task.WaitAsync(cancellationToken);
+
+        return new ReviewGateResult(
+            ReviewGateOutcome.Approved,
+            outcome.RunId,
+            null,
+            null,
+            null,
+            $"reviewed {taskId:N}");
+    }
+
+    public void Complete() => _release.TrySetResult(true);
+}
+
+/// <summary>
 /// Queue decorator that counts recovery attempts and can fail a scripted number of them before
 /// delegating. Every other operation goes straight to the real queue, so a worker test keeps the
 /// real PostgreSQL claim and recovery transactions.
