@@ -34,11 +34,16 @@ meeting room is decoration; see [MEETING.md](MEETING.md).
   two switch in place; on the runs pages they link to `/` and `/office`.
 - `web/src/office-pixel.ts` — asset scene, sprites, camera, input and JS payload consumption.
   Bundled by `npm run build:js` to `wwwroot/js/office-pixel.js`.
-- `web/src/office-idle.ts` — presentation-only idle slot selection and activity/sprite mapping.
+- `web/src/office-assets.ts` — the runtime sprite and animation-sheet list, mirrored by the
+  manifest and checked by the Node asset test.
+- `web/src/office-animation.ts` — stepped 4–8 fps frame timing and reduced-motion freeze.
+- `web/src/office-idle.ts` — presentation-only idle slot selection, the state→pose table and the
+  activity/sprite mapping.
 - `web/tools/import-coppercrumb-assets.py` — composes the v2 scene assets from the purchased
   Coppercrumb pack. The raw pack stays outside the repository.
-- `web/tools/generate-office-assets.py` — legacy v1 procedural generator for the characters and the
-  fallback art. Do not run it over the v2 assets; it would revert the pack composition.
+- `web/tools/generate-office-assets.py` — legacy v1 procedural generator for the fallback art.
+  The v2 scene uses only its `--characters-only` path, which writes `characters.png` and nothing
+  else. Do not run the default path over the v2 assets; it would revert the pack composition.
 
 The old `OfficeView.razor`, `web/src/office.ts`, `wwwroot/js/office.js` and
 `OfficeViewRenderingTests` are removed. There is no second canvas path.
@@ -68,16 +73,27 @@ evidence separately from `TaskCard.LatestRun`.
 
 ## Scene and behaviour
 
-- The room shell, floor tiles, rugs, furniture and characters are loaded from
-  `wwwroot/office/*.png` with nearest-neighbour scaling. The floors, rugs, furniture and windows
-  are composed from the credited Coppercrumb pack; the characters, clock, plaques and state chrome
-  are AgentAtrium art. The canvas still draws only labels, selection rings, chips and the optional
-  empty-state fallback.
+- The room shell, floor tiles, rugs, wall tiles, furniture, doors, machines, desk props and
+  characters are loaded from `wwwroot/office/*.png` with nearest-neighbour scaling. The walls,
+  floors, rugs, windows, doors, furniture, machines, props and animation strips are composed from
+  the credited Coppercrumb pack; the characters, clock, plaques and state chrome are AgentAtrium
+  art. The canvas still draws only labels, selection rings, chips and the optional empty-state
+  fallback.
 - The scene contains a lounge (bookshelf, sofa, coffee table, plant), a kitchen (counter, coffee
-  machine, fridge, vending machine, water cooler), a recreation corner with a table-tennis table,
-  a meeting room and plants. The meeting room is visibly labelled
-  `MEETING · DECORATION`, with a `Meeting room · decoration` legend in the view chrome and an
-  accessible decoration note.
+  machine, fridge, vending machine, water cooler, copier), a recreation corner with a
+  table-tennis table and server rack, a meeting room and plants. The meeting room is visibly
+  labelled `MEETING · DECORATION`, with a `Meeting room · decoration` legend in the view chrome
+  and an accessible decoration note. Doors sit at the room thresholds and the corridor entrance;
+  they are decorative only.
+- Every desk carries its props: a single or dual monitor chosen stably from the agent id,
+  keyboard, mouse pad, mug, pen cup, phone and papers. The monitor is tinted by the persisted
+  state (off/dim/violet/amber/red/green); a Working agent gets the pack typing strip on a single
+  monitor and the dual-work strip on a dual monitor.
+- **Stepped ambience at 4–8 fps.** Working monitors step at 6 fps, the coffee machine at 5 fps
+  while a visible idle activity is at the coffee slot, the water cooler at 4 fps while a visible
+  idle activity is at the water slot, and the copier and server rack run at 4 fps as low-rate
+  continuous ambience. Under `prefers-reduced-motion: reduce` every strip freezes on frame 0, idle
+  agents stay in a still pose, and the scene keeps its state colours.
 - **Exactly one desk per agent, no empty desks.** Desks are ordered by `AgentCard.DeskIndex` and
   laid out in up to four columns; the grid wraps into another row as the roster grows (8 agents =
   2 rows, 12 agents = 3 rows). There is no decorative empty desk row and no `OPEN DESK` card.
@@ -85,15 +101,17 @@ evidence separately from `TaskCard.LatestRun`.
   readable width; the full persisted name, role and state are also in the `sr-only` desk roster
   (`data-testid="office-floor-roster"`) for assistive technology and tests.
 - Persisted-state poses: Working alternates two typing frames, Thinking uses the thinking frame,
-  WaitingForApproval and Error raise a hand, Done uses the green-check frame, Offline stays at the
-  desk in the offline pose, and Idle uses the idle plan. Working, thinking, waiting, error, done
-  and offline agents stay at their desks. No state is inferred from activity.
+  WaitingForApproval raises a hand, Error uses the distinct hands-on-head red-alert pose, Done uses
+  the green-check frame, Offline stays at the desk in the slumped `Zzz` pose, and Idle uses the idle
+  plan. Working, thinking, waiting, error, done and offline agents stay at their desks. No state is
+  inferred from activity.
 - **Deterministic idle life.** The `Idle` plan is seeded by the stable agent id plus the persisted
   state epoch. Its slots include coffee in the kitchen, newspaper in the lounge, the fridge, the
   water cooler and the window; table tennis appears only when a second idle agent exists, paired
   with that agent at the same slot. The plan resets when `AgentState` or `StateChangedAt` changes.
   Idle characters leave the desk to animate these presentation-only actions; the desk, name plaque
-  and state chip remain in place.
+  and state chip remain in place. The kitchen coffee machine and water cooler strips follow the
+  visible idle slot, so the ambience never claims work.
 - Selected agents get a pulsing lime ring, a marker and an accessible selection strip with the
   persisted task (or `No current task`). Clicking the canvas or the sidebar selects the same shared
   agent. The canvas never invents a task title, run result, meeting or work state.
@@ -153,7 +171,14 @@ refresh reaches the scene without a new snapshot.
 - `OfficePreviewPageTests` — the preview route, real persisted snapshot and run evidence, empty
   database, first read failure and paused last-good update.
 - `OfficeAssetManifestTests` — the v2 pack name, credit, file dimensions and SHA-256 for every
-  committed scene sprite.
+  committed scene sprite, the exact PNG inventory (no loose pack files), the six animation strips
+  and their 4–8 fps frame metadata, and the 17 character poses including Offline and Error.
+- `web/test/office-assets.test.mjs` — the runtime sprite list, manifest hashes and every
+  sprite/animation name referenced by `office-pixel.ts`; no raw pack file is committed.
+- `web/test/office-state.test.mjs` — all seven persisted states map to a visible pose, Offline and
+  Error are distinct, and all six idle activities keep their frames.
+- `web/test/office-animation.test.mjs` — stepped frame advance/wrap, 4–8 fps clamping and the
+  reduced-motion first frame.
 - `UiPolishContractTests` — the palette/typography doc, generated CSS tokens, canvas dimensions,
   split hit regions and the `/office` route.
 - `web/test/office-geometry.test.mjs` — real click resolution per pod row (desk, plaque and bubble),

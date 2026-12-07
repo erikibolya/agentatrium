@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
-"""Generate the original AgentAtrium office pixel-art asset pack.
+"""Generate the original AgentAtrium office pixel-art sheet and v1 fallback art.
 
 Every sprite in this script is authored for AgentAtrium and is released under the
 repository's MIT licence. The script is deterministic: running it again produces the
 same files and the same sha256 manifest. No third-party sprite, font or image is read.
 
+The v2 scene uses the purchased Coppercrumb pack for furniture; only `characters.png`
+from this script is part of that scene. Regenerate it through the characters-only path:
+
+    python web/tools/generate-office-assets.py --characters-only
+
+Running the script without a flag still regenerates the legacy v1 sprite set and rewrites
+the v1 manifest. Do not run that against the v2 scene assets: it would overwrite the
+pack-composed files. The default pack loader is `web/tools/import-coppercrumb-assets.py`.
+
 Usage:
-    python web/tools/generate-office-assets.py
+    python web/tools/generate-office-assets.py --characters-only
 """
 
 from __future__ import annotations
@@ -387,7 +396,7 @@ def build_clock() -> Image.Image:
 
 
 # ---------------------------------------------------------------------------
-# Character sheet: 15 poses across, 3 appearance variants down.
+# Character sheet: 17 poses across, 3 appearance variants down.
 # ---------------------------------------------------------------------------
 CELL_W = 32
 CELL_H = 48
@@ -407,6 +416,8 @@ POSES = [
     "window-gaze",
     "walk-a",
     "walk-b",
+    "offline",
+    "error",
 ]
 
 
@@ -533,6 +544,39 @@ def draw_character(d: ImageDraw.ImageDraw, ox: int, oy: int, variant: int, pose:
         b(18, 35, 5, 10, INK)
         b(7, 41, 8, 4, INK)
         b(18, 44, 8, 4, INK)
+    elif pose == "offline":
+        # Slumped shoulders, closed eyes and a grey Zzz. Distinct from every other pose.
+        b(9, 20, 14, 3, (120, 132, 146, 255))
+        b(12, 11, 2, 2, skin)
+        b(18, 11, 2, 2, skin)
+        b(12, 12, 2, 1, INK)
+        b(18, 12, 2, 1, INK)
+        b(14, 16, 4, 1, (120, 132, 146, 255))
+        # Z z z, ascending to the upper right.
+        b(23, 3, 5, 1, (148, 163, 184, 255))
+        b(26, 4, 1, 1, (148, 163, 184, 255))
+        b(25, 5, 1, 1, (148, 163, 184, 255))
+        b(24, 6, 1, 1, (148, 163, 184, 255))
+        b(23, 7, 5, 1, (148, 163, 184, 255))
+        b(27, 9, 4, 1, (148, 163, 184, 255))
+        b(29, 10, 1, 1, (148, 163, 184, 255))
+        b(28, 11, 1, 1, (148, 163, 184, 255))
+        b(27, 12, 4, 1, (148, 163, 184, 255))
+        b(23, 13, 3, 1, (148, 163, 184, 255))
+        b(24, 14, 1, 1, (148, 163, 184, 255))
+        b(23, 15, 3, 1, (148, 163, 184, 255))
+    elif pose == "error":
+        # Hands on the head and a red alert mark. Distinct from the waiting hand.
+        b(4, 12, 4, 12, shirt)
+        b(4, 8, 4, 4, skin)
+        b(24, 12, 4, 12, shirt)
+        b(24, 8, 4, 4, skin)
+        b(12, 11, 2, 2, skin)
+        b(18, 11, 2, 2, skin)
+        b(12, 11, 2, 1, RED)
+        b(18, 11, 2, 1, RED)
+        b(14, 0, 2, 4, RED)
+        b(14, 5, 2, 2, RED)
 
 
 def build_characters() -> Image.Image:
@@ -562,7 +606,24 @@ def save(name: str, image: Image.Image, files: list[dict]) -> None:
 
 
 def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--characters-only",
+        action="store_true",
+        help="Write only characters.png; never touch the v2 pack-composed scene files.",
+    )
+    args = parser.parse_args()
+
     OUT.mkdir(parents=True, exist_ok=True)
+    if args.characters_only:
+        path = OUT / "characters.png"
+        build_characters().save(path, "PNG", optimize=True)
+        print(f"Wrote {path} (characters-only)")
+        print(f"  sha256: {hashlib.sha256(path.read_bytes()).hexdigest()}")
+        return
+
     files: list[dict] = []
 
     save("room-shell.png", build_shell(), files)
