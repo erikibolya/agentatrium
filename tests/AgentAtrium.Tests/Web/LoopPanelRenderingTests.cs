@@ -222,6 +222,23 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task DeployPausedLoop_RendersAReadablePauseReason()
+    {
+        // A deploy pauses loops with PausedForDeploy while the drain runs. The panel must not show
+        // the raw enum name during that transient state.
+        var graph = await SeedLoopAsync(
+            LoopStatus.Paused,
+            LoopStopReason.PausedForDeploy,
+            "Paused for an app deploy by ci-deploy.");
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
+
+        Assert.Contains("Paused for deploy", host.Html);
+        Assert.DoesNotContain("PausedForDeploy", host.Html);
+        Assert.Contains("data-loop-action=\"resume\"", host.Html);
+    }
+
+    [Fact]
     public async Task StartAction_PersistsAndRendersTheReReadRunningState()
     {
         var graph = await SeedLoopAsync(LoopStatus.Stopped, LoopStopReason.StoppedByHuman, "Stopped by human.");

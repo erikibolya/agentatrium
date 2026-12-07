@@ -80,6 +80,13 @@ public static class ProjectLoopActors
 {
     public const string Human = "human";
     public const string Supervisor = "supervisor";
+
+    /// <summary>
+    /// Default actor recorded when a deployment drain does not name one. The drain still records
+    /// the caller's actor (<c>ci-deploy</c>, <c>human</c>); the next app process resumes only loops
+    /// carrying <see cref="LoopStopReason.PausedForDeploy"/>, so a human pause is never overridden.
+    /// </summary>
+    public const string Deploy = "deploy";
     public const string Migration = "migration";
     public const string Seed = "seed";
 }

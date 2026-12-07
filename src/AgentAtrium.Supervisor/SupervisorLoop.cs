@@ -63,7 +63,8 @@ public sealed class SupervisorLoop(
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<SupervisorLoop> logger,
-    SupervisorRunCoordinator? coordinator = null)
+    SupervisorRunCoordinator? coordinator = null,
+    MaintenanceGate? maintenanceGate = null)
 {
     /// <summary>
     /// The shared claim/in-flight coordinator. The worker starts several
@@ -114,6 +115,16 @@ public sealed class SupervisorLoop(
         Guid projectId,
         CancellationToken cancellationToken = default)
     {
+        // A deployment drain closes this gate before it pauses the durable rows. Returning Idle
+        // here is not a stop: the row stays Running and the next process resumes the loop.
+        if (maintenanceGate?.ClaimsBlocked == true)
+        {
+            logger.LogDebug(
+                "Deployment drain active; project {ProjectId} will not claim work.",
+                projectId);
+            return LoopOutcome.Idle;
+        }
+
         // GetOrCreate also repairs a project that has no loop row: the insert is Stopped, so a
         // fresh project is idle until a human starts its loop.
         var loop = await loops.GetOrCreateAsync(projectId, cancellationToken);
@@ -149,6 +160,28 @@ public sealed class SupervisorLoop(
                     projectId,
                     loop.Status);
                 return LoopOutcome.Idle;
+            }
+
+            // The drain can start after this tick passed the first gate check. Re-check under the
+            // claim gate so no claim is registered after the drain closed it.
+            if (maintenanceGate?.ClaimsBlocked == true)
+            {
+                logger.LogDebug(
+                    "Deployment drain became active; project {ProjectId} will not claim work.",
+                    projectId);
+                return LoopOutcome.Idle;
+            }
+
+            // The worker never starts more pipelines than the limit, but a direct caller or a
+            // stale burst can. Returning NoWork here never mistakes a busy pool for an empty queue.
+            if (Coordinator.ActiveCount >= Coordinator.MaxConcurrentRuns)
+            {
+                logger.LogDebug(
+                    "Project {ProjectId} already has {ActiveCount} of {Limit} supervisor pipelines in flight; not claiming another.",
+                    projectId,
+                    Coordinator.ActiveCount,
+                    Coordinator.MaxConcurrentRuns);
+                return LoopOutcome.NoWork;
             }
 
             // Stop gates run for a Running loop, before any work is claimed. A human who paused or

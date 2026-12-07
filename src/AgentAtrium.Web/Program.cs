@@ -80,6 +80,10 @@ app.MapGet("/api/health", () => Results.Ok(new { status = "ok", service = "agent
 // publish these endpoints to the internet before the M5 auth boundary exists.
 app.MapLoopApi();
 
+// The deployment drain is called by the image deployer before a restart and by a new process at
+// startup. It pauses every project loop app-wide and reports the work that is still live.
+app.MapMaintenanceApi();
+
 // The review decision surface follows the same local/LAN rule: no app auth in M3, no public route.
 app.MapReviewApi();
 
