@@ -406,6 +406,55 @@ public sealed class PixelOfficeViewRenderingTests
         Assert.True(host.Js.Module.Disposed);
     }
 
+    [Fact]
+    public async Task OfficeToolbar_HireActionAndRoster_AreRenderedAndReachTheHost()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+        var services = new ServiceCollection();
+        OfficeTestSupport.AddLoopServices(services);
+        services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var hired = false;
+        var view = await renderer.RenderAsync<PixelOfficeView>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Snapshot"] = snapshot,
+                ["SnapshotAt"] = OfficeTestSupport.Now,
+                ["LiveState"] = "live",
+                ["SelectedAgentId"] = snapshot.Agents[0].Id,
+                ["OnHire"] = EventCallback.Factory.Create(this, () => hired = true)
+            }));
+
+        var html = renderer.GetHtml(view.ComponentId);
+
+        // The office is a Hire entry point, not only a place to watch: the toolbar exposes the
+        // action and the accessible roster carries the persisted agents that a hire extends.
+        Assert.Contains("data-office-action=\"hire\"", html);
+        Assert.Contains("Hire agent", html);
+        Assert.Contains("data-testid=\"office-floor-roster\"", html);
+        Assert.Equal(
+            snapshot.Agents.Count,
+            CountOccurrences(html, "data-testid=\"office-desk\""));
+        foreach (var agent in snapshot.Agents)
+        {
+            Assert.Contains($"data-agent-id=\"{agent.Id}\"", html);
+            Assert.Contains(agent.Name, html);
+            Assert.Contains(agent.Role, html);
+        }
+
+        await renderer.Dispatcher.InvokeAsync(() => renderer.DispatchEventAsync(
+            view.ComponentId,
+            "data-office-action",
+            "hire",
+            "onclick",
+            new MouseEventArgs()));
+
+        Assert.True(hired);
+    }
+
     private static int CountOccurrences(string text, string value)
     {
         var count = 0;

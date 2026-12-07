@@ -24,7 +24,8 @@ namespace AgentAtrium.Supervisor;
 /// <para>
 /// There is no global concurrency setting. Hiring an agent raises that role's capacity; the queue
 /// enforces the per-role and per-agent limit atomically, and the worker's pool width is the roster
-/// total. A new hire is therefore usable on the next wake without a process restart.
+/// total. The roster is re-read before every refill and on a short interval while the pool is
+/// busy, so a new hire is usable inside the running pass without a process restart.
 /// </para>
 /// <para>
 /// Lease recovery is independent of the loop. It runs once before the first claim and then on the
@@ -60,6 +61,13 @@ public sealed class SupervisorWorker(
     /// broken work source from spinning the host on an empty roster.
     /// </summary>
     public const int MaxTicksPerWake = 32;
+
+    /// <summary>
+    /// How often a busy pool re-reads the roster between pipeline completions. A hire wakes the
+    /// host loop, but a pass that is already draining a backlog must notice it without waiting for
+    /// the entire backlog, so the wait polls the roster on this short interval.
+    /// </summary>
+    public static readonly TimeSpan CapacityRefreshInterval = TimeSpan.FromSeconds(1);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -146,7 +154,10 @@ public sealed class SupervisorWorker(
     /// <remarks>
     /// Only a <see cref="LoopOutcomeKind.RanTask"/> refills slots. A no-work or idle result is
     /// not a reason to probe the queue again in the same wake; the next poll or control signal
-    /// does that, so an empty queue cannot spin the worker.
+    /// does that, so an empty queue cannot spin the worker. A roster change (a hire) is the other
+    /// reason to refill: the pool re-reads the roster before every refill and on a short refresh
+    /// interval while it waits, so a hire widens the running pass instead of waiting for the next
+    /// wake, which may be the whole backlog away.
     /// </remarks>
     public async Task RunPoolOnceAsync(CancellationToken cancellationToken = default)
     {
@@ -162,6 +173,11 @@ public sealed class SupervisorWorker(
         {
             if (mayStart)
             {
+                // Read the roster again before each refill. A hire can land between two
+                // completions of one pass, and the pool must use the wider roster now rather
+                // than at the end of a pass that may drain the entire backlog first.
+                await RefreshCapacityAsync(cancellationToken);
+
                 var builderBudget = coordinator.Capacity;
 
                 // The wake must be able to fill the whole roster even when it is larger than the
@@ -197,7 +213,16 @@ public sealed class SupervisorWorker(
                 return;
             }
 
-            var completed = await Task.WhenAny(inFlight.Select(pipeline => pipeline.Task));
+            var completion = Task.WhenAny(inFlight.Select(pipeline => pipeline.Task));
+            if (await WaitForCompletionOrCapacityChangeAsync(completion, cancellationToken))
+            {
+                // The roster grew while the pool was busy. Fill the newly opened slot in this
+                // pass instead of waiting for the next wake.
+                mayStart = true;
+                continue;
+            }
+
+            var completed = await completion;
             var finished = inFlight.Single(pipeline => pipeline.Task == completed);
             inFlight.Remove(finished);
             var outcome = await completed;
@@ -223,6 +248,45 @@ public sealed class SupervisorWorker(
 
             mayStart = outcome.Kind == LoopOutcomeKind.RanTask;
         }
+    }
+
+    /// <summary>
+    /// Waits for one pipeline to finish, refreshing the roster while the pool is busy. Returns
+    /// <see langword="true"/> when the capacity changed before the pipeline finished, so the
+    /// caller refills the new slot in the same pass. The refresh runs on the injected clock, so a
+    /// test advances time instead of sleeping. It does not consume <see cref="SupervisorSignal"/>:
+    /// control actions stay for the host loop, which owns the wake.
+    /// </summary>
+    private async Task<bool> WaitForCompletionOrCapacityChangeAsync(
+        Task completion,
+        CancellationToken cancellationToken)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        while (!completion.IsCompleted)
+        {
+            var delay = Task.Delay(CapacityRefreshInterval, time, linked.Token);
+            var completed = await Task.WhenAny(completion, delay);
+            if (completed == completion)
+            {
+                linked.Cancel();
+                await SupervisorSignal.ObserveCancellationAsync(delay);
+                cancellationToken.ThrowIfCancellationRequested();
+                return false;
+            }
+
+            await delay;
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var previous = loop.Coordinator.Capacity;
+            await RefreshCapacityAsync(cancellationToken);
+            if (loop.Coordinator.Capacity != previous)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

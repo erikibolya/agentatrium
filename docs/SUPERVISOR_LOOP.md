@@ -79,12 +79,13 @@ run concurrently with other pipelines.
 
 The pool width is the persisted roster, not a setting:
 
-- `SupervisorWorker` reads the roster on every pool pass through `ISupervisorCapacity`
-  (`RosterSupervisorCapacity` counts the agents of active, non-archived projects) and writes the
-  count to `SupervisorRunCoordinator.SetCapacity`. A hire is therefore usable on the next wake
-  without a process restart; an empty roster is clamped to one slot so the loop can still observe
-  and stop an empty queue. There is no durable concurrency row, no `Supervisor:MaxConcurrentRuns`
-  option and no `/api/loop/settings` endpoint.
+- `SupervisorWorker` reads the roster at the start of every pool pass and before every refill
+  through `ISupervisorCapacity` (`RosterSupervisorCapacity` counts the agents of active,
+  non-archived projects) and writes the count to `SupervisorRunCoordinator.SetCapacity`. While the
+  pool is busy it re-reads the roster on a short refresh interval, so a hire opens the new slot
+  inside the running pass without a process restart; an empty roster is clamped to one slot so the
+  loop can still observe and stop an empty queue. There is no durable concurrency row, no
+  `Supervisor:MaxConcurrentRuns` option and no `/api/loop/settings` endpoint.
 - A wake opens up to the capacity number of builder pipelines, and one extra pipeline only when a
   running project has a due review and no reviewer pipeline is already running. The reviewer
   pipeline is not a builder slot: the worker counts builder pipelines separately, so a finished
@@ -802,9 +803,10 @@ Source: `SupervisorOptions.cs`, `ProjectLoopStore.cs`, `SupervisorLoop.cs`,
 
 ### 5.3 Roster capacity (there is no global concurrency setting)
 
-- Capacity is the number of agents on the active roster, read on every pool pass through
-  `ISupervisorCapacity` and applied to `SupervisorRunCoordinator`. A hire raises the capacity on
-  the next wake without a process restart; deleting/archiving an agent or project lowers it.
+- Capacity is the number of agents on the active roster, read at the start of every pool pass and
+  before every refill through `ISupervisorCapacity` and applied to `SupervisorRunCoordinator`. A
+  busy pool re-reads the roster on a short refresh interval, so a hire raises the capacity inside
+  the running pass without a process restart; deleting/archiving an agent or project lowers it.
 - Within that width the queue is the real limit: a role with N agents allows N concurrent tasks of
   that role, and each agent runs at most one task. The claim joins `Agents` on the task's role,
   rejects a busy agent (`TaskItems.ClaimedAgentId` or an active run), and prefers an idle agent

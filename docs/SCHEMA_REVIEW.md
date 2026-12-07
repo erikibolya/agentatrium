@@ -42,8 +42,9 @@ No schema change is proposed as part of this review. Remediations in §7 are fol
 ## 2. Table and column inventory
 
 The persisted schema contains the tables inventoried below. Migration
-`20261206204523_RosterCapacityAndAgentLook` (after the original review base) drops the
-`SupervisorSettings` singleton and adds `Agents.Avatar` and `TaskItems.ClaimedAgentId`; the
+`20261207120000_RosterCapacityAndAgentLook` (after the original review base and after the task
+budget and maintenance-drain migrations) drops the `SupervisorSettings` singleton and adds
+`Agents.Avatar` and `TaskItems.ClaimedAgentId`; the
 autonomy and maintenance-drain tables added since the review base are not part of this inventory.
 `NOT NULL` / `NULL` and defaults are the physical values from the migrations; "app:" marks a default that exists
 only in the entity initialiser (no database `DEFAULT`), "db-only:" marks a database default that the
@@ -495,9 +496,9 @@ Severity: **blocker** = must not ship, **major** = correctness or operational ri
 
 ### F10 — The SupervisorSettings singleton was removed (closed)
 
-- Evidence: `20261206204523_RosterCapacityAndAgentLook.cs:14-15` drops the table; capacity is now
-  the persisted agent roster (`Agents`, `TaskItems.ClaimedAgentId`), read per pool pass through
-  `ISupervisorCapacity`.
+- Evidence: `20261207120000_RosterCapacityAndAgentLook.cs:14-15` drops the table; capacity is now
+  the persisted agent roster (`Agents`, `TaskItems.ClaimedAgentId`), read at the start of each
+  pool pass and before every refill through `ISupervisorCapacity`.
 - Spec: §10 no longer names a settings table; `ARCHITECTURE.md` and `SUPERVISOR_LOOP.md` describe
   the roster-derived capacity.
 - Detail: the former `Id = 1` singleton and its 1..32 `MaxConcurrentRuns` check are gone, so the

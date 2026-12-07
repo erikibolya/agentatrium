@@ -15,8 +15,8 @@ public interface ISupervisorCapacity
 }
 
 /// <summary>
-/// Reads the roster on every pool pass. A newly hired agent is therefore usable on the next wake,
-/// without a process restart or a global maximum.
+/// Reads the roster at the start of a pool pass and again before every refill. A newly hired agent
+/// is therefore usable inside the running pass, without a process restart or a global maximum.
 /// </summary>
 public sealed class RosterSupervisorCapacity(
     IDbContextFactory<AtriumDbContext> factory) : ISupervisorCapacity
