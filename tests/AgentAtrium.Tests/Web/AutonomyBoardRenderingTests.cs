@@ -1346,6 +1346,7 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
             services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
             services.AddSingleton<IReviewService, StubReviewService>();
             services.AddSingleton<IProjectDirectory>(new EmptyProjectDirectory());
+            services.AddSingleton<ITaskRetryService>(new StubTaskRetryService());
 
             services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
             services.AddSingleton<TimeProvider>(clock);

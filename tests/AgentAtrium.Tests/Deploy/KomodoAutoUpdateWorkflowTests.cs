@@ -3,9 +3,9 @@ using System.Diagnostics;
 namespace AgentAtrium.Tests.Deploy;
 
 /// <summary>
-/// The Komodo trigger is a deployment contract: the image push must happen first, the
-/// hook must be signed, and neither an unconfigured secret nor a Komodo outage may turn
-/// a green publish red. These tests keep the workflow, the script and the runbook aligned.
+/// The Komodo trigger is a deployment contract: the drain runs before the image push, the trigger
+/// runs after it, the hook must be signed, and neither an unconfigured secret nor a Komodo outage
+/// may turn a green publish red. These tests keep the workflow, the script and the runbook aligned.
 /// </summary>
 public sealed class KomodoAutoUpdateWorkflowTests
 {
@@ -14,11 +14,13 @@ public sealed class KomodoAutoUpdateWorkflowTests
     {
         var workflow = ReadRepoFile(".github/workflows/ci.yml");
 
-        var buildAndPush = workflow.IndexOf("name: Build and push", StringComparison.Ordinal);
+        var buildImage = workflow.IndexOf("name: Build image", StringComparison.Ordinal);
+        var pushImage = workflow.IndexOf("name: Push image", StringComparison.Ordinal);
         var trigger = workflow.IndexOf("name: Trigger Komodo auto-update", StringComparison.Ordinal);
 
-        Assert.True(buildAndPush >= 0, "The publish job must build and push the image.");
-        Assert.True(trigger > buildAndPush, "The Komodo trigger must run after the image push.");
+        Assert.True(buildImage >= 0, "The publish job must build the image.");
+        Assert.True(pushImage > buildImage, "The image must be pushed only after a successful build.");
+        Assert.True(trigger > pushImage, "The Komodo trigger must run after the image push.");
 
         var triggerStep = workflow[trigger..];
         Assert.Contains("if: github.ref == 'refs/heads/dev'", triggerStep);
@@ -44,7 +46,7 @@ public sealed class KomodoAutoUpdateWorkflowTests
     }
 
     [Fact]
-    public void TriggerScript_IsSignedAndFailsOpen()
+    public void TriggerScript_IsSignedAndFailsClosedOnTheDrainGate()
     {
         var script = ReadRepoFile("deploy/komodo/trigger-auto-update.sh");
 
@@ -53,9 +55,11 @@ public sealed class KomodoAutoUpdateWorkflowTests
         Assert.Contains("--self-test", script);
         Assert.Contains("KOMODO_AUTO_UPDATE_ENABLED", script);
         Assert.Contains("::warning::", script);
+        Assert.Contains("::error::", script);
         Assert.Contains("15-minute", script);
         Assert.Contains("2??)", script);
         Assert.Contains("exit 0", script);
+        Assert.Contains("exit 1", script);
     }
 
     [Fact]

@@ -41,7 +41,8 @@ public sealed class AutonomySessionRunner(
     IOptions<SupervisorOptions> supervisorOptions,
     IOptions<AutonomyOptions> autonomyOptions,
     TimeProvider time,
-    ILogger<AutonomySessionRunner> logger)
+    ILogger<AutonomySessionRunner> logger,
+    MaintenanceGate? maintenanceGate = null)
 {
     private static readonly RunStatus[] TerminalRunStatuses =
     [
@@ -80,6 +81,13 @@ public sealed class AutonomySessionRunner(
     /// </summary>
     public async Task<AutonomyTickResult> TickAsync(CancellationToken cancellationToken = default)
     {
+        // A deployment drain blocks new proposals as well as new claims. Existing sessions stay
+        // durable and are advanced by the next process; none is dropped by this check.
+        if (maintenanceGate?.ClaimsBlocked == true)
+        {
+            return new AutonomyTickResult(0, 0);
+        }
+
         await _gate.WaitAsync(cancellationToken);
         try
         {

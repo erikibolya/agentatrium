@@ -11,27 +11,40 @@ the purchased **Cozy Office & Workplace** pack by Coppercrumb and credited in
 hashes are in [OFFICE_ASSETS.md](OFFICE_ASSETS.md) and [ASSET_LICENCES.md](ASSET_LICENCES.md). The
 meeting room is decoration; see [MEETING.md](MEETING.md).
 
+The first floor's coordinates are frozen in [OFFICE_LAYOUT.md](OFFICE_LAYOUT.md): the 1440 x 810
+canvas, the six desk slots, the meeting room, the shared approval desk for the human review gate,
+the status rings, the hit targets, the responsive/accessibility rules and the tests that pin them.
+Where an older document disagrees with it about geometry, the layout contract wins for the
+implemented floor; the one-desk-per-agent invariant in
+[OFFICE_V2_SPEC.md](OFFICE_V2_SPEC.md) section 4.1 always wins over a layout wording.
+
 ## Components
 
 - `Components/Pages/Home.razor` — owns the board/office mode, `IDashboardService` reads, the
   `PeriodicTimer`, the last-good snapshot, `live|paused|unknown` read state and shared selection.
-  In office mode the board's project and run-detail sidebars are hidden and `PixelOfficeView`
-  fills the space under the app header.
-- `Components/Office/PixelOfficeView.razor` — canvas host, lifecycle bridge, bottom toolbar, the
-  accessible desk roster, the decoration legend and the office sidebar. Parameters: `Snapshot`,
-  `SnapshotAt`, `LiveState`, `ProjectId`, `SelectedAgentId`, `OnSelectAgent`, `OnBackToBoard`.
-- `Components/Office/OfficeSidebar.razor` — dark floor sidebar with the read-state badge, counts,
-  agents, project, latest tasks with persisted run evidence, system cards and `LoopPanel`.
-- `Components/Office/OfficeDisplay.cs` — labels and Tailwind tones shared by the sidebar.
+  Board and Office render the same `ProjectPanel` on the left; in office mode only the board and
+  run-detail sidebars are hidden and `PixelOfficeView` fills the rest under the shared header.
+- `Components/Dashboard/ProjectPanel.razor` — the one left project/team/loop panel (320 px):
+  project card with the honest read-state badge, the team list with shared agent selection, the
+  real `LoopPanel` and the OpenCode card. Board and Office render this same component.
+- `Components/Layout/AppHeader.razor` — the one fixed-height header used by Board, Office, Runs and
+  the run detail: brand, `AppNavigation`, project switcher, GitHub and account block.
+- `Components/Office/PixelOfficeView.razor` — canvas host, lifecycle bridge, bottom toolbar
+  (Fit, zoom and live state), the accessible desk roster and the decoration legend. It is
+  canvas-only; it owns no project panel and no navigation links. Parameters: `Snapshot`,
+  `SnapshotAt`, `LiveState`, `SelectedAgentId`, `OnSelectAgent`.
+- `Components/Office/OfficeDisplay.cs` — labels and Tailwind tones shared by the panel, toolbar,
+  desk and preview.
 - `Components/Office/OfficeFloor.cs` — deterministic floor model: one desk per agent, desk grid
   row/column, state pose and the seeded idle plan.
 - `Components/Office/DeskView.razor` — the live desk close-up for one persisted agent.
-- `Components/Pages/OfficePreview.razor` — `/office-preview`, the same `PixelOfficeView` and the
-  same read contract: first-failure screen, empty database screen, paused last-good snapshot.
+- `Components/Pages/OfficePreview.razor` — `/office-preview`, the same `PixelOfficeView`, the same
+  `AppHeader` with a `Preview` badge, the same shared left project panel and the same read
+  contract: first-failure screen, empty database screen, paused last-good snapshot.
 - `Components/Pages/OfficePage.razor` — `/office`, the shared navigation entry point. It renders
   `Home` with `InitialView="office"`; there is still one board/office implementation.
-- `Components/Layout/AppNavigation.razor` — Board / Office / Runs on every page. On Home the first
-  two switch in place; on the runs pages they link to `/` and `/office`.
+- `Components/Layout/AppNavigation.razor` — Board / Office / Runs on every page. It always renders
+  the same anchors; on Home, Board and Office prevent the default navigation and switch in place.
 - `web/src/office-pixel.ts` — asset scene, sprites, camera, input and JS payload consumption.
   Bundled by `npm run build:js` to `wwwroot/js/office-pixel.js`.
 - `web/src/office-idle.ts` — presentation-only idle slot selection and activity/sprite mapping.
@@ -63,8 +76,8 @@ slot is `{ id, label }`. It exists only for agents whose persisted state is `Idl
 derived from the stable agent id, the persisted state and the persisted `StateChangedAt` epoch; it
 is presentation-only and never changes a task, run, meeting or agent state.
 
-No run history, fake activity or demo data enters the canvas. The HTML sidebar renders run
-evidence separately from `TaskCard.LatestRun`.
+No run history, fake activity or demo data enters the canvas. Persisted run evidence lives on the
+board detail sidebar, the office left panel's OpenCode card and `/runs/{id}`, never on the canvas.
 
 ## Scene and behaviour
 
@@ -76,8 +89,9 @@ evidence separately from `TaskCard.LatestRun`.
 - The scene contains a lounge (bookshelf, sofa, coffee table, plant), a kitchen (counter, coffee
   machine, fridge, vending machine, water cooler), a recreation corner with a table-tennis table,
   a meeting room and plants. The meeting room is visibly labelled
-  `MEETING · DECORATION`, with a `Meeting room · decoration` legend in the view chrome and an
-  accessible decoration note.
+  `MEETING · DECORATION`, with the required legend `Rooms are decoration. Coordination happens in
+  tasks and review.` in the view chrome and an accessible decoration note. The room has no hit
+  target and never becomes a meeting record.
 - **Exactly one desk per agent, no empty desks.** Desks are ordered by `AgentCard.DeskIndex` and
   laid out in up to four columns; the grid wraps into another row as the roster grows (8 agents =
   2 rows, 12 agents = 3 rows). There is no decorative empty desk row and no `OPEN DESK` card.
@@ -95,8 +109,30 @@ evidence separately from `TaskCard.LatestRun`.
   Idle characters leave the desk to animate these presentation-only actions; the desk, name plaque
   and state chip remain in place.
 - Selected agents get a pulsing lime ring, a marker and an accessible selection strip with the
-  persisted task (or `No current task`). Clicking the canvas or the sidebar selects the same shared
-  agent. The canvas never invents a task title, run result, meeting or work state.
+  persisted task (or `No current task`). Clicking the canvas or the shared left team panel selects
+  the same agent. The canvas never invents a task title, run result, meeting or work state.
+- **Approval desk.** The bottom-right review nook carries the shared human review gate, not an
+  agent desk. Its only source is `Snapshot.Tasks.Count(Status == Review)` from the same snapshot as
+  the board; the copy is `{N} in review` above zero, `No tasks in review.` at zero, and the exact
+  paused/offline/no-read variants. The desk is anchored 32 px below the grown desk field
+  (`y = max(680, deskFieldBottom + 32)`) and the world height grows to `max(810, y + 130)`, so a
+  third or fourth desk row pushes it down instead of drawing over it. A click or `Enter` selects
+  the desk and offers `Open board review`; it never approves, rejects, merges, writes or
+  auto-selects a task. The canvas hides the numeral when no read has completed.
+- **State rings.** Every persisted `AgentState` has one documented ring around the character and
+  one chip label/glyph: Offline is a dashed grey ring, Idle a low-alpha grey ring, Thinking violet
+  with three staggered dots, Working lime, WaitingForApproval amber with a 2 s double-line pulse,
+  Error a 1 px/50% outer plus 2 px inner line with one 300 ms entry flash, and Done green with one
+  400 ms check draw. The lime selection ring is drawn last and stays on top; reduced motion freezes
+  every pulse, flash and check at its resting frame. The chip label, glyph, pose and DOM state word
+  always carry the state, so it is never colour-only.
+- **Hit targets.** Desk, plaque, chip, character and selected bubble are separate half-open,
+  layer-ordered rects; the plaque wins over a lower-row character, and the approval desk wins over
+  anything behind it. The meeting room and unused seats have no target.
+- **Type floor.** The 1440 x 810 floor is a spatial overview. The v1 12 px canvas-type floor was
+  retired with the shorter 26 px design font; at the 1024 fit the 10 px plaque type is about 6 px.
+  The `sr-only` roster and the shared left panel are the readable text surface, per
+  `OFFICE_LAYOUT.md` 6.1.
 - Wheel zoom, drag pan, Fit, +/− and resize are handled by the module. The canvas starts fitted.
 
 ## Real data only
@@ -105,21 +141,20 @@ The office reads the same `DashboardSnapshot` as the board and shows:
 
 - project name, branch, path and task counts;
 - agent names, roles, initials, colours, desks, states and current tasks;
-- latest tasks with their newest persisted `TaskCard.LatestRun`: run status, attempt, verify badge
-  (`verified` / `verify failed` / `no verify`), branch, short commit, failure reason and a link to
-  `/runs/{id}`;
+- latest tasks with their newest persisted `TaskCard.LatestRun` on the board detail sidebar and
+  `/runs/{id}`: run status, attempt, verify badge (`verified` / `verify failed` / `no verify`),
+  branch, short commit, failure reason and a link to the run page;
 - OpenCode health, message and active session count;
-- supervisor in-memory status, last tick and active task;
-- the real `LoopPanel` Start/Pause/Resume/Stop, queue depth and persisted loop state.
+- supervisor in-memory status and the real `LoopPanel` Start/Pause/Resume/Stop, queue depth and
+  persisted loop state.
 
-The sidebar's **Activity** section is the latest persisted task/run evidence, not a generated event
-feed. It shows the newest four tasks and their `TaskCard.LatestRun` rows (verify state, attempt,
-status, branch, commit, review/decision and failure reason).
+The shared left panel shows the project card, team, supervisor and OpenCode. The office body has no
+second feed, no leaderboard, meetings feed, chat, standup or invented activity.
 
 There is no demo fallback. `IDashboardService` returns `null` for an empty database, throws for a
 failed read, and never substitutes rows. A task without a run says `No run yet`. Empty agents,
-tasks and project states are explicit. The sidebar has no leaderboard, meetings feed, chat,
-standup, achievements or invented activity.
+tasks and project states are explicit. The office and its panel have no leaderboard, meetings feed,
+chat, standup, achievements or invented activity.
 
 ## Live and paused
 
@@ -130,28 +165,40 @@ standup, achievements or invented activity.
   banner;
 - `unknown` before any successful read or for an empty database.
 
-The toolbar badge, sidebar badge and canvas wall sign all use that state. A paused board never
-claims Live. The component also updates the canvas when only `LiveState` changes, so a failed
-refresh reaches the scene without a new snapshot.
+The shared left panel badge, the canvas toolbar badge and the canvas wall sign all use that state.
+A paused board never claims Live. The component also updates the canvas when only `LiveState`
+changes, so a failed refresh reaches the scene without a new snapshot.
 
 ## Testing
 
-- `HomeLiveRenderingTests` — office full-bleed, board sidebars hidden, shared canvas selection,
-  paused state reaching the canvas and the office refresh preserving the board selection.
+- `HomeLiveRenderingTests` — office full-bleed with the shared left panel, board sidebars hidden,
+  shared canvas selection, paused state reaching the canvas and the office refresh preserving the
+  board selection.
+- `ShellLayoutRenderingTests` — Board and Office render the identical left panel, the office has no
+  right project panel, the header markup/geometry is identical on Board/Office/Runs/run detail and
+  switching views does not move the header or project controls.
 - `PixelOfficeViewRenderingTests` — one init with the payload/live state, update on snapshot or
   live-state changes, `setSelection`, JSInvokable click, zoom/Fit/back callback, destroy on dispose,
   one desk per agent for 0/1/8/12 agents, no empty desks, ordered wrapping rows, full name/role in
   the roster, deterministic idle plans, idle reset on state epoch, paired table tennis only with a
   second idle agent, solo activities, non-idle agents at their desks with persisted state, no
   invented task/run/meeting payload, and the meeting decoration label.
+- `ApprovalDeskRenderingTests` — the approval desk is not an agent desk for 0/1/6/12 agents, the
+  six-agent floor renders six desks plus one approval desk and the meeting record, the review count
+  is `Review` tasks only (0 and 3), the exact empty/paused/offline/no-read copy, the no-read payload
+  hides the numeral, and the click selects and opens the board without writing.
+- `OfficeRingContractTests` — every `AgentState` has its documented ring, chip label and glyph, the
+  ring legend renders in the shared left panel, and the lime selection ring stays on top.
+- `web/test/office-geometry.test.mjs` — the six slot rectangles, the plaque/character/desk hit
+  order, the 12-agent approval-desk growth and disjoint hits at 1024/1440, the non-clickable
+  meeting room and empty seats, the bubble suppression, the seven ring contracts including the
+  Error flash and Done check, the shared one-shot/pulse helpers the renderer actually calls, and
+  the documented retirement of the 12 px canvas type floor.
 - `HomeDeskNavigationTests`, `DeskTranscriptServiceTests`, `DeskTranscriptClientTests` and
   `DeskViewRenderingTests` — the live desk navigation, persisted session read, transcript
   projection, honest offline/error/no-run/no-session states and bounded polling.
-- `OfficeSidebarRenderingTests` — real counts, agents, project, latest run evidence and links,
-  verify/failure states, selected highlight and callback, the shared card/type language, paused and
-  empty states, no invented sections.
-- `OfficePreviewPageTests` — the preview route, real persisted snapshot and run evidence, empty
-  database, first read failure and paused last-good update.
+- `OfficePreviewPageTests` — the preview route, the canvas-only office body, empty database, first
+  read failure and paused last-good update.
 - `OfficeAssetManifestTests` — the v2 pack name, credit, file dimensions and SHA-256 for every
   committed scene sprite.
 - `UiPolishContractTests` — the palette/typography doc, generated CSS tokens, canvas dimensions,
@@ -166,17 +213,19 @@ dependency. CI verifies `wwwroot/app.css` and `wwwroot/js/office-pixel.js` exist
 
 - The floor draws every agent in the roster and wraps into more rows. Very large rosters will
   eventually shrink the fitted scene; a paged/zoomed overflow view is a later improvement.
-- The sidebar is hidden below the `lg` breakpoint; the canvas and toolbar remain.
+- The shared left panel is hidden below the `lg` breakpoint; the canvas, toolbar and the
+  `LoopPanelDrawer` doorway remain.
 - The 16:9 scene is pillarboxed on wider viewports (height-constrained with side margins);
   taller/narrower viewports letterbox it vertically.
-- Run evidence in the sidebar is a compact projection; the full timeline remains at `/runs/{id}`.
+- Run evidence lives on the board detail sidebar, the left panel's OpenCode card and `/runs/{id}`;
+  the office body is canvas-only.
 - Visual regression coverage for the canvas is still planned; the asset generator and payload
   assertions keep the current scene deterministic.
 
 ## Desk close-up
 
-Clicking a `Working` agent (canvas or sidebar) switches `Home` to `DeskView` for that same persisted
-agent. The app header, project context and the same `DashboardSnapshot` stay in place; the back
+Clicking a `Working` agent (canvas or shared team list) switches `Home` to `DeskView` for that same
+persisted agent. The app header, project context and the same `DashboardSnapshot` stay in place; the back
 button returns to the office with the shared selection intact.
 
 `DeskView` reads `IDeskTranscriptService`, which selects the agent's newest active persisted `Run`

@@ -400,6 +400,7 @@ public sealed class ProjectSettingsService(
             ? await db.Projects.AsNoTracking().SingleOrDefaultAsync(row => row.Id == id, cancellationToken)
             : await db.Projects
                 .AsNoTracking()
+                .Where(row => row.ArchivedAt == null)
                 .OrderBy(row => row.CreatedAt)
                 .ThenBy(row => row.Id)
                 .FirstOrDefaultAsync(cancellationToken);
@@ -484,7 +485,8 @@ public sealed class ProjectSettingsService(
                 role.PermissionsJson,
                 agentCounts.GetValueOrDefault(role.Id))).ToArray(),
             project.DefaultWorkerId,
-            workerOptions);
+            workerOptions,
+            project.ArchivedAt);
     }
 
     private static ProjectSettingsResult Failure(string message) => new(null, message);

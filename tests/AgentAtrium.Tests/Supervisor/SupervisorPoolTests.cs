@@ -13,8 +13,10 @@ namespace AgentAtrium.Tests.Supervisor;
 /// <summary>
 /// The bounded supervisor pool. A blocking executor proves that limit 2 lets two distinct ready
 /// tasks into the pipeline at once, limit 1 serialises them, the in-flight count never exceeds the
-/// limit, each task is claimed once with one review, and a QueueEmpty stop is never written while
-/// a pipeline is still in flight. The worker reads the durable limit on each pool pass.
+/// limit, each task is claimed once, and a QueueEmpty stop is never written while a pipeline is
+/// still in flight. Reviewer sessions are serialized by the reserved lane and the rest are drained
+/// by the review scheduler (covered in <see cref="SupervisorLoopTests"/>). The worker reads the
+/// durable limit on each pool pass.
 /// </summary>
 [Collection(DatabaseCollection.Name)]
 public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
@@ -36,7 +38,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         var state = new SupervisorState(time);
         var executor = new GatedRunExecutor();
         var lifecycle = new RecordingRunLifecycle { Result = ReviewPending() };
-        var review = new RecordingReviewGate();
+        var review = new BlockingReviewGate();
         var worker = CreateWorker(
             state,
             time,
@@ -70,19 +72,15 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         }
 
         executor.ReleaseAll();
+        await review.Started.WaitAsync(WaitTimeout);
+        Assert.Equal(1, review.Calls);
+
+        // The first reviewer holds the only reviewer lane; a second session cannot start while it
+        // is in flight. Releasing it lets the pool finish.
+        review.Complete();
         await pool.WaitAsync(WaitTimeout);
 
         Assert.Equal(2, executor.Claims.Count);
-        Assert.Equal(2, review.Calls.Count);
-        Assert.Equal(
-            2,
-            review.Calls.Select(call => call.RunId).Distinct().Count());
-        Assert.All(review.Calls, call => Assert.NotNull(call.RunId));
-
-        // The fake outcomes carry the per-task worktree the real executor would persist.
-        Assert.Equal(
-            2,
-            review.Calls.Select(call => call.Outcome.WorktreePath).Distinct().Count());
     }
 
     [Fact]
@@ -98,7 +96,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
         var executor = new GatedRunExecutor();
         var lifecycle = new RecordingRunLifecycle { Result = ReviewPending() };
-        var review = new RecordingReviewGate();
+        var review = new BlockingReviewGate();
         var worker = CreateWorker(
             state,
             time,
@@ -135,11 +133,48 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         }
 
         executor.ReleaseAll();
+        await review.Started.WaitAsync(WaitTimeout);
+        Assert.Equal(1, review.Calls);
+        review.Complete();
         await pool.WaitAsync(WaitTimeout);
 
-        Assert.Equal(2, review.Calls.Count);
-        Assert.Equal(2, review.Calls.Select(call => call.Outcome.WorktreePath).Distinct().Count());
         Assert.Equal(2, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task LimitTwo_WithAReviewCandidate_StartsTheReviewerWhileBothBuildersRun()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Running);
+        await AddReadyTasksAsync(graph, count: 2);
+        await AddReviewTaskAsync(graph);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId, MaxConcurrentRuns = 2 };
+        var factory = Database.CreateFactory();
+        var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
+        var executor = new GatedRunExecutor();
+        var lifecycle = new RecordingRunLifecycle { Result = ReviewPending() };
+        var review = new BlockingReviewGate();
+        var worker = CreateWorker(
+            state,
+            time,
+            new QueueWorkSource(queue, Options.Create(options)),
+            executor,
+            lifecycle,
+            review,
+            options);
+
+        var pool = worker.RunPoolOnceAsync();
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        await review.Started.WaitAsync(WaitTimeout);
+
+        Assert.Equal(2, executor.Claims.Count);
+        Assert.Equal(1, review.Calls);
+
+        executor.ReleaseAll();
+        review.Complete();
+        await pool.WaitAsync(WaitTimeout);
     }
 
     [Fact]
@@ -224,8 +259,6 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
 
         Assert.True(executor.MaxConcurrent <= 2);
         Assert.Equal(3, lifecycle.Calls.Count);
-        Assert.Equal(3, review.Calls.Count);
-        Assert.Equal(3, review.Calls.Select(call => call.RunId).Distinct().Count());
         Assert.Equal(3, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
     }
 
@@ -428,6 +461,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             new SupervisorSignal(time),
             events,
             factory,
+            new AgentStateReconciler(factory, time, NullLogger<AgentStateReconciler>.Instance),
             supervisorOptions,
             time,
             NullLogger<SupervisorWorker>.Instance,
@@ -503,6 +537,37 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         db.TaskItems.AddRange(tasks);
         await db.SaveChangesAsync();
         return tasks;
+    }
+
+    private async Task AddReviewTaskAsync(TaskGraph graph)
+    {
+        await using var db = Database.CreateDbContext();
+        var task = new TaskItem
+        {
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            Title = "review-pool",
+            Description = "pool review test",
+            AcceptanceCriteria = "pool review test",
+            Status = WorkItemStatus.Review,
+            Attempts = 1,
+            MaxAttempts = 3,
+            AvailableAt = Now.AddMinutes(-5),
+            CreatedAt = Now.AddMinutes(-5)
+        };
+        db.TaskItems.Add(task);
+        await db.SaveChangesAsync();
+
+        db.Runs.Add(new Run
+        {
+            TaskId = task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Succeeded,
+            Attempt = 1,
+            StartedAt = Now.AddMinutes(-10),
+            EndedAt = Now.AddMinutes(-9)
+        });
+        await db.SaveChangesAsync();
     }
 
     private sealed class SwitchableWorkSource : IWorkSource

@@ -18,7 +18,11 @@ public sealed record ProjectSettingsView(
     IReadOnlyList<AgentSettingsView> Agents,
     IReadOnlyList<RoleSettingsView> Roles,
     Guid? DefaultWorkerId = null,
-    IReadOnlyList<WorkerOption>? Workers = null);
+    IReadOnlyList<WorkerOption>? Workers = null,
+    DateTimeOffset? ArchivedAt = null)
+{
+    public bool IsArchived => ArchivedAt is not null;
+}
 
 /// <summary>One agent attached to the project.</summary>
 public sealed record AgentSettingsView(

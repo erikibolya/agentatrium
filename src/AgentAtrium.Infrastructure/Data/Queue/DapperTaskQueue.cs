@@ -657,13 +657,11 @@ public sealed class DapperTaskQueue(
                     // can leave the start state behind. The latest run may already be terminal
                     // (Failed/TimedOut/Cancelled) when the process died before the lifecycle ran,
                     // so its agent is part of the reset set even though no new run was failed here.
-                    // Recovery owns the task's final decision and returns every recovered agent to
-                    // the matching terminal state: Idle for a retry, Error for a block. The
-                    // NOT EXISTS guard leaves an agent that is still running another active run
-                    // untouched.
-                    var recoveredState = infrastructureExhausted
-                        ? AgentState.Error
-                        : AgentState.Idle;
+                    // Recovery owns the task's final decision; the agent returns to Idle because
+                    // the run is over. A blocked task keeps its stop reason on the task row, not on
+                    // the agent. The NOT EXISTS guard leaves an agent that is still running another
+                    // active run untouched.
+                    var recoveredState = AgentState.Idle;
 
                     var agentIds = failedRuns
                         .Select(run => run.AgentInstanceId)
@@ -777,6 +775,7 @@ public sealed class DapperTaskQueue(
         public DateTime LeaseUntil { get; set; }
         public string? StopReason { get; set; }
         public string? StopDetail { get; set; }
+        public decimal? BudgetUsd { get; set; }
         public string? WorkScope { get; set; }
         public Guid? AutonomySessionId { get; set; }
         public Guid? AutonomyProposalId { get; set; }
@@ -804,6 +803,7 @@ public sealed class DapperTaskQueue(
             LeaseUntil = AsUtc(LeaseUntil),
             StopReason = StopReason is null ? null : Enum.Parse<TaskStopReason>(StopReason),
             StopDetail = StopDetail,
+            BudgetUsd = BudgetUsd,
             WorkScope = WorkScope,
             AutonomySessionId = AutonomySessionId,
             AutonomyProposalId = AutonomyProposalId,
