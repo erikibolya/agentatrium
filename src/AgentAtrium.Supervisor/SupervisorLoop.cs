@@ -744,6 +744,16 @@ public sealed class SupervisorLoop(
     }
 
     /// <summary>
+    /// Whether the project has a review the policy could advance now. The worker uses this to
+    /// reserve one extra pipeline for the reviewer beside a full builder pool; the actual gate
+    /// still reserves the single reviewer slot atomically.
+    /// </summary>
+    public async Task<bool> HasDueReviewAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        await FindReviewToAdvanceAsync(projectId, cancellationToken) is not null;
+
+    /// <summary>
     /// Finds the next Review task the policy can advance: a missing reviewer verdict (crash
     /// recovery), a reviewer reject/error with no decision (automatic retry), or a reviewer-approved
     /// run in an autonomous project (automatic merge). Approved work in a human project is left for
