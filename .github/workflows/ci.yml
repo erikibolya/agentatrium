@@ -116,10 +116,10 @@ jobs:
             type=raw,value=stable,enable=${{ github.ref == 'refs/heads/main' }}
 
       # The drain must run BEFORE the image is published. A denied or timed-out drain fails this
-      # step, so Build and push is skipped and GHCR keeps the previous dev image. The scheduled
-      # Komodo Global Auto Update then has no new digest to pull and cannot restart the app
-      # mid-run. Draining after the push (the old ordering) would leave that same image in GHCR,
-      # and the schedule would perform the very restart the drain refused. See
+      # step, so neither the build nor the push starts and GHCR keeps the previous dev image. The
+      # scheduled Komodo Global Auto Update then has no new digest to pull and cannot restart the
+      # app mid-run. Draining after the push (the old ordering) would leave that same image in
+      # GHCR, and the schedule would perform the very restart the drain refused. See
       # deploy/komodo/drain-before-deploy.md.
       - name: Drain active Atrium work before publishing
         if: github.ref == 'refs/heads/dev'
@@ -132,16 +132,42 @@ jobs:
           ATRIUM_MAINTENANCE_ACTOR: ci-deploy
         run: bash deploy/komodo/atrium-maintenance.sh drain
 
-      - name: Build and push
-        id: push
+      # Build without pushing. A build failure is unambiguous: nothing was written to GHCR, so the
+      # cleanup below may safely release the drain. Keeping the push in its own step matters for
+      # the opposite case: a push that fails may already have updated the tag, and that outcome
+      # must not be treated as "no image was published".
+      - name: Build image
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
-          push: true
+          push: false
+          load: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # Only a successful push allows the Komodo trigger. The tag is the deployment unit, so the
+      # loop pushes every metadata tag and fails on the first error; a partial push is treated as
+      # an unknown publish outcome by the cleanup steps below.
+      - name: Push image
+        id: push
+        shell: bash
+        run: |
+          set -euo pipefail
+          pushed=0
+          while IFS= read -r tag; do
+            if [ -n "$tag" ]; then
+              echo "Pushing $tag"
+              docker push "$tag"
+              pushed=$((pushed + 1))
+            fi
+          done <<< "${{ steps.meta.outputs.tags }}"
+          if [ "$pushed" -eq 0 ]; then
+            echo "::error::No image tags were produced; refusing to report a successful publish."
+            exit 1
+          fi
 
       # Best-effort and dev-only: the image is already in GHCR, so a slow or unavailable Komodo
       # must never fail the publish. The drain already ran above and the loops are paused; the
@@ -167,13 +193,13 @@ jobs:
             {"ref":"${{ github.ref }}","repository":"${{ github.repository }}","after":"${{ github.sha }}","source":"github-actions"}
         run: bash deploy/komodo/trigger-auto-update.sh
 
-      # No image was published (the drain denied, the build failed, or another step failed before
-      # Build and push). Nothing new exists for the schedule to pull, so releasing the drain and
-      # resuming the loops is safe. `finish` only aborts a still-paused drain and is a no-op when
-      # the drain is already Aborted/Resumed/Idle. If the whole job is cancelled before this step
-      # can run, run `atrium-maintenance.sh abort` manually; see the runbook.
+      # No image was published: the drain denied, the build failed, or another step failed before
+      # the Push image step started. Nothing new exists for the schedule to pull, so releasing the
+      # drain and resuming the loops is safe. `steps.push.outcome` is only `skipped` when the push
+      # step never started; a failed or cancelled push is handled by the warning step below.
+      # `finish` only aborts a still-paused drain and is a no-op when it is Aborted/Resumed/Idle.
       - name: Release the drain when no image was published
-        if: always() && github.ref == 'refs/heads/dev' && steps.push.outcome != 'success'
+        if: always() && github.ref == 'refs/heads/dev' && steps.push.outcome == 'skipped'
         continue-on-error: true
         shell: bash
         env:
@@ -181,3 +207,18 @@ jobs:
           ATRIUM_MAINTENANCE_ENABLED: ${{ vars.ATRIUM_MAINTENANCE_ENABLED }}
           ATRIUM_MAINTENANCE_ACTOR: ci-deploy
         run: bash deploy/komodo/atrium-maintenance.sh finish
+
+      # A failed or cancelled push may already have updated the tag. That is not proof of "no image
+      # was published", so the drain must stay paused until a human or the scheduled deploy resolves
+      # it. Resuming here would let the 15-minute schedule restart the app mid-run. The job is
+      # already red; this step only makes the required next action explicit.
+      - name: Keep the drain paused after an unknown publish outcome
+        if: >-
+          always() && github.ref == 'refs/heads/dev' &&
+          (steps.push.outcome == 'failure' || steps.push.outcome == 'cancelled')
+        continue-on-error: true
+        shell: bash
+        run: |
+          echo "::error::The image push did not finish cleanly; the dev tag may already point at the new image."
+          echo "::error::The Atrium drain stays PAUSED so no restart can interrupt a live run."
+          echo "Verify the dev digest, then deploy (the new app resumes the loops) or run deploy/komodo/atrium-maintenance.sh abort only if the tag was not updated."

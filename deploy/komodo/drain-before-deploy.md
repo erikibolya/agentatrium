@@ -19,13 +19,17 @@ mid-run anyway.
 `.github/workflows/ci.yml` therefore runs the steps in this order for a push to `dev`:
 
 1. **Drain active Atrium work before publishing** — mandatory; a non-zero exit fails `publish-image`.
-2. **Build and push** — skipped when the drain is not `Ready`, so no new digest exists.
-3. **Trigger Komodo auto-update** — sends the signed webhook after the publish and waits for the
+2. **Build image** — builds into the runner, without pushing. A failure here is provably "no image".
+3. **Push image** — skipped when the drain is not `Ready` or the build failed, so no new digest
+   exists. A failed push may already have updated the tag, so it is treated as an unknown outcome.
+4. **Trigger Komodo auto-update** — sends the signed webhook after the publish and waits for the
    new process to report `Resumed`.
-4. **Release the drain when no image was published** (`if: always()` and `steps.push.outcome !=
-   'success'`) — aborts the drain and resumes the loops, because nothing new can be pulled.
+5. **Release the drain when no image was published** (`if: always()` and `steps.push.outcome ==
+   'skipped'`) — aborts the drain and resumes the loops, because the push never started. A failed or
+   cancelled push (`steps.push.outcome == 'failure' | 'cancelled'`) instead leaves the drain paused
+   and prints the next action: the tag may already point at the new image.
 
-If the webhook in step 3 fails after a successful publish, the drain is **not** aborted: the image
+If the webhook in step 4 fails after a successful publish, the drain is **not** aborted: the image
 exists, and aborting would let the schedule restart mid-run. The loops stay paused until the
 scheduled deploy (or a manual deploy) starts the new app, which resumes them at startup. That is the
 honest "waiting for the deploy outcome" state.
@@ -95,7 +99,10 @@ other's drain rows; do not scale the app horizontally without adding an instance
   drain records `TimedOut` with the remaining run/review identifiers and leaves every loop paused.
 - Before the image publish, a `TimedOut` drain is a denial: `atrium-maintenance.sh drain` prints the
   remaining work, calls `POST /api/maintenance/abort` (which resumes the loops) and exits `3`. The
-  `publish-image` job fails, `Build and push` never runs, and no new image exists.
+  `publish-image` job fails, the build and push steps never run, and no new image exists.
+- A **failed or cancelled push** is not proof that the tag was not updated. The drain stays paused
+  and the workflow prints the next action. Verify the `dev` digest, then deploy (the new app
+  resumes) or run `atrium-maintenance.sh abort` only if the tag still points at the previous image.
 - After a successful publish, nothing aborts the drain automatically. If the webhook is lost, the
   loops stay paused until the scheduled deploy (or a manual deploy) restarts the app and the new
   process resumes them. If no deploy will happen, run `atrium-maintenance.sh abort` yourself.
@@ -141,6 +148,12 @@ script warns that a restart can lose a live agent turn. Do not use it in normal 
 | `ATRIUM_MAINTENANCE_ENABLED` | repository **variable** | `false` disables the gate. Bootstrap only. |
 | `KOMODO_AUTO_UPDATE_WEBHOOK_URL` / `_SECRET` | GitHub Actions **secrets** | The signed Komodo trigger. |
 
+The runner must be able to reach `ATRIUM_MAINTENANCE_URL`. The maintenance API is unauthenticated,
+so do not expose it to the public internet: use a self-hosted runner on the same LAN/VPN as the app,
+or run the gate from a Holly/Komodo procedure through `gated-deploy.sh`. A GitHub-hosted runner
+cannot reach a LAN-only URL; in that setup the drain step fails closed and no image is published
+until the gate moves to Holly. The same reachability applies to `wait-resumed`.
+
 Set the URL without a trailing slash and without credentials:
 
 ```bash
@@ -151,8 +164,10 @@ gh variable set ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS --repo erikibolya/Agen
 ```
 
 The trigger still has a standalone mode for a manual invocation: it requires
-`ATRIUM_MAINTENANCE_URL` when the gate is enabled and refuses to send the webhook without a drain.
-In CI it receives `ATRIUM_MAINTENANCE_DRAINED=1`, because step 1 already drained before the push.
+`ATRIUM_MAINTENANCE_URL` when the gate is enabled and refuses to send the webhook without a drain,
+even if the caller sets `ATRIUM_MAINTENANCE_DRAINED=1`. In CI it receives
+`ATRIUM_MAINTENANCE_DRAINED=1` because step 1 already drained before the push; the URL is still
+required so the pre-drained path cannot silently become an ungated deploy.
 
 ### The scheduled Komodo path
 

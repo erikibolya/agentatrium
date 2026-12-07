@@ -7,10 +7,12 @@ trigger a fresh image can sit in the registry until the next tick.
 `publish-image` in `.github/workflows/ci.yml` now has this order:
 
 1. **Drain active Atrium work before publishing** — app-wide drain, mandatory for `dev`.
-2. **Build and push** — only reached when the drain is `Ready`.
-3. **Trigger Komodo auto-update** — sends the signed webhook and waits for `Resumed`.
-4. **Release the drain when no image was published** — aborts a still-paused drain when the push
-   did not happen.
+2. **Build image** — no push; a build failure is provably "no image".
+3. **Push image** — only reached when the drain is `Ready` and the build succeeded.
+4. **Trigger Komodo auto-update** — sends the signed webhook and waits for `Resumed`.
+5. **Release the drain when no image was published** — aborts a still-paused drain only when the
+   push step never started (`skipped`). A failed or cancelled push is an unknown outcome: the tag
+   may already be new, so the drain stays paused with a clear next step.
 
 The ordering is the safety property. A denied or timed-out drain fails step 1, so no new `dev`
 digest is published; the scheduled Global Auto Update has nothing new to pull and cannot restart
@@ -23,10 +25,14 @@ first-deploy bootstrap and the non-CI wrapper.
 ## Failure behaviour
 
 - A missing `ATRIUM_MAINTENANCE_URL` fails the **drain** step (the trigger also refuses to send a
-  webhook when the gate is enabled and the URL is unset). The publish is skipped; nothing new is
-  in GHCR. This is intentional: an unset URL must never silently deploy ungated.
-- A drain that is denied or times out fails step 1 before `Build and push`. The drain script aborts
-  its own drain, so the loops are resumed.
+  webhook when the gate is enabled and the URL is unset, including the CI path that sets
+  `ATRIUM_MAINTENANCE_DRAINED=1`). The publish is skipped; nothing new is in GHCR. This is
+  intentional: an unset URL must never silently deploy ungated.
+- A drain that is denied or times out fails step 1 before the build. The drain script aborts its
+  own drain, so the loops are resumed.
+- A failed **build** never starts the push; the cleanup aborts and resumes the drain.
+- A failed or cancelled **push** may already have updated the tag. The drain stays paused and the
+  workflow prints the next action: verify the digest, then deploy or abort explicitly.
 - A missing Komodo secret, an unreachable Komodo or a non-2xx response after a successful push
   only logs a warning and exits `0`. The image is already in GHCR, so the scheduled Global Auto
   Update still deploys it and the new process resumes the loops. The drain is **not** aborted in

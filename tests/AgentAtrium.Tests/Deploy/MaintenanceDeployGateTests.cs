@@ -23,18 +23,43 @@ public sealed class MaintenanceDeployGateTests
         var workflow = ReadRepoFile(".github/workflows/ci.yml");
 
         var drain = workflow.IndexOf("name: Drain active Atrium work before publishing", StringComparison.Ordinal);
-        var build = workflow.IndexOf("name: Build and push", StringComparison.Ordinal);
+        var build = workflow.IndexOf("name: Build image", StringComparison.Ordinal);
+        var push = workflow.IndexOf("name: Push image", StringComparison.Ordinal);
+        var trigger = workflow.IndexOf("name: Trigger Komodo auto-update", StringComparison.Ordinal);
 
         Assert.True(drain >= 0, "The workflow must run the app-wide drain in publish-image.");
-        Assert.True(build > drain, "The drain must run BEFORE Build and push; otherwise a denied drain still publishes an image the scheduled Global Auto Update can pull.");
+        Assert.True(build > drain, "The image build must run AFTER the drain.");
+        Assert.True(push > build, "The publish must happen only after a successful build.");
+        Assert.True(trigger > push, "The Komodo trigger must run after the image was pushed.");
 
         var drainStep = workflow[drain..build];
         Assert.DoesNotContain("continue-on-error", drainStep);
         Assert.Contains("atrium-maintenance.sh drain", drainStep);
+        Assert.Contains("if: github.ref == 'refs/heads/dev'", drainStep);
+
+        // Nothing may publish the image before the drain. If a push action or a raw docker push
+        // ran earlier, a denied drain would leave a fresh digest for the 15-minute Komodo Global
+        // Auto Update to pull, which is the exact restart this gate exists to prevent.
+        var beforeDrain = workflow[..drain];
+        Assert.DoesNotContain("docker/build-push-action", beforeDrain);
+        Assert.DoesNotContain("docker push", beforeDrain);
+
+        // The build is separate from the push so a build failure is provably "no image". The push
+        // step itself must not be best-effort: only a successful push may reach the trigger.
+        var buildStep = workflow[build..push];
+        Assert.Contains("push: false", buildStep);
+        Assert.Contains("load: true", buildStep);
+
+        var pushStep = workflow[push..workflow.IndexOf("      # Best-effort and dev-only", StringComparison.Ordinal)];
+        Assert.Contains("docker push", pushStep);
+        Assert.DoesNotContain("continue-on-error", pushStep);
+        Assert.DoesNotContain("if: always()", pushStep);
 
         Assert.Contains("ATRIUM_MAINTENANCE_DRAINED: '1'", workflow);
         Assert.Contains("name: Release the drain when no image was published", workflow);
-        Assert.Contains("steps.push.outcome != 'success'", workflow);
+        Assert.Contains("steps.push.outcome == 'skipped'", workflow);
+        Assert.Contains("name: Keep the drain paused after an unknown publish outcome", workflow);
+        Assert.Contains("steps.push.outcome == 'failure'", workflow);
         Assert.Contains("atrium-maintenance.sh finish", workflow);
     }
 
@@ -206,6 +231,28 @@ public sealed class MaintenanceDeployGateTests
         {
             ["ATRIUM_MAINTENANCE_URL"] = string.Empty,
             ["ATRIUM_MAINTENANCE_ENABLED"] = "true"
+        };
+
+        var result = RunScript("deploy/komodo/trigger-auto-update.sh", [], environment);
+
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("Refusing to wake Komodo", result.Stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain(app.Calls, call => call == "POST /komodo");
+    }
+
+    [Fact]
+    public async Task TriggerScript_RequiresTheDrainGateEvenWhenTheCallerClaimsItAlreadyDrained()
+    {
+        // ATRIUM_MAINTENANCE_DRAINED=1 only says CI drained before the push. It must not turn a
+        // missing gate URL into an ungated deploy: without the URL the trigger cannot prove the
+        // drain or observe the resume, so it refuses to wake Komodo.
+        await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Resumed");
+
+        var environment = new Dictionary<string, string>(app.KomodoEnvironment(TimeSpan.FromSeconds(5)))
+        {
+            ["ATRIUM_MAINTENANCE_URL"] = string.Empty,
+            ["ATRIUM_MAINTENANCE_ENABLED"] = "true",
+            ["ATRIUM_MAINTENANCE_DRAINED"] = "1"
         };
 
         var result = RunScript("deploy/komodo/trigger-auto-update.sh", [], environment);

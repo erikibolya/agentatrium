@@ -3,7 +3,7 @@
 # Trigger Komodo's Global Auto Update procedure (or a stack deploy) after a
 # successful dev image push.
 #
-# GitHub Actions runs this after "Build and push" in .github/workflows/ci.yml.
+# GitHub Actions runs this after "Push image" in .github/workflows/ci.yml.
 # The request is signed exactly like a GitHub push webhook: HMAC-SHA256 of the
 # raw JSON body in X-Hub-Signature-256, keyed with the Komodo webhook secret.
 #
@@ -22,8 +22,9 @@
 # leaves the previous image in GHCR and the scheduled Global Auto Update has nothing new to pull.
 # This script never drains before it is allowed to send the webhook:
 #   - with ATRIUM_MAINTENANCE_DRAINED=1 the drain already completed (the CI ordering);
-#   - otherwise it requires ATRIUM_MAINTENANCE_URL and performs the drain itself;
-#   - an unset URL while the gate is enabled is a hard error and no webhook is sent.
+#   - otherwise it performs the drain itself;
+#   - an unset URL while the gate is enabled is a hard error and no webhook is sent, even when
+#     the caller claims it already drained.
 #
 # If the webhook cannot be sent after a successful drain, the image is already in GHCR. The drain
 # deliberately stays paused instead of aborting: aborting would resume the loops and let the
@@ -113,13 +114,16 @@ case "$gate_enabled" in
     echo "::warning::ATRIUM_MAINTENANCE_ENABLED=$gate_enabled explicitly disables the drain gate; the deploy is UNGATED and a restart can lose a live agent turn. Use this only for the first drain-capable image (bootstrap); see deploy/komodo/drain-before-deploy.md."
     ;;
   *)
-    if [ "$already_drained" = "1" ]; then
-      # CI drains before Build and push; a second drain here would be redundant.
-      drained=1
-      echo "Atrium drain already completed before the image publish; not draining again."
-    elif [ -z "$maintenance_url" ]; then
+    if [ -z "$maintenance_url" ]; then
       echo "::error::ATRIUM_MAINTENANCE_URL is not set and the Atrium drain gate is enabled. Refusing to wake Komodo: the app would restart without draining active runs and reviewer sessions. Set the secret, or set ATRIUM_MAINTENANCE_ENABLED=false only for the one-time bootstrap deploy."
       exit 1
+    fi
+
+    if [ "$already_drained" = "1" ]; then
+      # CI drains before the push; a second drain here would be redundant. The URL is still
+      # required so this path cannot become an ungated deploy just because the caller set the flag.
+      drained=1
+      echo "Atrium drain already completed before the image publish; not draining again."
     else
       echo "Draining active Atrium work before the Komodo deploy..."
       if ! ATRIUM_MAINTENANCE_URL="$maintenance_url" \

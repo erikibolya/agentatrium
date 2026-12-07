@@ -14,11 +14,13 @@ public sealed class KomodoAutoUpdateWorkflowTests
     {
         var workflow = ReadRepoFile(".github/workflows/ci.yml");
 
-        var buildAndPush = workflow.IndexOf("name: Build and push", StringComparison.Ordinal);
+        var buildImage = workflow.IndexOf("name: Build image", StringComparison.Ordinal);
+        var pushImage = workflow.IndexOf("name: Push image", StringComparison.Ordinal);
         var trigger = workflow.IndexOf("name: Trigger Komodo auto-update", StringComparison.Ordinal);
 
-        Assert.True(buildAndPush >= 0, "The publish job must build and push the image.");
-        Assert.True(trigger > buildAndPush, "The Komodo trigger must run after the image push.");
+        Assert.True(buildImage >= 0, "The publish job must build the image.");
+        Assert.True(pushImage > buildImage, "The image must be pushed only after a successful build.");
+        Assert.True(trigger > pushImage, "The Komodo trigger must run after the image push.");
 
         var triggerStep = workflow[trigger..];
         Assert.Contains("if: github.ref == 'refs/heads/dev'", triggerStep);
