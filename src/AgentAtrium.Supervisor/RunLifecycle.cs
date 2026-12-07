@@ -20,9 +20,11 @@ namespace AgentAtrium.Supervisor;
 /// <see cref="WorkItemStatus.Review"/> transaction and the live <see cref="AgentState.Working"/>
 /// start state. This class owns everything after that on a normal completion: leaving the task in
 /// Review for the M3 reviewer gate (the default), the explicit legacy auto-complete policy, failure
-/// retry/block, the terminal agent state and cost, and the transition evidence. Lease recovery
-/// writes the same terminal agent state when a crash left the run terminal but the lifecycle never
-/// ran. This class never changes the executor, the queue schema or the run row.
+/// retry/block, the terminal agent state and cost, and the transition evidence. A run that ends
+/// leaves its agent <see cref="AgentState.Idle"/> whether the task completed, retried or blocked:
+/// the blocked task, not the agent, carries the stop reason. Lease recovery writes the same Idle
+/// state when a crash left the run terminal but the lifecycle never ran. This class never changes
+/// the executor, the queue schema or the run row.
 /// </para>
 /// <para>
 /// Every durable decision is guarded first: a successful task completes only while it is still
@@ -117,6 +119,10 @@ public sealed class RunLifecycle(
             RunFailureReason.VerifyFailed =>
                 // The executor returns VerifyFailed without a run when Project.VerifyCommand is
                 // missing. Retrying is bounded by the attempt budget; a human fixes the setting.
+                await ApplyFailureAsync(outcome, claim, cancellationToken),
+            RunFailureReason.BudgetExhausted =>
+                // A budget stop may arrive without a run (the supervisor blocks before starting
+                // one) or from a run the executor failed mid-flight. Both block the task.
                 await ApplyFailureAsync(outcome, claim, cancellationToken),
             _ => NoOpWithLog(
                 claim,
@@ -301,6 +307,19 @@ public sealed class RunLifecycle(
                 outcome,
                 claim,
                 outcome.DelegationDisposition,
+                cancellationToken);
+        }
+
+        // An autonomy proposal is exactly one small improvement. A multi-task plan is not a
+        // proposal we can review safely, so reject it before any child is created. This guard is
+        // in the lifecycle, not the prompt, so a model cannot bypass it.
+        if (claim.Task.AutonomySessionId is { } autonomySessionId && specs.Count != 1)
+        {
+            return await RejectAutonomyMultiTaskAsync(
+                outcome,
+                claim,
+                autonomySessionId,
+                specs.Count,
                 cancellationToken);
         }
 
@@ -645,6 +664,160 @@ public sealed class RunLifecycle(
     }
 
     /// <summary>
+    /// Rejects a multi-task plan for an autonomy goal. The goal blocks, the proposal is rejected
+    /// and the session fails with a typed reason; no child task is created. The orchestrator's run
+    /// cost is still recorded because the run did happen.
+    /// </summary>
+    private async Task<RunLifecycleResult> RejectAutonomyMultiTaskAsync(
+        RunOutcome outcome,
+        TaskClaim claim,
+        Guid autonomySessionId,
+        int taskCount,
+        CancellationToken cancellationToken)
+    {
+        var now = time.GetUtcNow();
+        var from = WorkItemStatus.Running;
+        var to = PlanTransition(from, WorkItemStatus.Blocked);
+        var fromName = from.ToString();
+        var toName = to.ToString();
+        var stopReason = TaskStopReason.AutonomyMultiTaskRejected;
+        var detail = taskCount == 0
+            ? $"Orchestrator run {outcome.RunId} returned no task for autonomy session {autonomySessionId:N}; the proposal was rejected."
+            : $"Orchestrator run {outcome.RunId} returned {taskCount} tasks for autonomy session {autonomySessionId:N}; an autonomy proposal must be exactly one task. The proposal was rejected and no child task was created.";
+
+        if (detail.Length > StopDetailCapBytes)
+        {
+            detail = detail[..StopDetailCapBytes];
+        }
+
+        var completion = await ExecuteInTransactionAsync(
+            async (db, ct) =>
+            {
+                var taskRows = await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "TaskItems"
+                    SET "Status" = {toName},
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StopReason" = {stopReason.ToString()},
+                        "StopDetail" = {detail}
+                    WHERE "Id" = {claim.TaskId}
+                      AND "Status" = {fromName}
+                      AND "LeaseOwner" = {claim.LeaseOwner}
+                      AND "Attempts" = {claim.Attempt}
+                      AND "LeaseUntil" > {now}
+                    """,
+                    ct);
+
+                if (taskRows != 1)
+                {
+                    return new TransactionStep<DelegationCompletion>(
+                        false,
+                        new DelegationCompletion(false, null, [], 0));
+                }
+
+                if (claim.Task.AutonomyProposalId is { } proposalId)
+                {
+                    await db.Database.ExecuteSqlInterpolatedAsync(
+                        $"""
+                        UPDATE "AutonomyProposals"
+                        SET "Status" = {AutonomyProposalStatus.Rejected.ToString()},
+                            "DecidedAt" = {now}
+                        WHERE "Id" = {proposalId}
+                          AND "SessionId" = {autonomySessionId}
+                          AND "Status" IN ('Draft', 'Submitted')
+                        """,
+                        ct);
+                }
+
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE "AutonomySessions"
+                    SET "Status" = {AutonomySessionStatus.Failed.ToString()},
+                        "StopReason" = {AutonomyStopReason.MultiTaskProposalRejected.ToString()},
+                        "EndedAt" = {now},
+                        "Error" = {detail}
+                    WHERE "Id" = {autonomySessionId}
+                      AND "Status" IN ('Planned', 'Running', 'WaitingForDecision')
+                    """,
+                    ct);
+
+                var run = outcome.RunId is { } completedRunId
+                    ? await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == completedRunId, ct)
+                    : null;
+
+                var agentRows = 0;
+                if (run is not null)
+                {
+                    agentRows = await UpdateAgentAsync(
+                        db,
+                        run.Id,
+                        run.AgentInstanceId,
+                        AgentState.Idle,
+                        run.CostUsd,
+                        now,
+                        ct);
+                }
+
+                return new TransactionStep<DelegationCompletion>(
+                    true,
+                    new DelegationCompletion(true, run, [], agentRows));
+            },
+            cancellationToken);
+
+        if (!completion.Applied)
+        {
+            var current = await ReadTaskStatusAsync(claim.TaskId, CancellationToken.None);
+            return NoOp(
+                $"Task {claim.TaskId} is {current?.ToString() ?? "missing"}, not Running; the multi-task rejection was already applied or the claim was lost.",
+                outcome.RunId);
+        }
+
+        var run = completion.Run;
+        var costAdded = run is not null && completion.AgentRows == 1 ? run.CostUsd : 0m;
+
+        await EmitSafeAsync(
+            outcome.RunId,
+            TransitionedEventType,
+            new
+            {
+                taskId = claim.TaskId,
+                from = fromName,
+                to = toName,
+                actor = SupervisorActor,
+                reason = "AutonomyMultiTaskRejected",
+                stopReason = stopReason.ToString(),
+                detail,
+                attempt = claim.Attempt,
+                runId = outcome.RunId,
+                autonomySessionId,
+                autonomyProposalId = claim.Task.AutonomyProposalId,
+                requestedTaskCount = taskCount,
+                agentId = run?.AgentInstanceId,
+                costUsd = costAdded
+            },
+            CancellationToken.None);
+
+        logger.LogWarning(
+            "Orchestrator run {RunId} for autonomy goal {TaskId} requested {TaskCount} tasks; the proposal was rejected and no child was created.",
+            outcome.RunId,
+            claim.TaskId,
+            taskCount);
+
+        return new RunLifecycleResult
+        {
+            Action = RunLifecycleAction.Blocked,
+            FromStatus = from,
+            ToStatus = to,
+            StopReason = stopReason,
+            Detail = detail,
+            RunId = outcome.RunId,
+            AgentUpdated = completion.AgentRows == 1,
+            CostAddedUsd = costAdded
+        };
+    }
+
+    /// <summary>
     /// A one-task plan means the goal is the task. Reassign the existing row to the specialist,
     /// clear its lease and return it to Ready; the next run uses the same worktree and branch, so
     /// no child task and no extra goal are created.
@@ -748,6 +921,9 @@ public sealed class RunLifecycle(
                 detail,
                 attempt = claim.Attempt,
                 runId = outcome.RunId,
+                autonomySessionId = claim.Task.AutonomySessionId,
+                autonomyProposalId = claim.Task.AutonomyProposalId,
+                workScope = claim.Task.WorkScope,
                 agentId = run?.AgentInstanceId,
                 costUsd = costAdded,
                 summary = outcome.Summary
@@ -768,6 +944,9 @@ public sealed class RunLifecycle(
                 attempt = claim.Attempt,
                 runId = outcome.RunId,
                 completedAt = now,
+                autonomySessionId = claim.Task.AutonomySessionId,
+                autonomyProposalId = claim.Task.AutonomyProposalId,
+                workScope = claim.Task.WorkScope,
                 agentId = run?.AgentInstanceId,
                 costUsd = costAdded
             },
@@ -981,6 +1160,11 @@ public sealed class RunLifecycle(
     /// configuration. Every other failure retries until the attempt budget is exhausted, then
     /// blocks with the mapped <see cref="TaskStopReason"/>.
     /// </summary>
+    /// <remarks>
+    /// A block is a decision about the task, not about the agent: the run is over, so the agent
+    /// returns to <see cref="AgentState.Idle"/> and can take the next task. The blocked task keeps
+    /// its <see cref="TaskStopReason"/> and detail for the board's needs-attention surface.
+    /// </remarks>
     private async Task<RunLifecycleResult> ApplyFailureAsync(
         RunOutcome outcome,
         TaskClaim claim,
@@ -994,15 +1178,19 @@ public sealed class RunLifecycle(
         var now = time.GetUtcNow();
         var run = await LoadRunAsync(outcome.RunId, cancellationToken);
         var configurationFailure = IsConfigurationFailure(outcome.FailureReason);
+        var budgetExhausted = outcome.FailureReason == RunFailureReason.BudgetExhausted;
         var exhausted = claim.Task.AgentAttempts >= claim.Task.MaxAttempts;
-        var block = configurationFailure || exhausted;
+        // A budget stop is never retried: the next attempt would keep spending past the limit.
+        var block = configurationFailure || budgetExhausted || exhausted;
         var detail = BuildFailureDetail(outcome, claim, configurationFailure, block);
 
         if (block)
         {
             var stopReason = configurationFailure
                 ? TaskStopReason.HumanBlocked
-                : MapStopReason(outcome.FailureReason, outcome.Status);
+                : budgetExhausted
+                    ? TaskStopReason.BudgetExhausted
+                    : MapStopReason(outcome.FailureReason, outcome.Status);
             var from = WorkItemStatus.Running;
             var to = PlanTransition(from, WorkItemStatus.Blocked);
 
@@ -1012,7 +1200,7 @@ public sealed class RunLifecycle(
                 return await GuardRejected(outcome, claim, "block");
             }
 
-            var agent = await UpdateAgentForFailureAsync(run, AgentState.Error, now, CancellationToken.None);
+            var agent = await UpdateAgentForFailureAsync(run, AgentState.Idle, now, CancellationToken.None);
 
             await EmitSafeAsync(
                 outcome.RunId,
@@ -1148,7 +1336,9 @@ public sealed class RunLifecycle(
                 return await GuardRejected(outcome, claim, "block");
             }
 
-            var agent = await UpdateAgentForFailureAsync(run, AgentState.Error, now, CancellationToken.None);
+            // The task is blocked; the run is over, so the agent is free for another task. The
+            // stop reason lives on the task row and the needs-attention surface, not on the agent.
+            var agent = await UpdateAgentForFailureAsync(run, AgentState.Idle, now, CancellationToken.None);
 
             await EmitSafeAsync(
                 outcome.RunId,
@@ -1494,6 +1684,7 @@ public sealed class RunLifecycle(
             RunFailureReason.OpenCodeFailed => TaskStopReason.OpenCodeFailed,
             RunFailureReason.EmptyDiff => TaskStopReason.EmptyDiff,
             RunFailureReason.SessionDirectory => TaskStopReason.SessionDirectory,
+            RunFailureReason.BudgetExhausted => TaskStopReason.BudgetExhausted,
             RunFailureReason.AgentMissing or
                 RunFailureReason.ProjectMissing or
                 RunFailureReason.PromptFailed => TaskStopReason.HumanBlocked,
@@ -1510,11 +1701,14 @@ public sealed class RunLifecycle(
     {
         var status = outcome.Status?.ToString() ?? "NotStarted";
         var reason = FailureReasonName(outcome);
+        var budgetExhausted = outcome.FailureReason == RunFailureReason.BudgetExhausted;
         var detail = configurationFailure
             ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} could not start ({reason}); the task is blocked until the configuration is fixed."
-            : block
-                ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and needs a human."
-                : $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is returned to the queue.";
+            : budgetExhausted
+                ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and is not retried because a retry would keep spending."
+                : block
+                    ? $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is blocked and needs a human."
+                    : $"Attempt {claim.Attempt} of {claim.Task.MaxAttempts} ended {status} ({reason}); the task is returned to the queue.";
 
         if (!string.IsNullOrWhiteSpace(outcome.Feedback))
         {

@@ -58,6 +58,9 @@ public enum LoopStopReason
     OpenCodeUnavailable,
     StoppedByHuman,
     PausedByHuman,
+
+    /// <summary>A deployment drain paused the loop; the next app process resumes it.</summary>
+    PausedForDeploy,
     MaxAttempts,
     UnexpectedError
 }
@@ -79,7 +82,16 @@ public enum TaskStopReason
     InfrastructureFailed,
 
     /// <summary>Autonomous review could not merge the approved run; a human must resolve the branch.</summary>
-    ReviewMergeFailed
+    ReviewMergeFailed,
+
+    /// <summary>An autonomy goal returned a multi-task plan; the proposal was rejected.</summary>
+    AutonomyMultiTaskRejected,
+
+    /// <summary>
+    /// A task or loop budget was reached. The run is stopped and the task is blocked; it is never
+    /// retried automatically, because a retry would keep spending.
+    /// </summary>
+    BudgetExhausted
 }
 
 /// <summary>

@@ -23,13 +23,27 @@ public sealed class OpenCodeEventStreamClient(
 {
     private const int EventChannelCapacity = 1024;
 
-    public IAsyncEnumerable<OpenCodeEvent> ReadAsync(CancellationToken cancellationToken = default)
+    public IAsyncEnumerable<OpenCodeStreamSignal> ReadSignalsAsync(
+        CancellationToken cancellationToken = default)
         => ReadCoreAsync(cancellationToken);
 
-    private async IAsyncEnumerable<OpenCodeEvent> ReadCoreAsync(
+    /// <summary>Event-only view for callers that do not render a connection state.</summary>
+    public async IAsyncEnumerable<OpenCodeEvent> ReadAsync(
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        await foreach (var signal in ReadSignalsAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (signal.Event is { } raw)
+            {
+                yield return raw;
+            }
+        }
+    }
+
+    private async IAsyncEnumerable<OpenCodeStreamSignal> ReadCoreAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var channel = Channel.CreateBounded<OpenCodeEvent>(new BoundedChannelOptions(EventChannelCapacity)
+        var channel = Channel.CreateBounded<OpenCodeStreamSignal>(new BoundedChannelOptions(EventChannelCapacity)
         {
             SingleReader = true,
             SingleWriter = true,
@@ -63,7 +77,9 @@ public sealed class OpenCodeEventStreamClient(
         }
     }
 
-    private async Task<Exception?> ProduceAsync(ChannelWriter<OpenCodeEvent> writer, CancellationToken cancellationToken)
+    private async Task<Exception?> ProduceAsync(
+        ChannelWriter<OpenCodeStreamSignal> writer,
+        CancellationToken cancellationToken)
     {
         Exception? failure = null;
         try
@@ -86,7 +102,9 @@ public sealed class OpenCodeEventStreamClient(
         return failure;
     }
 
-    private async Task RunAsync(ChannelWriter<OpenCodeEvent> writer, CancellationToken cancellationToken)
+    private async Task RunAsync(
+        ChannelWriter<OpenCodeStreamSignal> writer,
+        CancellationToken cancellationToken)
     {
         var settings = options.Value;
         var baseDelay = TimeSpan.FromMilliseconds(Math.Max(1, settings.ReconnectBaseDelayMs));
@@ -116,6 +134,16 @@ public sealed class OpenCodeEventStreamClient(
                 logger.LogWarning(exception, "OpenCode event stream connection failed; retrying");
             }
 
+            // Tell the consumer that this connection is gone before spending the backoff delay,
+            // so a drop is reported as offline (and triggers an API resync) immediately. An
+            // attempt that never opened needs no transition; the state was already offline.
+            if (attempt.Connected)
+            {
+                await writer
+                    .WriteAsync(OpenCodeStreamSignal.Disconnected(), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             // Only a connection that delivered events counts as healthy. A server that accepts
             // and immediately closes must not reset the ladder or it reconnects in a storm.
             if (attempt.EventsReceived > 0)
@@ -138,7 +166,7 @@ public sealed class OpenCodeEventStreamClient(
     }
 
     private async Task StreamOnceAsync(
-        ChannelWriter<OpenCodeEvent> writer,
+        ChannelWriter<OpenCodeStreamSignal> writer,
         StreamAttempt attempt,
         CancellationToken cancellationToken)
     {
@@ -183,6 +211,13 @@ public sealed class OpenCodeEventStreamClient(
                 response.StatusCode);
         }
 
+        // The subscription is open as soon as the server accepted the request. Report it before
+        // the first event so a connected-but-idle stream is not shown as offline.
+        await writer
+            .WriteAsync(OpenCodeStreamSignal.Connected(), cancellationToken)
+            .ConfigureAwait(false);
+        attempt.Connected = true;
+
         await using var stream = await response.Content
             .ReadAsStreamAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -221,7 +256,7 @@ public sealed class OpenCodeEventStreamClient(
 
     private static async Task ReadMessagesAsync(
         StreamReader reader,
-        ChannelWriter<OpenCodeEvent> writer,
+        ChannelWriter<OpenCodeStreamSignal> writer,
         StreamAttempt attempt,
         CancellationToken cancellationToken)
     {
@@ -247,7 +282,9 @@ public sealed class OpenCodeEventStreamClient(
                         string.IsNullOrEmpty(eventType) ? "message" : eventType,
                         data.ToString(),
                         DateTimeOffset.UtcNow);
-                    await writer.WriteAsync(message, cancellationToken).ConfigureAwait(false);
+                    await writer
+                        .WriteAsync(OpenCodeStreamSignal.FromEvent(message), cancellationToken)
+                        .ConfigureAwait(false);
                     attempt.EventsReceived++;
                 }
 
@@ -319,5 +356,8 @@ public sealed class OpenCodeEventStreamClient(
     private sealed class StreamAttempt
     {
         public int EventsReceived { get; set; }
+
+        /// <summary>True once this attempt reported an open subscription to the consumer.</summary>
+        public bool Connected { get; set; }
     }
 }

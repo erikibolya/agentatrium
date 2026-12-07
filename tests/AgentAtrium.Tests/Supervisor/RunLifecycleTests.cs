@@ -119,6 +119,103 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
+    public async Task Apply_AutonomyOneTaskPlan_KeepsTheSessionProposalAndScopeMetadata()
+    {
+        var graph = await SeedGraphAsync();
+        var (session, proposal) = await AttachAutonomyAsync(graph);
+        var claim = await ClaimAsync(graph);
+        Assert.Equal(session.Id, claim.Task.AutonomySessionId);
+        Assert.Equal(proposal.Id, claim.Task.AutonomyProposalId);
+
+        var run = await PersistDelegatedRunAsync(graph, claim, cost: 0.12m);
+        var spec = new DelegatedTaskSpec(
+            graph.Role.Id,
+            graph.Role.Name,
+            "One autonomy specialist task",
+            "Make one small improvement.",
+            "The specialist changes one small area and verifies it.",
+            2,
+            3);
+        var outcome = new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = "One specialist owns the autonomy improvement.",
+            CompletesTask = true,
+            DelegatedTasks = [spec]
+        };
+
+        var result = await CreateLifecycle().ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Reassigned, result.Action);
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(session.Id, task.AutonomySessionId);
+        Assert.Equal(proposal.Id, task.AutonomyProposalId);
+        Assert.Equal(AutonomyWorkScope.ForSession(session.Id), task.WorkScope);
+
+        var reassigned = Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == "task.reassigned");
+        using var payload = JsonDocument.Parse(reassigned.PayloadJson);
+        Assert.Equal(session.Id, payload.RootElement.GetProperty("autonomySessionId").GetGuid());
+        Assert.Equal(proposal.Id, payload.RootElement.GetProperty("autonomyProposalId").GetGuid());
+        Assert.Equal(AutonomyWorkScope.ForSession(session.Id), payload.RootElement.GetProperty("workScope").GetString());
+    }
+
+    [Fact]
+    public async Task Apply_AutonomyMultiTaskPlan_RejectsTheProposalAndCreatesNoChildTask()
+    {
+        var graph = await SeedGraphAsync();
+        var (session, proposal) = await AttachAutonomyAsync(graph);
+        var claim = await ClaimAsync(graph);
+        var run = await PersistDelegatedRunAsync(graph, claim, cost: 0.2m);
+        var spec = new DelegatedTaskSpec(
+            graph.Role.Id,
+            graph.Role.Name,
+            "First autonomy child",
+            "Do part one.",
+            "Part one is done.",
+            2,
+            3);
+        var second = spec with { Title = "Second autonomy child" };
+        var outcome = new RunOutcome
+        {
+            RunId = run.Id,
+            Status = RunStatus.Succeeded,
+            Summary = "Split into two tasks.",
+            CompletesTask = true,
+            DelegatedTasks = [spec, second]
+        };
+
+        var result = await CreateLifecycle().ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Blocked, result.Action);
+        Assert.Equal(TaskStopReason.AutonomyMultiTaskRejected, result.StopReason);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(0.2m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.AutonomyMultiTaskRejected, task.StopReason);
+        Assert.Contains("exactly one task", task.StopDetail, StringComparison.Ordinal);
+
+        await using (var verify = Database.CreateDbContext())
+        {
+            Assert.False(await verify.TaskItems.AnyAsync(row => row.ParentTaskId == task.Id));
+            var savedProposal = await verify.AutonomyProposals.AsNoTracking().SingleAsync(row => row.Id == proposal.Id);
+            Assert.Equal(AutonomyProposalStatus.Rejected, savedProposal.Status);
+            Assert.NotNull(savedProposal.DecidedAt);
+
+            var savedSession = await verify.AutonomySessions.AsNoTracking().SingleAsync(row => row.Id == session.Id);
+            Assert.Equal(AutonomySessionStatus.Failed, savedSession.Status);
+            Assert.Equal(AutonomyStopReason.MultiTaskProposalRejected, savedSession.StopReason);
+            Assert.Contains("exactly one task", savedSession.Error, StringComparison.Ordinal);
+        }
+
+        var secondApply = await CreateLifecycle().ApplyAsync(outcome, claim);
+        Assert.Equal(RunLifecycleAction.NoOp, secondApply.Action);
+    }
+
+    [Fact]
     public async Task Apply_Delegation_CompletesTheGoalInsertsChildrenAndAddsCostOnce()
     {
         var graph = await SeedGraphAsync();
@@ -583,6 +680,80 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
+    public async Task Apply_MidRunBudgetExhausted_BlocksWithoutRetryingAndKeepsThePartialCost()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistFailedRunAsync(
+            graph,
+            claim,
+            RunStatus.Failed,
+            RunFailureReason.BudgetExhausted,
+            cost: 1.25m,
+            feedback: "The task budget of $1.25 is exhausted: $1.25 spent by terminal runs.");
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.Blocked, result.Action);
+        Assert.Equal(TaskStopReason.BudgetExhausted, result.StopReason);
+        Assert.Equal(WorkItemStatus.Blocked, result.ToStatus);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(1.25m, result.CostAddedUsd);
+        Assert.Contains("not retried because a retry would keep spending", result.Detail, StringComparison.Ordinal);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.BudgetExhausted, task.StopReason);
+        Assert.Contains("$1.25", task.StopDetail, StringComparison.Ordinal);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        // A budget stop is a task stop, not an agent failure: the agent is free for other work.
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(SeedCost + 1.25m, agent.CostToday);
+
+        var transition = Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == RunLifecycle.TransitionedEventType);
+        using var payload = JsonDocument.Parse(transition.PayloadJson);
+        Assert.Equal("Running", payload.RootElement.GetProperty("from").GetString());
+        Assert.Equal("Blocked", payload.RootElement.GetProperty("to").GetString());
+        Assert.Equal("BudgetExhausted", payload.RootElement.GetProperty("stopReason").GetString());
+        Assert.Equal("BudgetExhausted", payload.RootElement.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task Apply_RunLessBudgetExhausted_BlocksTheClaimedTaskWithoutARunOrRetry()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var lifecycle = CreateLifecycle();
+        var outcome = RunOutcome.NotStarted(
+            RunFailureReason.BudgetExhausted,
+            "The task budget of $2.00 is exhausted: $2.00 spent by terminal runs.");
+
+        var result = await lifecycle.ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Blocked, result.Action);
+        Assert.Equal(TaskStopReason.BudgetExhausted, result.StopReason);
+        Assert.Null(result.RunId);
+        Assert.False(result.AgentUpdated);
+        Assert.Equal(0m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.BudgetExhausted, task.StopReason);
+        Assert.Contains("The task budget of $2.00 is exhausted", task.StopDetail, StringComparison.Ordinal);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.Runs.AnyAsync(row => row.TaskId == graph.Task.Id));
+    }
+
+
+    [Fact]
     public async Task Apply_FailureAtMaxAttempts_BlocksWithTheMappedReasonAndSetsAgentError()
     {
         var graph = await SeedGraphAsync(maxAttempts: 1);
@@ -613,7 +784,9 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Null(task.LeaseUntil);
 
         var agent = await ReadAgentAsync(graph.Agent.Id);
-        Assert.Equal(AgentState.Error, agent.State);
+        // The block is the task's outcome; the finished run leaves the agent available for the
+        // next task instead of painting the whole office broken.
+        Assert.Equal(AgentState.Idle, agent.State);
         Assert.Null(agent.CurrentTask);
         Assert.Equal(Clock, agent.StateChangedAt);
         Assert.Equal(SeedCost + 0.4m, agent.CostToday);
@@ -706,7 +879,8 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Contains("opencode.createSession", task.StopDetail, StringComparison.Ordinal);
 
         var agent = await ReadAgentAsync(graph.Agent.Id);
-        Assert.Equal(AgentState.Error, agent.State);
+        Assert.Equal(AgentState.Idle, agent.State);
+        Assert.Null(agent.CurrentTask);
     }
 
     [Fact]
@@ -1036,6 +1210,53 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
 
         await db.SaveChangesAsync();
         return graph;
+    }
+
+    private async Task<(AutonomySession Session, AutonomyProposal Proposal)> AttachAutonomyAsync(
+        TaskGraph graph)
+    {
+        var session = new AutonomySession
+        {
+            Id = Guid.CreateVersion7(),
+            ProjectId = graph.Project.Id,
+            ScheduleId = null,
+            OccurrenceKey = $"manual:{Guid.NewGuid():N}",
+            ScheduledFor = Clock,
+            Status = AutonomySessionStatus.Running,
+            Objective = "One small autonomy improvement",
+            StartedAt = Clock,
+            EndsAt = Clock.AddHours(1),
+            MaxProposals = 1,
+            BudgetCapUsd = 25m,
+            CreatedAt = Clock
+        };
+        var proposal = new AutonomyProposal
+        {
+            Id = Guid.CreateVersion7(),
+            SessionId = session.Id,
+            Ordinal = 1,
+            Title = "Autonomy proposal",
+            Summary = "summary",
+            Rationale = "rationale",
+            Status = AutonomyProposalStatus.Submitted,
+            CreatedAt = Clock
+        };
+
+        await using var db = Database.CreateDbContext();
+        db.AutonomySessions.Add(session);
+        db.AutonomyProposals.Add(proposal);
+        await db.SaveChangesAsync();
+
+        var task = await db.TaskItems.SingleAsync(row => row.Id == graph.Task.Id);
+        task.AutonomySessionId = session.Id;
+        task.AutonomyProposalId = proposal.Id;
+        task.WorkScope = AutonomyWorkScope.ForSession(session.Id);
+        await db.SaveChangesAsync();
+
+        graph.Task.AutonomySessionId = session.Id;
+        graph.Task.AutonomyProposalId = proposal.Id;
+        graph.Task.WorkScope = AutonomyWorkScope.ForSession(session.Id);
+        return (session, proposal);
     }
 
     private async Task<TaskClaim> ClaimAsync(TaskGraph graph)

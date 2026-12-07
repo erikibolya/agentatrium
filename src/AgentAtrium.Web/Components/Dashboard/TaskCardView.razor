@@ -21,6 +21,17 @@
                     From goal · @(Task.ParentTitle ?? "delegated")
                 </span>
             }
+            @if (Task.StopReason is { } stopReason && stopReason != TaskStopReason.None)
+            {
+                <span data-testid="task-stop-badge"
+                      data-stop-reason="@stopReason"
+                      title="@StopDetail"
+                      class="mt-1.5 inline-flex max-w-full items-center gap-1 truncate rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] @StopTone">@StopLabel</span>
+                @if (!string.IsNullOrWhiteSpace(Task.StopDetail))
+                {
+                    <p data-testid="task-stop-detail" class="mt-1 break-words text-[11px] leading-4 text-[#fca5a5]">@Task.StopDetail</p>
+                }
+            }
         </div>
         <span class="shrink-0 rounded-lg border border-[#334155] bg-black/20 px-2 py-1 font-mono text-[11px] text-[#94a3b8]">P@(Task.Priority)</span>
     </div>
@@ -36,7 +47,7 @@
                 <span class="text-[12px] text-[#64748b]">Unassigned</span>
             }
         </div>
-        <span class="shrink-0 font-mono text-[11px] text-[#94a3b8]">@Elapsed(Task.StartedAt)</span>
+        <TaskTimingView Task="Task" Clock="Clock" LiveTickInterval="LiveTickInterval" />
     </div>
 
     @if (Task.LatestRun is { } run)
@@ -93,11 +104,33 @@
     [Parameter] public bool Selected { get; set; }
     [Parameter] public EventCallback<TaskCard> OnSelect { get; set; }
 
+    /// <summary>The clock behind the assigned stamp and the live work timer (fixed in tests).</summary>
+    [Parameter] public TimeProvider Clock { get; set; } = TimeProvider.System;
+
+    /// <summary>Re-render cadence of the live work timer; zero disables it in static renders.</summary>
+    [Parameter] public TimeSpan LiveTickInterval { get; set; } = TimeSpan.FromSeconds(30);
+
     private string AgentColor => Task.AgentColor ?? "#64748b";
 
     private string CardClass => Selected
         ? "border-[#38bdf8]/55 bg-[#38bdf8]/[0.08] shadow-[0_0_0_1px_rgba(56,189,248,0.16)]"
         : "border-[#334155] bg-[#172033] hover:border-[#475569] hover:bg-[#1e293b]";
+
+    private string StopDetail => Task.StopDetail ?? "This task is blocked for the persisted reason.";
+
+    private string StopLabel => Task.StopReason switch
+    {
+        TaskStopReason.BudgetExhausted => "blocked · budget exhausted",
+        TaskStopReason.MaxAttempts => "blocked · max attempts",
+        TaskStopReason.VerifyFailed => "blocked · verify failed",
+        TaskStopReason.HumanBlocked => "blocked · human",
+        null or TaskStopReason.None => string.Empty,
+        var reason => "blocked · " + reason.ToString()
+    };
+
+    private string StopTone => Task.StopReason == TaskStopReason.BudgetExhausted
+        ? "border-[#f87171]/35 bg-[#f87171]/10 text-[#fecaca]"
+        : "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]";
 
     // The badge reports the persisted verify result of the newest run, never an assumed one.
     private string VerifyState => Task.LatestRun?.VerifyExitCode switch
@@ -136,25 +169,4 @@
         $"branch {RunDisplay.Text(Task.LatestRun?.BranchName)} · commit {RunDisplay.Text(Task.LatestRun?.CommitSha)}";
 
     private static string ShortId(Guid id) => id.ToString("N")[..8];
-
-    private static string Elapsed(DateTimeOffset? startedAt)
-    {
-        if (startedAt is null)
-        {
-            return "queued";
-        }
-
-        var span = DateTimeOffset.UtcNow - startedAt.Value;
-        if (span.TotalMinutes < 1)
-        {
-            return "now";
-        }
-
-        if (span.TotalHours < 1)
-        {
-            return $"{(int)span.TotalMinutes}m";
-        }
-
-        return $"{(int)span.TotalHours}h {span.Minutes}m";
-    }
 }

@@ -29,7 +29,10 @@ public sealed class WorkerCommandRuntimeOptions
     public Func<string, string, TimeSpan> DeadlineResolver { get; init; } =
         WorkerCommandTimeouts.ForCommand;
 
-    public int OpenCodeConcurrency { get; init; } = 1;
+    // A reviewer session must be able to start while the bounded supervisor pool has active
+    // runs. One OpenCode lane made the reviewer createSession wait behind a long run and time
+    // out, so the completed work stayed in Review forever.
+    public int OpenCodeConcurrency { get; init; } = 3;
 
     public int GitConcurrency { get; init; } = 1;
 

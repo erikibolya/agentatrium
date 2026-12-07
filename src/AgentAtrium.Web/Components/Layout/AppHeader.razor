@@ -1,0 +1,52 @@
+@* One header for Board, Office, Runs and the run detail. The brand, primary navigation, project
+   switcher and account block keep the same markup, order and fixed height on every page, so
+   switching category never moves the navigation or the project controls. *@
+<header data-testid="app-header"
+        class="sticky top-0 z-40 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[#334155] bg-[#111827]/95 px-4 backdrop-blur lg:px-6">
+    <a href="/"
+       data-testid="app-brand"
+       class="flex min-w-0 shrink-0 items-center gap-3">
+        <div class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
+        <div class="hidden min-w-0 sm:block">
+            <p class="truncate font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
+            <p class="truncate text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">AI operations floor</p>
+        </div>
+    </a>
+
+    <div class="min-w-0 flex-1 overflow-x-auto md:flex-none md:px-2">
+        <AppNavigation Current="@Current" ProjectId="ProjectId" OnBoard="OnBoard" OnOffice="OnOffice" />
+    </div>
+
+    <div class="flex shrink-0 items-center gap-2 sm:gap-3">
+        @if (!string.IsNullOrWhiteSpace(Badge))
+        {
+            <span data-testid="app-header-badge"
+                  class="hidden rounded-full border border-[#334155] bg-[#172033] px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-[#94a3b8] sm:inline">@Badge</span>
+        }
+        <ProjectSwitcher ProjectId="ProjectId" OnSelect="OnSelectProject" />
+        <a href="https://github.com/erikibolya/agentatrium" target="_blank" rel="noreferrer"
+           data-testid="app-github"
+           class="hidden rounded-xl border border-[#334155] px-3 py-2 text-xs text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">GitHub</a>
+        <div class="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[#334155] bg-[#172033] font-mono text-xs font-bold text-[#e2e8f0]">EI</div>
+    </div>
+</header>
+
+@code {
+    /// <summary>The active primary category: <c>board</c>, <c>office</c> or <c>runs</c>.</summary>
+    [Parameter] public string Current { get; set; } = "board";
+
+    /// <summary>The project reflected by the shared switcher; null keeps the view unfiltered.</summary>
+    [Parameter] public Guid? ProjectId { get; set; }
+
+    /// <summary>Optional status badge next to the project switcher (for example <c>Preview</c>).</summary>
+    [Parameter] public string? Badge { get; set; }
+
+    /// <summary>Home switches Board in place so the live circuit and selection survive.</summary>
+    [Parameter] public EventCallback OnBoard { get; set; }
+
+    /// <summary>Home switches Office in place so the live circuit and selection survive.</summary>
+    [Parameter] public EventCallback OnOffice { get; set; }
+
+    /// <summary>Home switches the project in place; the default navigates with the query string.</summary>
+    [Parameter] public EventCallback<Guid> OnSelectProject { get; set; }
+}

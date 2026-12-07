@@ -33,6 +33,11 @@ namespace AgentAtrium.Supervisor;
 /// restarting the loop. Its failure is isolated from the tick path: the worker logs it, reports it
 /// in <see cref="SupervisorState"/> and retries on the next interval.
 /// </para>
+/// <para>
+/// Agent-state reconciliation runs once at startup and on every tick. It clears a stale
+/// <see cref="AgentState.Error"/> from an agent that has no active run; the blocked task keeps its
+/// stop reason on the board. A reconciliation failure is logged and never stops the worker.
+/// </para>
 /// </remarks>
 public sealed class SupervisorWorker(
     SupervisorLoop loop,
@@ -42,10 +47,12 @@ public sealed class SupervisorWorker(
     SupervisorSignal signal,
     SupervisorEvents events,
     IDbContextFactory<AtriumDbContext> factory,
+    AgentStateReconciler reconciler,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<SupervisorWorker> logger,
-    SupervisorSettingsStore? settings = null) : BackgroundService
+    SupervisorSettingsStore? settings = null,
+    MaintenanceGate? maintenanceGate = null) : BackgroundService
 {
     /// <summary>
     /// Maximum number of pipelines one poll or signal may start. The queue claim is finite, but
@@ -74,7 +81,7 @@ public sealed class SupervisorWorker(
         {
             // Startup recovery happens before the first claim. A transient database failure is
             // logged and left to the periodic recovery timer instead of failing host startup.
-            await RunRecoveryAsync(stoppingToken);
+            await RunStartupAsync(stoppingToken);
 
             // Both periodic timers stay armed across signal wake-ups. Re-arming a one-shot
             // timeout after every tick would let a manual clock advance between the tick and the
@@ -155,7 +162,19 @@ public sealed class SupervisorWorker(
         {
             if (mayStart)
             {
-                while (inFlight.Count < coordinator.MaxConcurrentRuns && starts < MaxTicksPerWake)
+                var builderBudget = coordinator.MaxConcurrentRuns;
+                while (inFlight.Count < builderBudget && starts < MaxTicksPerWake)
+                {
+                    starts++;
+                    inFlight.Add(RunPipelineAsync(cancellationToken));
+                }
+
+                // A full builder pool must not starve the reviewer. Add one extra pipeline only
+                // when a due review exists; the loop still reserves the single reviewer slot, so
+                // an already-running review makes this extra tick a harmless no-op.
+                if (inFlight.Count < builderBudget + 1
+                    && starts < MaxTicksPerWake
+                    && await HasAnyDueReviewAsync(cancellationToken))
                 {
                     starts++;
                     inFlight.Add(RunPipelineAsync(cancellationToken));
@@ -194,6 +213,27 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
+    /// Whether any running project has a review the policy can advance now. Used only to decide
+    /// whether a full builder pool gets one extra reviewer pipeline.
+    /// </summary>
+    private async Task<bool> HasAnyDueReviewAsync(CancellationToken cancellationToken)
+    {
+        var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
+            factory,
+            cancellationToken);
+
+        foreach (var projectId in projectIds)
+        {
+            if (await loop.HasDueReviewAsync(projectId, cancellationToken))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Runs one pool pass and converts a transient failure into an error report. Cancellation is
     /// the shutdown path and ends <see cref="ExecuteAsync"/>; any other exception is logged and
     /// retried on the next poll or signal so a database outage cannot kill the host.
@@ -218,6 +258,38 @@ public sealed class SupervisorWorker(
             }
 
             events.NotifyChanged();
+        }
+    }
+
+    /// <summary>
+    /// Runs the startup work that must happen before the first claim: lease recovery and agent-state
+    /// reconciliation. Public so a test can drive the exact startup path without waiting on timers.
+    /// </summary>
+    public async Task RunStartupAsync(CancellationToken stoppingToken = default)
+    {
+        await RunRecoveryAsync(stoppingToken);
+        await RunReconcileAsync(stoppingToken);
+    }
+
+    /// <summary>
+    /// Runs one agent-state reconciliation attempt. A failure is logged and retried on the next
+    /// tick; it never stops the worker or rolls back a task transition.
+    /// </summary>
+    private async Task RunReconcileAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await reconciler.ReconcileAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Agent-state reconciliation failed; the worker stays alive and retries on the next tick.");
         }
     }
 
@@ -251,6 +323,23 @@ public sealed class SupervisorWorker(
     {
         state.MarkAlive(options.Value.WorkerId);
         state.Tick();
+
+        // A deployment drain owns the loop state until the new process resumes. Do not restart a
+        // queue-empty loop or run reconciliation writes during the drain; no claim happens either.
+        if (maintenanceGate?.ClaimsBlocked == true)
+        {
+            if (!loop.Coordinator.HasInFlight)
+            {
+                state.SetStatus("draining");
+            }
+
+            events.NotifyChanged();
+            return LoopOutcome.Idle;
+        }
+
+        // A stale Error left by an older build or a crash is repaired on every tick. The task keeps
+        // its stop reason; only the agent's availability is corrected.
+        await RunReconcileAsync(cancellationToken);
 
         // A loop that stopped only because its queue was empty is restarted as soon as work
         // appears. Human stops and budget/deadline/failure gates are never overridden.

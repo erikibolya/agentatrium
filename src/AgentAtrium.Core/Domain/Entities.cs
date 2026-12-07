@@ -80,6 +80,13 @@ public static class ProjectLoopActors
 {
     public const string Human = "human";
     public const string Supervisor = "supervisor";
+
+    /// <summary>
+    /// Default actor recorded when a deployment drain does not name one. The drain still records
+    /// the caller's actor (<c>ci-deploy</c>, <c>human</c>); the next app process resumes only loops
+    /// carrying <see cref="LoopStopReason.PausedForDeploy"/>, so a human pause is never overridden.
+    /// </summary>
+    public const string Deploy = "deploy";
     public const string Migration = "migration";
     public const string Seed = "seed";
 }
@@ -174,6 +181,14 @@ public sealed class TaskItem
     public TaskStopReason? StopReason { get; set; }
     public string? StopDetail { get; set; }
 
+    /// <summary>
+    /// Optional hard budget in USD for this task. Null disables the per-task cap; zero allows no
+    /// spend and blocks the task immediately. A negative value is rejected at creation and treated
+    /// as an invalid, exhausted budget if it reaches evaluation. Spend is the persisted cost of the
+    /// task's terminal runs, and a run that crosses the cap mid-flight is interrupted.
+    /// </summary>
+    public decimal? BudgetUsd { get; set; }
+
     /// <summary>The goal task that delegated this task, when it came from an orchestrator plan.</summary>
     public Guid? ParentTaskId { get; set; }
     public TaskItem? ParentTask { get; set; }
@@ -195,6 +210,18 @@ public sealed class TaskItem
     /// next task. A null scope means the task is independent of every scope.
     /// </summary>
     public string? WorkScope { get; set; }
+
+    /// <summary>
+    /// The autonomy session that created this task, when it came from an autonomy proposal. The
+    /// task's <see cref="WorkScope"/> should be <see cref="AutonomyWorkScope.ForSession"/> so the
+    /// session's tasks are serialized oldest-first without blocking unrelated work.
+    /// </summary>
+    public Guid? AutonomySessionId { get; set; }
+    public AutonomySession? AutonomySession { get; set; }
+
+    /// <summary>The autonomy proposal that created this task, when it came from one.</summary>
+    public Guid? AutonomyProposalId { get; set; }
+    public AutonomyProposal? AutonomyProposal { get; set; }
 
     public List<Run> Runs { get; set; } = [];
 }
