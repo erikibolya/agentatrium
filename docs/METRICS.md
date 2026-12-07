@@ -26,9 +26,16 @@ and the page shows the zone it actually used. `RangeLabel` displays the exact re
 - **Completed**: `TaskItems.CompletedAt` inside the range (a Done task).
 - **Failed / blocked and cancelled**: distinct `task.transitioned` events whose `to` is `Blocked` or
   `Cancelled` inside the range. A blocked row whose latest run ended in the range and has no event is
-  included by an explicit fallback; a cancelled row without an event is not counted.
+  included by an explicit fallback; a cancelled row without an event is not counted. Both counts
+  are scoped to the selected project **and role**: transition events are read through the task's
+  role and intersected with the role-filtered task set, so a role selection never shows another
+  role's failures.
 - **Reviewer approved**: `Approvals.Kind = "review"` inside the range whose parsed verdict is
   `approve`.
+- **Review rejection**: `(reject + error verdicts) ÷ all review verdicts` in the range.
+- **Retry rate**: runs started in the range with `Run.Attempt > 1` ÷ all runs started in the range.
+  This counts actual re-runs, so it is shown separately from the review rejection rate rather than
+  being conflated into one “rejection / retry” label.
 - **Completion rate**: `completed ÷ created` (null when nothing was created).
 - **Finished success rate**: `completed ÷ (completed + blocked + cancelled)`.
 
@@ -182,12 +189,14 @@ memory, which is appropriate for the single-team scale; the indexes keep the ran
   zero-benefit no-hire, demand cap, no-agent role, budget overrun, real break-even,
   “not modelled” without a value assumption, and no per-completion cost when nothing completed.
 - `tests/AgentAtrium.Tests/Database/MetricsServiceTests.cs` — real PostgreSQL counts, period math,
-  range-scoped blocked/cancelled counts, total vs agent work vs queue wait, queue-wait gaps for
+  range-scoped blocked/cancelled counts, role-scoped blocked/cancelled counts across two roles,
+  total vs agent work vs queue wait, retry rate, queue-wait gaps for
   buckets without runs, per-role utilization, undefined cost per completion, open run clipped to
   now, future buckets omitted, capacity-wait hire vs retry-backoff no-hire, a seven-day sustained
   default-window hire, empty project, settings defaults/validation.
 - `tests/AgentAtrium.Tests/Web/MetricsPageRenderingTests.cs` — page, navigation, filters, the
-  finished-success card, cards, role table including at-capacity wait, accessible charts and
-  queue-wait gaps, stale-read wording, hire/no-hire text and the Hire link.
+  retry-rate and finished-success cards, role-filter interaction that re-reads with the role id and
+  re-renders role-scoped failure counts, cards, role table including at-capacity wait, accessible
+  charts and queue-wait gaps, stale-read wording, hire/no-hire text and the Hire link.
 - `tests/AgentAtrium.Tests/Web/ProjectSettingsServiceTests.cs` — threshold save through the real
   form, the economics settings and the `hireRole` preselection with the add-agent form opened.

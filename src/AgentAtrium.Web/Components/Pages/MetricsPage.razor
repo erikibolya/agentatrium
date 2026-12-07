@@ -158,7 +158,8 @@
                     <StatCard Key="queue-wait" Label="Avg queue wait" Value="@MetricsDisplay.Duration(dashboard.Summary.AverageQueueWait)" Hint="Ready → run start" />
                     <StatCard Key="queue-wait-max" Label="Max queue wait" Value="@MetricsDisplay.Duration(dashboard.Summary.MaxQueueWait)" Hint="Worst run in range" />
                     <StatCard Key="avg-run" Label="Avg run duration" Value="@MetricsDisplay.Duration(dashboard.Summary.AverageRunDuration)" Hint="Runs started in range" />
-                    <StatCard Key="rejection" Label="Review rejection / retry" Value="@MetricsDisplay.Percent(dashboard.Summary.ReviewRejectionRatePercent)" Hint="Reject + error ÷ verdicts" />
+                    <StatCard Key="rejection" Label="Review rejection" Value="@MetricsDisplay.Percent(dashboard.Summary.ReviewRejectionRatePercent)" Hint="Reject + error ÷ verdicts" />
+                    <StatCard Key="retry" Label="Retry rate" Value="@MetricsDisplay.Percent(dashboard.Summary.RetryRatePercent)" Hint="Runs with Attempt > 1 ÷ runs" />
                     <StatCard Key="cost" Label="Cost in period" Value="@MetricsDisplay.Cost(dashboard.Summary.TotalCost)" Hint="Persisted Run.CostUsd" />
                     <StatCard Key="cost-task" Label="Cost / completed task" Value="@MetricsDisplay.Cost(dashboard.Summary.CostPerCompletedTask)" Hint="Period cost ÷ completed" />
                     <StatCard Key="runs" Label="Runs" Value="@dashboard.Summary.Runs.ToString("N0")" Hint="Started in range" />

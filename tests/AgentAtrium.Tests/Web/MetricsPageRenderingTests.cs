@@ -44,6 +44,11 @@ public sealed class MetricsPageRenderingTests
         Assert.Contains("Finished success", html);
         Assert.Contains("data-testid=\"stat-avg-task-value\"", html);
         Assert.Contains("data-testid=\"stat-queue-wait-value\"", html);
+        Assert.Contains("data-testid=\"stat-rejection-value\"", html);
+        Assert.Contains("Review rejection", html);
+        Assert.Contains("data-testid=\"stat-retry-value\"", html);
+        Assert.Contains("Retry rate", html);
+        Assert.Contains(">25%<", html);
         Assert.Contains("data-testid=\"stat-cost-value\"", html);
         Assert.Contains("$6.50", html);
         Assert.Contains("$2.17", html);
@@ -201,6 +206,44 @@ public sealed class MetricsPageRenderingTests
     }
 
     [Fact]
+    public async Task MetricsPage_ChoosingARole_RescopesTheFailureCardsToThatRole()
+    {
+        var allRoles = Dashboard() with
+        {
+            Summary = Dashboard().Summary with { Blocked = 2, Cancelled = 3 }
+        };
+        var programmerOnly = Dashboard() with
+        {
+            Summary = Dashboard().Summary with { Created = 2, Completed = 2, Blocked = 1, Cancelled = 0 },
+            Roles = [Assert.Single(Dashboard().Roles, role => role.RoleId == ProgrammerId)],
+            Hiring = [Assert.Single(Dashboard().Hiring, hire => hire.RoleId == ProgrammerId)]
+        };
+        var service = new RoleAwareMetricsService(allRoles, programmerOnly, ProgrammerId);
+        var (renderer, rendered) = await RenderForInteractionAsync(service);
+
+        var before = WebUtility.HtmlDecode(renderer.GetHtml(rendered.ComponentId));
+        Assert.Equal("3", StatValue(before, "cancelled"));
+        Assert.Equal("2", StatValue(before, "blocked"));
+
+        await renderer.DispatchEventAsync(
+            rendered.ComponentId,
+            "data-testid",
+            "metrics-role",
+            "onchange",
+            new ChangeEventArgs { Value = ProgrammerId.ToString() });
+
+        Assert.Equal(ProgrammerId, service.Queries[^1].RoleId);
+
+        // The Programmer selection must not inherit the other role's cancelled task or its extra
+        // blocked task: the cards render the role-scoped summary the service returned.
+        var after = WebUtility.HtmlDecode(renderer.GetHtml(rendered.ComponentId));
+        Assert.Equal("0", StatValue(after, "cancelled"));
+        Assert.Equal("1", StatValue(after, "blocked"));
+        Assert.Equal("2", StatValue(after, "completed"));
+        Assert.DoesNotContain("data-role=\"Designer\"", after);
+    }
+
+    [Fact]
     public async Task MetricsPage_CustomRangeApply_SendsBothDates()
     {
         var service = new StubMetricsService(Dashboard());
@@ -310,7 +353,8 @@ public sealed class MetricsPageRenderingTests
             AverageQueueWait: TimeSpan.FromMinutes(15),
             MaxQueueWait: TimeSpan.FromMinutes(40),
             AverageRunDuration: TimeSpan.FromMinutes(25),
-            ReviewRejectionRatePercent: 20);
+            ReviewRejectionRatePercent: 20,
+            RetryRatePercent: 25);
 
         var role = new MetricRoleRow(
             ProgrammerId,
@@ -390,6 +434,16 @@ public sealed class MetricsPageRenderingTests
 
     private static int Count(string html, string value) => html.Split(value, StringSplitOptions.None).Length - 1;
 
+    private static string StatValue(string html, string key)
+    {
+        var marker = $"data-testid=\"stat-{key}-value\"";
+        var start = html.IndexOf(marker, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"stat-{key}-value was not rendered");
+        var open = html.IndexOf('>', start);
+        var close = html.IndexOf('<', open);
+        return html[(open + 1)..close].Trim();
+    }
+
     private static async Task<string> RenderAsync(IMetricsService service)
     {
         await using var provider = BuildServices(service);
@@ -446,6 +500,29 @@ public sealed class MetricsPageRenderingTests
             return _reads == 1
                 ? Task.FromResult<MetricsDashboard?>(dashboard)
                 : Task.FromException<MetricsDashboard?>(new InvalidOperationException("database unavailable"));
+        }
+
+        public Task<MetricsSettings> GetSettingsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(MetricsSettings.Defaults());
+
+        public Task<MetricsSettingsResult> SaveSettingsAsync(
+            MetricsSettingsUpdate update,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new MetricsSettingsResult(MetricsSettings.Defaults(), null));
+    }
+
+    private sealed class RoleAwareMetricsService(
+        MetricsDashboard allRoles,
+        MetricsDashboard roleScoped,
+        Guid scopedRoleId) : IMetricsService
+    {
+        public List<MetricsQuery> Queries { get; } = [];
+
+        public Task<MetricsDashboard?> GetAsync(MetricsQuery query, CancellationToken cancellationToken = default)
+        {
+            Queries.Add(query);
+            return Task.FromResult<MetricsDashboard?>(
+                query.RoleId == scopedRoleId ? roleScoped : allRoles);
         }
 
         public Task<MetricsSettings> GetSettingsAsync(CancellationToken cancellationToken = default) =>

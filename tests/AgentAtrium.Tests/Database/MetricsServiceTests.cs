@@ -43,7 +43,45 @@ public sealed class MetricsServiceTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(TimeSpan.FromMinutes(60), dashboard.Summary.MaxQueueWait);
         Assert.Equal(TimeSpan.FromMinutes(16), dashboard.Summary.AverageRunDuration);
         Assert.Equal(50d, dashboard.Summary.ReviewRejectionRatePercent);
+        Assert.Equal(20d, dashboard.Summary.RetryRatePercent);
         Assert.Contains("CompletedAt minus CreatedAt", string.Join(" ", dashboard.Notes));
+    }
+
+    [Fact]
+    public async Task GetAsync_WithRoleFilter_ScopesBlockedAndCancelledCountsToThatRole()
+    {
+        var (project, seed) = await SeedMetricsAsync();
+        var service = CreateService();
+
+        // The seed has a Programmer task that transitioned to Blocked and a Designer task that
+        // transitioned to Cancelled on the same day. A role filter must not show the other role's
+        // failure.
+        var programmer = await service.GetAsync(new MetricsQuery(
+            project.Id,
+            RoleId: seed.Programmer.Id,
+            Preset: MetricsPeriodPreset.Today,
+            TimeZoneId: "UTC"));
+        var designer = await service.GetAsync(new MetricsQuery(
+            project.Id,
+            RoleId: seed.Designer.Id,
+            Preset: MetricsPeriodPreset.Today,
+            TimeZoneId: "UTC"));
+
+        Assert.NotNull(programmer);
+        Assert.Equal(4, programmer.Summary.Created);
+        Assert.Equal(2, programmer.Summary.Completed);
+        Assert.Equal(1, programmer.Summary.Blocked);
+        Assert.Equal(0, programmer.Summary.Cancelled);
+        Assert.Equal(seed.Programmer.Id, Assert.Single(programmer.Roles).RoleId);
+        Assert.Equal(seed.Programmer.Id, Assert.Single(programmer.Hiring).RoleId);
+
+        Assert.NotNull(designer);
+        Assert.Equal(2, designer.Summary.Created);
+        Assert.Equal(0, designer.Summary.Completed);
+        Assert.Equal(0, designer.Summary.Blocked);
+        Assert.Equal(1, designer.Summary.Cancelled);
+        Assert.Equal(seed.Designer.Id, Assert.Single(designer.Roles).RoleId);
+        Assert.Equal(seed.Designer.Id, Assert.Single(designer.Hiring).RoleId);
     }
 
     [Fact]

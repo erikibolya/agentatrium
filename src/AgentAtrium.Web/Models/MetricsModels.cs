@@ -56,7 +56,8 @@ public sealed record MetricStatSummary(
     TimeSpan? AverageQueueWait,
     TimeSpan? MaxQueueWait,
     TimeSpan? AverageRunDuration,
-    double? ReviewRejectionRatePercent)
+    double? ReviewRejectionRatePercent,
+    double? RetryRatePercent = null)
 {
     public bool HasActivity => Created + Completed + Blocked + Cancelled + Runs > 0;
 }

@@ -143,12 +143,14 @@ public sealed class MetricsService(
                 run.StartedAt,
                 run.EndedAt,
                 run.CostUsd,
-                run.Status))
+                run.Status,
+                run.Attempt))
             .ToListAsync(cancellationToken);
 
         var transitions = await LoadTransitionsAsync(
             db,
             project.Id,
+            query.RoleId,
             dataStart,
             dataEnd,
             cancellationToken);
@@ -341,16 +343,27 @@ public sealed class MetricsService(
     private static async Task<IReadOnlyList<TaskTransitionRow>> LoadTransitionsAsync(
         AtriumDbContext db,
         Guid projectId,
+        Guid? roleId,
         DateTimeOffset from,
         DateTimeOffset to,
         CancellationToken cancellationToken)
     {
-        var rows = await db.RunEvents
+        var query = db.RunEvents
             .AsNoTracking()
             .Where(runEvent => runEvent.Type == TransitionedEventType &&
                                runEvent.Run.Task.ProjectId == projectId &&
                                runEvent.CreatedAt >= from &&
-                               runEvent.CreatedAt < to)
+                               runEvent.CreatedAt < to);
+
+        // The throughput cards must obey the role filter. Transition events carry no role of their
+        // own, so scope them through the task's role; otherwise a Designer's cancelled task would
+        // appear under a Programmer-only selection.
+        if (roleId is { } roleFilter)
+        {
+            query = query.Where(runEvent => runEvent.Run.Task.RoleId == roleFilter);
+        }
+
+        var rows = await query
             .Select(runEvent => new { runEvent.PayloadJson, runEvent.CreatedAt })
             .ToListAsync(cancellationToken);
 
@@ -626,9 +639,13 @@ public sealed class MetricsService(
         // Transitions are loaded from the lookback window for queue-depth reconstruction and
         // queue waits, but the throughput cards must count only events inside the selected range.
         // An old Blocked/Cancelled event must not appear in today's card just because the lookback
-        // reaches further back.
+        // reaches further back. The task-id guard also keeps every transition inside the loaded
+        // (and therefore role-filtered) task set, so a filtered-out role cannot leak in.
+        var taskIds = tasks.Select(task => task.Id).ToHashSet();
         var inRangeTransitions = transitions
-            .Where(transition => transition.At >= range.StartUtc && transition.At < range.EndUtc)
+            .Where(transition => transition.At >= range.StartUtc &&
+                                 transition.At < range.EndUtc &&
+                                 taskIds.Contains(transition.TaskId))
             .ToArray();
 
         var blockedTasks = inRangeTransitions
@@ -685,6 +702,7 @@ public sealed class MetricsService(
         var waits = runsInRange.Select(run => timings.GetValueOrDefault(run.Id).QueueWait).ToArray();
         var reviewers = reviews.Count;
         var rejected = reviews.Count(verdict => verdict is ReviewVerdict.Reject or ReviewVerdict.Error);
+        var retryRuns = runsInRange.Count(run => run.Attempt > 1);
 
         var created = tasks.Count(task => task.CreatedAt >= range.StartUtc && task.CreatedAt < range.EndUtc);
         var completedCount = completed.Count;
@@ -711,7 +729,8 @@ public sealed class MetricsService(
             MetricsStatistics.Average(waits),
             waits.Length == 0 ? null : waits.Max(),
             MetricsStatistics.Average(runDurations),
-            reviewers == 0 ? null : rejected * 100d / reviewers);
+            reviewers == 0 ? null : rejected * 100d / reviewers,
+            runsInRange.Count == 0 ? null : retryRuns * 100d / runsInRange.Count);
     }
 
     private static MetricRoleRow BuildRoleRow(
@@ -984,7 +1003,8 @@ public sealed class MetricsService(
     [
         "Task duration is CompletedAt minus CreatedAt: a task that sat in Backlog is measured from creation, not from the moment it became Ready.",
         "Queue wait is the run start minus the later of the last persisted Ready transition and the previous run's end, so retry backoff is included. Capacity wait is only the part of that interval in which every agent of the role was already busy; the two are shown separately.",
-        "Blocked and cancelled counts come from persisted task.transitioned events; a legacy row without an event is not counted.",
+        "Blocked and cancelled counts come from persisted task.transitioned events, scoped to the selected project and role (a role filter never shows another role's failures); a legacy blocked row without an event falls back to its latest run end inside the range.",
+        "Review rejection is (reject + error verdicts) ÷ verdicts in range. Retry rate is the share of runs started in range with Attempt > 1; it counts actual re-runs, not review verdicts.",
         "Utilization clips run time to the elapsed part of the range (start → now, never a future range end) and divides it by the role's agent capacity over the same elapsed window. An open run ends at now. Busy time is actual run time, not wall-clock time from task start to Done.",
         "Cost is the persisted Run.CostUsd of runs started in the range. Cost per completed task uses completed tasks in the same range.",
         "Trend charts stop at the last bucket that has started, and the current bucket is measured to now. Future buckets are omitted because they have not been observed; no value is back-projected into them.",
@@ -1011,7 +1031,8 @@ public sealed class MetricsService(
         DateTimeOffset StartedAt,
         DateTimeOffset? EndedAt,
         decimal CostUsd,
-        RunStatus Status);
+        RunStatus Status,
+        int Attempt);
 
     private sealed record TaskTransitionRow(
         Guid TaskId,
