@@ -112,10 +112,13 @@ The pure `HiringRecommendationCalculator` decides in this order:
    utilization nor the **capacity-wait** threshold is exceeded over the lookback) → `No hire
    needed`. A high average total wait caused only by retry backoff or a free-agent gap never
    recommends a hire.
-4. **Role has work but no agent at all** → `Hire` (unambiguous capacity evidence).
-5. **Projected benefit is zero** (the role has agents, but observed demand is already satisfied
-   and the current backlog is zero, so the capped projection cannot gain throughput) →
-   `No hire needed`. A busy role with no queue is not by itself a reason to hire.
+4. **Role has queued work but no agent at all** → `Hire` (there is nothing that can run the
+   queue, so this is unambiguous capacity evidence and does not need the utilization series).
+5. **Projected benefit is zero** (observed demand is already satisfied and the current backlog is
+   zero, so the capped projection cannot gain throughput) → `No hire needed`. This also covers an
+   agentless role with an empty queue: agents that were removed after finishing the lookback work
+   left only past completions, not unsatisfied demand, so hiring would add cost for 0 % gain. A
+   busy role with no queue is not by itself a reason to hire.
 6. Otherwise → `Hire`, with projection, assumptions, confidence and cost.
 
 A day is overloaded when at least one run started that day and either its utilization is at or above
@@ -130,7 +133,8 @@ Projection formulas:
 ```
 currentThroughput        = completedLookback × periodDays ÷ lookbackDays
 demandThroughput         = (completedLookback + currentBacklog) × periodDays ÷ lookbackDays
-capacityScaled           = currentThroughput × (agents + extraAgents) ÷ agents
+capacityScaled           = currentThroughput × (agents + extraAgents) ÷ agents   (agents > 0)
+capacityScaled           = demandThroughput                                       (agents = 0)
 projectedThroughput      = max(currentThroughput, min(demandThroughput, capacityScaled))
 throughputGainPercent    = (projectedThroughput − currentThroughput) ÷ currentThroughput × 100
 currentDrainDays         = currentBacklog ÷ (currentThroughput ÷ periodDays)
@@ -186,7 +190,9 @@ memory, which is appropriate for the single-team scale; the indexes keep the ran
   overlap, formatting.
 - `tests/AgentAtrium.Tests/Metrics/HiringRecommendationTests.cs` — no-work, low-sample,
   sufficient-capacity, non-sustained, sustained hire, zero-capacity-wait with high retry wait,
-  zero-benefit no-hire, demand cap, no-agent role, budget overrun, real break-even,
+  zero-benefit no-hire, demand cap, no-agent role with a queue, an agentless role whose agents
+  were removed with no backlog (regression: no false hire at 0 % gain), budget overrun,
+  real break-even,
   “not modelled” without a value assumption, and no per-completion cost when nothing completed.
 - `tests/AgentAtrium.Tests/Database/MetricsServiceTests.cs` — real PostgreSQL counts, period math,
   range-scoped blocked/cancelled counts, role-scoped blocked/cancelled counts across two roles,

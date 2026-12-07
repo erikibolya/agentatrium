@@ -221,6 +221,62 @@ public sealed class HiringRecommendationTests
 
         Assert.Equal(HiringOutcome.Hire, recommendation.Outcome);
         Assert.Contains("no agent", recommendation.Explanation);
+        Assert.True(recommendation.ProjectedThroughputPerPeriod > recommendation.CurrentThroughputPerPeriod);
+        Assert.True(recommendation.ThroughputGainPercent > 0);
+    }
+
+    [Fact]
+    public void AgentRemovedAfterTheWorkWithNoBacklog_SaysNoHireNeeded()
+    {
+        // Regression: agents were removed after completing the lookback work, so the role now has
+        // zero agents but no queued task. Demand is already satisfied, the projection gains 0 %
+        // throughput and a hire would cost money for nothing. The agentless path must not bypass
+        // the benefit guard (review finding on HiringProjection.cs).
+        var recommendation = HiringRecommendationCalculator.Evaluate(
+            Evidence(
+                completed: 12,
+                runs: 12,
+                backlog: 0,
+                agentCount: 0,
+                utilization: null,
+                averageWaitMinutes: 0,
+                overloadedDays: 0,
+                averageCost: 1m),
+            Thresholds);
+
+        Assert.Equal(HiringOutcome.NoHire, recommendation.Outcome);
+        Assert.Equal("No hire needed", recommendation.Headline);
+        Assert.Equal("No hire needed", recommendation.StatusLabel);
+        Assert.False(recommendation.CanHire);
+        Assert.Equal(0d, recommendation.ThroughputGainPercent);
+        Assert.Equal(0m, recommendation.ExtraCostPerPeriod);
+        Assert.Equal(0m, recommendation.ExtraFixedCostPerPeriod);
+        Assert.Contains("no agent", recommendation.Explanation);
+        Assert.Contains("no queued task", recommendation.Explanation);
+        Assert.Contains("past work, not unsatisfied demand", recommendation.Explanation);
+    }
+
+    [Fact]
+    public void AgentlessRoleWithQueueAndNoCompletions_IsAHireWithRestoredCapacity()
+    {
+        // With no agent there is no baseline agent to scale from. The projection must treat the
+        // added agents as the only capacity (bounded by demand), not scale from a phantom agent.
+        var recommendation = HiringRecommendationCalculator.Evaluate(
+            Evidence(
+                completed: 0,
+                runs: 0,
+                backlog: 6,
+                agentCount: 0,
+                utilization: null,
+                averageWaitMinutes: 0,
+                overloadedDays: 0,
+                averageCost: null),
+            Thresholds with { MinCompletedTasks = 0 });
+
+        Assert.Equal(HiringOutcome.Hire, recommendation.Outcome);
+        Assert.True(recommendation.ProjectedThroughputPerPeriod > 0);
+        Assert.True(recommendation.ThroughputGainPercent > 0);
+        Assert.Contains("no agent", recommendation.Explanation);
     }
 
     [Fact]

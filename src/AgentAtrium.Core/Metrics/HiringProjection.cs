@@ -219,14 +219,35 @@ public static class HiringRecommendationCalculator
 
         if (agentCount == 0)
         {
-            // Work exists for a role with no agent at all. That is unambiguous capacity evidence,
-            // not a queue-timing guess, so it is a hire even without the utilization series.
+            // A role with no agent is only a capacity gap when work is still waiting. Past
+            // completions from agents that were since removed are history, not demand: with an
+            // empty queue there is nothing for a new agent to pick up, and the projection would
+            // show a $0/0 % benefit. That is exactly the default hire prompt this dashboard must
+            // never show, so the agentless path also goes through the benefit guard below.
+            if (evidence.CurrentBacklog <= 0)
+            {
+                return Base(
+                    evidence,
+                    thresholdsCopy,
+                    HiringOutcome.NoHire,
+                    "No hire needed",
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"{evidence.RoleName} has no agent in this project and no queued task. Its {evidence.CompletedTasks} completed task(s) in the last {lookbackDays:0} days are past work, not unsatisfied demand, so there is no capacity gap to fill. Revisit when a sustained queue forms."),
+                    "High",
+                    assumptions);
+            }
+
+            // Queued work with nobody to run it is unambiguous capacity evidence, not a
+            // queue-timing guess, so it does not need the utilization series.
             return Hire(
                 evidence,
                 thresholdsCopy,
                 utilization,
                 assumptions,
-                "The role has queued or completed work but no agent in this project; any agent adds capacity.");
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The role has {evidence.CurrentBacklog} queued task(s) but no agent in this project; adding an agent restores capacity that does not exist today."));
         }
 
         var utilisationOver = utilization is { } percent &&
@@ -281,12 +302,16 @@ public static class HiringRecommendationCalculator
     {
         var lookbackDays = Math.Max(1d, evidence.Lookback.TotalDays);
         var periodDays = Math.Max(1d / 24d, evidence.Period.TotalDays);
-        var agents = Math.Max(1, evidence.AgentCount);
         var extra = thresholds.ExtraAgents;
 
         var currentThroughput = evidence.CompletedTasks * periodDays / lookbackDays;
         var demandThroughput = (evidence.CompletedTasks + evidence.CurrentBacklog) * periodDays / lookbackDays;
-        var capacityScaled = currentThroughput * (agents + extra) / (double)agents;
+        // An agentless role has no capacity today, so the added agents are the only capacity and
+        // the projection is bounded by demand alone. Scaling from `max(1, 0)` would invent a
+        // phantom baseline agent and hide the gain this hire would actually unlock.
+        var capacityScaled = evidence.AgentCount > 0
+            ? currentThroughput * (evidence.AgentCount + extra) / evidence.AgentCount
+            : demandThroughput;
         var projectedThroughput = Math.Max(
             currentThroughput,
             Math.Min(demandThroughput, capacityScaled));
@@ -296,11 +321,12 @@ public static class HiringRecommendationCalculator
             ? 100d
             : gain / currentThroughput * 100d;
 
-        // A hire must have a measurable benefit. When observed demand is already satisfied and
-        // the backlog is zero, extra capacity cannot raise completed throughput; recommending a
-        // hire would be a default hire prompt with a $0 benefit. The role can still look busy,
-        // so the explanation names the utilization and asks for more evidence instead.
-        if (evidence.AgentCount > 0 && gain <= 0.0001d)
+        // A hire must have a measurable benefit, whether the role has agents or none at all.
+        // When observed demand is already satisfied and the backlog is zero, extra capacity
+        // cannot raise completed throughput; recommending a hire would be a default hire prompt
+        // with a $0 benefit. The role can still look busy, so the explanation names the
+        // utilization and asks for more evidence instead.
+        if (gain <= 0.0001d)
         {
             return Base(
                 evidence,
