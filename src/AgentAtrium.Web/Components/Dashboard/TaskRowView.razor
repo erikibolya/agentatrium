@@ -148,7 +148,7 @@
         TaskStopReason.VerifyFailed => "Verify failed",
         TaskStopReason.InfrastructureFailed => "Infrastructure",
         null or TaskStopReason.None => string.Empty,
-        var reason => reason.ToString()
+        var reason => reason.ToString() ?? string.Empty
     };
 
     private string StopTone => Task.StopReason == TaskStopReason.BudgetExhausted
