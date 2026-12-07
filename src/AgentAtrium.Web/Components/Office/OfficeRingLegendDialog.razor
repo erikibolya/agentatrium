@@ -1,0 +1,108 @@
+@using AgentAtrium.Web.Components.Office
+
+@* The office status-ring legend moved out of the permanent left panel. It is an explanation, not
+   navigation, so it lives behind one info button in the office chrome. The rows come from the same
+   OfficeDisplay data the canvas and the board use; this dialog never invents a state. *@
+<div data-testid="ring-legend-backdrop"
+     class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+     @onclick="CloseAsync">
+    <div role="dialog"
+         aria-modal="true"
+         aria-labelledby="ring-legend-title"
+         aria-describedby="ring-legend-copy"
+         data-testid="ring-legend-dialog"
+         tabindex="-1"
+         class="max-h-[calc(100vh-2rem)] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#334155] bg-[#111827] p-4 shadow-2xl scrollbar-thin sm:p-5"
+         @onclick:stopPropagation
+         @onkeydown="HandleKeyDownAsync">
+        <div class="flex items-start justify-between gap-3">
+            <div>
+                <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">Office legend</p>
+                <h2 id="ring-legend-title" class="mt-1 text-[18px] font-semibold text-white">Status rings</h2>
+                <p id="ring-legend-copy" class="mt-1 max-w-md text-[12px] leading-5 text-[#94a3b8]">
+                    The chip label is the state; the ring is a glance aid. The lime ring means selected.
+                </p>
+            </div>
+            <button type="button"
+                    data-testid="ring-legend-close"
+                    aria-label="Close status ring legend"
+                    autofocus
+                    @ref="_closeButton"
+                    class="shrink-0 rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-[#94a3b8] transition hover:text-white"
+                    @onclick="CloseAsync">Close</button>
+        </div>
+
+        <div class="mt-3 flex items-center justify-between gap-2 px-1">
+            <p class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Ring · chip · glyph</p>
+            <p class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]">Board state only</p>
+        </div>
+
+        <ul data-testid="ring-legend-rows" class="mt-2 space-y-1.5">
+            @foreach (var ring in OfficeDisplay.RingLegends)
+            {
+                <li data-ring-state="@ring.State"
+                    data-ring-glyph="@ring.Glyph"
+                    class="flex items-start gap-2 rounded-lg border border-[#243044] bg-[#172033] px-2.5 py-2">
+                    <span class="mt-0.5 h-3.5 w-3.5 shrink-0 rounded-md border-2"
+                          style="border-color:@ring.Color"
+                          aria-hidden="true"></span>
+                    <span class="w-20 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[#e2e8f0]">@ring.Label</span>
+                    <span class="mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded border border-[#334155] bg-[#0b1120] font-mono text-[9px] text-[#cbd5e1]" aria-hidden="true">@ring.Glyph</span>
+                    <span class="min-w-0 text-[10px] leading-4 text-[#94a3b8]">@ring.Description</span>
+                </li>
+            }
+            <li data-ring-state="selection"
+                data-ring-glyph="*"
+                class="flex items-start gap-2 rounded-lg border border-lime-300/30 bg-lime-300/[0.06] px-2.5 py-2">
+                <span class="mt-0.5 h-3.5 w-3.5 shrink-0 rounded-md border-2 border-[#b8f36b]" aria-hidden="true"></span>
+                <span class="w-20 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-lime-200">Selected</span>
+                <span class="mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded border border-[#334155] bg-[#0b1120] font-mono text-[9px] text-[#cbd5e1]" aria-hidden="true">*</span>
+                <span class="min-w-0 text-[10px] leading-4 text-[#94a3b8]">@OfficeDisplay.SelectionRingDescription</span>
+            </li>
+        </ul>
+    </div>
+</div>
+
+@code {
+    private ElementReference _closeButton;
+
+    /// <summary>Close request from the close button, Escape or the backdrop.</summary>
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        // The dialog is inserted dynamically, where the HTML autofocus hint does not run. Move
+        // keyboard focus onto the visible close button so Escape and Tab work immediately.
+        try
+        {
+            await _closeButton.FocusAsync();
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone; there is no focus left to move.
+        }
+        catch (InvalidOperationException)
+        {
+            // Static prerendering has no JS runtime.
+        }
+        catch (JSException)
+        {
+            // Focus is an enhancement; the dialog still closes from its buttons.
+        }
+    }
+
+    public Task CloseAsync() => OnClose.InvokeAsync();
+
+    public async Task HandleKeyDownAsync(KeyboardEventArgs args)
+    {
+        if (string.Equals(args.Key, "Escape", StringComparison.Ordinal))
+        {
+            await CloseAsync();
+        }
+    }
+}
