@@ -473,7 +473,15 @@ public sealed class MetricsService(
         IReadOnlyList<ReviewVerdict> reviews,
         MetricsPeriodRange range)
     {
-        var blockedTasks = transitions
+        // Transitions are loaded from the lookback window for queue-depth reconstruction and
+        // queue waits, but the throughput cards must count only events inside the selected range.
+        // An old Blocked/Cancelled event must not appear in today's card just because the lookback
+        // reaches further back.
+        var inRangeTransitions = transitions
+            .Where(transition => transition.At >= range.StartUtc && transition.At < range.EndUtc)
+            .ToArray();
+
+        var blockedTasks = inRangeTransitions
             .Where(transition => string.Equals(transition.To, nameof(WorkItemStatus.Blocked), StringComparison.OrdinalIgnoreCase))
             .Select(transition => transition.TaskId)
             .ToHashSet();
@@ -495,7 +503,7 @@ public sealed class MetricsService(
             }
         }
 
-        var cancelledTasks = transitions
+        var cancelledTasks = inRangeTransitions
             .Where(transition => string.Equals(transition.To, nameof(WorkItemStatus.Cancelled), StringComparison.OrdinalIgnoreCase))
             .Select(transition => transition.TaskId)
             .ToHashSet();

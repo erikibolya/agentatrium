@@ -47,6 +47,97 @@ public sealed class MetricsServiceTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task GetAsync_CountsBlockedAndCancelledOnlyInsideTheSelectedRange()
+    {
+        var (project, seed) = await SeedMetricsAsync();
+        var blockedEarlier = new TaskItem
+        {
+            ProjectId = project.Id,
+            RoleId = seed.Programmer.Id,
+            Title = "blocked-earlier",
+            Description = "test",
+            AcceptanceCriteria = "test",
+            Status = WorkItemStatus.Blocked,
+            CreatedAt = Now.AddDays(-3).AddHours(-2),
+            AvailableAt = Now.AddDays(-3).AddHours(-2),
+            Attempts = 1,
+            AgentAttempts = 1,
+            MaxAttempts = 3
+        };
+        var cancelledEarlier = new TaskItem
+        {
+            ProjectId = project.Id,
+            RoleId = seed.Designer.Id,
+            Title = "cancelled-earlier",
+            Description = "test",
+            AcceptanceCriteria = "test",
+            Status = WorkItemStatus.Cancelled,
+            CreatedAt = Now.AddDays(-3).AddHours(-2),
+            AvailableAt = Now.AddDays(-3).AddHours(-2),
+            Attempts = 1,
+            AgentAttempts = 1,
+            MaxAttempts = 3
+        };
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var programmerAgent = await db.Agents.SingleAsync(agent => agent.ProjectId == project.Id && agent.RoleId == seed.Programmer.Id);
+            var designerAgent = await db.Agents.SingleAsync(agent => agent.ProjectId == project.Id && agent.RoleId == seed.Designer.Id);
+            var blockedRun = new Run
+            {
+                TaskId = blockedEarlier.Id,
+                AgentInstanceId = programmerAgent.Id,
+                Status = RunStatus.Failed,
+                Attempt = 1,
+                StartedAt = Now.AddDays(-3).AddHours(-2),
+                EndedAt = Now.AddDays(-3).AddHours(-1).AddMinutes(-50),
+                CostUsd = 0.10m,
+                FailureReason = "VerifyFailed"
+            };
+            var cancelledRun = new Run
+            {
+                TaskId = cancelledEarlier.Id,
+                AgentInstanceId = designerAgent.Id,
+                Status = RunStatus.Cancelled,
+                Attempt = 1,
+                StartedAt = Now.AddDays(-3).AddHours(-2),
+                EndedAt = Now.AddDays(-3).AddHours(-1).AddMinutes(-50),
+                CostUsd = 0.10m
+            };
+
+            db.AddRange(blockedEarlier, cancelledEarlier, blockedRun, cancelledRun);
+            await db.SaveChangesAsync();
+
+            db.RunEvents.AddRange(
+                NewEvent(blockedRun, blockedEarlier, "Running", "Blocked", "MaxAttempts", Now.AddDays(-3).AddHours(-1).AddMinutes(-50)),
+                NewEvent(cancelledRun, cancelledEarlier, "Ready", "Cancelled", null, Now.AddDays(-3).AddHours(-1).AddMinutes(-45)));
+            await db.SaveChangesAsync();
+        }
+
+        var service = CreateService();
+        var today = await service.GetAsync(new MetricsQuery(
+            project.Id,
+            Preset: MetricsPeriodPreset.Today,
+            TimeZoneId: "UTC"));
+        var earlier = await service.GetAsync(new MetricsQuery(
+            project.Id,
+            Preset: MetricsPeriodPreset.Custom,
+            CustomFrom: new DateOnly(2026, 12, 3),
+            CustomTo: new DateOnly(2026, 12, 3),
+            TimeZoneId: "UTC"));
+
+        Assert.NotNull(today);
+        Assert.Equal(1, today.Summary.Blocked);
+        Assert.Equal(1, today.Summary.Cancelled);
+
+        Assert.NotNull(earlier);
+        Assert.Equal(1, earlier.Summary.Blocked);
+        Assert.Equal(1, earlier.Summary.Cancelled);
+        Assert.Equal(0, earlier.Summary.Completed);
+        Assert.Equal(2, earlier.Summary.Created);
+    }
+
+    [Fact]
     public async Task GetAsync_ResolvesTodayWeekMonthAndCustomInTheUsersTimeZone()
     {
         var (project, _) = await SeedMetricsAsync();

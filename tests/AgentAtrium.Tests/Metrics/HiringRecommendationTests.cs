@@ -101,10 +101,11 @@ public sealed class HiringRecommendationTests
     }
 
     [Fact]
-    public void HireProjection_IsCappedByObservedDemand()
+    public void SustainedOverloadWithoutSpareDemand_SaysNoHireNeeded()
     {
-        // A single completed task with no backlog cannot manufacture extra throughput just because
-        // the role is overloaded; the projection must stay at the observed demand.
+        // A busy role with no queue has no unsatisfied observed demand. Adding an agent cannot
+        // raise completed throughput in the projection, so a hire card with a $0 benefit would be
+        // a default hire prompt. The dashboard must say no hire is needed on this evidence.
         var recommendation = HiringRecommendationCalculator.Evaluate(
             Evidence(
                 completed: 10,
@@ -118,9 +119,10 @@ public sealed class HiringRecommendationTests
                 projectSpent: 0m),
             Thresholds);
 
-        Assert.Equal(HiringOutcome.Hire, recommendation.Outcome);
-        Assert.Equal(recommendation.CurrentThroughputPerPeriod, recommendation.ProjectedThroughputPerPeriod);
-        Assert.Equal(0d, recommendation.ThroughputGainPercent);
+        Assert.Equal(HiringOutcome.NoHire, recommendation.Outcome);
+        Assert.Equal("No hire needed", recommendation.Headline);
+        Assert.False(recommendation.CanHire);
+        Assert.Contains("would not increase completed throughput", recommendation.Explanation);
         Assert.Equal(0m, recommendation.ExtraCostPerPeriod);
     }
 

@@ -86,11 +86,16 @@ The pure `HiringRecommendationCalculator` decides in this order:
 3. **No sustained overload** (fewer overloaded days than `SustainedWindowDays`, or neither the
    utilization nor the wait threshold is exceeded over the lookback) → `No hire needed`.
 4. **Role has work but no agent at all** → `Hire` (unambiguous capacity evidence).
-5. Otherwise → `Hire`, with projection, assumptions, confidence and cost.
+5. **Projected benefit is zero** (the role has agents, but observed demand is already satisfied
+   and the current backlog is zero, so the capped projection cannot gain throughput) →
+   `No hire needed`. A busy role with no queue is not by itself a reason to hire.
+6. Otherwise → `Hire`, with projection, assumptions, confidence and cost.
 
 A day is overloaded when at least one run started that day and either its utilization is at or above
 the utilization threshold or its average queue wait is at or above the wait threshold. An overloaded
-day with no runs is not counted.
+day with no runs is not counted. Overload alone is not enough: if the capped projection yields no
+extra throughput (no backlog and demand already satisfied), the card returns `No hire needed` with
+the zero benefit stated, rather than prompting a hire.
 
 Projection formulas:
 
@@ -139,10 +144,11 @@ memory, which is appropriate for the single-team scale; the indexes keep the ran
 - `tests/AgentAtrium.Tests/Metrics/MetricsStatisticsTests.cs` — average, median, utilization,
   overlap, formatting.
 - `tests/AgentAtrium.Tests/Metrics/HiringRecommendationTests.cs` — no-work, low-sample,
-  sufficient-capacity, non-sustained, sustained hire, demand cap, no-agent role, budget overrun.
+  sufficient-capacity, non-sustained, sustained hire, zero-benefit no-hire, demand cap, no-agent
+  role, budget overrun.
 - `tests/AgentAtrium.Tests/Database/MetricsServiceTests.cs` — real PostgreSQL counts, period math,
-  total vs agent work vs queue wait, per-role utilization, hire/no-hire/low-sample, empty project,
-  settings defaults/validation.
+  range-scoped blocked/cancelled counts, total vs agent work vs queue wait, per-role utilization,
+  hire/no-hire/low-sample, empty project, settings defaults/validation.
 - `tests/AgentAtrium.Tests/Web/MetricsPageRenderingTests.cs` — page, navigation, filters, cards,
   role table, accessible charts, hire/no-hire text and the Hire link.
 - `tests/AgentAtrium.Tests/Web/ProjectSettingsServiceTests.cs` — threshold save through the real

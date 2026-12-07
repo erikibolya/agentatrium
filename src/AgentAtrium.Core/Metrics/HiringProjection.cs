@@ -240,6 +240,24 @@ public static class HiringRecommendationCalculator
             ? 100d
             : gain / currentThroughput * 100d;
 
+        // A hire must have a measurable benefit. When observed demand is already satisfied and
+        // the backlog is zero, extra capacity cannot raise completed throughput; recommending a
+        // hire would be a default hire prompt with a $0 benefit. The role can still look busy,
+        // so the explanation names the utilization and asks for more evidence instead.
+        if (evidence.AgentCount > 0 && gain <= 0.0001d)
+        {
+            return Base(
+                evidence,
+                thresholds,
+                HiringOutcome.NoHire,
+                "No hire needed",
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Capacity matches observed demand: the role completed {evidence.CompletedTasks} task(s) with a current backlog of {evidence.CurrentBacklog} over the last {lookbackDays:0} days. Adding {extra} agent(s) would not increase completed throughput at this demand ({demandThroughput:0.##} per period), so the dashboard does not suggest a hire. Revisit when sustained queue depth or task arrivals rise."),
+                "High",
+                assumptions);
+        }
+
         var currentRatePerDay = currentThroughput / periodDays;
         var projectedRatePerDay = projectedThroughput / periodDays;
         double? drainNow = evidence.CurrentBacklog > 0 && currentRatePerDay > 0
