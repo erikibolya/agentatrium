@@ -5,6 +5,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Web.Components.Office;
 using AgentAtrium.Web.Models;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -58,13 +59,10 @@ public sealed class PixelOfficeViewRenderingTests
 
         var html = host.Html;
         Assert.Contains("data-testid=\"pixel-office\"", html);
-        Assert.Contains("data-layout=\"canvas-sidebar\"", html);
+        Assert.Contains("data-layout=\"canvas\"", html);
         Assert.Contains("id=\"pixel-office-canvas\"", html);
         Assert.Contains("data-testid=\"office-canvas-panel\"", html);
         Assert.Contains("data-testid=\"office-floor-label\"", html);
-        Assert.Contains("data-office-action=\"back-to-board\"", html);
-        Assert.Contains("href=\"/\"", html);
-        Assert.Contains("href=\"/runs\"", html);
         Assert.Contains("data-office-action=\"fit\"", html);
         Assert.Contains("data-office-action=\"zoom-out\"", html);
         Assert.Contains("data-office-action=\"zoom-in\"", html);
@@ -74,13 +72,22 @@ public sealed class PixelOfficeViewRenderingTests
         Assert.Contains("data-testid=\"office-selection\"", html);
         Assert.Contains($"data-agent-id=\"{selected}\"", html);
         Assert.Contains("Wire the OpenCode event stream", html);
+        // The office no longer owns a right-hand project panel; the shared shell renders the one
+        // project/team/loop panel on the left for both Board and Office.
+        Assert.DoesNotContain("data-testid=\"office-sidebar-panel\"", html);
+        Assert.DoesNotContain("data-testid=\"office-sidebar\"", html);
+        // Navigation lives in the one shared header, so the canvas toolbar has no duplicate links.
+        Assert.DoesNotContain("data-office-action=\"back-to-board\"", html);
+        Assert.DoesNotContain("data-office-action=\"runs\"", html);
+        Assert.DoesNotContain("data-office-action=\"settings\"", html);
+        Assert.DoesNotContain("data-office-action=\"workers\"", html);
         Assert.DoesNotContain("Demo", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Chat", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Leaderboard", html, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public async Task OfficeChrome_StacksBelowXlAndUsesTheWideRoundedSidebarPanel()
+    public async Task OfficeChrome_FillsTheMainColumnWithoutARightHandPanel()
     {
         var snapshot = OfficeTestSupport.CreateSnapshot();
         var services = new ServiceCollection();
@@ -98,33 +105,29 @@ public sealed class PixelOfficeViewRenderingTests
                     ["Snapshot"] = snapshot,
                     ["SnapshotAt"] = OfficeTestSupport.Now,
                     ["LiveState"] = "live",
-                    ["ProjectId"] = snapshot.ProjectId,
                     ["SelectedAgentId"] = snapshot.Agents[0].Id
                 }));
             return output.ToHtmlString();
         });
 
-        Assert.Contains("data-layout=\"canvas-sidebar\"", html);
-        Assert.Contains("h-[70vh]", html);
-        Assert.Contains("xl:h-full", html);
-        Assert.Contains("xl:flex-row", html);
-        Assert.Contains("data-testid=\"office-sidebar-panel\"", html);
-        Assert.Contains("xl:w-[360px]", html);
-        Assert.Contains("2xl:w-[380px]", html);
-        Assert.Contains("h-[50vh]", html);
+        // The canvas takes the whole office main column. There is no 360/380 px office sidebar,
+        // no stacked sidebar row and no duplicate navigation footer.
+        Assert.Contains("data-layout=\"canvas\"", html);
+        Assert.Contains("h-full", html);
+        Assert.Contains("data-testid=\"office-canvas-panel\"", html);
+        Assert.DoesNotContain("data-testid=\"office-sidebar-panel\"", html);
+        Assert.DoesNotContain("data-testid=\"office-sidebar\"", html);
+        Assert.DoesNotContain("xl:flex-row", html);
+        Assert.DoesNotContain("xl:w-[360px]", html);
+        Assert.DoesNotContain("2xl:w-[380px]", html);
+        Assert.DoesNotContain("h-[50vh]", html);
         Assert.DoesNotContain("lg:flex-row", html);
-
-        var panelStart = html.IndexOf("data-testid=\"office-sidebar-panel\"", StringComparison.Ordinal);
-        Assert.True(panelStart >= 0);
-        var panelTag = html[panelStart..html.IndexOf('>', panelStart)];
-        Assert.DoesNotContain("hidden", panelTag);
-        Assert.Contains("data-testid=\"office-sidebar\"", html);
     }
 
     [Theory]
     [InlineData("paused")]
     [InlineData("offline")]
-    public async Task StaticRender_PassesTheLiveStateToTheOfficeSidebar(string liveState)
+    public async Task StaticRender_PassesTheLiveStateToTheCanvasToolbar(string liveState)
     {
         var snapshot = OfficeTestSupport.CreateSnapshot();
         var services = new ServiceCollection();
@@ -142,14 +145,14 @@ public sealed class PixelOfficeViewRenderingTests
                     ["Snapshot"] = snapshot,
                     ["SnapshotAt"] = OfficeTestSupport.Now,
                     ["LiveState"] = liveState,
-                    ["ProjectId"] = snapshot.ProjectId,
                     ["SelectedAgentId"] = snapshot.Agents[0].Id
                 }));
             return output.ToHtmlString();
         });
 
-        // The toolbar and the sidebar both take the same effective state.
-        Assert.Equal(2, CountOccurrences(html, $"data-live=\"{liveState}\""));
+        // The only live badge in the office body is the canvas toolbar; the shared left panel owns
+        // the page-level read state.
+        Assert.Equal(1, CountOccurrences(html, $"data-live=\"{liveState}\""));
         Assert.Contains(OfficeDisplay.LiveLabel(liveState), html);
         Assert.DoesNotContain("No snapshot", html);
     }
@@ -279,25 +282,6 @@ public sealed class PixelOfficeViewRenderingTests
     }
 
     [Fact]
-    public async Task BackToBoard_InvokesThePageCallback()
-    {
-        var snapshot = OfficeTestSupport.CreateSnapshot();
-        var called = false;
-
-        await using var host = await PixelOfficeHost.StartAsync(
-            snapshot,
-            OfficeTestSupport.Now,
-            "live",
-            snapshot.Agents[0].Id,
-            onBackToBoard: EventCallback.Factory.Create(this, () => { called = true; }));
-        await host.WaitForAsync(calls => calls.Any(call => call.Identifier == "init"));
-
-        Assert.Contains("data-office-action=\"back-to-board\"", host.Html);
-        await host.View.Component.BackToBoardAsync();
-        Assert.True(called);
-    }
-
-    [Fact]
     public async Task ZoomAndFit_ForwardToTheModule_AndDisposeDestroysOnce()
     {
         var snapshot = OfficeTestSupport.CreateSnapshot();
@@ -322,6 +306,38 @@ public sealed class PixelOfficeViewRenderingTests
 
         Assert.Single(host.Js.Module.CallsFor("destroy"));
         Assert.True(host.Js.Module.Disposed);
+    }
+
+    [Fact]
+    public async Task BackToBoard_InvokesThePageCallback()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+        var services = new ServiceCollection();
+        OfficeTestSupport.AddLoopServices(services);
+        services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
+        services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+        services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
+        services.AddRazorComponents();
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var called = false;
+        var view = await renderer.RenderAsync<PixelOfficeView>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Snapshot"] = snapshot,
+                ["SnapshotAt"] = OfficeTestSupport.Now,
+                ["LiveState"] = "live",
+                ["OnBackToBoard"] = EventCallback.Factory.Create(this, () => called = true)
+            }));
+
+        // The shared header owns the visible navigation; the office keeps its host callback and
+        // renders no duplicate back-to-board control in the canvas toolbar.
+        Assert.DoesNotContain("data-office-action=\"back-to-board\"", renderer.GetHtml(view.ComponentId));
+        await renderer.Dispatcher.InvokeAsync(() => view.Component.BackToBoardAsync());
+        Assert.True(called);
     }
 
     [Fact]
@@ -728,7 +744,6 @@ public sealed class PixelOfficeViewRenderingTests
         private readonly ServiceProvider _provider;
         private readonly ComponentTestRenderer _renderer;
         private EventCallback<Guid> _onSelectAgent;
-        private EventCallback _onBackToBoard;
         private ParameterView _parameters;
 
         private PixelOfficeHost(
@@ -737,7 +752,6 @@ public sealed class PixelOfficeViewRenderingTests
             FakeJSRuntime js,
             ParameterView parameters,
             EventCallback<Guid> onSelectAgent,
-            EventCallback onBackToBoard,
             RenderedComponent<PixelOfficeView> view)
         {
             _provider = provider;
@@ -745,7 +759,6 @@ public sealed class PixelOfficeViewRenderingTests
             Js = js;
             _parameters = parameters;
             _onSelectAgent = onSelectAgent;
-            _onBackToBoard = onBackToBoard;
             View = view;
         }
 
@@ -761,7 +774,6 @@ public sealed class PixelOfficeViewRenderingTests
             string liveState,
             Guid? selectedAgentId,
             EventCallback<Guid> onSelectAgent = default,
-            EventCallback onBackToBoard = default,
             FakeJSRuntime? js = null)
         {
             var services = new ServiceCollection();
@@ -776,8 +788,7 @@ public sealed class PixelOfficeViewRenderingTests
                 snapshotAt,
                 liveState,
                 selectedAgentId,
-                onSelectAgent,
-                onBackToBoard);
+                onSelectAgent);
 
             var view = await renderer.RenderAsync<PixelOfficeView>(parameters);
             return new PixelOfficeHost(
@@ -786,7 +797,6 @@ public sealed class PixelOfficeViewRenderingTests
                 js,
                 parameters,
                 onSelectAgent,
-                onBackToBoard,
                 view);
         }
 
@@ -805,8 +815,7 @@ public sealed class PixelOfficeViewRenderingTests
                     snapshotAt,
                     liveState,
                     selectedAgentId,
-                    _onSelectAgent,
-                    _onBackToBoard);
+                    _onSelectAgent);
 
                 nextRender = _renderer.NextRenderAsync();
                 await View.Component.SetParametersAsync(_parameters);
@@ -827,17 +836,14 @@ public sealed class PixelOfficeViewRenderingTests
             DateTimeOffset? snapshotAt,
             string liveState,
             Guid? selectedAgentId,
-            EventCallback<Guid> onSelectAgent,
-            EventCallback onBackToBoard) =>
+            EventCallback<Guid> onSelectAgent) =>
             ParameterView.FromDictionary(new Dictionary<string, object?>
             {
                 ["Snapshot"] = snapshot,
                 ["SnapshotAt"] = snapshotAt,
                 ["LiveState"] = liveState,
-                ["ProjectId"] = snapshot.ProjectId,
                 ["SelectedAgentId"] = selectedAgentId,
-                ["OnSelectAgent"] = onSelectAgent,
-                ["OnBackToBoard"] = onBackToBoard
+                ["OnSelectAgent"] = onSelectAgent
             });
 
         public async ValueTask DisposeAsync()

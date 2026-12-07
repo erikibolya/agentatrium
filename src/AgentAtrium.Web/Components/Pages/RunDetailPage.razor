@@ -4,11 +4,11 @@
 
 <PageTitle>AgentAtrium — Run detail</PageTitle>
 
-<div class="min-h-screen bg-[#0b1120]">
-    <RunsHeader Badge="Review gate" />
+<div class="flex h-screen flex-col overflow-hidden bg-[#0b1120]">
+    <AppHeader Current="runs" ProjectId="Project" />
 
-    <main class="mx-auto max-w-[1200px] px-4 py-6 lg:px-6">
-        <a href="/runs" class="inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">
+    <main class="mx-auto w-full max-w-[1200px] flex-1 overflow-y-auto px-4 py-6 scrollbar-thin lg:px-6">
+        <a href="@HistoryUrl" class="inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">
             <span aria-hidden="true">←</span> Run history
         </a>
 
@@ -247,6 +247,17 @@
 
 @code {
     [Parameter] public Guid Id { get; set; }
+
+    /// <summary>
+    /// The project selected in the shared header switcher. Carrying it through the run detail
+    /// keeps the header's project control on the same selection as the run history it came from.
+    /// </summary>
+    [Parameter, SupplyParameterFromQuery(Name = "project")]
+    public Guid? Project { get; set; }
+
+    private string HistoryUrl => Project is { } project
+        ? $"/runs?project={project}"
+        : "/runs";
 
     private RunDetail? _detail;
     private bool _notFound;
