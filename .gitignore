@@ -15,6 +15,10 @@ coverage/
 .idea/
 .vscode/
 
+# Python
+__pycache__/
+*.pyc
+
 # Node
 node_modules/
 web/test-dist/

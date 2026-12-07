@@ -1,0 +1,251 @@
+using System.Net;
+using System.Net.Http.Json;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Reviews;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using AgentAtrium.Web.Api;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// Drives the real maintenance HTTP endpoints on a loopback Kestrel host. The deployer contract is
+/// Ready = 200, impossible-to-drain = 409 with the remaining work, and no silent restart.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    [Fact]
+    public async Task DrainReturnsReadyOnlyWhenNoRunOrReviewerSessionRemains()
+    {
+        var graph = await SeedProjectAsync(WorkItemStatus.Ready);
+        await using var host = await MaintenanceApiHost.StartAsync(Database);
+
+        var response = await host.Client.PostAsJsonAsync(
+            "/api/maintenance/drain",
+            new MaintenanceDrainApiRequest("test", 30, true, "test deploy"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var status = await response.Content.ReadFromJsonAsync<MaintenanceStatusView>();
+        Assert.NotNull(status);
+        Assert.Equal("Ready", status.State);
+        Assert.Equal(0, status.ActiveRunCount);
+        Assert.Equal(0, status.ReviewerSessionCount);
+        Assert.True(status.ClaimsBlocked);
+        Assert.Contains(graph.Project.Id, status.PausedProjectIds);
+
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
+        Assert.Equal(LoopStatus.Paused, loop.Status);
+        Assert.Equal(LoopStopReason.PausedForDeploy, loop.StopReason);
+
+        var statusResponse = await host.Client.GetFromJsonAsync<MaintenanceStatusView>(
+            "/api/maintenance/status");
+        Assert.NotNull(statusResponse);
+        Assert.Equal("Ready", statusResponse.State);
+
+        var resumed = await host.Client.PostAsJsonAsync(
+            "/api/maintenance/resume",
+            new MaintenanceActorApiRequest("test"));
+        Assert.Equal(HttpStatusCode.OK, resumed.StatusCode);
+        var resumedBody = await resumed.Content.ReadFromJsonAsync<MaintenanceStatusView>();
+        Assert.NotNull(resumedBody);
+        Assert.Equal("Resumed", resumedBody.State);
+        Assert.False(resumedBody.ClaimsBlocked);
+
+        await using var after = Database.CreateDbContext();
+        Assert.Equal(
+            LoopStatus.Running,
+            (await after.ProjectLoops.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task DrainDeniesWithConflictAndRemainingWorkWhenAnActiveRunBlocksIt()
+    {
+        var graph = await SeedProjectAsync(WorkItemStatus.Running);
+        Guid runId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = new Run
+            {
+                TaskId = graph.Task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Running,
+                Attempt = 1,
+                StartedAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+            };
+            db.Runs.Add(run);
+            await db.SaveChangesAsync();
+            runId = run.Id;
+        }
+
+        await using var host = await MaintenanceApiHost.StartAsync(Database);
+
+        var response = await host.Client.PostAsJsonAsync(
+            "/api/maintenance/drain",
+            new MaintenanceDrainApiRequest("test", 1, true, "test deploy"));
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var status = await response.Content.ReadFromJsonAsync<MaintenanceStatusView>();
+        Assert.NotNull(status);
+        Assert.Equal("TimedOut", status.State);
+        Assert.Equal(1, status.ActiveRunCount);
+        Assert.Contains(status.RemainingWork, line => line.Contains(runId.ToString(), StringComparison.Ordinal));
+        Assert.True(status.ClaimsBlocked);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
+            Assert.Equal(LoopStatus.Paused, loop.Status);
+            Assert.Equal(LoopStopReason.PausedForDeploy, loop.StopReason);
+        }
+
+        var aborted = await host.Client.PostAsJsonAsync(
+            "/api/maintenance/abort",
+            new MaintenanceActorApiRequest("test"));
+        Assert.Equal(HttpStatusCode.OK, aborted.StatusCode);
+        var abortedBody = await aborted.Content.ReadFromJsonAsync<MaintenanceStatusView>();
+        Assert.NotNull(abortedBody);
+        Assert.Equal("Aborted", abortedBody.State);
+        Assert.False(abortedBody.ClaimsBlocked);
+
+        await using var after = Database.CreateDbContext();
+        Assert.Equal(
+            LoopStatus.Running,
+            (await after.ProjectLoops.AsNoTracking().SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task StatusWithoutADrainIsIdleAndReportsLiveWork()
+    {
+        var graph = await SeedProjectAsync(WorkItemStatus.Review);
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = new Run
+            {
+                TaskId = graph.Task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 1,
+                StartedAt = DateTimeOffset.UtcNow.AddMinutes(-2),
+                EndedAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+            };
+            db.Runs.Add(run);
+            await db.SaveChangesAsync();
+        }
+
+        await using var host = await MaintenanceApiHost.StartAsync(Database);
+
+        var status = await host.Client.GetFromJsonAsync<MaintenanceStatusView>(
+            "/api/maintenance/status");
+
+        Assert.NotNull(status);
+        Assert.Equal("Idle", status.State);
+        Assert.False(status.ClaimsBlocked);
+        Assert.Equal(1, status.ReviewerSessionCount);
+        Assert.NotEmpty(status.RemainingWork);
+    }
+
+    /// <summary>Seeds a project with one task and a Running loop, then applies the task status.</summary>
+    private async Task<TaskGraph> SeedProjectAsync(WorkItemStatus taskStatus)
+    {
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        graph.Task.Status = taskStatus;
+        db.ProjectLoops.Add(new ProjectLoop
+        {
+            ProjectId = graph.Project.Id,
+            Status = LoopStatus.Running,
+            StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+            DeadlineAt = DateTimeOffset.UtcNow.AddHours(1),
+            UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+            UpdatedBy = ProjectLoopActors.Human
+        });
+        await db.SaveChangesAsync();
+        return graph;
+    }
+
+    private sealed class MaintenanceApiHost : IAsyncDisposable
+    {
+        private readonly WebApplication _app;
+        private readonly HttpClient _client;
+
+        private MaintenanceApiHost(WebApplication app, HttpClient client)
+        {
+            _app = app;
+            _client = client;
+        }
+
+        public HttpClient Client => _client;
+
+        public static async Task<MaintenanceApiHost> StartAsync(DatabaseHarness database)
+        {
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+            {
+                EnvironmentName = "Development"
+            });
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+
+            var factory = database.CreateFactory();
+            var time = TimeProvider.System;
+            var gate = new MaintenanceGate();
+
+            builder.Services.AddRouting();
+            builder.Services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
+            builder.Services.AddSingleton(time);
+            builder.Services.AddSingleton(new ProjectLoopStore(factory, time));
+            builder.Services.AddSingleton(new MaintenanceDrainStore(factory, time));
+            builder.Services.AddSingleton(gate);
+            builder.Services.AddSingleton(new SupervisorSignal(time));
+            builder.Services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+            builder.Services.AddSingleton(new AtriumInstance(time));
+            builder.Services.AddSingleton(Options.Create(new MaintenanceOptions
+            {
+                DrainTimeoutSeconds = 30,
+                MaxDrainTimeoutSeconds = 60,
+                PollMilliseconds = 25
+            }));
+            builder.Services.AddSingleton(sp => new MaintenanceCoordinator(
+                factory,
+                sp.GetRequiredService<ProjectLoopStore>(),
+                sp.GetRequiredService<MaintenanceDrainStore>(),
+                sp.GetRequiredService<MaintenanceGate>(),
+                sp.GetRequiredService<SupervisorSignal>(),
+                sp.GetRequiredService<SupervisorEvents>(),
+                sp.GetRequiredService<AtriumInstance>(),
+                sp.GetRequiredService<IOptions<MaintenanceOptions>>(),
+                time,
+                NullLogger<MaintenanceCoordinator>.Instance));
+
+            var app = builder.Build();
+            app.MapMaintenanceApi();
+            await app.StartAsync();
+
+            var address = app.Services
+                .GetRequiredService<IServer>()
+                .Features
+                .Get<IServerAddressesFeature>()!
+                .Addresses
+                .Single();
+
+            var client = new HttpClient { BaseAddress = new Uri(address) };
+            return new MaintenanceApiHost(app, client);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _client.Dispose();
+            await _app.StopAsync();
+            await _app.DisposeAsync();
+        }
+    }
+}

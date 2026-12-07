@@ -21,6 +21,17 @@
                     From goal · @(Task.ParentTitle ?? "delegated")
                 </span>
             }
+            @if (Task.StopReason is { } stopReason && stopReason != TaskStopReason.None)
+            {
+                <span data-testid="task-stop-badge"
+                      data-stop-reason="@stopReason"
+                      title="@StopDetail"
+                      class="mt-1.5 inline-flex max-w-full items-center gap-1 truncate rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] @StopTone">@StopLabel</span>
+                @if (!string.IsNullOrWhiteSpace(Task.StopDetail))
+                {
+                    <p data-testid="task-stop-detail" class="mt-1 break-words text-[11px] leading-4 text-[#fca5a5]">@Task.StopDetail</p>
+                }
+            }
         </div>
         <span class="shrink-0 rounded-lg border border-[#334155] bg-black/20 px-2 py-1 font-mono text-[11px] text-[#94a3b8]">P@(Task.Priority)</span>
     </div>
@@ -104,6 +115,22 @@
     private string CardClass => Selected
         ? "border-[#38bdf8]/55 bg-[#38bdf8]/[0.08] shadow-[0_0_0_1px_rgba(56,189,248,0.16)]"
         : "border-[#334155] bg-[#172033] hover:border-[#475569] hover:bg-[#1e293b]";
+
+    private string StopDetail => Task.StopDetail ?? "This task is blocked for the persisted reason.";
+
+    private string StopLabel => Task.StopReason switch
+    {
+        TaskStopReason.BudgetExhausted => "blocked · budget exhausted",
+        TaskStopReason.MaxAttempts => "blocked · max attempts",
+        TaskStopReason.VerifyFailed => "blocked · verify failed",
+        TaskStopReason.HumanBlocked => "blocked · human",
+        null or TaskStopReason.None => string.Empty,
+        var reason => "blocked · " + reason.ToString()
+    };
+
+    private string StopTone => Task.StopReason == TaskStopReason.BudgetExhausted
+        ? "border-[#f87171]/35 bg-[#f87171]/10 text-[#fecaca]"
+        : "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]";
 
     // The badge reports the persisted verify result of the newest run, never an assumed one.
     private string VerifyState => Task.LatestRun?.VerifyExitCode switch

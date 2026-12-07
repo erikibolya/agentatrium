@@ -30,6 +30,14 @@ public sealed class LoopControlService(
         RunStatus.WaitingForApproval
     ];
 
+    private static readonly RunStatus[] TerminalRunStatuses =
+    [
+        RunStatus.Succeeded,
+        RunStatus.Failed,
+        RunStatus.TimedOut,
+        RunStatus.Cancelled
+    ];
+
     /// <summary>
     /// Reads the loop row, the number of claimable tasks, the active run/task and the in-memory
     /// worker state. The loop row is created as Stopped when the project has none, matching the
@@ -49,6 +57,7 @@ public sealed class LoopControlService(
         var readyCount = await queue.CountReadyAsync(projectId, cancellationToken);
         var activeTasks = await LoadActiveTasksAsync(projectId, cancellationToken);
         var supervisorSettings = await GetSettingsAsync(cancellationToken);
+        var spend = await LoadSpendAsync(projectId, project.Value.DailyBudgetUsd, cancellationToken);
 
         return LoopControlResult.Success(new LoopStatusView(
             project.Value.Id,
@@ -66,7 +75,11 @@ public sealed class LoopControlService(
             activeTasks.Count,
             activeTasks.FirstOrDefault(),
             supervisorSettings.MaxConcurrentRuns,
-            supervisor.Snapshot()));
+            supervisor.Snapshot(),
+            project.Value.BudgetUsd,
+            project.Value.DailyBudgetUsd,
+            spend.TotalSpentUsd,
+            spend.SpentTodayUsd));
     }
 
     /// <summary>
@@ -255,7 +268,7 @@ public sealed class LoopControlService(
         return await GetStatusAsync(projectId, cancellationToken);
     }
 
-    private async Task<(Guid Id, string Name, ReviewMode ReviewMode)?> FindProjectAsync(
+    private async Task<(Guid Id, string Name, ReviewMode ReviewMode, decimal BudgetUsd, decimal? DailyBudgetUsd)?> FindProjectAsync(
         Guid projectId,
         CancellationToken cancellationToken)
     {
@@ -263,10 +276,51 @@ public sealed class LoopControlService(
         var project = await db.Projects
             .AsNoTracking()
             .Where(candidate => candidate.Id == projectId)
-            .Select(candidate => new { candidate.Id, candidate.Name, candidate.ReviewMode })
+            .Select(candidate => new
+            {
+                candidate.Id,
+                candidate.Name,
+                candidate.ReviewMode,
+                candidate.BudgetUsd,
+                candidate.DailyBudgetUsd
+            })
             .FirstOrDefaultAsync(cancellationToken);
 
-        return project is null ? null : (project.Id, project.Name, project.ReviewMode);
+        return project is null
+            ? null
+            : (project.Id, project.Name, project.ReviewMode, project.BudgetUsd, project.DailyBudgetUsd);
+    }
+
+    /// <summary>
+    /// The project's persisted terminal-run spend, matching the supervisor's budget gate: the
+    /// project total and, when a daily limit exists, the total for the current UTC day.
+    /// </summary>
+    private async Task<(decimal TotalSpentUsd, decimal SpentTodayUsd)> LoadSpendAsync(
+        Guid projectId,
+        decimal? dailyBudgetUsd,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var terminalRuns = db.Runs
+            .AsNoTracking()
+            .Where(run => run.Task.ProjectId == projectId
+                && TerminalRunStatuses.Contains(run.Status));
+
+        var total = await terminalRuns.SumAsync(run => run.CostUsd, cancellationToken);
+        if (dailyBudgetUsd is null)
+        {
+            return (total, 0m);
+        }
+
+        var now = time.GetUtcNow();
+        var dayStart = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero);
+        var dayEnd = dayStart.AddDays(1);
+        var today = await terminalRuns
+            .Where(run => run.StartedAt >= dayStart && run.StartedAt < dayEnd)
+            .SumAsync(run => run.CostUsd, cancellationToken);
+
+        return (total, today);
     }
 
     private async Task<IReadOnlyList<LoopActiveTask>> LoadActiveTasksAsync(

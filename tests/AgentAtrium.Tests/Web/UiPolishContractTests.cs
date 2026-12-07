@@ -25,9 +25,10 @@ public sealed class UiPolishContractTests
         }
 
         Assert.Contains("rounded-2xl", doc);
-        Assert.Contains("1600x900", doc);
-        Assert.Contains("12-14", doc);
+        Assert.Contains("1440x810", doc);
+        Assert.Contains("10/7 px", doc);
         Assert.Contains("ORIGINAL", doc, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Coppercrumb", doc);
     }
 
     [Fact]
@@ -54,10 +55,12 @@ public sealed class UiPolishContractTests
     public void NarrowScreens_ExposeTheLoopDrawerWithoutChangingTheDesktopSidebar()
     {
         var home = ReadRepoFile("src/AgentAtrium.Web/Components/Pages/Home.razor");
+        var panelFile = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/ProjectPanel.razor");
         var drawer = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/LoopPanelDrawer.razor");
         var panel = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/LoopPanel.razor");
 
-        Assert.Contains("hidden w-[320px] shrink-0 flex-col border-r border-[#334155] bg-[#0f172a]/70 lg:flex", home);
+        Assert.Contains("<ProjectPanel Snapshot=\"Snapshot\"", home);
+        Assert.Contains("hidden h-full w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]/70 lg:flex", panelFile);
         Assert.Contains("<LoopPanelDrawer ProjectId=\"Snapshot.ProjectId\" />", home);
 
         Assert.Contains("lg:hidden", drawer);
@@ -113,36 +116,38 @@ public sealed class UiPolishContractTests
     }
 
     [Fact]
-    public void OfficeSidebar_UsesTheSharedCardLanguageAndReadableType()
+    public void SharedProjectPanel_UsesTheSharedCardLanguageAndReadableType()
     {
-        var razor = ReadRepoFile("src/AgentAtrium.Web/Components/Office/OfficeSidebar.razor");
+        var razor = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/ProjectPanel.razor");
 
         Assert.Contains("rounded-2xl", razor);
         Assert.Contains("border-[#334155]", razor);
-        Assert.Contains("bg-[#111827]", razor);
+        Assert.Contains("bg-[#0f172a]", razor);
         Assert.Contains("bg-[#172033]", razor);
         Assert.Contains("text-[13px]", razor);
-        Assert.Contains(">Activity<", razor);
+        Assert.Contains(">Supervisor<", razor);
+        Assert.Contains(">Team<", razor);
         Assert.Contains("LoopPanel", razor);
+        Assert.Contains("data-testid=\"project-panel\"", razor);
     }
 
     [Fact]
-    public void PixelOfficeView_ShowsTheWidePanelAtXlAndStacksBelowIt()
+    public void PixelOfficeView_IsCanvasOnlyWithoutARightHandPanel()
     {
         var razor = ReadRepoFile("src/AgentAtrium.Web/Components/Office/PixelOfficeView.razor");
 
-        Assert.Contains("xl:flex-row", razor);
-        Assert.Contains("xl:w-[360px]", razor);
-        Assert.Contains("2xl:w-[380px]", razor);
-        Assert.Contains("h-[70vh]", razor);
-        Assert.Contains("h-[50vh]", razor);
-        Assert.DoesNotContain("lg:flex-row", razor);
-        Assert.DoesNotContain("hidden w-[320px]", razor);
-        Assert.Contains("data-testid=\"office-sidebar-panel\"", razor);
+        Assert.Contains("data-layout=\"canvas\"", razor);
+        Assert.DoesNotContain("xl:flex-row", razor);
+        Assert.DoesNotContain("xl:w-[360px]", razor);
+        Assert.DoesNotContain("2xl:w-[380px]", razor);
+        Assert.DoesNotContain("data-testid=\"office-sidebar-panel\"", razor);
+        Assert.DoesNotContain("OfficeSidebar", razor);
+        Assert.DoesNotContain("data-office-action=\"back-to-board\"", razor);
+        Assert.DoesNotContain("data-office-action=\"runs\"", razor);
     }
 
     [Fact]
-    public void PixelCanvas_KeepsThe1600x900GridAndDropsTheDecorativeClutter()
+    public void PixelCanvas_UsesTheShared1440x810GridAndDropsTheDecorativeClutter()
     {
         var canvas = ReadRepoFile("web/src/office-pixel.ts");
         var geometry = ReadRepoFile("web/src/office-geometry.ts");
@@ -152,12 +157,10 @@ public sealed class UiPolishContractTests
         Assert.Contains("export const PIXEL = 2;", geometry);
         Assert.Contains("export const DESK_WIDTH = 300;", geometry);
         Assert.Contains("export const DESK_HEIGHT = 108;", geometry);
-        Assert.Contains("export const DESK_COLUMNS = 4;", geometry);
-        Assert.Contains("export const APPROVAL_MIN_Y = 680;", geometry);
-        Assert.Contains("export function approvalHitRect", geometry);
-        Assert.Contains("export function worldHeight", geometry);
-        Assert.Contains("export const STATE_RINGS", geometry);
-        Assert.Contains("officeHitAreas", geometry);
+        Assert.Contains("export const DESK_ROW_STEP = 200;", geometry);
+        Assert.Contains("from \"./office-geometry\"", canvas);
+        Assert.Contains("deskHitRectAt", canvas);
+        Assert.Contains("deskPosition", canvas);
         Assert.Contains("Assets.load", canvas);
         Assert.Contains("SPRITE_FILES", canvas);
         Assert.Contains("LOUNGE", canvas);

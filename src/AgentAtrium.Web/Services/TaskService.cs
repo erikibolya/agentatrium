@@ -19,6 +19,9 @@ public sealed class TaskCreateInput
     public Guid RoleId { get; set; }
     public int Priority { get; set; } = 2;
     public int MaxAttempts { get; set; } = 3;
+
+    /// <summary>Optional per-task budget. Null disables the cap; zero allows no spend.</summary>
+    public decimal? BudgetUsd { get; set; }
 }
 
 /// <summary>The persisted result of a task create request.</summary>
@@ -160,6 +163,12 @@ public sealed class TaskService(
             return TaskCreateResult.Failed("Max attempts must be between 1 and 10.");
         }
 
+        if (input.BudgetUsd is < 0m)
+        {
+            return TaskCreateResult.Failed(
+                "The task budget must be zero or greater; leave it blank for no per-task cap.");
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         if (!await db.Projects.AsNoTracking().AnyAsync(project => project.Id == projectId, cancellationToken))
@@ -195,6 +204,7 @@ public sealed class TaskService(
             Priority = input.Priority,
             Attempts = 0,
             MaxAttempts = input.MaxAttempts,
+            BudgetUsd = input.BudgetUsd,
             CreatedAt = now,
             AvailableAt = now
         };

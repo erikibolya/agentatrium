@@ -29,7 +29,16 @@ public sealed class WorkerCommandRuntimeOptions
     public Func<string, string, TimeSpan> DeadlineResolver { get; init; } =
         WorkerCommandTimeouts.ForCommand;
 
-    public int OpenCodeConcurrency { get; init; } = 1;
+    // A reviewer session must be able to start while the bounded supervisor pool has active
+    // runs. One OpenCode lane made the reviewer createSession wait behind a long run and time
+    // out, so the completed work stayed in Review forever.
+    public int OpenCodeConcurrency { get; init; } = 3;
+
+    /// <summary>
+    /// Live state reads run beside the run's OpenCode commands. Keeping this lane separate is what
+    /// lets the board see a session while <c>opencode.wait</c> is still blocking the OpenCode lane.
+    /// </summary>
+    public int OpenCodeLiveConcurrency { get; init; } = 1;
 
     public int GitConcurrency { get; init; } = 1;
 

@@ -74,5 +74,13 @@ public enum RunFailureReason
     DelegationPlanInvalid,
 
     /// <summary>An unexpected error stopped the run; the worktree was kept for inspection.</summary>
-    Unexpected
+    Unexpected,
+
+    /// <summary>
+    /// A task, project or daily budget was reached while the run was active (or before it started).
+    /// The executor interrupts the session once and persists the accrued cost. The lifecycle blocks
+    /// the task with <see cref="TaskStopReason.BudgetExhausted"/>; it never retries, because a retry
+    /// would keep spending.
+    /// </summary>
+    BudgetExhausted
 }

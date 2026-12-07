@@ -118,6 +118,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("Kind", "CreatedAt")
+                        .HasDatabaseName("ix_approvals_kind_created");
+
                     b.HasIndex("RunId", "Status");
 
                     b.ToTable("Approvals");
@@ -224,13 +227,30 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("GeneratedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Kind")
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("SchemaVersion")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
 
                     b.Property<Guid>("SessionId")
                         .HasColumnType("uuid");
@@ -240,9 +260,27 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
 
+                    b.Property<string>("Trigger")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("WindowEnd")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("WindowStart")
+                        .HasColumnType("timestamp with time zone");
+
                     b.HasKey("Id");
 
                     b.HasIndex("SessionId", "CreatedAt");
+
+                    b.HasIndex("SessionId", "Version")
+                        .IsUnique()
+                        .HasDatabaseName("ux_autonomy_reports_session_version");
 
                     b.ToTable("AutonomyReports");
                 });
@@ -393,6 +431,114 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasDatabaseName("ix_autonomy_sessions_project_status_scheduled");
 
                     b.ToTable("AutonomySessions");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.MaintenanceDrain", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("DeadlineAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("InitialActiveRunCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("InitialReviewerSessionCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("InstanceId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Message")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("PausedProjectIds")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValueSql("'[]'::jsonb");
+
+                    b.Property<DateTimeOffset?>("ResumedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ResumedBy")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StartedAt", "Id")
+                        .HasDatabaseName("ix_maintenance_drains_started");
+
+                    b.ToTable("MaintenanceDrains");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.MetricsSettings", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("AgentCostPerPeriodUsd")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<int>("ExtraAgents")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("LookbackDays")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MinCompletedTasks")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("QueueWaitThresholdMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SustainedWindowDays")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int>("UtilizationThresholdPercent")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("ValuePerCompletedTaskUsd")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("MetricsSettings");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.Project", b =>
@@ -650,6 +796,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasIndex("WorkerId");
 
+                    b.HasIndex("StartedAt", "EndedAt")
+                        .HasDatabaseName("ix_runs_started_ended");
+
                     b.HasIndex("TaskId", "StartedAt");
 
                     b.ToTable("Runs");
@@ -731,6 +880,10 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasDefaultValueSql("now()");
 
+                    b.Property<decimal?>("BudgetUsd")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
                     b.Property<DateTimeOffset?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -807,6 +960,13 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasIndex("ParentTaskId");
 
                     b.HasIndex("RoleId");
+
+                    b.HasIndex("ProjectId", "CompletedAt")
+                        .HasDatabaseName("ix_tasks_project_completed")
+                        .HasFilter("\"CompletedAt\" IS NOT NULL");
+
+                    b.HasIndex("ProjectId", "CreatedAt")
+                        .HasDatabaseName("ix_tasks_project_created");
 
                     b.HasIndex("ProjectId", "Status", "Priority");
 

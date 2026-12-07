@@ -1344,19 +1344,36 @@ public sealed class ProjectLifecycleService(
             ? Path.Combine(repositoryPath, ".atrium", "worktrees")
             : project.WorktreeRoot.Trim();
 
-        if (!Path.IsPathRooted(root))
+        if (!IsRootedPath(root))
         {
             root = Path.Combine(repositoryPath, root);
         }
 
-        return Path.GetFullPath(root);
+        // Windows paths are common because projects run on a Windows worker while the server is
+        // Linux. Path.GetFullPath would prepend the Linux current directory and corrupt them.
+        return IsWindowsRooted(root) ? root : Path.GetFullPath(root);
+    }
+
+    private static bool IsRootedPath(string path) =>
+        Path.IsPathRooted(path)
+        || (path.Length >= 2 && char.IsLetter(path[0]) && path[1] == ':')
+        || path.StartsWith(@"\\", StringComparison.Ordinal);
+
+    private static bool IsWindowsRooted(string path) =>
+        (path.Length >= 2 && char.IsLetter(path[0]) && path[1] == ':')
+        || path.StartsWith(@"\\", StringComparison.Ordinal);
+
+    private static string ProjectRoot(Project project)
+    {
+        var root = project.RepoPath.Trim();
+        return IsWindowsRooted(root) ? root : Path.GetFullPath(root);
     }
 
     private static string EvidenceRoot(Project project) =>
-        Path.Combine(Path.GetFullPath(project.RepoPath.Trim()), ".atrium", "evidence");
+        Path.Combine(ProjectRoot(project), ".atrium", "evidence");
 
     private static string IntakeRoot(Project project) =>
-        Path.Combine(Path.GetFullPath(project.RepoPath.Trim()), ".atrium", "intake");
+        Path.Combine(ProjectRoot(project), ".atrium", "intake");
 
     private static bool IsProtectedBranch(Project project, string branch) =>
         string.Equals(branch, "main", StringComparison.OrdinalIgnoreCase)

@@ -19,11 +19,13 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<WorkerNode> Workers => Set<WorkerNode>();
     public DbSet<WorkerCommand> WorkerCommands => Set<WorkerCommand>();
     public DbSet<SupervisorSettings> SupervisorSettings => Set<SupervisorSettings>();
+    public DbSet<MetricsSettings> MetricsSettings => Set<MetricsSettings>();
     public DbSet<AutonomySchedule> AutonomySchedules => Set<AutonomySchedule>();
     public DbSet<AutonomySession> AutonomySessions => Set<AutonomySession>();
     public DbSet<AutonomyProposal> AutonomyProposals => Set<AutonomyProposal>();
     public DbSet<AutonomyReport> AutonomyReports => Set<AutonomyReport>();
     public DbSet<AutonomyDecision> AutonomyDecisions => Set<AutonomyDecision>();
+    public DbSet<MaintenanceDrain> MaintenanceDrains => Set<MaintenanceDrain>();
 
     private static readonly JsonSerializerOptions DependsOnJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -109,6 +111,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.AvailableAt).IsRequired().HasDefaultValueSql("now()");
             entity.Property(x => x.LeaseOwner).HasMaxLength(200);
             entity.Property(x => x.StopReason).HasConversion<string>().HasMaxLength(64);
+            entity.Property(x => x.BudgetUsd).HasPrecision(18, 2);
             entity.Property(x => x.WorkScope).HasMaxLength(120);
 
             // The dependency list is a jsonb array of task ids. The comparer lets EF notice an
@@ -128,6 +131,14 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .HasDefaultValueSql("'[]'::jsonb");
 
             entity.HasIndex(x => new { x.ProjectId, x.Status, x.Priority });
+
+            // The metrics page filters tasks by project and by their created/completed time. The
+            // completed index is partial because most rows are not finished yet.
+            entity.HasIndex(x => new { x.ProjectId, x.CreatedAt })
+                .HasDatabaseName("ix_tasks_project_created");
+            entity.HasIndex(x => new { x.ProjectId, x.CompletedAt })
+                .HasDatabaseName("ix_tasks_project_completed")
+                .HasFilter("\"CompletedAt\" IS NOT NULL");
 
             entity.HasOne(x => x.Project)
                 .WithMany(x => x.Tasks)
@@ -225,6 +236,10 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasIndex(x => x.OpenCodeSessionId);
             entity.HasIndex(x => x.WorkerId);
 
+            // Utilization and cost trends read runs by their start/end window.
+            entity.HasIndex(x => new { x.StartedAt, x.EndedAt })
+                .HasDatabaseName("ix_runs_started_ended");
+
             entity.HasOne(x => x.Task)
                 .WithMany(x => x.Runs)
                 .HasForeignKey(x => x.TaskId)
@@ -261,6 +276,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.PayloadJson).HasColumnType("jsonb");
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
             entity.HasIndex(x => new { x.RunId, x.Status });
+            entity.HasIndex(x => new { x.Kind, x.CreatedAt })
+                .HasDatabaseName("ix_approvals_kind_created");
 
             entity.HasOne(x => x.Run)
                 .WithMany(x => x.Approvals)
@@ -276,6 +293,22 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             // the column types so a future settings key can be added without a schema rewrite.
             entity.Property(x => x.Id).ValueGeneratedNever();
             entity.Property(x => x.MaxConcurrentRuns).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+            entity.Property(x => x.UpdatedBy).HasMaxLength(32).IsRequired();
+        });
+
+        modelBuilder.Entity<MetricsSettings>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.MinCompletedTasks).IsRequired();
+            entity.Property(x => x.LookbackDays).IsRequired();
+            entity.Property(x => x.SustainedWindowDays).IsRequired();
+            entity.Property(x => x.UtilizationThresholdPercent).IsRequired();
+            entity.Property(x => x.QueueWaitThresholdMinutes).IsRequired();
+            entity.Property(x => x.ExtraAgents).IsRequired();
+            entity.Property(x => x.AgentCostPerPeriodUsd).HasPrecision(18, 2).IsRequired();
+            entity.Property(x => x.ValuePerCompletedTaskUsd).HasPrecision(18, 2).IsRequired();
             entity.Property(x => x.UpdatedAt).IsRequired();
             entity.Property(x => x.UpdatedBy).HasMaxLength(32).IsRequired();
         });
@@ -370,8 +403,20 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.Kind).HasConversion<string>().HasMaxLength(32).IsRequired();
             entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
             entity.Property(x => x.Body).IsRequired();
+            entity.Property(x => x.SchemaVersion).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.Version).IsRequired();
+            entity.Property(x => x.ContentHash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Trigger).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.GeneratedAt).IsRequired();
+            entity.Property(x => x.PayloadJson).HasColumnType("jsonb").IsRequired();
             entity.Property(x => x.CreatedAt).IsRequired();
             entity.HasIndex(x => new { x.SessionId, x.CreatedAt });
+
+            // One row per session version. A retried or racing generation can never overwrite an
+            // existing version; the service retries with the next version or reports a conflict.
+            entity.HasIndex(x => new { x.SessionId, x.Version })
+                .IsUnique()
+                .HasDatabaseName("ux_autonomy_reports_session_version");
 
             entity.HasOne(x => x.Session)
                 .WithMany(x => x.Reports)
@@ -404,6 +449,38 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Decisions)
                 .HasForeignKey(x => x.ProposalId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<MaintenanceDrain>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.State).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Actor).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.InstanceId).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.StartedAt).IsRequired();
+            entity.Property(x => x.DeadlineAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+            entity.Property(x => x.Message).HasMaxLength(2000);
+            entity.Property(x => x.ResumedBy).HasMaxLength(64);
+
+            // The status endpoint and the startup check read the newest row; this index keeps
+            // both cheap as drain history grows.
+            entity.HasIndex(x => new { x.StartedAt, x.Id })
+                .HasDatabaseName("ix_maintenance_drains_started");
+
+            var pausedProjectIds = new ValueConverter<List<Guid>, string>(
+                ids => JsonSerializer.Serialize(ids, DependsOnJsonOptions),
+                json => JsonSerializer.Deserialize<List<Guid>>(json, DependsOnJsonOptions) ?? new List<Guid>());
+            var pausedProjectIdsComparer = new ValueComparer<List<Guid>>(
+                (left, right) => left!.SequenceEqual(right!),
+                ids => ids.Aggregate(0, (hash, id) => HashCode.Combine(hash, id)),
+                ids => ids.ToList());
+
+            entity.Property(x => x.PausedProjectIds)
+                .HasColumnType("jsonb")
+                .HasConversion(pausedProjectIds, pausedProjectIdsComparer)
+                .IsRequired()
+                .HasDefaultValueSql("'[]'::jsonb");
         });
     }
 }

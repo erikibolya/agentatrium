@@ -2,7 +2,11 @@ import { Application, Assets, Container, Graphics, Rectangle, Sprite, Text, Text
 import {
   DESIGN_HEIGHT,
   DESIGN_WIDTH,
+  DESK_COLUMNS,
+  DESK_GAP,
   DESK_HEIGHT,
+  DESK_ROW_STEP,
+  DESK_TOP,
   DESK_WIDTH,
   SELECTION_RING,
   approvalCounterText,
@@ -11,7 +15,6 @@ import {
   bubbleRectAt,
   characterRectAt,
   chipRectAt,
-  deskLayout,
   deskSeatAt,
   fitScale,
   hitTest as geometryHitTest,
@@ -26,18 +29,40 @@ import {
 } from "./office-geometry";
 import {
   CHARACTER_POSES,
+  currentIdleSlot,
   idleSpot,
-  type IdlePlan
+  poseFrame,
+  stateFrames,
+  type IdleActivityId,
+  type IdlePlan,
+  type OfficeAgentState
 } from "./office-idle";
-
-type OfficeAgentState =
-  | "Offline"
-  | "Idle"
-  | "Thinking"
-  | "Working"
-  | "WaitingForApproval"
-  | "Error"
-  | "Done";
+import {
+  ANIMATION_BY_ID,
+  ANIMATION_SHEETS,
+  SPRITE_FILES,
+  type AnimationId
+} from "./office-assets";
+import { animationFrame, prefersReducedMotion } from "./office-animation";
+import {
+  CHARACTER_BASE_Y,
+  CHARACTER_CELL_HEIGHT,
+  CHARACTER_CELL_WIDTH,
+  CHARACTER_CENTER_X,
+  CHARACTER_SCALE,
+  DESIGN_HEIGHT,
+  DESIGN_WIDTH,
+  DESK_HEIGHT,
+  DESK_WIDTH,
+  PIXEL,
+  clamp,
+  deskHitRectAt,
+  deskLayout,
+  deskPosition,
+  fitScale,
+  plaqueRectAt,
+  selectionRectAt
+} from "./office-geometry";
 
 type OfficeAgent = {
   id: string;
@@ -120,35 +145,12 @@ type Session = {
   cameraStartY: number;
   cleanup: Array<() => void>;
   textures: Map<string, Texture>;
+  frameTextures: Map<string, Texture[]>;
   characters: Texture[][] | null;
-  reducedMotion: boolean;
+  reduceMotion: boolean;
 };
 
-const PIXEL = 2;
-const CHARACTER_CELL = { width: 32, height: 48 };
-const CHARACTER_SCALE = 2;
 const FONT = "Courier New, ui-monospace, monospace";
-
-const SPRITE_FILES = [
-  "room-shell",
-  "characters",
-  "desk",
-  "chair",
-  "sofa",
-  "bookshelf",
-  "plant",
-  "coffee-table",
-  "coffee-machine",
-  "counter",
-  "fridge",
-  "vending-machine",
-  "water-cooler",
-  "whiteboard",
-  "meeting-table",
-  "table-tennis",
-  "window",
-  "clock"
-] as const;
 
 type Furniture = {
   name: string;
@@ -162,15 +164,39 @@ const FURNITURE: Furniture[] = [
   { name: "coffee-table", x: 235, y: 356 },
   { name: "plant", x: 350, y: 250 },
   { name: "vending-machine", x: 416, y: 150 },
-  { name: "water-cooler", x: 456, y: 258 },
   { name: "counter", x: 492, y: 268 },
-  { name: "coffee-machine", x: 690, y: 216 },
-  { name: "fridge", x: 760, y: 152 },
+  { name: "fridge", x: 720, y: 152 },
   { name: "table-tennis", x: 880, y: 250 },
   { name: "whiteboard", x: 1140, y: 150 },
   { name: "meeting-table", x: 1160, y: 290 },
   { name: "plant", x: 1080, y: 290 },
   { name: "plant", x: 1370, y: 240 }
+];
+
+/** Doors sit at the room thresholds and at the corridor entrance in the top wall. */
+const DOORS: Furniture[] = [
+  { name: "door", x: 1176, y: 16 },
+  { name: "door", x: 358, y: 140 },
+  { name: "door", x: 800, y: 140 },
+  { name: "door", x: 1060, y: 140 }
+];
+
+/** Continuous low-rate ambience. */
+const AMBIENT_MACHINES: Array<{ name: string; animation: AnimationId; x: number; y: number }> = [
+  { name: "copier", animation: "copier-print", x: 690, y: 300 },
+  { name: "server-rack", animation: "server-blink", x: 1010, y: 300 }
+];
+
+/** Machines whose strip runs only while a visible idle activity uses them. */
+const TRIGGERED_MACHINES: Array<{
+  name: string;
+  animation: AnimationId;
+  activity: IdleActivityId;
+  x: number;
+  y: number;
+}> = [
+  { name: "coffee-machine", animation: "coffee-brew", activity: "coffee", x: 680, y: 216 },
+  { name: "water-cooler", animation: "water-bubbles", activity: "waterCooler", x: 456, y: 258 }
 ];
 
 const PALETTE = {
@@ -208,6 +234,7 @@ export async function init(
   }
 
   const textures = await loadTextures();
+  const frameTextures = buildAnimationFrames(textures);
   const app = new Application();
   await app.init({
     background: "#0b1a26",
@@ -246,11 +273,13 @@ export async function init(
     cameraStartY: 0,
     cleanup: [],
     textures,
+    frameTextures,
     characters: buildCharacterFrames(textures.get("characters")),
-    reducedMotion: prefersReducedMotion()
+    reduceMotion: prefersReducedMotion()
   };
 
   installInput(session);
+  watchReducedMotion(session);
 
   if (typeof ResizeObserver !== "undefined") {
     const observer = new ResizeObserver(() => {
@@ -365,6 +394,9 @@ export async function destroy(): Promise<void> {
   }
 
   current.characters?.flat().forEach((texture) => texture.destroy(false));
+  current.frameTextures.forEach((frames) =>
+    frames.forEach((texture) => texture.destroy(false))
+  );
   current.host.replaceChildren();
 }
 
@@ -373,7 +405,7 @@ async function loadTextures(): Promise<Map<string, Texture>> {
   const base = new URL("../office/", import.meta.url).href;
 
   await Promise.all(
-    SPRITE_FILES.map(async (name) => {
+    [...SPRITE_FILES, ...ANIMATION_SHEETS.map((sheet) => sheet.id)].map(async (name) => {
       try {
         const texture = await Assets.load<Texture>(`${base}${name}.png`);
         texture.source.scaleMode = "nearest";
@@ -385,6 +417,52 @@ async function loadTextures(): Promise<Map<string, Texture>> {
   );
 
   return textures;
+}
+
+function buildAnimationFrames(textures: Map<string, Texture>): Map<string, Texture[]> {
+  const frames = new Map<string, Texture[]>();
+
+  for (const sheet of ANIMATION_SHEETS) {
+    const source = textures.get(sheet.id);
+    if (!source) {
+      continue;
+    }
+
+    const strip: Texture[] = [];
+    for (let index = 0; index < sheet.frameCount; index += 1) {
+      strip.push(
+        new Texture({
+          source: source.source,
+          frame: new Rectangle(
+            index * sheet.frameWidth,
+            0,
+            sheet.frameWidth,
+            sheet.frameHeight
+          )
+        })
+      );
+    }
+    frames.set(sheet.id, strip);
+  }
+
+  return frames;
+}
+
+function watchReducedMotion(current: Session): void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return;
+  }
+
+  const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const onChange = (): void => {
+    current.reduceMotion = media.matches;
+  };
+
+  current.reduceMotion = media.matches;
+  if (typeof media.addEventListener === "function") {
+    media.addEventListener("change", onChange);
+    current.cleanup.push(() => media.removeEventListener("change", onChange));
+  }
 }
 
 function buildCharacterFrames(sheet: Texture | undefined): Texture[][] | null {
@@ -403,10 +481,10 @@ function buildCharacterFrames(sheet: Texture | undefined): Texture[][] | null {
         new Texture({
           source: sheet.source,
           frame: new Rectangle(
-            column * CHARACTER_CELL.width,
-            row * CHARACTER_CELL.height,
-            CHARACTER_CELL.width,
-            CHARACTER_CELL.height
+            column * CHARACTER_CELL_WIDTH,
+            row * CHARACTER_CELL_HEIGHT,
+            CHARACTER_CELL_WIDTH,
+            CHARACTER_CELL_HEIGHT
           )
         })
       );
@@ -529,8 +607,7 @@ function canvasPoint(canvas: HTMLCanvasElement, event: MouseEvent): { x: number;
 function fitCamera(current: Session): void {
   const width = current.app.screen.width;
   const height = current.app.screen.height;
-  const contentHeight = worldHeightFor(desksOf(current.state).length);
-  const scale = fitScale(width, height, 24, contentHeight);
+  const scale = fitScale(width, height);
 
   current.fitScale = scale;
   current.worldHeight = contentHeight;
@@ -582,6 +659,7 @@ function buildScene(current: Session): void {
 
   drawShell(scene, current);
   drawWallDressing(scene, current);
+  drawDoors(scene, current);
   drawFurniture(scene, current);
   drawRoomLabels(scene);
   drawIdleAgents(scene, current);
@@ -594,7 +672,8 @@ function buildScene(current: Session): void {
       const selected = current.state.selectedAgentId;
       const ring = scene.getChildByName(`selection-${selected}`);
       if (ring) {
-        ring.alpha = 0.7 + Math.sin(seconds * 5) * 0.25;
+        // Reduced motion keeps a solid ring; the pulse is ambience, not state.
+        ring.alpha = current.reduceMotion ? 0.9 : 0.7 + Math.sin(seconds * 5) * 0.25;
       }
     });
   }
@@ -625,10 +704,93 @@ function drawWallDressing(scene: Container, current: Session): void {
   addSprite(scene, current, "clock", 1300, 36);
 }
 
+function drawDoors(scene: Container, current: Session): void {
+  for (const door of DOORS) {
+    addSprite(scene, current, door.name, door.x, door.y);
+  }
+}
+
 function drawFurniture(scene: Container, current: Session): void {
   for (const item of FURNITURE) {
     addSprite(scene, current, item.name, item.x, item.y);
   }
+
+  for (const machine of AMBIENT_MACHINES) {
+    addAmbientMachine(scene, current, machine.name, machine.animation, machine.x, machine.y);
+  }
+
+  for (const machine of TRIGGERED_MACHINES) {
+    addTriggeredMachine(
+      scene,
+      current,
+      machine.name,
+      machine.animation,
+      machine.activity,
+      machine.x,
+      machine.y
+    );
+  }
+}
+
+function addAmbientMachine(
+  scene: Container,
+  current: Session,
+  name: string,
+  animation: AnimationId,
+  x: number,
+  y: number
+): void {
+  const sprite = addSprite(scene, current, name, x, y);
+  const frames = current.frameTextures.get(animation);
+  const sheet = ANIMATION_BY_ID.get(animation);
+  if (!sprite || !frames || !sheet) {
+    return;
+  }
+
+  current.animations.push((seconds) => {
+    sprite.texture = frames[animationFrame(sheet, seconds, current.reduceMotion)];
+  });
+}
+
+function addTriggeredMachine(
+  scene: Container,
+  current: Session,
+  name: string,
+  animation: AnimationId,
+  activity: IdleActivityId,
+  x: number,
+  y: number
+): void {
+  const sprite = addSprite(scene, current, name, x, y);
+  const still = current.textures.get(name);
+  const frames = current.frameTextures.get(animation);
+  const sheet = ANIMATION_BY_ID.get(animation);
+  if (!sprite || !still || !frames || !sheet) {
+    return;
+  }
+
+  current.animations.push((seconds) => {
+    const running = activeIdleActivities(current).has(activity);
+    sprite.texture = running
+      ? frames[animationFrame(sheet, seconds, current.reduceMotion)]
+      : still;
+  });
+}
+
+function activeIdleActivities(current: Session): Set<IdleActivityId> {
+  const activities = new Set<IdleActivityId>();
+  for (const desk of desksOf(current.state)) {
+    if (!desk.idle) {
+      continue;
+    }
+
+    const slot = currentIdleSlot(desk.idle, idleClock(current, desk.idle));
+    if (slot) {
+      activities.add(slot.slot.id);
+    }
+  }
+
+  return activities;
 }
 
 function drawRoomLabels(scene: Container): void {
@@ -644,7 +806,7 @@ function drawIdleAgents(scene: Container, current: Session): void {
       continue;
     }
 
-    const now = Date.now();
+    const now = idleClock(current, desk.idle);
     const spot = idleSpot(desk.idle, desk.agentId, now);
     if (!spot) {
       continue;
@@ -669,7 +831,7 @@ function drawIdleAgents(scene: Container, current: Session): void {
     }
 
     current.animations.push(() => {
-      const next = idleSpot(desk.idle as IdlePlan, desk.agentId, Date.now());
+      const next = idleSpot(desk.idle as IdlePlan, desk.agentId, idleClock(current, desk.idle as IdlePlan));
       if (!next) {
         return;
       }
@@ -687,6 +849,13 @@ function drawIdleAgents(scene: Container, current: Session): void {
       badge.position.set(next.x, next.y - 56);
     });
   }
+}
+
+function idleClock(current: Session, plan: IdlePlan): number {
+  // Reduced motion freezes the seeded idle slot mid-pose instead of walking.
+  return current.reduceMotion
+    ? plan.epochMilliseconds + plan.slotSeconds * 500
+    : Date.now();
 }
 
 function desksOf(state: OfficeState): OfficeDesk[] {
@@ -785,25 +954,41 @@ function drawDeskBody(
   if (desk.atDesk && agent) {
     const variant = variantFor(agent.id);
     const frames = stateFrames(desk.state);
-    const sprite = addCharacter(scene, current, variant, frames.frames[0], x + 150, y + 42, false);
+    const sprite = addCharacter(
+      scene,
+      current,
+      variant,
+      frames.frames[0],
+      x + CHARACTER_CENTER_X,
+      y + CHARACTER_BASE_Y,
+      false
+    );
     if (sprite) {
-      badge(scene, agent, x + 150, y + 42);
+      badge(scene, agent, x + CHARACTER_CENTER_X, y + CHARACTER_BASE_Y);
       current.animations.push((seconds) => {
-        const nextFrame = frames[Math.floor(seconds * frames.rate) % frames.frames.length];
+        const nextFrame = poseFrame(desk.state, seconds, current.reduceMotion);
         const texture = characterFrame(current, variant, nextFrame);
         if (texture) {
           sprite.texture = texture;
         }
-        sprite.y = y + 42 + (desk.state === "Working" ? 0 : Math.sin(seconds * 1.6) * 1.5);
+        // The still pose is the reduced-motion fallback; only live motion bobs.
+        const bob = current.reduceMotion ? 0 : Math.sin(seconds * 1.6) * 1.5;
+        sprite.y = y + CHARACTER_BASE_Y + (desk.state === "Working" ? 0 : bob);
       });
     }
   }
 
   addSprite(scene, current, "desk", x + 102, y);
+  drawDeskProps(scene, current, desk, x, y);
 
-  // The state ring stays on the desk slot even while an Idle agent is away on a seeded action.
-  drawStateRing(scene, current, desk.state, x, y);
-}
+  // Desk plaque with the full state, name and role. The canvas may truncate; the HTML roster
+  // and the title carry the full persisted text.
+  const plaque = plaqueRectAt(x, y);
+  rect(scene, plaque.x, plaque.y, plaque.width, plaque.height, selected ? PALETTE.lime : PALETTE.cream);
+  rect(scene, plaque.x, plaque.y, plaque.width, 3, selected ? "#e6ffbe" : PALETTE.white, 0.85);
+  rect(scene, plaque.x, plaque.y + plaque.height - 3, plaque.width, 3, selected ? "#8fbf4e" : PALETTE.trim);
+  label(scene, truncate(desk.name, 18), plaque.x + 6, plaque.y + 12, 10, PALETTE.ink, "700", 0);
+  label(scene, truncate(desk.role, 24).toUpperCase(), plaque.x + 6, plaque.y + 26, 7, PALETTE.inkSoft, "700", 0);
 
 function drawDeskPlaque(
   scene: Container,
@@ -1083,15 +1268,12 @@ function drawApprovalDesk(
   );
 
   if (selected) {
+    const selection = selectionRectAt(x, y);
     const ring = new Graphics();
     ring.name = "selection-approval";
     ring
-      .rect(hit.x, hit.y, hit.width, hit.height)
-      .stroke({
-        width: SELECTION_RING.deskWidth,
-        color: SELECTION_RING.color,
-        alpha: current.reducedMotion ? SELECTION_RING.reducedAlpha : SELECTION_RING.alphaHigh
-      });
+      .rect(selection.x, selection.y, selection.width, selection.height)
+      .stroke({ width: 3, color: PALETTE.lime, alpha: 0.9 });
     scene.addChild(ring);
 
     const markerX = x + width / 2;
@@ -1101,13 +1283,74 @@ function drawApprovalDesk(
     marker.rect(markerX - 2, y - 4, 4, 4).fill(SELECTION_RING.color);
     scene.addChild(marker);
 
-    if (!current.reducedMotion) {
-      current.animations.push((seconds) => {
-        ring.alpha =
-          SELECTION_RING.alphaLow +
-          (Math.sin(seconds * 5) + 1) * ((SELECTION_RING.alphaHigh - SELECTION_RING.alphaLow) / 2);
-      });
+  current.hits.push({ id: desk.agentId, ...deskHitRectAt(x, y) });
+}
+
+function drawDeskProps(
+  scene: Container,
+  current: Session,
+  desk: OfficeDesk,
+  x: number,
+  y: number
+): void {
+  const dual = hash(desk.agentId) % 2 === 0;
+  const monitorName = dual ? "monitor-dual" : "monitor";
+  const animation: AnimationId = dual ? "monitor-dual-work" : "monitor-typing";
+  const monitorX = dual ? x + 102 : x + 118;
+  const monitorY = y + 2;
+
+  // Small props stay at 1x so a 16 px mug reads smaller than the 64 px monitor.
+  addSprite(scene, current, "papers", x + 104, y + 34, 1);
+  addSprite(scene, current, "pen-cup", x + 104, y + 4, 1);
+  addSprite(scene, current, "mug", x + 104, y + 20, 1);
+  addSprite(scene, current, "phone", x + 182, y + 6, 1);
+
+  const monitor = addSprite(scene, current, monitorName, monitorX, monitorY);
+  if (monitor) {
+    if (desk.state === "Working") {
+      const frames = current.frameTextures.get(animation);
+      const sheet = ANIMATION_BY_ID.get(animation);
+      if (frames && sheet) {
+        current.animations.push((seconds) => {
+          monitor.texture = frames[animationFrame(sheet, seconds, current.reduceMotion)];
+        });
+      }
+    } else {
+      const tint = monitorTint(desk.state);
+      if (tint) {
+        rect(
+          scene,
+          monitorX + 5,
+          monitorY + 3,
+          dual ? 86 : 54,
+          22,
+          tint.color,
+          tint.alpha
+        );
+      }
     }
+  }
+
+  addSprite(scene, current, "keyboard", x + 134, y + 38);
+  addSprite(scene, current, "mouse-pad", x + 172, y + 44, 1);
+}
+
+function monitorTint(state: OfficeAgentState): { color: string; alpha: number } | null {
+  switch (state) {
+    case "Offline":
+      return { color: "#0b1116", alpha: 0.62 };
+    case "Idle":
+      return { color: PALETTE.slate, alpha: 0.18 };
+    case "Thinking":
+      return { color: PALETTE.violet, alpha: 0.25 };
+    case "WaitingForApproval":
+      return { color: PALETTE.amber, alpha: 0.28 };
+    case "Error":
+      return { color: PALETTE.red, alpha: 0.32 };
+    case "Done":
+      return { color: PALETTE.done, alpha: 0.25 };
+    default:
+      return null;
   }
 }
 
@@ -1178,22 +1421,6 @@ function drawClockHands(scene: Container, state: OfficeState): void {
   line(scene, centerX, centerY, centerX + Math.cos(hourAngle) * 10, centerY + Math.sin(hourAngle) * 10, PALETTE.ink, 3, 1);
   line(scene, centerX, centerY, centerX + Math.cos(minuteAngle) * 16, centerY + Math.sin(minuteAngle) * 16, PALETTE.inkSoft, 2, 1);
   rect(scene, centerX - 2, centerY - 2, 4, 4, PALETTE.ink);
-}
-
-function stateFrames(state: OfficeAgentState): { frames: number[]; rate: number } {
-  switch (state) {
-    case "Working":
-      return { frames: [CHARACTER_POSES.workingA, CHARACTER_POSES.workingB], rate: 4 };
-    case "Thinking":
-      return { frames: [CHARACTER_POSES.thinking], rate: 1 };
-    case "WaitingForApproval":
-    case "Error":
-      return { frames: [CHARACTER_POSES.waiting], rate: 1 };
-    case "Done":
-      return { frames: [CHARACTER_POSES.done], rate: 1 };
-    default:
-      return { frames: [CHARACTER_POSES.idle], rate: 1 };
-  }
 }
 
 function addCharacter(
@@ -1420,10 +1647,6 @@ function truncate(value: string, length: number): string {
   }
 
   return `${cleaned.slice(0, length - 1)}…`;
-}
-
-function clamp(value: number, minimum: number, maximum: number): number {
-  return Math.max(minimum, Math.min(maximum, value));
 }
 
 function hash(value: string): number {

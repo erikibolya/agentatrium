@@ -82,6 +82,62 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
                 TimeSpan.FromSeconds(1)));
     }
 
+    [Fact]
+    public async Task EnqueueLiveCommand_PrunesOnlyOldCompletedLiveReceipts()
+    {
+        var clock = TimeProvider.System;
+        var registry = new WorkerRegistryService(Database.CreateFactory(), clock);
+        var commands = new WorkerCommandService(Database.CreateFactory(), clock);
+        var workerId = await CreateWorkerAsync(registry);
+        var now = DateTimeOffset.UtcNow;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.WorkerCommands.AddRange(
+                NewCommand(workerId, WorkerCommandKinds.OpenCodeLive, WorkerCommandStatus.Completed, now.AddMinutes(-12)),
+                NewCommand(workerId, WorkerCommandKinds.OpenCodeLive, WorkerCommandStatus.Failed, now.AddMinutes(-8)),
+                NewCommand(workerId, WorkerCommandKinds.OpenCodeLive, WorkerCommandStatus.Completed, now.AddMinutes(-1)),
+                NewCommand(workerId, WorkerCommandKinds.OpenCodeWait, WorkerCommandStatus.Completed, now.AddMinutes(-30)));
+            await db.SaveChangesAsync();
+        }
+
+        await Assert.ThrowsAsync<WorkerCommandTimeoutException>(() =>
+            commands.EnqueueAndWaitAsync(
+                workerId,
+                WorkerCommandKinds.OpenCodeLive,
+                new { timeoutMilliseconds = 100 },
+                TimeSpan.FromMilliseconds(200)));
+
+        await using var after = Database.CreateDbContext();
+        var live = await after.WorkerCommands
+            .AsNoTracking()
+            .Where(command => command.Kind == WorkerCommandKinds.OpenCodeLive)
+            .OrderBy(command => command.CreatedAt)
+            .ToListAsync();
+
+        // Two old receipts are pruned, the recent live receipt and the new failed poll stay, and
+        // an unrelated command kind is never touched by the live retention.
+        Assert.Equal(2, live.Count);
+        Assert.All(live, command => Assert.True(command.CreatedAt >= now.AddMinutes(-2)));
+        Assert.Contains(
+            await after.WorkerCommands.AsNoTracking().ToListAsync(),
+            command => command.Kind == WorkerCommandKinds.OpenCodeWait);
+    }
+
+    private static WorkerCommand NewCommand(
+        Guid workerId,
+        string kind,
+        WorkerCommandStatus status,
+        DateTimeOffset createdAt) => new()
+        {
+            WorkerId = workerId,
+            Kind = kind,
+            PayloadJson = "{}",
+            Status = status,
+            CreatedAt = createdAt,
+            CompletedAt = createdAt.AddSeconds(1)
+        };
+
     private static async Task<WorkerCommandView> NextAsync(
         WorkerCommandService commands,
         Guid workerId)

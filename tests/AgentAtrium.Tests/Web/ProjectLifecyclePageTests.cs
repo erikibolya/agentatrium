@@ -732,6 +732,12 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         services.AddSingleton<WorkerRegistryService>();
         services.AddSingleton<IProjectService, ProjectService>();
         services.AddSingleton<ProjectSettingsService>();
+        services.AddSingleton(new MetricsSettingsStore(factory, TimeProvider.System));
+        services.AddSingleton<IMetricsService>(provider =>
+            new MetricsService(
+                factory,
+                provider.GetRequiredService<MetricsSettingsStore>(),
+                TimeProvider.System));
         services.AddSingleton<IOptions<SupervisorOptions>>(
             Options.Create(new SupervisorOptions { ReviewerRoleName = "Reviewer" }));
         services.AddSingleton<NavigationManager>(navigation);

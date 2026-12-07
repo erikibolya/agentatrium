@@ -44,6 +44,7 @@ public sealed class WorkerRuntimeLivenessTests
             WorkerCommandKinds.OpenCodeWait,
             """{"sessionId":"ses_hung","deadline":"2026-12-03T12:10:00+00:00"}""");
         var git = api.Enqueue(WorkerCommandKinds.GitResolveHandle, "{}");
+        var live = api.Enqueue(WorkerCommandKinds.OpenCodeLive, "{}");
         var later = api.Enqueue(
             WorkerCommandKinds.OpenCodeCreateSession,
             """{"directory":"/work","title":"later"}""");
@@ -54,6 +55,12 @@ public sealed class WorkerRuntimeLivenessTests
         Assert.False(api.IsCompleted(hung.Id));
         Assert.True(executor.WaitStarted.Task.IsCompleted);
         Assert.False(executor.WaitCancelled.Task.IsCompleted);
+
+        // The live lane is independent too: the board keeps seeing the worker while a run's wait
+        // still blocks the OpenCode lane.
+        var liveResult = await api.WaitForResultAsync(live.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(liveResult.Success);
+        Assert.False(api.IsCompleted(hung.Id));
 
         // The hung command is cancelled at its deadline and reported as a failure, not left to the
         // server's waiter. The runtime stays Online so the heartbeat keeps extending leases.

@@ -51,7 +51,8 @@ public sealed class SupervisorWorker(
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<SupervisorWorker> logger,
-    SupervisorSettingsStore? settings = null) : BackgroundService
+    SupervisorSettingsStore? settings = null,
+    MaintenanceGate? maintenanceGate = null) : BackgroundService
 {
     /// <summary>
     /// Maximum number of pipelines one poll or signal may start. The queue claim is finite, but
@@ -161,7 +162,19 @@ public sealed class SupervisorWorker(
         {
             if (mayStart)
             {
-                while (inFlight.Count < coordinator.MaxConcurrentRuns && starts < MaxTicksPerWake)
+                var builderBudget = coordinator.MaxConcurrentRuns;
+                while (inFlight.Count < builderBudget && starts < MaxTicksPerWake)
+                {
+                    starts++;
+                    inFlight.Add(RunPipelineAsync(cancellationToken));
+                }
+
+                // A full builder pool must not starve the reviewer. Add one extra pipeline only
+                // when a due review exists; the loop still reserves the single reviewer slot, so
+                // an already-running review makes this extra tick a harmless no-op.
+                if (inFlight.Count < builderBudget + 1
+                    && starts < MaxTicksPerWake
+                    && await HasAnyDueReviewAsync(cancellationToken))
                 {
                     starts++;
                     inFlight.Add(RunPipelineAsync(cancellationToken));
@@ -197,6 +210,27 @@ public sealed class SupervisorWorker(
 
             mayStart = outcome.Kind == LoopOutcomeKind.RanTask;
         }
+    }
+
+    /// <summary>
+    /// Whether any running project has a review the policy can advance now. Used only to decide
+    /// whether a full builder pool gets one extra reviewer pipeline.
+    /// </summary>
+    private async Task<bool> HasAnyDueReviewAsync(CancellationToken cancellationToken)
+    {
+        var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
+            factory,
+            cancellationToken);
+
+        foreach (var projectId in projectIds)
+        {
+            if (await loop.HasDueReviewAsync(projectId, cancellationToken))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -289,6 +323,19 @@ public sealed class SupervisorWorker(
     {
         state.MarkAlive(options.Value.WorkerId);
         state.Tick();
+
+        // A deployment drain owns the loop state until the new process resumes. Do not restart a
+        // queue-empty loop or run reconciliation writes during the drain; no claim happens either.
+        if (maintenanceGate?.ClaimsBlocked == true)
+        {
+            if (!loop.Coordinator.HasInFlight)
+            {
+                state.SetStatus("draining");
+            }
+
+            events.NotifyChanged();
+            return LoopOutcome.Idle;
+        }
 
         // A stale Error left by an older build or a crash is repaired on every tick. The task keeps
         // its stop reason; only the agent's availability is corrected.
