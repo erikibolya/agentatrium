@@ -154,6 +154,37 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task OfficePreview_UsesTheSharedHeaderWithThePreviewBadgeAndTheLeftPanel()
+    {
+        var graph = await SeedGraphAsync();
+        var directory = new TwoProjectDirectory(graph.Project.Id, graph.Project.Name, Guid.NewGuid());
+
+        var preview = await RenderPageAsync(
+            typeof(OfficePreview),
+            directory,
+            new Dictionary<string, object?> { ["RefreshInterval"] = TimeSpan.Zero });
+
+        var header = ExtractElement(preview, "data-testid=\"app-header\"", "header");
+
+        // The standalone preview is an office surface too: it must not keep a bespoke header.
+        Assert.Contains("data-testid=\"app-header-badge\"", header);
+        Assert.Contains(">Preview<", header);
+        Assert.Contains("data-testid=\"app-brand\"", header);
+        Assert.Contains("data-testid=\"app-nav\"", header);
+        Assert.Contains("data-testid=\"project-switcher\"", header);
+        Assert.Contains("h-16", ClassTokens(header));
+        Assert.Contains("sticky", ClassTokens(header));
+
+        // Same left project panel as Board and Office; no right-hand project panel.
+        Assert.Contains("data-testid=\"project-panel\"", preview);
+        Assert.DoesNotContain("data-testid=\"office-sidebar-panel\"", preview);
+        Assert.True(
+            preview.IndexOf("data-testid=\"project-panel\"", StringComparison.Ordinal) <
+            preview.IndexOf("data-testid=\"office-canvas-panel\"", StringComparison.Ordinal),
+            "The preview must render the shared left panel before the office canvas.");
+    }
+
+    [Fact]
     public async Task HeaderAndPanel_HaveFixedStylesheetGeometry()
     {
         var graph = await SeedGraphAsync();
@@ -178,9 +209,27 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         // assumption about a class name: h-16 resolves through the Tailwind spacing scale
         // (--spacing .25rem at a 16 px root font) to exactly 64 px, and w-[320px] to 320 px.
         var css = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
-        Assert.Equal(64, ResolveSpacingUtilityPx(css, "h-16", "height"));
-        Assert.Equal(0, ResolveZeroUtilityPx(css, "top-0", "top"));
-        Assert.Equal(320, ResolvePixelWidth(css, "w-[320px]"));
+        var headerHeight = ResolveSpacingUtilityPx(css, "h-16", "height");
+        var headerTop = ResolveZeroUtilityPx(css, "top-0", "top");
+        var panelWidth = ResolvePixelWidth(css, "w-[320px]");
+        var sidebarWidth = ResolvePixelWidth(css, "w-[400px]");
+
+        // The page is a fixed-height flex column: the sticky header is the first row and the
+        // body is the row below it. Those flex rules turn the shipped utilities into real rects,
+        // so the shell can be asserted numerically at a named viewport instead of by class name.
+        const int viewportWidth = 1440;
+        const int viewportHeight = 900;
+        var headerRect = new Rect(0, headerTop, viewportWidth, headerHeight);
+        var panelRect = new Rect(0, headerHeight, panelWidth, viewportHeight - headerHeight);
+        var sidebarRect = new Rect(
+            viewportWidth - sidebarWidth,
+            headerHeight,
+            sidebarWidth,
+            viewportHeight - headerHeight);
+
+        Assert.Equal(new Rect(0, 0, 1440, 64), headerRect);
+        Assert.Equal(new Rect(0, 64, 320, 836), panelRect);
+        Assert.Equal(new Rect(1040, 64, 400, 836), sidebarRect);
 
         foreach (var html in new[] { board, office, runs, detail })
         {
@@ -191,10 +240,21 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             Assert.Contains("h-16", classes);
             Assert.Contains("shrink-0", classes);
             Assert.DoesNotContain("flex-wrap", classes);
+
+            // The header is the first row of the fixed-height column on every view: the column
+            // opens before the header and the header closes before any body row starts.
+            var columnStart = html.IndexOf("flex h-screen flex-col", StringComparison.Ordinal);
+            var headerStart = html.IndexOf("data-testid=\"app-header\"", StringComparison.Ordinal);
+            Assert.True(columnStart >= 0 && headerStart > columnStart,
+                "The header must open the fixed-height page column.");
+            Assert.Contains("class=\"flex flex-1 overflow-hidden\"", html);
+            Assert.True(
+                headerStart < html.IndexOf("class=\"flex flex-1 overflow-hidden\"", StringComparison.Ordinal),
+                "The header must render before the page body row.");
         }
 
-        // The header is the very first row of a fixed-height column, so its resolved rect is
-        // 1440 x 64 at (0, 0) at a 1440 px viewport and the left panel starts directly below it.
+        // The shared left panel is the first child of the body row on both Board and Office, so
+        // its computed rect is (0, 64) 320 x 836 and it cannot drift to the right side.
         var boardPanel = ExtractElement(board, "data-testid=\"project-panel\"", "aside");
         var officePanel = ExtractElement(office, "data-testid=\"project-panel\"", "aside");
         foreach (var panel in new[] { boardPanel, officePanel })
@@ -205,6 +265,24 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             Assert.Contains("h-full", classes);
             Assert.Contains("flex-col", classes);
         }
+
+        foreach (var html in new[] { board, office })
+        {
+            var bodyStart = html.IndexOf("class=\"flex flex-1 overflow-hidden\"", StringComparison.Ordinal);
+            var panelStart = html.IndexOf("data-testid=\"project-panel\"", StringComparison.Ordinal);
+            var mainStart = html.IndexOf("<main", StringComparison.Ordinal);
+            Assert.True(bodyStart >= 0 && panelStart > bodyStart && mainStart > panelStart,
+                "The left panel must be the first column of the body row.");
+        }
+
+        // The board's task detail sidebar stays on the right; the office has none.
+        var boardSidebar = ExtractElement(board, "data-testid=\"board-detail-sidebar\"", "aside");
+        Assert.Contains("w-[400px]", ClassTokens(boardSidebar));
+        Assert.True(
+            board.IndexOf("<main", StringComparison.Ordinal) <
+            board.IndexOf("data-testid=\"board-detail-sidebar\"", StringComparison.Ordinal),
+            "The task detail sidebar must render after the board main column.");
+        Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", office);
 
         Assert.Equal(NormalizePanel(boardPanel), NormalizePanel(officePanel));
     }
@@ -319,6 +397,9 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains($"href=\"/runs?project={graph.Project.Id}\"", detail);
     }
 
+    /// <summary>A viewport-space rectangle in CSS pixels, computed from the shipped stylesheet.</summary>
+    private readonly record struct Rect(int X, int Y, int Width, int Height);
+
     private static void AssertPanelOrder(string panel)
     {
         var project = panel.IndexOf("data-testid=\"project-panel-project\"", StringComparison.Ordinal);
@@ -392,7 +473,10 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
     /// <summary>Resolves an arbitrary-value width utility such as <c>w-[320px]</c>.</summary>
     private static int ResolvePixelWidth(string css, string utility)
     {
-        var rule = Regex.Match(css, $"\\.{Regex.Escape(utility)}\\{{width:(\\d+)px\\}}");
+        // Tailwind emits the literal selector `.w-\[320px\]{width:320px}`; escape both the CSS
+        // selector backslashes and the regex metacharacters before searching.
+        var selector = "." + utility.Replace("[", @"\[").Replace("]", @"\]");
+        var rule = Regex.Match(css, Regex.Escape(selector) + @"{width:(\d+)px}");
         Assert.True(rule.Success, $"The generated stylesheet has no {utility} width rule.");
         return int.Parse(rule.Groups[1].Value, CultureInfo.InvariantCulture);
     }
@@ -490,6 +574,7 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
         services.AddSingleton(directory);
         services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
         services.AddSingleton<ITaskService>(new StubTaskService());
+        services.AddSingleton<ITaskRetryService>(new StubTaskRetryService());
         services.AddSingleton<DashboardService>();
         services.AddSingleton<IDashboardService>(services => services.GetRequiredService<DashboardService>());
         services.AddSingleton<NavigationManager>(new RecordingNavigationManager());
@@ -599,6 +684,7 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             services.AddSingleton<IRunQueryService>(new EmptyRunQueryService());
             services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
             services.AddSingleton<ITaskService>(new StubTaskService());
+            services.AddSingleton<ITaskRetryService>(new StubTaskRetryService());
             services.AddSingleton<IDeskTranscriptService>(new StubDeskTranscriptService());
             services.AddSingleton<IProjectDirectory>(
                 new TwoProjectDirectory(
