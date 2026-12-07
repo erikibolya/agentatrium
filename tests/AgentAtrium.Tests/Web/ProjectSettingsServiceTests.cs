@@ -1,3 +1,4 @@
+using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
@@ -300,6 +301,12 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         }));
         services.AddSingleton<ProjectSettingsService>();
         services.AddSingleton(ProjectLifecycleTestSupport.CreateService(factory, TimeProvider.System));
+        services.AddSingleton(new MetricsSettingsStore(factory, TimeProvider.System));
+        services.AddSingleton<AgentAtrium.Web.Services.IMetricsService>(provider =>
+            new MetricsService(
+                factory,
+                provider.GetRequiredService<MetricsSettingsStore>(),
+                TimeProvider.System));
         services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
         services.AddSingleton<AgentAtrium.Web.Services.IProjectLifecycleService>(new UnavailableLifecycleService());
         services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(new FakeJSRuntime());
@@ -321,18 +328,83 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-testid=\"settings-agent\"", html);
         Assert.Contains("Test Agent", html);
         Assert.Contains("Role library", html);
+        Assert.Contains("data-testid=\"settings-metrics-save\"", html);
+        Assert.Contains("Evidence thresholds", html);
+        Assert.Contains("No hire needed", html);
 
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
             component.Component.ProjectDraft.Name = "UI-renamed project";
             component.Component.ProjectDraft.ReviewMode = ReviewMode.Autonomous;
+            component.Component.MetricsDraft.MinCompletedTasks = 3;
+            component.Component.MetricsDraft.LookbackDays = 10;
+            component.Component.MetricsDraft.SustainedWindowDays = 2;
+            component.Component.MetricsDraft.UtilizationThresholdPercent = 88;
+            component.Component.MetricsDraft.QueueWaitThresholdMinutes = 12;
+            component.Component.MetricsDraft.ExtraAgents = 2;
+            component.Component.MetricsDraft.AgentCostPerPeriodUsd = 9.5m;
+            component.Component.MetricsDraft.ValuePerCompletedTaskUsd = 3.25m;
             await component.Component.SaveProjectAsync();
+            await component.Component.SaveMetricsAsync();
         });
 
         await using var db = Database.CreateDbContext();
         var project = await db.Projects.AsNoTracking().SingleAsync(row => row.Id == seed.Graph.Project.Id);
         Assert.Equal("UI-renamed project", project.Name);
         Assert.Equal(ReviewMode.Autonomous, project.ReviewMode);
+
+        var metrics = await db.MetricsSettings.AsNoTracking().SingleAsync();
+        Assert.Equal(3, metrics.MinCompletedTasks);
+        Assert.Equal(10, metrics.LookbackDays);
+        Assert.Equal(2, metrics.SustainedWindowDays);
+        Assert.Equal(88, metrics.UtilizationThresholdPercent);
+        Assert.Equal(12, metrics.QueueWaitThresholdMinutes);
+        Assert.Equal(2, metrics.ExtraAgents);
+        Assert.Equal(9.5m, metrics.AgentCostPerPeriodUsd);
+        Assert.Equal(3.25m, metrics.ValuePerCompletedTaskUsd);
+    }
+
+    [Fact]
+    public async Task SettingsPage_WithHireRole_PreselectsTheRoleOnTheAddAgentForm()
+    {
+        var seed = await SeedAsync();
+        var factory = Database.CreateFactory();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
+        services.AddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddSingleton(new SupervisorSignal(TimeProvider.System));
+        services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+        services.AddSingleton<IOptions<SupervisorOptions>>(Options.Create(new SupervisorOptions
+        {
+            ReviewerRoleName = "Reviewer"
+        }));
+        services.AddSingleton<ProjectSettingsService>();
+        services.AddSingleton(new MetricsSettingsStore(factory, TimeProvider.System));
+        services.AddSingleton<AgentAtrium.Web.Services.IMetricsService>(provider =>
+            new MetricsService(
+                factory,
+                provider.GetRequiredService<MetricsSettingsStore>(),
+                TimeProvider.System));
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectLifecycleService>(new UnavailableLifecycleService());
+        services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(new FakeJSRuntime());
+        services.AddSingleton<NavigationManager>(new StubNavigationManager());
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var component = await renderer.RenderAsync<ProjectSettings>(ParameterView.FromDictionary(
+            new Dictionary<string, object?>
+            {
+                ["ProjectId"] = seed.Graph.Project.Id,
+                ["HireRole"] = seed.Graph.Role.Id
+            }));
+
+        Assert.Equal(seed.Graph.Role.Id, component.Component.NewAgentDraft.RoleId);
+        var html = WebUtility.HtmlDecode(renderer.GetHtml(component.ComponentId));
+        Assert.Contains(seed.Graph.Role.Name, html);
+        // The hire link opens the add-agent form instead of only preselecting the role.
+        Assert.Contains("data-testid=\"settings-add-agent-panel\" open", html);
     }
 
     private ProjectSettingsService CreateService() =>
