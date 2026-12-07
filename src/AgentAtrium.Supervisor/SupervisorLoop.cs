@@ -572,31 +572,48 @@ public sealed class SupervisorLoop(
             var review = ReviewGateResult.Skipped;
             if (lifecycleResult.Action == RunLifecycleAction.ReviewPending && runOutcome.Succeeded)
             {
-                try
+                if (!Coordinator.TryBeginReview())
                 {
-                    review = await reviewGate.ReviewAsync(runOutcome, claim, cancellationToken);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    // A reviewer infrastructure failure must not take the loop down or invent an
-                    // approval. The task stays in Review and the failure is visible in the log;
-                    // the gate normally records its own typed error before returning.
-                    logger.LogError(
-                        ex,
-                        "The reviewer gate for run {RunId} task {TaskId} threw; the task stays in Review without a new verdict.",
+                    // One reviewer at a time uses the worker's reserved lane. This run stays in
+                    // Review and the next tick's review scheduler picks it up; starting a second
+                    // session here would queue both behind the builders.
+                    logger.LogInformation(
+                        "The reviewer lane is busy; run {RunId} task {TaskId} stays in Review for the review scheduler.",
                         runOutcome.RunId,
                         claim.TaskId);
-                    review = new ReviewGateResult(
-                        ReviewGateOutcome.Error,
-                        null,
-                        null,
-                        "ReviewGateException",
-                        ex.GetType().Name + ": " + ex.Message,
-                        null);
+                }
+                else
+                {
+                    try
+                    {
+                        review = await reviewGate.ReviewAsync(runOutcome, claim, cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        // A reviewer infrastructure failure must not take the loop down or invent an
+                        // approval. The task stays in Review and the failure is visible in the log;
+                        // the gate normally records its own typed error before returning.
+                        logger.LogError(
+                            ex,
+                            "The reviewer gate for run {RunId} task {TaskId} threw; the task stays in Review without a new verdict.",
+                            runOutcome.RunId,
+                            claim.TaskId);
+                        review = new ReviewGateResult(
+                            ReviewGateOutcome.Error,
+                            null,
+                            null,
+                            "ReviewGateException",
+                            ex.GetType().Name + ": " + ex.Message,
+                            null);
+                    }
+                    finally
+                    {
+                        Coordinator.EndReview();
+                    }
                 }
             }
 

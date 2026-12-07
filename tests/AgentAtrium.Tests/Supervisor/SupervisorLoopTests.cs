@@ -1120,11 +1120,21 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
 
         var source = new RecordingWorkSource();
         var executor = new RecordingRunExecutor();
+        var lifecycle = new RecordingRunLifecycle
+        {
+            Result = new RunLifecycleResult
+            {
+                Action = RunLifecycleAction.ReviewPending,
+                FromStatus = WorkItemStatus.Running,
+                ToStatus = WorkItemStatus.Review
+            }
+        };
         var reviewGate = new BlockingReviewGate();
         var loop = CreateLoop(
             source,
             new ManualTimeProvider(Now),
             executor: executor,
+            lifecycle: lifecycle,
             reviewGate: reviewGate);
 
         var reviewTask = loop.ExecuteOnceAsync();
@@ -1135,10 +1145,11 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
             graph.Project.Id,
             graph.Task.Title,
             TestClaim.For(graph.Task));
-        var claimOutcome = await loop.ExecuteOnceAsync();
+        var claimOutcome = await loop.ExecuteOnceAsync().WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(LoopOutcomeKind.RanTask, claimOutcome.Kind);
         Assert.Single(executor.Claims);
+        Assert.Single(lifecycle.Calls);
         Assert.Equal(1, reviewGate.Calls);
 
         reviewGate.Complete();
