@@ -473,6 +473,7 @@ else
 
                     <div id="intake-composer" class="mt-4 rounded-2xl border border-[#334155] bg-[#0b1120]">
                         <textarea data-testid="new-task-message"
+                                  @ref="_intakeMessageTextarea"
                                   rows="6"
                                   class="w-full resize-none rounded-t-2xl border-0 bg-transparent px-3 py-3 text-[13px] leading-6 text-[#e2e8f0] outline-none placeholder:text-[#64748b]"
                                   placeholder="What should we build? Add screenshots, files or context…"
@@ -608,6 +609,8 @@ else
     private DotNetObjectReference<Home>? _intakePasteDotNetRef;
     private bool _intakePasteInitialized;
     private bool _intakePasteInitializing;
+    private ElementReference _intakeMessageTextarea;
+    private bool _intakeFocusPending;
     private IJSObjectReference? _searchModule;
     private DotNetObjectReference<Home>? _searchDotNetRef;
     private bool _searchShortcutInitialized;
@@ -745,6 +748,10 @@ else
         // The modal composer is rendered conditionally, so the paste bridge is registered on the
         // first render after the modal opens and released again when it closes.
         await EnsureIntakePasteAsync();
+
+        // Move focus into the message box so an immediate Ctrl+V pastes into the composer and a
+        // typed message starts there. The same pattern keeps the loop drawer's focus honest.
+        await FocusIntakeMessageAsync();
 
         // Ctrl/Cmd+K is a window-level shortcut; register it once with the live circuit.
         await EnsureSearchShortcutAsync();
@@ -1395,11 +1402,14 @@ else
         _intakeBudget = null;
         _intakeAttachments.Clear();
         _showNewTask = true;
+        // The textarea is rendered after this batch; the next render moves focus into it.
+        _intakeFocusPending = true;
     }
 
     public async Task CloseNewTaskAsync()
     {
         _showNewTask = false;
+        _intakeFocusPending = false;
         _taskError = null;
         await ReleaseIntakePasteAsync();
     }
@@ -1498,6 +1508,47 @@ else
         }
 
         reference?.Dispose();
+    }
+
+    /// <summary>
+    /// Moves focus into the message textarea once the opened modal has rendered. This is the same
+    /// renderer-safe focus pattern the loop drawer uses: a static render or a closed circuit leaves
+    /// the page exactly as it was instead of throwing.
+    /// </summary>
+    private async Task FocusIntakeMessageAsync()
+    {
+        if (!_intakeFocusPending || !_showNewTask)
+        {
+            return;
+        }
+
+        _intakeFocusPending = false;
+
+        if (!IsInteractiveRenderer() || _intakeMessageTextarea.Id is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _intakeMessageTextarea.FocusAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JSException)
+        {
+            // The circuit closed or the element was replaced between render and focus.
+        }
+    }
+
+    private bool IsInteractiveRenderer()
+    {
+        try
+        {
+            return RendererInfo.IsInteractive;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Reads the composer's files into memory, bounded by the service limits.</summary>

@@ -285,6 +285,7 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | An empty or text-only paste adds no attachments and leaves the typed message untouched | `HomeLiveRenderingTests.Home_NewTask_EmptyOrTextOnlyPasteAddsNoAttachments` | ✅ |
 | Send forwards pasted attachments to `ITaskIntakeService` with their names, content types and bytes | `HomeLiveRenderingTests.Home_NewTask_SendForwardsPastedAttachments` / `TaskIntakeServiceTests.CreateAsync_PersistsAnOrchestratorGoalAndStoresTheAttachment` | ✅ |
 | Closing the intake modal destroys the paste bridge and releases its reference | `HomeLiveRenderingTests.Home_NewTask_ClosingTheModalDestroysThePasteBridge` | ✅ |
+| A file paste anywhere in the open intake dialog (not only inside the composer) attaches with name/content type/base64, a text-only paste keeps the browser default, and `destroy()` removes the document listener | `web/test/intake-paste.test.mjs` | ✅ |
 | The board maps a goal's child count and a child's parent title from persisted rows | `DashboardServiceTests.GetSnapshot_MapsTheGoalChildCountAndTheParentTitle` | ✅ |
 | The read model maps a task's acceptance criteria onto the card so search can rank it | `DashboardServiceTests.GetSnapshot_MapsAcceptanceCriteriaOntoTheTaskCard` | ✅ |
 | Search matches title, description, acceptance criteria, role, agent and parent goal case- and diacritics-insensitively, and every term must match | `TaskSearchTests.Search_MatchesCaseAndDiacriticsInsensitivelyAcrossEverySearchableField` / `Search_RequiresEveryTermAcrossFields` | ✅ |
