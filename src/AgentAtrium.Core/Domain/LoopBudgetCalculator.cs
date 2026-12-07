@@ -5,8 +5,11 @@ namespace AgentAtrium.Core.Domain;
 /// <summary>Which budget stopped a project loop, if any.</summary>
 public enum LoopBudgetGate
 {
-    /// <summary>Neither budget is exhausted.</summary>
+    /// <summary>No budget is exhausted.</summary>
     None,
+
+    /// <summary>The task's terminal run cost reached <see cref="TaskItem.BudgetUsd"/>.</summary>
+    Task,
 
     /// <summary>The project-wide terminal run cost reached <see cref="Project.BudgetUsd"/>.</summary>
     Project,
@@ -39,11 +42,64 @@ public readonly record struct LoopBudgetDecision(
 /// exhausted when the spend is greater than or equal to the limit.
 /// </summary>
 /// <remarks>
-/// Money is <see cref="decimal"/> end to end; never double. The project budget is checked first,
-/// then the daily budget, so a loop that exhausts both reports the project-wide reason.
+/// Money is <see cref="decimal"/> end to end; never double. The combined evaluation checks the
+/// narrowest limit first: the task, then the project, then the daily budget, so the first exhausted
+/// scope wins and is reported. Equality is exhausted for every scope.
 /// </remarks>
 public static class LoopBudgetCalculator
 {
+    /// <summary>
+    /// Evaluates a single task's hard cap. A null cap disables the task gate; zero allows no spend;
+    /// a negative value is invalid and is treated as an exhausted task budget.
+    /// </summary>
+    /// <param name="taskSpentUsd">Persisted cost of every terminal run of the task.</param>
+    /// <param name="taskBudgetUsd">The optional per-task limit. Null disables the gate.</param>
+    public static LoopBudgetDecision EvaluateTask(decimal taskSpentUsd, decimal? taskBudgetUsd)
+    {
+        if (taskBudgetUsd is null)
+        {
+            return LoopBudgetDecision.None;
+        }
+
+        if (taskBudgetUsd is < 0m)
+        {
+            return new LoopBudgetDecision(
+                LoopBudgetGate.Task,
+                taskSpentUsd,
+                taskBudgetUsd,
+                $"The task budget of ${Format(taskBudgetUsd.Value)} is invalid (negative); no work may start.");
+        }
+
+        if (taskSpentUsd >= taskBudgetUsd)
+        {
+            return new LoopBudgetDecision(
+                LoopBudgetGate.Task,
+                taskSpentUsd,
+                taskBudgetUsd,
+                $"The task budget of ${Format(taskBudgetUsd.Value)} is exhausted: ${Format(taskSpentUsd)} spent by terminal runs.");
+        }
+
+        return LoopBudgetDecision.None;
+    }
+
+    /// <summary>
+    /// Evaluates the task, project and daily budgets as one decision. The narrowest scope wins:
+    /// task, then project, then daily. <paramref name="taskBudgetUsd"/> null disables the task gate.
+    /// </summary>
+    public static LoopBudgetDecision Evaluate(
+        decimal totalSpentUsd,
+        decimal projectBudgetUsd,
+        decimal spentTodayUsd,
+        decimal? dailyBudgetUsd,
+        decimal taskSpentUsd,
+        decimal? taskBudgetUsd)
+    {
+        var task = EvaluateTask(taskSpentUsd, taskBudgetUsd);
+        return task.Exhausted
+            ? task
+            : Evaluate(totalSpentUsd, projectBudgetUsd, spentTodayUsd, dailyBudgetUsd);
+    }
+
     /// <summary>
     /// Evaluates the project and daily budgets.
     /// </summary>

@@ -306,6 +306,51 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task RunDetail_WithABudgetExhaustedFailure_ExplainsTheStop()
+    {
+        var startedAt = new DateTimeOffset(2026, 4, 5, 9, 0, 0, TimeSpan.Zero);
+        var graph = await SeedGraphAsync();
+        Guid runId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            task.Title = "Budget-stopped task";
+
+            var run = new Run
+            {
+                TaskId = task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                OpenCodeSessionId = "ses_budget_stop",
+                Status = RunStatus.Failed,
+                Attempt = 1,
+                FailureReason = RunFailureReason.BudgetExhausted.ToString(),
+                Feedback = "The task budget of $1.00 is exhausted: $1.00 spent by terminal runs.",
+                StartedAt = startedAt,
+                EndedAt = startedAt.AddMinutes(3),
+                CostUsd = 1.00m
+            };
+
+            db.Runs.Add(run);
+            await db.SaveChangesAsync();
+            runId = run.Id;
+        }
+
+        var html = await RenderAsync<RunDetailPage>(
+            new RecordingNavigationManager(),
+            new Dictionary<string, object?> { ["Id"] = runId });
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("BudgetExhausted", rendered);
+        Assert.Contains("data-testid=\"run-budget-stop\"", html);
+        Assert.Contains("Budget stop", rendered);
+        Assert.Contains("interrupted once", rendered);
+        Assert.Contains("not", rendered);
+        Assert.Contains("retried", rendered);
+        Assert.Contains("The task budget of $1.00 is exhausted", rendered);
+    }
+
+    [Fact]
     public async Task RunDetail_RendersReviewerVerdictFindingsAndTheApproveRejectControls()
     {
         var graph = await SeedGraphAsync();

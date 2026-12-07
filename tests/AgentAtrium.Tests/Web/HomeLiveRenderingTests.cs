@@ -390,6 +390,144 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_NewTask_RendersTheTaskBudgetFieldWithTheNoCapHint()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var dashboard = new SequenceDashboardService(snapshot);
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+
+        Assert.Contains("data-testid=\"new-task-budget\"", host.Html);
+        Assert.Contains("id=\"new-task-budget\"", host.Html);
+        Assert.Contains("min=\"0\"", host.Html);
+        Assert.Contains("placeholder=\"No per-task cap\"", host.Html);
+        Assert.Contains("Task budget (USD)", host.Html);
+        Assert.Contains("Blank leaves the task uncapped; 0 means no spend.", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_SendForwardsTheParsedTaskBudget()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var dashboard = new SequenceDashboardService(snapshot, snapshot);
+        var intake = new RecordingIntakeService();
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            intake);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.ChangeAsync("new-task-budget", "12.50");
+        Assert.Contains("value=\"12.50\"", host.Html);
+
+        host.Page.IntakeText = "Keep the menu work capped.";
+
+        await host.InvokeAsync(() => host.Page.SendIntakeAsync());
+
+        Assert.Equal(12.50m, intake.LastBudgetUsd);
+        Assert.Contains("Sent to Aria", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_ZeroBudgetForwardsANoSpendCap()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var dashboard = new SequenceDashboardService(snapshot, snapshot);
+        var intake = new RecordingIntakeService();
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            intake);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.ChangeAsync("new-task-budget", "0");
+        host.Page.IntakeText = "No spend allowed for this task.";
+
+        await host.InvokeAsync(() => host.Page.SendIntakeAsync());
+
+        Assert.Equal(0m, intake.LastBudgetUsd);
+        Assert.Contains("Sent to Aria", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_BlankBudgetForwardsNoCap()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var dashboard = new SequenceDashboardService(snapshot, snapshot);
+        var intake = new RecordingIntakeService();
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            intake);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        host.Page.IntakeText = "Uncapped work.";
+
+        await host.InvokeAsync(() => host.Page.SendIntakeAsync());
+
+        Assert.Null(intake.LastBudgetUsd);
+        Assert.Contains("Sent to Aria", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_NewTask_NegativeBudgetShowsTheValidationErrorAndDoesNotSend()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Existing task",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null,
+            projectId: Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+        var dashboard = new SequenceDashboardService(snapshot);
+        var intake = new RecordingIntakeService();
+        await using var host = await HomeHost.StartAsync(
+            dashboard,
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            intake);
+
+        await host.InvokeAsync(() => host.Page.OpenNewTaskAsync());
+        await host.ChangeAsync("new-task-budget", "-5");
+        host.Page.IntakeText = "A negative cap must never reach the database.";
+
+        await host.InvokeAsync(() => host.Page.SendIntakeAsync());
+
+        Assert.Null(intake.LastProjectId);
+        Assert.Contains("data-testid=\"new-task-error\"", host.Html);
+        Assert.Contains(
+            "The task budget must be zero or greater; leave it blank for no per-task cap.",
+            host.Html);
+        Assert.Contains("data-testid=\"new-task-modal\"", host.Html);
+    }
+
+    [Fact]
     public async Task Home_NewTask_ModalExplainsThatAriaOwnsTheIntake()
     {
         var snapshot = BuildSnapshot(
@@ -2300,16 +2438,19 @@ public sealed class HomeLiveRenderingTests
         public Guid? LastProjectId { get; private set; }
         public string? LastMessage { get; private set; }
         public IReadOnlyList<IntakeAttachment> LastAttachments { get; private set; } = [];
+        public decimal? LastBudgetUsd { get; private set; }
 
         public Task<IntakeResult> CreateAsync(
             Guid projectId,
             string message,
             IReadOnlyList<IntakeAttachment> attachments,
+            decimal? budgetUsd = null,
             CancellationToken cancellationToken = default)
         {
             LastProjectId = projectId;
             LastMessage = message;
             LastAttachments = attachments;
+            LastBudgetUsd = budgetUsd;
             return Task.FromResult(IntakeResult.Created(Guid.NewGuid()));
         }
     }
@@ -2509,6 +2650,15 @@ public sealed class HomeLiveRenderingTests
 
         public Task<bool> ContainsAsync(string value) =>
             _renderer.Dispatcher.InvokeAsync(() => Html.Contains(value, StringComparison.Ordinal));
+
+        /// <summary>Dispatches the real <c>onchange</c> handler the browser would fire for a bound input.</summary>
+        public Task ChangeAsync(string testId, string value) =>
+            _renderer.DispatchEventAsync(
+                _home.ComponentId,
+                "data-testid",
+                testId,
+                "onchange",
+                new ChangeEventArgs { Value = value });
 
         public async Task InvokeAsync(Func<Task> action)
         {

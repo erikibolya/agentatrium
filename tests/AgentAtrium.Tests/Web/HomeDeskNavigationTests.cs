@@ -297,6 +297,7 @@ public sealed class HomeDeskNavigationTests
             Guid projectId,
             string message,
             IReadOnlyList<IntakeAttachment> attachments,
+            decimal? budgetUsd = null,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(IntakeResult.Created(Guid.NewGuid()));
     }
