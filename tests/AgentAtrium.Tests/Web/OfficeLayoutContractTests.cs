@@ -113,6 +113,39 @@ public sealed class OfficeLayoutContractTests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task ZeroAndOneAgent_RenderOnlyThatManyDesksNextToTheMeetingRoomAndApprovalDesk(int agentCount)
+    {
+        var agents = OrderedAgents(agentCount);
+        var snapshot = OfficeTestSupport.CreateSnapshot(agents: agents, tasks: []);
+
+        await using var host = await OfficeVerificationHost.StartAsync(
+            snapshot,
+            "live",
+            OfficeTestSupport.Now);
+        await host.WaitForInitAsync();
+
+        var rows = DeskRows(host.Html);
+        Assert.Equal(agentCount, rows.Count);
+
+        if (agentCount == 1)
+        {
+            Assert.Equal("0", AttributeValue(rows[0], "data-seat"));
+            Assert.Equal("0", AttributeValue(rows[0], "data-row"));
+            Assert.Equal("0", AttributeValue(rows[0], "data-column"));
+        }
+
+        var payload = host.InitPayload();
+        Assert.Equal(agentCount, payload.GetProperty("desks").GetArrayLength());
+        Assert.Equal(agentCount, payload.GetProperty("agents").GetArrayLength());
+        Assert.Equal("meeting", payload.GetProperty("meeting").GetProperty("id").GetString());
+        Assert.True(payload.GetProperty("meeting").GetProperty("decoration").GetBoolean());
+        Assert.DoesNotContain("OPEN DESK", host.Html, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, CountOccurrences(host.Html, "data-testid=\"office-approval-desk\""));
+    }
+
+    [Theory]
     [InlineData(6)]
     [InlineData(12)]
     public async Task ApprovalDesk_IsNotAnAgentDeskAndDoesNotChangeTheDeskInvariant(int agentCount)
@@ -223,10 +256,33 @@ public sealed class OfficeLayoutContractTests
         Assert.DoesNotContain("data-live=\"live\"", host.Html, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// The seven documented rows of docs/OFFICE_LAYOUT.md section 4.2, hard-coded here so a wrong
+    /// colour, shape, label or glyph in the delivery cannot pass by comparing a helper to itself.
+    /// </summary>
+    private static readonly DocumentedRing[] DocumentedRings =
+    [
+        new(AgentState.Offline, "#64748b", "OFFLINE", "-", "offline",
+            ["dashed", "2 px", "55%"]),
+        new(AgentState.Idle, "#94a3b8", "IDLE", "z", "idle",
+            ["solid 2 px ring at 40%"]),
+        new(AgentState.Thinking, "#a78bfa", "THINKING", "?", "thinking",
+            ["solid 2 px ring at 85%", "three staggered dots"]),
+        new(AgentState.Working, "#b8f36b", "WORKING", ">", "working",
+            ["solid 2 px ring at 90%"]),
+        new(AgentState.WaitingForApproval, "#fbbf24", "NEEDS YOU", "!", "waiting",
+            ["2 px ring", "1 px inner", "2 s pulse"]),
+        new(AgentState.Error, "#f87171", "ERROR", "x", "error",
+            ["1 px outer at 50%", "2 px inner", "300 ms flash"]),
+        new(AgentState.Done, "#34d399", "DONE", "+", "done",
+            ["solid 2 px ring", "400 ms check"])
+    ];
+
     [Fact]
     public async Task EveryAgentState_RendersItsDocumentedLabelPoseAndRing()
     {
         var states = Enum.GetValues<AgentState>();
+        Assert.Equal(DocumentedRings.Select(ring => ring.State), states);
         var agents = states
             .Select((state, index) => OfficeTestSupport.CreateAgents(states.Length, AgentState.Working)[index] with
             {
@@ -251,27 +307,32 @@ public sealed class OfficeLayoutContractTests
         for (var index = 0; index < states.Length; index++)
         {
             var state = states[index];
+            var documented = DocumentedRings[index];
             var row = rows[index];
 
             Assert.Equal(state.ToString(), AttributeValue(row, "data-state"));
-            Assert.Equal(OfficeFloor.PoseFor(state), AttributeValue(row, "data-pose"));
-            Assert.Equal(OfficeDisplay.StateLabel(state), SpanText(row, "data-desk-state"));
-            Assert.True(labels.Add(OfficeDisplay.StateLabel(state)));
-            Assert.True(glyphs.Add(OfficeDisplay.StateGlyph(state)));
+            Assert.Equal(documented.Pose, AttributeValue(row, "data-pose"));
+            Assert.Equal(documented.Label, SpanText(row, "data-desk-state").ToUpperInvariant());
+            Assert.True(labels.Add(documented.Label), $"the {state} chip label must be unique");
+            Assert.True(glyphs.Add(documented.Glyph), $"the {state} glyph must be unique");
 
-            var ring = Assert.Single(OfficeDisplay.RingLegends, legend => legend.State == state);
-            Assert.Equal(OfficeDisplay.StateRingColor(state), ring.Color);
-            Assert.Equal(OfficeDisplay.StateRingDescription(state), ring.Description);
-            Assert.False(string.IsNullOrWhiteSpace(ring.Label));
-            Assert.False(string.IsNullOrWhiteSpace(ring.Glyph));
-
-            Assert.Contains($"data-ring-state=\"{state}\"", host.Html, StringComparison.Ordinal);
-            Assert.Contains(ring.Color, host.Html, StringComparison.Ordinal);
+            var legend = RingLegendRow(host.Html, state.ToString());
+            Assert.Equal(documented.Glyph, AttributeValue(legend, "data-ring-glyph"));
+            Assert.Contains($"border-color:{documented.Color}", legend, StringComparison.Ordinal);
+            Assert.Contains($">{documented.Label}<", legend.ToUpperInvariant(), StringComparison.Ordinal);
+            foreach (var fragment in documented.RingFragments)
+            {
+                Assert.Contains(fragment, legend, StringComparison.Ordinal);
+            }
         }
 
         Assert.Equal(states.Length, labels.Count);
         Assert.Equal(states.Length, glyphs.Count);
-        Assert.Contains("data-ring-state=\"selection\"", host.Html, StringComparison.Ordinal);
+
+        var selection = RingLegendRow(host.Html, "selection");
+        Assert.Contains("Selected", selection, StringComparison.Ordinal);
+        Assert.Contains("#b8f36b", selection, StringComparison.Ordinal);
+        Assert.Contains("*", selection, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -392,6 +453,16 @@ public sealed class OfficeLayoutContractTests
         return match.Value;
     }
 
+    private static string RingLegendRow(string html, string ringState)
+    {
+        var match = Regex.Match(
+            html,
+            $"<li data-ring-state=\"{Regex.Escape(ringState)}\"[^>]*>.*?</li>",
+            RegexOptions.Singleline);
+        Assert.True(match.Success, $"The rendered ring legend must contain the {ringState} row.");
+        return match.Value;
+    }
+
     private static string AttributeValue(string tag, string attribute)
     {
         var match = Regex.Match(
@@ -450,4 +521,12 @@ public sealed class OfficeLayoutContractTests
         Assert.True(File.Exists(path), $"Expected repository file {relativePath} at {path}.");
         return File.ReadAllText(path);
     }
+
+    private sealed record DocumentedRing(
+        AgentState State,
+        string Color,
+        string Label,
+        string Glyph,
+        string Pose,
+        string[] RingFragments);
 }

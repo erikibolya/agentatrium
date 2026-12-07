@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   DESIGN_HEIGHT,
   DESIGN_WIDTH,
@@ -47,6 +48,17 @@ const DESKS = [
   { id: "sol", seat: 4 },
   { id: "lina", seat: 5 }
 ];
+
+// docs/OFFICE_LAYOUT.md section 1.4: the meeting room is x 1040..1440, y 128..420. Hard-coded
+// here so the expected rectangle is not read back from the module under test.
+const DOCUMENTED_MEETING_ROOM = { x: 1040, y: 128, width: 400, height: 292 };
+
+// The canvas renderer draws its furniture from hard-coded literals rather than MEETING_ROOM, so
+// the drawn placement is pinned from the renderer source (docs/OFFICE_LAYOUT.md 1.4 and 2.1).
+const OFFICE_PIXEL_SOURCE = readFileSync(
+  new URL("../src/office-pixel.ts", import.meta.url),
+  "utf8"
+);
 
 function hitId(hits, x, y) {
   return hitTest(hits, x, y)?.id ?? null;
@@ -248,8 +260,11 @@ test("the meeting room and empty seats have no hit target", () => {
   const hits = hitsFor();
 
   for (const [x, y] of [
-    [MEETING_ROOM.x + 20, MEETING_ROOM.y + 20],
-    [MEETING_ROOM.x + MEETING_ROOM.width - 20, MEETING_ROOM.y + MEETING_ROOM.height - 20],
+    [DOCUMENTED_MEETING_ROOM.x + 20, DOCUMENTED_MEETING_ROOM.y + 20],
+    [
+      DOCUMENTED_MEETING_ROOM.x + DOCUMENTED_MEETING_ROOM.width - 20,
+      DOCUMENTED_MEETING_ROOM.y + DOCUMENTED_MEETING_ROOM.height - 20
+    ],
     [742.5 + 40, 540 + 40],
     [1087.5 + 40, 540 + 40]
   ]) {
@@ -429,7 +444,10 @@ test("independent verification: six desks expose the documented absolute desk, p
   );
 
   for (const seat of seats) {
-    assert.ok(!intersects(deskSlotRectAt(seat.x, seat.y), MEETING_ROOM), "no desk enters the meeting room");
+    assert.ok(
+      !intersects(deskSlotRectAt(seat.x, seat.y), DOCUMENTED_MEETING_ROOM),
+      "no desk enters the meeting room"
+    );
   }
 
   // D1, docs/OFFICE_LAYOUT.md section 5.1.
@@ -464,7 +482,90 @@ test("independent verification: the approval desk stays at its documented slot f
   assert.equal(approvalY(12), 790);
   assert.deepEqual(approvalRect(12), { x: 1080, y: 790, width: 300, height: 108 });
   assert.ok(approvalHitRect(6).x + approvalHitRect(6).width <= DESIGN_WIDTH);
-  assert.ok(!intersects(approvalRect(6), MEETING_ROOM), "the approval desk is outside the meeting room");
+  assert.ok(
+    !intersects(approvalRect(6), DOCUMENTED_MEETING_ROOM),
+    "the approval desk is outside the meeting room"
+  );
+});
+
+test("independent verification: the drawn meeting room and furniture match the documented room field", () => {
+  // docs/OFFICE_LAYOUT.md section 1.4: x 1040..1440, y 128..420.
+  assert.deepEqual(MEETING_ROOM, DOCUMENTED_MEETING_ROOM);
+  assert.deepEqual(DOCUMENTED_MEETING_ROOM, { x: 1040, y: 128, width: 400, height: 292 });
+
+  // The renderer draws the room from hard-coded FURNITURE literals, not from MEETING_ROOM.
+  for (const [name, x, y] of [
+    ["whiteboard", 1140, 150],
+    ["meeting-table", 1160, 290],
+    ["plant", 1080, 290],
+    ["plant", 1370, 240]
+  ]) {
+    assert.match(
+      OFFICE_PIXEL_SOURCE,
+      new RegExp(`\\{ name: "${name}", x: ${x}, y: ${y} \\}`),
+      `the ${name} must be drawn at ${x},${y}`
+    );
+    assert.ok(
+      pointInRect(DOCUMENTED_MEETING_ROOM, x, y),
+      `the ${name} at ${x},${y} must sit inside the meeting room`
+    );
+  }
+
+  // The compact canvas literal lives at (1262, 140), docs/OFFICE_LAYOUT.md section 2.1.
+  assert.match(OFFICE_PIXEL_SOURCE, /label\(scene, "MEETING · DECORATION", 1262, 140, 9,/);
+});
+
+test("independent verification: the seven documented ring rows are hard-coded, not read back", () => {
+  // docs/OFFICE_LAYOUT.md section 4.2, transcribed by hand.
+  const documented = {
+    Offline: { color: "#64748b", shape: "dashed", width: 2, alpha: 0.55, pulse: "none", label: "OFFLINE", glyph: "-" },
+    Idle: { color: "#94a3b8", shape: "solid", width: 2, alpha: 0.4, pulse: "none", label: "IDLE", glyph: "z" },
+    Thinking: { color: "#a78bfa", shape: "solid", width: 2, alpha: 0.85, pulse: "none", label: "THINKING", glyph: "?", dots: 3 },
+    Working: { color: "#b8f36b", shape: "solid", width: 2, alpha: 0.9, pulse: "none", label: "WORKING", glyph: ">" },
+    WaitingForApproval: { color: "#fbbf24", shape: "double", innerWidth: 1, pulse: "waiting", pulseSeconds: 2, label: "NEEDS YOU", glyph: "!" },
+    Error: { color: "#f87171", shape: "double", outerWidth: 1, outerAlpha: 0.5, innerWidth: 2, pulse: "error", flashMs: 300, label: "ERROR", glyph: "x" },
+    Done: { color: "#34d399", shape: "solid", width: 2, pulse: "done", checkMs: 400, label: "DONE", glyph: "+" }
+  };
+
+  assert.deepEqual(RING_ORDER, Object.keys(documented));
+
+  for (const [state, expected] of Object.entries(documented)) {
+    const ring = STATE_RINGS[state];
+    assert.ok(ring, `${state} must have a ring`);
+    assert.equal(ring.state, state);
+    assert.equal(ring.color, expected.color, `${state} colour`);
+    assert.equal(ring.shape, expected.shape, `${state} shape`);
+    assert.equal(ring.pulse, expected.pulse, `${state} pulse`);
+    assert.equal(ring.label, expected.label, `${state} chip label`);
+    assert.equal(ring.glyph, expected.glyph, `${state} glyph`);
+    if (expected.width !== undefined) {
+      assert.equal(ring.outerWidth, expected.width, `${state} width`);
+    }
+    if (expected.alpha !== undefined) {
+      assert.equal(ring.outerAlpha, expected.alpha, `${state} alpha`);
+    }
+    if (expected.outerWidth !== undefined) {
+      assert.equal(ring.outerWidth, expected.outerWidth, `${state} outer width`);
+    }
+    if (expected.outerAlpha !== undefined) {
+      assert.equal(ring.outerAlpha, expected.outerAlpha, `${state} outer alpha`);
+    }
+    if (expected.innerWidth !== undefined) {
+      assert.equal(ring.innerWidth, expected.innerWidth, `${state} inner width`);
+    }
+    if (expected.dots !== undefined) {
+      assert.equal(ring.dots, expected.dots, `${state} dots`);
+    }
+    if (expected.pulseSeconds !== undefined) {
+      assert.equal(ring.pulseSeconds, expected.pulseSeconds, `${state} pulse seconds`);
+    }
+    if (expected.flashMs !== undefined) {
+      assert.equal(ring.flashMs, expected.flashMs, `${state} flash`);
+    }
+    if (expected.checkMs !== undefined) {
+      assert.equal(ring.checkMs, expected.checkMs, `${state} check`);
+    }
+  }
 });
 
 test("independent verification: same-layer desk, plaque, chip and character targets never overlap for 0, 1, 6 or 12 agents", () => {
@@ -518,10 +619,13 @@ test("independent verification: desk, plaque, bubble and approval hits resolve t
   assert.equal(hitId(hits, approval.x + 10, approval.y + 10), "approval");
 
   for (const [x, y] of [
-    [MEETING_ROOM.x + 20, MEETING_ROOM.y + 20],
-    [MEETING_ROOM.x + MEETING_ROOM.width - 20, MEETING_ROOM.y + 20],
-    [MEETING_ROOM.x + 20, MEETING_ROOM.y + MEETING_ROOM.height - 20],
-    [MEETING_ROOM.x + MEETING_ROOM.width - 20, MEETING_ROOM.y + MEETING_ROOM.height - 20]
+    [DOCUMENTED_MEETING_ROOM.x + 20, DOCUMENTED_MEETING_ROOM.y + 20],
+    [DOCUMENTED_MEETING_ROOM.x + DOCUMENTED_MEETING_ROOM.width - 20, DOCUMENTED_MEETING_ROOM.y + 20],
+    [DOCUMENTED_MEETING_ROOM.x + 20, DOCUMENTED_MEETING_ROOM.y + DOCUMENTED_MEETING_ROOM.height - 20],
+    [
+      DOCUMENTED_MEETING_ROOM.x + DOCUMENTED_MEETING_ROOM.width - 20,
+      DOCUMENTED_MEETING_ROOM.y + DOCUMENTED_MEETING_ROOM.height - 20
+    ]
   ]) {
     assert.equal(hitId(hits, x, y), null, `the meeting room must have no target at ${x},${y}`);
   }
