@@ -181,8 +181,9 @@ refresh reaches the scene without a new snapshot.
   reduced-motion first frame.
 - `UiPolishContractTests` — the palette/typography doc, generated CSS tokens, canvas dimensions,
   split hit regions and the `/office` route.
-- `web/test/office-geometry.test.mjs` — real click resolution per pod row (desk, plaque and bubble),
-  no row overlap, plaque/character geometry and the 1024/1200/1280/1440 effective type scale.
+- `web/test/office-geometry.test.mjs` — the shipped 1440x810 layout, real click resolution per pod
+  (plaque, character, desk and chip), no row or hit-rect overlap, the ring/plaque bounds and the
+  1024/1200/1280/1440 effective type scale.
 
 The JS bundle is built by esbuild; the repository has no separate TypeScript type-check
 dependency. CI verifies `wwwroot/app.css` and `wwwroot/js/office-pixel.js` exist after the build.

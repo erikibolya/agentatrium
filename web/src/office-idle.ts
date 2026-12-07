@@ -85,6 +85,26 @@ export function stateFrames(state: OfficeAgentState): StateFramePlan {
   return STATE_FRAME_PLANS[state] ?? STATE_FRAME_PLANS.Offline;
 }
 
+/**
+ * The character-sheet frame for a persisted state at `elapsedSeconds`.
+ *
+ * Working swaps between its two typing poses at the plan rate; every other state has a single
+ * still pose. Reduced motion always holds the plan's first frame, so no seated character animates.
+ */
+export function poseFrame(
+  state: OfficeAgentState,
+  elapsedSeconds: number,
+  reducedMotion: boolean
+): number {
+  const plan = stateFrames(state);
+  if (reducedMotion || plan.frames.length <= 1) {
+    return plan.frames[0];
+  }
+
+  const ticks = Math.floor(Math.max(0, elapsedSeconds) * plan.rate);
+  return plan.frames[ticks % plan.frames.length];
+}
+
 /** All six idle activities and the character column each one uses. */
 export const IDLE_ACTIVITY_IDS = [
   "coffee",
@@ -112,7 +132,9 @@ const ACTIVITY_SPOTS: Record<Exclude<IdleActivityId, "tableTennis">, { x: number
   windowGaze: { x: 150, y: 300, label: "WINDOW" }
 };
 
-const TABLE_TENNIS_LEFT = { x: 900, y: 420 };
+// Players stand at the two ends of the rec table. The left spot is kept clear of the row-0
+// character underneath (x + 150), so an idle player never covers a seated agent.
+const TABLE_TENNIS_LEFT = { x: 826, y: 420 };
 const TABLE_TENNIS_RIGHT = { x: 1048, y: 420 };
 
 export function currentIdleSlot(

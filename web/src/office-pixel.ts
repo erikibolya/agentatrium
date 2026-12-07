@@ -3,6 +3,7 @@ import {
   CHARACTER_POSES,
   currentIdleSlot,
   idleSpot,
+  poseFrame,
   stateFrames,
   type IdleActivityId,
   type IdlePlan,
@@ -15,6 +16,25 @@ import {
   type AnimationId
 } from "./office-assets";
 import { animationFrame, prefersReducedMotion } from "./office-animation";
+import {
+  CHARACTER_BASE_Y,
+  CHARACTER_CELL_HEIGHT,
+  CHARACTER_CELL_WIDTH,
+  CHARACTER_CENTER_X,
+  CHARACTER_SCALE,
+  DESIGN_HEIGHT,
+  DESIGN_WIDTH,
+  DESK_HEIGHT,
+  DESK_WIDTH,
+  PIXEL,
+  clamp,
+  deskHitRectAt,
+  deskLayout,
+  deskPosition,
+  fitScale,
+  plaqueRectAt,
+  selectionRectAt
+} from "./office-geometry";
 
 type OfficeAgent = {
   id: string;
@@ -95,17 +115,6 @@ type Session = {
   reduceMotion: boolean;
 };
 
-const DESIGN_WIDTH = 1440;
-const DESIGN_HEIGHT = 810;
-const PIXEL = 2;
-const DESK_WIDTH = 300;
-const DESK_HEIGHT = 108;
-const DESK_GAP = 45;
-const DESK_ROW_STEP = 110;
-const DESK_TOP = 430;
-const MAX_COLUMNS = 4;
-const CHARACTER_CELL = { width: 32, height: 48 };
-const CHARACTER_SCALE = 2;
 const FONT = "Courier New, ui-monospace, monospace";
 
 type Furniture = {
@@ -421,10 +430,10 @@ function buildCharacterFrames(sheet: Texture | undefined): Texture[][] | null {
         new Texture({
           source: sheet.source,
           frame: new Rectangle(
-            column * CHARACTER_CELL.width,
-            row * CHARACTER_CELL.height,
-            CHARACTER_CELL.width,
-            CHARACTER_CELL.height
+            column * CHARACTER_CELL_WIDTH,
+            row * CHARACTER_CELL_HEIGHT,
+            CHARACTER_CELL_WIDTH,
+            CHARACTER_CELL_HEIGHT
           )
         })
       );
@@ -545,11 +554,7 @@ function canvasPoint(canvas: HTMLCanvasElement, event: MouseEvent): { x: number;
 function fitCamera(current: Session): void {
   const width = current.app.screen.width;
   const height = current.app.screen.height;
-  const padding = 24;
-  const scale = Math.max(
-    0.12,
-    Math.min((width - padding * 2) / DESIGN_WIDTH, (height - padding * 2) / DESIGN_HEIGHT)
-  );
+  const scale = fitScale(width, height);
 
   current.fitScale = scale;
   current.camera.scale = scale;
@@ -620,7 +625,8 @@ function buildScene(current: Session): void {
       const selected = current.state.selectedAgentId;
       const ring = scene.getChildByName(`selection-${selected}`);
       if (ring) {
-        ring.alpha = 0.7 + Math.sin(seconds * 5) * 0.25;
+        // Reduced motion keeps a solid ring; the pulse is ambience, not state.
+        ring.alpha = current.reduceMotion ? 0.9 : 0.7 + Math.sin(seconds * 5) * 0.25;
       }
     });
   }
@@ -726,7 +732,7 @@ function activeIdleActivities(current: Session): Set<IdleActivityId> {
       continue;
     }
 
-    const slot = currentIdleSlot(desk.idle, Date.now());
+    const slot = currentIdleSlot(desk.idle, idleClock(current, desk.idle));
     if (slot) {
       activities.add(slot.slot.id);
     }
@@ -793,43 +799,11 @@ function drawIdleAgents(scene: Container, current: Session): void {
   }
 }
 
-type DeskLayout = {
-  x: number;
-  y: number;
-  columns: number;
-  rows: number;
-};
-
 function idleClock(current: Session, plan: IdlePlan): number {
   // Reduced motion freezes the seeded idle slot mid-pose instead of walking.
   return current.reduceMotion
     ? plan.epochMilliseconds + plan.slotSeconds * 500
     : Date.now();
-}
-
-function deskLayout(count: number): DeskLayout {
-  if (count <= 0) {
-    return { x: 0, y: 0, columns: 0, rows: 0 };
-  }
-
-  const columns = Math.min(MAX_COLUMNS, count);
-  const rows = Math.ceil(count / columns);
-  const totalWidth = columns * DESK_WIDTH + (columns - 1) * DESK_GAP;
-  return {
-    x: (DESIGN_WIDTH - totalWidth) / 2,
-    y: DESK_TOP,
-    columns,
-    rows
-  };
-}
-
-function deskPosition(layout: DeskLayout, seat: number): { x: number; y: number } {
-  const row = Math.floor(seat / layout.columns);
-  const column = seat % layout.columns;
-  return {
-    x: layout.x + column * (DESK_WIDTH + DESK_GAP),
-    y: layout.y + row * DESK_ROW_STEP
-  };
 }
 
 function desksOf(state: OfficeState): OfficeDesk[] {
@@ -881,16 +855,26 @@ function drawDesk(scene: Container, current: Session, desk: OfficeDesk, x: numbe
   if (desk.atDesk && agent) {
     const variant = variantFor(agent.id);
     const frames = stateFrames(desk.state);
-    const sprite = addCharacter(scene, current, variant, frames.frames[0], x + 150, y + 42, false);
+    const sprite = addCharacter(
+      scene,
+      current,
+      variant,
+      frames.frames[0],
+      x + CHARACTER_CENTER_X,
+      y + CHARACTER_BASE_Y,
+      false
+    );
     if (sprite) {
-      badge(scene, agent, x + 150, y + 42);
+      badge(scene, agent, x + CHARACTER_CENTER_X, y + CHARACTER_BASE_Y);
       current.animations.push((seconds) => {
-        const nextFrame = frames[Math.floor(seconds * frames.rate) % frames.frames.length];
+        const nextFrame = poseFrame(desk.state, seconds, current.reduceMotion);
         const texture = characterFrame(current, variant, nextFrame);
         if (texture) {
           sprite.texture = texture;
         }
-        sprite.y = y + 42 + (desk.state === "Working" ? 0 : Math.sin(seconds * 1.6) * 1.5);
+        // The still pose is the reduced-motion fallback; only live motion bobs.
+        const bob = current.reduceMotion ? 0 : Math.sin(seconds * 1.6) * 1.5;
+        sprite.y = y + CHARACTER_BASE_Y + (desk.state === "Working" ? 0 : bob);
       });
     }
   }
@@ -900,12 +884,12 @@ function drawDesk(scene: Container, current: Session, desk: OfficeDesk, x: numbe
 
   // Desk plaque with the full state, name and role. The canvas may truncate; the HTML roster
   // and the title carry the full persisted text.
-  const plaqueWidth = 188;
-  rect(scene, x + 8, y + 64, plaqueWidth, 36, selected ? PALETTE.lime : PALETTE.cream);
-  rect(scene, x + 8, y + 64, plaqueWidth, 3, selected ? "#e6ffbe" : PALETTE.white, 0.85);
-  rect(scene, x + 8, y + 97, plaqueWidth, 3, selected ? "#8fbf4e" : PALETTE.trim);
-  label(scene, truncate(desk.name, 18), x + 14, y + 76, 10, PALETTE.ink, "700", 0);
-  label(scene, truncate(desk.role, 24).toUpperCase(), x + 14, y + 90, 7, PALETTE.inkSoft, "700", 0);
+  const plaque = plaqueRectAt(x, y);
+  rect(scene, plaque.x, plaque.y, plaque.width, plaque.height, selected ? PALETTE.lime : PALETTE.cream);
+  rect(scene, plaque.x, plaque.y, plaque.width, 3, selected ? "#e6ffbe" : PALETTE.white, 0.85);
+  rect(scene, plaque.x, plaque.y + plaque.height - 3, plaque.width, 3, selected ? "#8fbf4e" : PALETTE.trim);
+  label(scene, truncate(desk.name, 18), plaque.x + 6, plaque.y + 12, 10, PALETTE.ink, "700", 0);
+  label(scene, truncate(desk.role, 24).toUpperCase(), plaque.x + 6, plaque.y + 26, 7, PALETTE.inkSoft, "700", 0);
 
   const chipX = x + 204;
   const chipWidth = 88;
@@ -914,10 +898,11 @@ function drawDesk(scene: Container, current: Session, desk: OfficeDesk, x: numbe
   label(scene, stateLabel(desk.state).toUpperCase(), chipX + 44, y + 82, 7, PALETTE.ink, "700", 0.5);
 
   if (selected) {
+    const selection = selectionRectAt(x, y);
     const ring = new Graphics();
     ring.name = `selection-${desk.agentId}`;
     ring
-      .rect(x - 8, y - 64, DESK_WIDTH + 16, DESK_HEIGHT + 70)
+      .rect(selection.x, selection.y, selection.width, selection.height)
       .stroke({ width: 3, color: PALETTE.lime, alpha: 0.9 });
     scene.addChild(ring);
 
@@ -928,13 +913,7 @@ function drawDesk(scene: Container, current: Session, desk: OfficeDesk, x: numbe
     scene.addChild(marker);
   }
 
-  current.hits.push({
-    id: desk.agentId,
-    x: x - 8,
-    y: y - 64,
-    width: DESK_WIDTH + 16,
-    height: DESK_HEIGHT + 74
-  });
+  current.hits.push({ id: desk.agentId, ...deskHitRectAt(x, y) });
 }
 
 function drawDeskProps(
@@ -1256,10 +1235,6 @@ function truncate(value: string, length: number): string {
   }
 
   return `${cleaned.slice(0, length - 1)}…`;
-}
-
-function clamp(value: number, minimum: number, maximum: number): number {
-  return Math.max(minimum, Math.min(maximum, value));
 }
 
 function hash(value: string): number {

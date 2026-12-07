@@ -232,7 +232,7 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | UI polish palette, typography and card utility tokens stay documented and generated | `UiPolishContractTests.UiPolishDoc_RecordsThePaletteTypographyAndOfficeLayout` / `GeneratedCss_ContainsTheSharedPaletteAndCardUtilities` | ✅ |
 | Office sidebar uses the shared rounded-2xl card language and larger type | `OfficeSidebarRenderingTests.Sidebar_UsesTheSharedCardLanguageAndLargerReadableType` / `UiPolishContractTests.OfficeSidebar_UsesTheSharedCardLanguageAndReadableType` | ✅ |
 | Office layout stacks below xl and keeps the 360/380 px sidebar at xl/2xl | `PixelOfficeViewRenderingTests.OfficeChrome_StacksBelowXlAndUsesTheWideRoundedSidebarPanel` / `UiPolishContractTests.PixelOfficeView_ShowsTheWidePanelAtXlAndStacksBelowIt` | ✅ |
-| The canvas keeps the 1600x900 4 px grid and drops decorative clutter | `UiPolishContractTests.PixelCanvas_KeepsThe1600x900GridAndDropsTheDecorativeClutter` | ✅ |
+| The canvas uses the shared 1440x810 grid, imports the geometry contract and drops decorative clutter | `UiPolishContractTests.PixelCanvas_UsesTheShared1440x810GridAndDropsTheDecorativeClutter` | ✅ |
 | The v2 office manifest credits Coppercrumb, and every committed PNG matches its recorded dimensions and SHA-256 | `OfficeAssetManifestTests.Manifest_RecordsThePackCreditAndEveryCommittedAsset` / `OfficeAssetManifestTests.Docs_CreditThePackAndRecordEverySourceCategory` | ✅ |
 | The manifest keeps an exact PNG inventory with no raw pack files | `OfficeAssetManifestTests.Manifest_RecordsThePackCreditAndEveryCommittedAsset` / `web/test/office-assets.test.mjs` ("every committed office PNG…") | ✅ |
 | The six animation strips carry 4–8 fps frame metadata and dimensions | `OfficeAssetManifestTests.Manifest_RecordsSteppedAnimationFrameMetadata` | ✅ |
@@ -285,10 +285,13 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | The projects page creates a project, its default roster and opens its board | `ProjectServiceTests.CreateAsync_PersistsTheProjectAndTheMappedRoster` / `ProjectsPageTests.ProjectsPage_CreatesAProjectAndOpensItsBoard` | ✅ |
 | Settings agents and roles collapse to compact cards with an add-agent panel | `ProjectSettingsServiceTests.SettingsPage_RendersThePersistedProjectAndSavesThroughTheRealFormMethod` / `UiPolishContractTests.LightMode_HasAToggleAndAPaletteOverride` | ✅ |
 | Light mode has a persisted toggle and palette overrides | `UiPolishContractTests.LightMode_HasAToggleAndAPaletteOverride` | ✅ |
-| A top-row desk/plaque/bubble click never selects the second row; both pods are covered | `web/test/office-geometry.test.mjs` ("a top-row desk click…", "top-row name plaques…", "the right pod…") | ✅ |
-| Second-row characters start below the first-row plaque, and hit regions do not overlap | `web/test/office-geometry.test.mjs` ("desk hit regions never overlap…", "second-row characters…") | ✅ |
+| A plaque, character, desk or chip click resolves to its own agent on the shipped 1440x810 layout | `web/test/office-geometry.test.mjs` ("a plaque, character, desk or chip click…", "a first-row plaque click…") | ✅ |
+| Second-row characters and rings clear the first-row plaque, and row hit regions never overlap | `web/test/office-geometry.test.mjs` ("desk hit regions never overlap…", "second-row characters and rings…") | ✅ |
+| Every desk pod and ring stays inside the 1440x810 canvas | `web/test/office-geometry.test.mjs` ("every desk fits inside…", "the ring and plaque stay inside…") | ✅ |
+| Idle table-tennis players never cover a seated row-0 character | `web/test/office-geometry.test.mjs` ("a table-tennis player never stands…") | ✅ |
 | The 1024/1200/1280/1440 layouts keep canvas type at 12 px or more | `web/test/office-geometry.test.mjs` ("the 1024, 1200, 1280 and 1440 layouts…") | ✅ |
 | Translucent canvas fills use the PixiJS 8 style object and blend as pixels | `web/test/office-geometry.test.mjs` ("translucent fills are Pixi style objects…") | ✅ |
+| The desk typing pair advances live and holds the still pose under reduced motion | `web/test/office-state.test.mjs` ("the typing pair advances when live and holds the still pose…") | ✅ |
 | Board projects the newest run per task and leaves tasks without a run empty | `DashboardServiceTests.GetSnapshot_ProjectsTheNewestRunPerTaskAndLeavesTasksWithoutARunEmpty` | ✅ |
 | Board selects the newest run per task in SQL with a window function and breaks ties on id | `DashboardServiceTests.GetSnapshot_SelectsTheNewestRunPerTaskInSqlAndBreaksTiesOnId` | ✅ |
 | A database without a project reads as null instead of an invented board | `DashboardServiceTests.GetSnapshot_WithoutAProject_ReturnsNullInsteadOfAnInventedBoard` | ✅ |
