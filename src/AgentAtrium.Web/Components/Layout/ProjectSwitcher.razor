@@ -9,7 +9,6 @@
         <select data-testid="project-switcher"
                 aria-label="Project"
                 class="min-w-0 max-w-[190px] cursor-pointer truncate border-0 bg-transparent text-[12px] font-medium text-[#e2e8f0] outline-none"
-                value="@ProjectId"
                 @onchange="SelectAsync">
             @foreach (var project in Projects)
             {
@@ -25,6 +24,12 @@
 
     /// <summary>When set, the board switches in place instead of navigating and reloading.</summary>
     [Parameter] public EventCallback<Guid> OnSelect { get; set; }
+
+    /// <summary>
+    /// Incremented by the owning page after a lifecycle action so an archive or restore is
+    /// reflected in the switcher without a full page reload.
+    /// </summary>
+    [Parameter] public int RefreshToken { get; set; }
 
     private IReadOnlyList<ProjectOption> Projects { get; set; } = [];
 

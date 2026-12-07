@@ -135,7 +135,7 @@ not a floating label that can drift over another desk.
 - Reference viewports: 1440 x 900 and 1024 x 768. The 16:9 scene is height-constrained and
   pillarboxed on wider screens; it letterboxes on taller/narrower screens. No crop that hides a
   desk.
-- The office sidebar is hidden below `lg`; the floor and toolbar remain. The live desk stacks the
+- The shared left project panel is hidden below `lg`; the floor and toolbar remain. The live desk stacks the
   monitor above the transcript below `lg`.
 - The canvas has a DOM mirror (`office-agent-list`) with one row per agent: name, role, desk,
   state, current task and an "Open live desk" action when eligible. Screen readers and keyboard
@@ -529,10 +529,9 @@ now?" without leaving the office shell and without inventing anything.
 
 - **Entry:** a primary click on a **Working** agent — character, desk, monitor or plaque — selects
   the agent and opens the live desk. This is the required path.
-- A click on an agent in any other state only selects it. The office sidebar shows
-  `Open live desk` for any agent that has a persisted run with an OpenCode session, so the
-  close-up is never opened empty. The close-up's own no-session state is still honest when the
-  run has no session.
+- A click on an agent in any other state only selects it. The shared left team list selects the
+  same agent; the close-up is only opened for a Working agent. The close-up's own no-session state
+  is still honest when the run has no session.
 - Keyboard: focus a desk in the DOM mirror and press Enter/Space. The same Working rule applies;
   the sidebar action is available for other states.
 - **Exit:** `Back to office` (top left), `Esc`, or the browser's in-app back control if one exists.
@@ -551,9 +550,9 @@ The live desk does not replace the application chrome:
   `DashboardSnapshot`.
 - The office toolbar becomes a context bar: `Back to office`, agent name/role, desk number, live
   badge, `Refresh` (manual), and the same `Fit`/zoom controls where they still make sense.
-- The office sidebar stays at `lg` and above, with the agent list and the same read-state badge.
-  The close-up stage replaces the floor stage, not the shell. Below `lg` the close-up is a single
-  column; the header and project strip remain.
+- The shared left project panel stays at `lg` and above, with the team list and the same
+  read-state badge. The close-up stage replaces the floor stage, not the shell. Below `lg` the
+  close-up is a single column; the header and project strip remain.
 - The page title stays `AgentAtrium — Office`. The URL/project does not change.
 - The board/office selection remains shared: opening a desk selects that agent in the board's
   model; going back keeps it selected.

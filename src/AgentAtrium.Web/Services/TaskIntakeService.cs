@@ -26,6 +26,7 @@ public interface ITaskIntakeService
         Guid projectId,
         string message,
         IReadOnlyList<IntakeAttachment> attachments,
+        decimal? budgetUsd = null,
         CancellationToken cancellationToken = default);
 }
 
@@ -44,6 +45,7 @@ public sealed class TaskIntakeService(
         Guid projectId,
         string message,
         IReadOnlyList<IntakeAttachment> attachments,
+        decimal? budgetUsd = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(attachments);
@@ -53,6 +55,12 @@ public sealed class TaskIntakeService(
         {
             return IntakeResult.Failed(
                 $"A request is required and must be at most {MaxMessageLength} characters.");
+        }
+
+        if (budgetUsd is < 0m)
+        {
+            return IntakeResult.Failed(
+                "The task budget must be zero or greater; leave it blank for no per-task cap.");
         }
 
         if (attachments.Count > MaxAttachments)
@@ -169,6 +177,7 @@ public sealed class TaskIntakeService(
             Priority = 2,
             Attempts = 0,
             MaxAttempts = 3,
+            BudgetUsd = budgetUsd,
             CreatedAt = now,
             AvailableAt = now
         };

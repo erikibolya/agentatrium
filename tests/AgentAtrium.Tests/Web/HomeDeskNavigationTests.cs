@@ -1,4 +1,4 @@
-#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+﻿#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
@@ -48,10 +48,10 @@ public sealed class HomeDeskNavigationTests
         var deskHtml = host.Html;
         Assert.Contains($"data-agent-id=\"{AriaId}\"", deskHtml);
         Assert.DoesNotContain("data-testid=\"office\"", deskHtml);
-        Assert.DoesNotContain("data-testid=\"board-project-sidebar\"", deskHtml);
+        Assert.DoesNotContain("data-testid=\"project-panel\"", deskHtml);
         Assert.DoesNotContain("data-testid=\"board-detail-sidebar\"", deskHtml);
         Assert.Contains("AgentAtrium", deskHtml);
-        Assert.Contains("data-testid=\"live-indicator\"", deskHtml);
+        Assert.Contains("data-testid=\"desk-live\"", deskHtml);
         Assert.Contains("data-live=\"live\"", deskHtml);
         Assert.Equal(AriaId, transcriptService.LastAgentId);
         Assert.True(transcriptService.Calls >= 1);
@@ -237,6 +237,7 @@ public sealed class HomeDeskNavigationTests
             services.AddSingleton<IRunQueryService>(new FakeRunQueryService());
             services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
             services.AddSingleton<ITaskService>(new StubTaskService());
+            services.AddSingleton<ITaskRetryService>(new StubTaskRetryService());
             services.AddSingleton<IProjectDirectory>(new EmptyProjectDirectory());
             services.AddSingleton(transcriptService);
             OfficeTestSupport.AddLoopServices(services);
@@ -296,6 +297,7 @@ public sealed class HomeDeskNavigationTests
             Guid projectId,
             string message,
             IReadOnlyList<IntakeAttachment> attachments,
+            decimal? budgetUsd = null,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(IntakeResult.Created(Guid.NewGuid()));
     }

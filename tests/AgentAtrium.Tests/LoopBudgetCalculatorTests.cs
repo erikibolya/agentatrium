@@ -160,4 +160,138 @@ public sealed class LoopBudgetCalculatorTests
         Assert.Equal(LoopBudgetGate.Project, decision.Gate);
         Assert.Equal(10.000000000000000001m, decision.SpentUsd);
     }
+
+    [Theory]
+    [InlineData("4.99", false)]
+    [InlineData("5.00", true)]
+    [InlineData("5.01", true)]
+    public void TaskBudget_StopsAtAndAboveTheLimit(string taskSpent, bool exhausted)
+    {
+        var spent = decimal.Parse(taskSpent, System.Globalization.CultureInfo.InvariantCulture);
+        var decision = LoopBudgetCalculator.EvaluateTask(spent, taskBudgetUsd: 5m);
+
+        Assert.Equal(exhausted, decision.Exhausted);
+        if (exhausted)
+        {
+            Assert.Equal(LoopBudgetGate.Task, decision.Gate);
+            Assert.Equal(spent, decision.SpentUsd);
+            Assert.Equal(5m, decision.LimitUsd);
+            Assert.Contains("task budget", decision.Detail);
+            Assert.Contains("exhausted", decision.Detail);
+        }
+        else
+        {
+            Assert.Equal(LoopBudgetGate.None, decision.Gate);
+            Assert.Empty(decision.Detail);
+        }
+    }
+
+    [Fact]
+    public void TaskBudget_WhenNull_IsIgnored()
+    {
+        var decision = LoopBudgetCalculator.EvaluateTask(
+            taskSpentUsd: 1_000_000m,
+            taskBudgetUsd: null);
+
+        Assert.False(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.None, decision.Gate);
+    }
+
+    [Fact]
+    public void ZeroTaskBudget_AllowsNoSpendAndIsExhausted()
+    {
+        var decision = LoopBudgetCalculator.EvaluateTask(taskSpentUsd: 0m, taskBudgetUsd: 0m);
+
+        Assert.True(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.Task, decision.Gate);
+        Assert.Equal(0m, decision.SpentUsd);
+        Assert.Equal(0m, decision.LimitUsd);
+        Assert.Contains("exhausted", decision.Detail);
+    }
+
+    [Fact]
+    public void NegativeTaskBudget_IsInvalidAndTreatedAsExhausted()
+    {
+        var decision = LoopBudgetCalculator.EvaluateTask(taskSpentUsd: 0m, taskBudgetUsd: -1m);
+
+        Assert.True(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.Task, decision.Gate);
+        Assert.Equal(-1m, decision.LimitUsd);
+        Assert.Contains("invalid (negative)", decision.Detail);
+    }
+
+    [Fact]
+    public void Combined_TaskIsCheckedBeforeProjectAndDaily()
+    {
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpentUsd: 10m,
+            projectBudgetUsd: 10m,
+            spentTodayUsd: 5m,
+            dailyBudgetUsd: 5m,
+            taskSpentUsd: 2m,
+            taskBudgetUsd: 2m);
+
+        Assert.True(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.Task, decision.Gate);
+    }
+
+    [Fact]
+    public void Combined_ProjectIsCheckedBeforeDailyWhenTheTaskIsOpen()
+    {
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpentUsd: 10m,
+            projectBudgetUsd: 10m,
+            spentTodayUsd: 5m,
+            dailyBudgetUsd: 5m,
+            taskSpentUsd: 1m,
+            taskBudgetUsd: 2m);
+
+        Assert.True(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.Project, decision.Gate);
+    }
+
+    [Fact]
+    public void Combined_DailyFiresWhenTaskAndProjectAreOpen()
+    {
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpentUsd: 1m,
+            projectBudgetUsd: 10m,
+            spentTodayUsd: 5m,
+            dailyBudgetUsd: 5m,
+            taskSpentUsd: 1m,
+            taskBudgetUsd: 2m);
+
+        Assert.True(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.Daily, decision.Gate);
+    }
+
+    [Fact]
+    public void Combined_WithNoOpenLimit_ReturnsNone()
+    {
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpentUsd: 1m,
+            projectBudgetUsd: 10m,
+            spentTodayUsd: 1m,
+            dailyBudgetUsd: 5m,
+            taskSpentUsd: 1m,
+            taskBudgetUsd: 2m);
+
+        Assert.False(decision.Exhausted);
+        Assert.Equal(LoopBudgetGate.None, decision.Gate);
+    }
+
+    [Fact]
+    public void Combined_TaskDecimalPrecision_IsNotRoundedToDouble()
+    {
+        var decision = LoopBudgetCalculator.Evaluate(
+            totalSpentUsd: 0m,
+            projectBudgetUsd: 100m,
+            spentTodayUsd: 0m,
+            dailyBudgetUsd: null,
+            taskSpentUsd: 2.000000000000000001m,
+            taskBudgetUsd: 2m);
+
+        Assert.Equal(LoopBudgetGate.Task, decision.Gate);
+        Assert.Equal(2.000000000000000001m, decision.SpentUsd);
+    }
 }

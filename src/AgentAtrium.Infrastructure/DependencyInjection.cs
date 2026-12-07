@@ -59,6 +59,7 @@ public static class DependencyInjection
             provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
             provider.GetRequiredService<TimeProvider>(),
             maxInfrastructureFailures));
+        services.AddSingleton<MaintenanceDrainStore>();
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
         services.AddSingleton<IRunEventSink, RunEventStore>();
         services.Configure<ReviewEvidenceOptions>(configuration.GetSection(ReviewEvidenceOptions.SectionName));
@@ -93,6 +94,14 @@ public static class DependencyInjection
                 // Run calls are bounded by per-call cancellation tokens and the wait deadline.
                 OpenCodeHttpClientConfiguration.Configure(options, client, Timeout.InfiniteTimeSpan);
             });
+
+        // The live projection is in-memory only (SPEC section 9): no schema, no run rows. The
+        // board and the office both read this same projection through the dashboard snapshot.
+        services.AddSingleton<IOpenCodeLiveState, OpenCodeLiveState>();
+        services.Configure<OpenCodeLiveProjectionOptions>(
+            configuration.GetSection("OpenCode:Projection"));
+        services.AddSingleton<OpenCodeLiveProjection>();
+        services.AddHostedService<OpenCodeLiveProjectionService>();
 
         services.AddHostedService<DatabaseInitializer>();
 

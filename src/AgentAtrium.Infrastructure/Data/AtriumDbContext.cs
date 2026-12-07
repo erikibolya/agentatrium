@@ -24,6 +24,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<AutonomyProposal> AutonomyProposals => Set<AutonomyProposal>();
     public DbSet<AutonomyReport> AutonomyReports => Set<AutonomyReport>();
     public DbSet<AutonomyDecision> AutonomyDecisions => Set<AutonomyDecision>();
+    public DbSet<MaintenanceDrain> MaintenanceDrains => Set<MaintenanceDrain>();
 
     private static readonly JsonSerializerOptions DependsOnJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -109,6 +110,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.AvailableAt).IsRequired().HasDefaultValueSql("now()");
             entity.Property(x => x.LeaseOwner).HasMaxLength(200);
             entity.Property(x => x.StopReason).HasConversion<string>().HasMaxLength(64);
+            entity.Property(x => x.BudgetUsd).HasPrecision(18, 2);
             entity.Property(x => x.WorkScope).HasMaxLength(120);
 
             // The dependency list is a jsonb array of task ids. The comparer lets EF notice an
@@ -288,6 +290,9 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.Recurrence).HasConversion<string>().HasMaxLength(32).IsRequired();
             entity.Property(x => x.TimeZoneId).HasMaxLength(100).IsRequired();
             entity.Property(x => x.StartAt).IsRequired();
+            entity.Property(x => x.DurationMinutes).HasDefaultValue(60);
+            entity.Property(x => x.MaxProposals).HasDefaultValue(1);
+            entity.Property(x => x.BudgetCapUsd).HasPrecision(18, 2).HasDefaultValue(25m);
             entity.Property(x => x.Enabled).HasDefaultValue(true);
             entity.Property(x => x.CreatedAt).IsRequired();
 
@@ -308,6 +313,9 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.ScheduledFor).IsRequired();
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
             entity.Property(x => x.Objective).IsRequired();
+            entity.Property(x => x.StopReason).HasConversion<string>().HasMaxLength(64);
+            entity.Property(x => x.MaxProposals).HasDefaultValue(1);
+            entity.Property(x => x.BudgetCapUsd).HasPrecision(18, 2).HasDefaultValue(25m);
             entity.Property(x => x.CreatedAt).IsRequired();
             entity.Property(x => x.Summary).HasMaxLength(4000);
             entity.Property(x => x.Error).HasMaxLength(4000);
@@ -336,16 +344,18 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
         modelBuilder.Entity<AutonomyProposal>(entity =>
         {
             entity.HasKey(x => x.Id);
+            entity.Property(x => x.Ordinal).HasDefaultValue(1);
             entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
             entity.Property(x => x.Summary).IsRequired();
             entity.Property(x => x.Rationale).IsRequired();
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
             entity.Property(x => x.CreatedAt).IsRequired();
 
-            // One session submits at most one proposal, so a retried submit is idempotent.
-            entity.HasIndex(x => x.SessionId)
+            // The ordinal makes a retried submit idempotent: the same session cannot insert the
+            // same ordinal twice, while MaxProposals still bounds how many ordinals it may use.
+            entity.HasIndex(x => new { x.SessionId, x.Ordinal })
                 .IsUnique()
-                .HasDatabaseName("ux_autonomy_proposals_session");
+                .HasDatabaseName("ux_autonomy_proposals_session_ordinal");
 
             entity.HasIndex(x => new { x.Status, x.CreatedAt })
                 .HasDatabaseName("ix_autonomy_proposals_status_created");
@@ -408,6 +418,38 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Decisions)
                 .HasForeignKey(x => x.ProposalId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<MaintenanceDrain>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.State).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Actor).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.InstanceId).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.StartedAt).IsRequired();
+            entity.Property(x => x.DeadlineAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+            entity.Property(x => x.Message).HasMaxLength(2000);
+            entity.Property(x => x.ResumedBy).HasMaxLength(64);
+
+            // The status endpoint and the startup check read the newest row; this index keeps
+            // both cheap as drain history grows.
+            entity.HasIndex(x => new { x.StartedAt, x.Id })
+                .HasDatabaseName("ix_maintenance_drains_started");
+
+            var pausedProjectIds = new ValueConverter<List<Guid>, string>(
+                ids => JsonSerializer.Serialize(ids, DependsOnJsonOptions),
+                json => JsonSerializer.Deserialize<List<Guid>>(json, DependsOnJsonOptions) ?? new List<Guid>());
+            var pausedProjectIdsComparer = new ValueComparer<List<Guid>>(
+                (left, right) => left!.SequenceEqual(right!),
+                ids => ids.Aggregate(0, (hash, id) => HashCode.Combine(hash, id)),
+                ids => ids.ToList());
+
+            entity.Property(x => x.PausedProjectIds)
+                .HasColumnType("jsonb")
+                .HasConversion(pausedProjectIds, pausedProjectIdsComparer)
+                .IsRequired()
+                .HasDefaultValueSql("'[]'::jsonb");
         });
     }
 }

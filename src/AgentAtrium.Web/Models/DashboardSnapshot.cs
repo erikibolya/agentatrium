@@ -14,7 +14,9 @@ public sealed record DashboardSnapshot(
     OpenCodeHealth OpenCode,
     int SessionCount,
     SupervisorSnapshot Supervisor,
-    IReadOnlyList<ProjectSummary>? Projects = null);
+    IReadOnlyList<ProjectSummary>? Projects = null,
+    IReadOnlyList<OpenCodeLiveSession>? LiveSessions = null,
+    bool OpenCodeStreamConnected = false);
 
 /// <summary>One project option in the board switcher.</summary>
 public sealed record ProjectSummary(Guid Id, string Name);
@@ -49,7 +51,9 @@ public sealed record TaskCard(
     int ChildTaskCount = 0,
     int ChildTasksDone = 0,
     int ChildTasksRunning = 0,
-    string? AcceptanceCriteria = null);
+    string? AcceptanceCriteria = null,
+    TaskStopReason? StopReason = null,
+    string? StopDetail = null);
 
 /// <summary>
 /// The newest persisted run of a task, projected for the board card. It carries only columns

@@ -22,6 +22,7 @@ builder.Services.AddAtriumSupervisor(builder.Configuration);
 builder.Services.AddScoped<DashboardService>();
 builder.Services.AddScoped<IDashboardService>(services => services.GetRequiredService<DashboardService>());
 builder.Services.AddScoped<ProjectLifecycleService>();
+builder.Services.AddScoped<IProjectLifecycleService>(services => services.GetRequiredService<ProjectLifecycleService>());
 builder.Services.AddScoped<RunQueryService>();
 builder.Services.AddScoped<IRunQueryService>(services => services.GetRequiredService<RunQueryService>());
 builder.Services.AddScoped<DeskTranscriptService>();
@@ -32,6 +33,7 @@ builder.Services.AddScoped<IReviewService>(services => services.GetRequiredServi
 builder.Services.AddScoped<ProjectSettingsService>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
 builder.Services.AddScoped<ITaskService, TaskService>();
+builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
 builder.Services.AddScoped<ITaskIntakeService, TaskIntakeService>();
 builder.Services.AddScoped<IProjectService, ProjectService>();
 builder.Services.AddScoped<WorkerRegistryService>();
@@ -78,6 +80,10 @@ app.MapGet("/api/health", () => Results.Ok(new { status = "ok", service = "agent
 // publish these endpoints to the internet before the M5 auth boundary exists.
 app.MapLoopApi();
 
+// The deployment drain is called by the image deployer before a restart and by a new process at
+// startup. It pauses every project loop app-wide and reports the work that is still live.
+app.MapMaintenanceApi();
+
 // The review decision surface follows the same local/LAN rule: no app auth in M3, no public route.
 app.MapReviewApi();
 
@@ -91,6 +97,10 @@ app.MapAutonomyReportApi();
 // Worker registration and heartbeat. Tokens are per worker; the registry UI is local/LAN only
 // until the M5 auth boundary.
 app.MapWorkerApi();
+
+// Scheduled autonomy control. Start/stop/status only; the scheduler itself runs in the supervisor
+// background worker and never bypasses the normal queue or review gate.
+app.MapAutonomyApi();
 
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();

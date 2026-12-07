@@ -32,7 +32,8 @@ internal static class AutonomyReportScenarioFactory
         bool sessionEnded = true,
         string worktreePath = "C:\\worktrees\\autonomy-report",
         DateTimeOffset? scheduledFor = null,
-        DateTimeOffset? scheduleStartAt = null)
+        DateTimeOffset? scheduleStartAt = null,
+        DateTimeOffset? sessionEndsAt = null)
     {
         var suffix = Guid.NewGuid().ToString("N");
         var occurrence = scheduledFor ?? now.AddDays(-1);
@@ -80,6 +81,7 @@ internal static class AutonomyReportScenarioFactory
             Objective = schedule.Objective,
             CreatedAt = occurrence,
             StartedAt = occurrence,
+            EndsAt = sessionEndsAt,
             EndedAt = sessionEnded ? now : null
         };
         var proposal = new AutonomyProposal

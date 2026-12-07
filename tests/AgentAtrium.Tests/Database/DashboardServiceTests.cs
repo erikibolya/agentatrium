@@ -227,6 +227,31 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task GetSnapshot_ProjectsTheBlockedStopReasonAndDetailOnTheTaskCard()
+    {
+        var graph = await SeedGraphAsync();
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            task.Status = WorkItemStatus.Blocked;
+            task.StopReason = TaskStopReason.MaxAttempts;
+            task.StopDetail = "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.";
+            await db.SaveChangesAsync();
+        }
+
+        var snapshot = await CreateService().GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        var card = Assert.Single(snapshot.Tasks);
+        Assert.Equal(WorkItemStatus.Blocked, card.Status);
+        Assert.Equal(TaskStopReason.MaxAttempts, card.StopReason);
+        Assert.Equal(
+            "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.",
+            card.StopDetail);
+    }
+
+    [Fact]
     public async Task GetSnapshot_WithoutAProject_ReturnsNullInsteadOfAnInventedBoard()
     {
         var snapshot = await CreateService().GetSnapshotAsync();
@@ -466,6 +491,50 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         new OfflineOpenCodeClient(),
         new SupervisorState(TimeProvider.System));
 
+    [Fact]
+    public async Task GetSnapshot_DerivesSessionCountFromTheLiveProjectionWithTheApiCountAsFallback()
+    {
+        var project = TestData.NewProject($"dashboard-live-{Guid.NewGuid():N}");
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Projects.Add(project);
+            await db.SaveChangesAsync();
+        }
+
+        var liveState = new OpenCodeLiveState();
+        liveState.Apply(
+            new OpenCodeLiveEvent(
+                OpenCodeLiveSignal.SessionCreated,
+                SessionId: "ses_live",
+                Title: "Live session",
+                Directory: "/srv/repo"),
+            DateTimeOffset.UtcNow);
+
+        var withLive = new DashboardService(
+            Database.CreateFactory(),
+            new OnlineOpenCodeClient(3),
+            new SupervisorState(TimeProvider.System),
+            liveState);
+        var liveSnapshot = await withLive.GetSnapshotAsync();
+
+        Assert.NotNull(liveSnapshot);
+        Assert.Equal(1, liveSnapshot.SessionCount);
+        var session = Assert.Single(liveSnapshot.LiveSessions!);
+        Assert.Equal("ses_live", session.SessionId);
+        Assert.Equal("Live session", session.Title);
+
+        var fallback = new DashboardService(
+            Database.CreateFactory(),
+            new OnlineOpenCodeClient(3),
+            new SupervisorState(TimeProvider.System),
+            new OpenCodeLiveState());
+        var fallbackSnapshot = await fallback.GetSnapshotAsync();
+
+        Assert.NotNull(fallbackSnapshot);
+        Assert.Equal(3, fallbackSnapshot.SessionCount);
+        Assert.Empty(fallbackSnapshot.LiveSessions!);
+    }
+
     private async Task<TaskGraph> SeedGraphAsync()
     {
         await using var db = Database.CreateDbContext();
@@ -480,6 +549,25 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>([]);
+
+        public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
+            string sessionId,
+            int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
+            CancellationToken cancellationToken = default) =>
+            Task.FromException<OpenCodeSessionTranscript>(new OpenCodeSessionNotFoundException(sessionId));
+    }
+
+    private sealed class OnlineOpenCodeClient(int sessionCount) : IOpenCodeClient
+    {
+        public Task<OpenCodeHealth> GetHealthAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new OpenCodeHealth(true, "1.4.2", "OpenCode API reachable"));
+
+        public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>(
+                Enumerable.Range(1, sessionCount)
+                    .Select(index => new OpenCodeSessionInfo($"ses_api_{index}", null, null, "running"))
+                    .ToArray());
 
         public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
             string sessionId,

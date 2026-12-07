@@ -104,7 +104,11 @@ public sealed class AutonomyReportService(
         var now = time.GetUtcNow();
         var due = await db.AutonomySessions
             .AsNoTracking()
-            .Where(session => session.EndedAt != null && session.EndedAt <= now)
+            // A finalized session uses EndedAt; a session that has only reached the end of its
+            // durable window uses EndsAt. Either instant is a legitimate end of window.
+            .Where(session =>
+                (session.EndedAt != null && session.EndedAt <= now) ||
+                (session.EndedAt == null && session.EndsAt != null && session.EndsAt <= now))
             // Only sessions without a window_end version need the automatic report. An earlier
             // on-demand report must not suppress it: the window-end version records that the
             // window actually closed. A session that already has that version is skipped, so the
@@ -684,7 +688,9 @@ internal static class AutonomyWindow
     public static AutonomyWindowRange For(AutonomySession session)
     {
         var start = session.StartedAt ?? session.ScheduledFor;
-        var end = session.EndedAt ?? NextOccurrence(session);
+        // The autonomy runner persists the durable window end on the session. Older rows and
+        // manual sessions fall back to the schedule's next occurrence.
+        var end = session.EndedAt ?? session.EndsAt ?? NextOccurrence(session);
         return new AutonomyWindowRange(start, end);
     }
 

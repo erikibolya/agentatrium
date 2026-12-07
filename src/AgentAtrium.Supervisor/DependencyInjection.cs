@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Infrastructure.Data;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -70,6 +71,38 @@ public static class DependencyInjection
             // human decision. Set it to true only for an explicitly gated auto-complete test.
             .ValidateOnStart();
 
+        services.AddOptions<AutonomyOptions>()
+            .Bind(configuration.GetSection(AutonomyOptions.SectionName))
+            .Validate(
+                options => options.TickSeconds > 0,
+                "Autonomy:TickSeconds must be positive.")
+            .Validate(
+                options => options.MissedGraceMinutes >= 0,
+                "Autonomy:MissedGraceMinutes must not be negative.")
+            .Validate(
+                options => options.DefaultDurationMinutes is >= 1 and <= 480,
+                "Autonomy:DefaultDurationMinutes must be between 1 and 480.")
+            .Validate(
+                options => options.DefaultBudgetCapUsd >= 0m,
+                "Autonomy:DefaultBudgetCapUsd must not be negative.")
+            .Validate(
+                options => options.DefaultMaxProposals is >= 0 and <= 10,
+                "Autonomy:DefaultMaxProposals must be between 0 and 10.")
+            .ValidateOnStart();
+
+        services.AddOptions<MaintenanceOptions>()
+            .Bind(configuration.GetSection(MaintenanceOptions.SectionName))
+            .Validate(
+                options => options.DrainTimeoutSeconds > 0,
+                "Maintenance:DrainTimeoutSeconds must be positive.")
+            .Validate(
+                options => options.MaxDrainTimeoutSeconds >= options.DrainTimeoutSeconds,
+                "Maintenance:MaxDrainTimeoutSeconds must be at least DrainTimeoutSeconds.")
+            .Validate(
+                options => options.PollMilliseconds > 0,
+                "Maintenance:PollMilliseconds must be positive.")
+            .ValidateOnStart();
+
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<IReviewEvidenceStore, NullReviewEvidenceStore>();
         services.TryAddSingleton<IWorkerPathMapper, WorkerPathMapper>();
@@ -80,8 +113,16 @@ public static class DependencyInjection
         services.AddSingleton<SupervisorRunCoordinator>();
         services.AddSingleton<SupervisorSettingsStore>();
         services.AddSingleton<SupervisorRecovery>();
+        services.AddSingleton<AgentStateReconciler>();
         services.AddSingleton<SupervisorKeepAlive>();
         services.AddSingleton<SupervisorLoop>();
+        services.AddSingleton<AutonomySessionRunner>();
+        services.TryAddSingleton<MaintenanceDrainStore>();
+        services.AddSingleton<AtriumInstance>();
+        services.AddSingleton<MaintenanceGate>();
+        services.AddSingleton<MaintenanceCoordinator>();
+        services.AddHostedService<MaintenanceStartupService>();
+        services.AddHostedService<AutonomySessionWorker>();
 
         // The executor borrows every dependency per call and keeps no state between runs. The loop
         // is a singleton, so it holds the one instance it was given; both types remain stateless

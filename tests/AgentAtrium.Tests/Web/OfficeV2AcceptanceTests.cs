@@ -1,4 +1,4 @@
-#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+﻿#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
@@ -121,7 +121,6 @@ public sealed class OfficeV2DeskAcceptanceTests
                     ["Snapshot"] = snapshot,
                     ["SnapshotAt"] = OfficeTestSupport.Now,
                     ["LiveState"] = "live",
-                    ["ProjectId"] = snapshot.ProjectId,
                     ["SelectedAgentId"] = snapshot.Agents.FirstOrDefault()?.Id
                 }));
             return output.ToHtmlString();
@@ -402,6 +401,7 @@ public sealed class OfficeV2LiveDeskAcceptanceTests
             services.AddSingleton<IRunQueryService>(new EmptyRunQueryService());
             services.AddSingleton<ITaskIntakeService>(new StubIntakeService());
             services.AddSingleton<ITaskService>(new StubTaskService());
+            services.AddSingleton<AgentAtrium.Web.Services.ITaskRetryService>(new StubTaskRetryService());
             services.AddSingleton<IProjectDirectory>(new EmptyProjectDirectory());
             services.AddSingleton(transcriptService);
             OfficeTestSupport.AddLoopServices(services);
@@ -467,6 +467,7 @@ public sealed class OfficeV2LiveDeskAcceptanceTests
             Guid projectId,
             string message,
             IReadOnlyList<IntakeAttachment> attachments,
+            decimal? budgetUsd = null,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(IntakeResult.Created(Guid.NewGuid()));
     }
@@ -776,14 +777,13 @@ public sealed class OfficeV2MeetingAcceptanceTests
                     ["Snapshot"] = snapshot,
                     ["SnapshotAt"] = OfficeTestSupport.Now,
                     ["LiveState"] = "live",
-                    ["ProjectId"] = snapshot.ProjectId
                 }));
             return output.ToHtmlString();
         });
 
         Assert.Contains("data-testid=\"office-room-legend\"", html);
         Assert.Contains("data-decoration=\"true\"", html);
-        Assert.Contains("Meeting room · decoration", html);
+        Assert.Contains("Rooms are decoration. Coordination happens in tasks and review.", html);
         Assert.Contains("data-testid=\"office-meeting-decoration\"", html);
         Assert.Contains("MEETING room: Decoration.", WebUtility.HtmlDecode(html));
 

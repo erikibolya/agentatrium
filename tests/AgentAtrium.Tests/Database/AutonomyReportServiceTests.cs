@@ -212,6 +212,34 @@ public sealed class AutonomyReportServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task SessionWithOnlyTheDurableWindowEnd_IsReportedAtWindowEnd()
+    {
+        using var temp = new TemporaryReportRoot();
+        var (store, service) = CreateReportServices(temp, Now);
+        var endsAt = Now.AddMinutes(-5);
+        var scenario = await AutonomyReportScenarioFactory.SeedAsync(
+            Database,
+            Now,
+            store,
+            sessionEnded: false,
+            scheduledFor: Now.AddHours(-2),
+            scheduleStartAt: Now.AddHours(-2),
+            sessionEndsAt: endsAt,
+            worktreePath: temp.Worktree);
+
+        // The runner persists EndsAt when it starts a session and EndedAt only when it finalizes.
+        // The window-end sweep must report the durable end even before finalization writes EndedAt.
+        Assert.Equal(1, await service.GenerateDueWindowEndReportsAsync());
+
+        var result = await service.GetAsync(scenario.Session.Id);
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Equal("window_end", result.Report!.Trigger);
+        Assert.Equal(ToIso(endsAt), result.Report.Report.Window.End);
+
+        Assert.Equal(0, await service.GenerateDueWindowEndReportsAsync());
+    }
+
+    [Fact]
     public async Task OnDemandReport_IsCreatedBeforeTheWindowEndAndGetThenReadsIt()
     {
         using var temp = new TemporaryReportRoot();

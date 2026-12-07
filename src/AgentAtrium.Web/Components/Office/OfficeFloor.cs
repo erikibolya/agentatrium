@@ -19,7 +19,51 @@ public static class OfficeFloor
         "meeting",
         "MEETING",
         Decoration: true,
-        Note: "Decoration. No meeting data is read or shown.");
+        Note: "Decoration. Meeting room — decoration only. AgentAtrium does not schedule or record meetings.");
+
+    /// <summary>
+    /// The approval desk's only input is the persisted <see cref="TaskCard.Status"/>: a task in
+    /// <see cref="WorkItemStatus.Review"/> waits for a human. Agent states, runs and other task
+    /// statuses are never counted.
+    /// </summary>
+    public static int ReviewCount(IEnumerable<TaskCard> tasks)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+        return tasks.Count(task => task.Status == WorkItemStatus.Review);
+    }
+
+    /// <summary>
+    /// Builds the shared human review gate. It is deliberately not an <see cref="OfficeDesk"/> and
+    /// never enters the one-desk-per-agent invariant, the agent count or the idle plan.
+    /// </summary>
+    public static OfficeApprovalDesk BuildApprovalDesk(
+        IEnumerable<TaskCard> tasks,
+        string? liveState,
+        DateTimeOffset? snapshotAt)
+    {
+        var count = ReviewCount(tasks);
+        var state = liveState is "live" or "paused" or "offline" ? liveState : "unknown";
+
+        return new OfficeApprovalDesk(
+            Id: OfficeDisplay.ApprovalId,
+            Label: OfficeDisplay.ApprovalLabel,
+            Subtitle: OfficeDisplay.ApprovalSubtitle,
+            Count: count,
+            Copy: OfficeDisplay.ApprovalCopy(count, state, snapshotAt),
+            LiveState: state,
+            HasRead: state is not "unknown",
+            IsPaused: state == "paused");
+    }
+
+    /// <inheritdoc cref="BuildApprovalDesk(IEnumerable{TaskCard}, string?, DateTimeOffset?)"/>
+    public static OfficeApprovalDesk BuildApprovalDesk(
+        DashboardSnapshot snapshot,
+        string? liveState,
+        DateTimeOffset? snapshotAt)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        return BuildApprovalDesk(snapshot.Tasks, liveState, snapshotAt);
+    }
 
     private static readonly OfficeIdleActivity[] NonTableTennisActivities =
     [
@@ -280,3 +324,17 @@ public sealed record OfficeDesk(
     OfficeIdlePlan? Idle);
 
 public sealed record OfficeRoom(string Id, string Label, bool Decoration, string Note);
+
+/// <summary>
+/// The shared human review gate. <see cref="Count"/> is exactly the persisted number of tasks in
+/// <see cref="WorkItemStatus.Review"/>; the desk never approves, rejects, merges or invents one.
+/// </summary>
+public sealed record OfficeApprovalDesk(
+    string Id,
+    string Label,
+    string Subtitle,
+    int Count,
+    string Copy,
+    string LiveState,
+    bool HasRead,
+    bool IsPaused);

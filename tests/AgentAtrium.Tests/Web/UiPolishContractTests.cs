@@ -54,10 +54,12 @@ public sealed class UiPolishContractTests
     public void NarrowScreens_ExposeTheLoopDrawerWithoutChangingTheDesktopSidebar()
     {
         var home = ReadRepoFile("src/AgentAtrium.Web/Components/Pages/Home.razor");
+        var panelFile = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/ProjectPanel.razor");
         var drawer = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/LoopPanelDrawer.razor");
         var panel = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/LoopPanel.razor");
 
-        Assert.Contains("hidden w-[320px] shrink-0 flex-col border-r border-[#334155] bg-[#0f172a]/70 lg:flex", home);
+        Assert.Contains("<ProjectPanel Snapshot=\"Snapshot\"", home);
+        Assert.Contains("hidden h-full w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]/70 lg:flex", panelFile);
         Assert.Contains("<LoopPanelDrawer ProjectId=\"Snapshot.ProjectId\" />", home);
 
         Assert.Contains("lg:hidden", drawer);
@@ -113,32 +115,34 @@ public sealed class UiPolishContractTests
     }
 
     [Fact]
-    public void OfficeSidebar_UsesTheSharedCardLanguageAndReadableType()
+    public void SharedProjectPanel_UsesTheSharedCardLanguageAndReadableType()
     {
-        var razor = ReadRepoFile("src/AgentAtrium.Web/Components/Office/OfficeSidebar.razor");
+        var razor = ReadRepoFile("src/AgentAtrium.Web/Components/Dashboard/ProjectPanel.razor");
 
         Assert.Contains("rounded-2xl", razor);
         Assert.Contains("border-[#334155]", razor);
-        Assert.Contains("bg-[#111827]", razor);
+        Assert.Contains("bg-[#0f172a]", razor);
         Assert.Contains("bg-[#172033]", razor);
         Assert.Contains("text-[13px]", razor);
-        Assert.Contains(">Activity<", razor);
+        Assert.Contains(">Supervisor<", razor);
+        Assert.Contains(">Team<", razor);
         Assert.Contains("LoopPanel", razor);
+        Assert.Contains("data-testid=\"project-panel\"", razor);
     }
 
     [Fact]
-    public void PixelOfficeView_ShowsTheWidePanelAtXlAndStacksBelowIt()
+    public void PixelOfficeView_IsCanvasOnlyWithoutARightHandPanel()
     {
         var razor = ReadRepoFile("src/AgentAtrium.Web/Components/Office/PixelOfficeView.razor");
 
-        Assert.Contains("xl:flex-row", razor);
-        Assert.Contains("xl:w-[360px]", razor);
-        Assert.Contains("2xl:w-[380px]", razor);
-        Assert.Contains("h-[70vh]", razor);
-        Assert.Contains("h-[50vh]", razor);
-        Assert.DoesNotContain("lg:flex-row", razor);
-        Assert.DoesNotContain("hidden w-[320px]", razor);
-        Assert.Contains("data-testid=\"office-sidebar-panel\"", razor);
+        Assert.Contains("data-layout=\"canvas\"", razor);
+        Assert.DoesNotContain("xl:flex-row", razor);
+        Assert.DoesNotContain("xl:w-[360px]", razor);
+        Assert.DoesNotContain("2xl:w-[380px]", razor);
+        Assert.DoesNotContain("data-testid=\"office-sidebar-panel\"", razor);
+        Assert.DoesNotContain("OfficeSidebar", razor);
+        Assert.DoesNotContain("data-office-action=\"back-to-board\"", razor);
+        Assert.DoesNotContain("data-office-action=\"runs\"", razor);
     }
 
     [Fact]
@@ -147,11 +151,17 @@ public sealed class UiPolishContractTests
         var canvas = ReadRepoFile("web/src/office-pixel.ts");
         var geometry = ReadRepoFile("web/src/office-geometry.ts");
 
-        Assert.Contains("export const DESIGN_WIDTH = 1600;", geometry);
-        Assert.Contains("export const DESIGN_HEIGHT = 900;", geometry);
-        Assert.Contains("export const PIXEL = 4;", geometry);
-        Assert.Contains("export const DESK_WIDTH = 268;", geometry);
-        Assert.Contains("export const DESK_HEIGHT = 112;", geometry);
+        Assert.Contains("export const DESIGN_WIDTH = 1440;", geometry);
+        Assert.Contains("export const DESIGN_HEIGHT = 810;", geometry);
+        Assert.Contains("export const PIXEL = 2;", geometry);
+        Assert.Contains("export const DESK_WIDTH = 300;", geometry);
+        Assert.Contains("export const DESK_HEIGHT = 108;", geometry);
+        Assert.Contains("export const DESK_COLUMNS = 4;", geometry);
+        Assert.Contains("export const APPROVAL_MIN_Y = 680;", geometry);
+        Assert.Contains("export function approvalHitRect", geometry);
+        Assert.Contains("export function worldHeight", geometry);
+        Assert.Contains("export const STATE_RINGS", geometry);
+        Assert.Contains("officeHitAreas", geometry);
         Assert.Contains("Assets.load", canvas);
         Assert.Contains("SPRITE_FILES", canvas);
         Assert.Contains("LOUNGE", canvas);
@@ -186,6 +196,36 @@ public sealed class UiPolishContractTests
             .Single();
 
         Assert.Equal("/office", route.Template);
+    }
+
+    [Fact]
+    public void OfficeLayoutDoc_IsLinkedFromOfficeAndSpec()
+    {
+        var layout = ReadRepoFile("docs/OFFICE_LAYOUT.md");
+        var office = ReadRepoFile("docs/OFFICE.md");
+        var spec = ReadRepoFile("docs/SPEC.md");
+
+        Assert.Contains("[OFFICE_LAYOUT.md](OFFICE_LAYOUT.md)", office);
+        Assert.Contains("docs/OFFICE_LAYOUT.md", spec);
+
+        foreach (var token in new[]
+                 {
+                     "1440 x 810",
+                     "52.5",
+                     "397.5",
+                     "742.5",
+                     "1087.5",
+                     "No tasks in review.",
+                     "MEETING · DECORATION",
+                     "Meeting room — decoration only. AgentAtrium does not schedule or record meetings.",
+                     "Rooms are decoration. Coordination happens in tasks and review.",
+                     "approval",
+                     "hit-target",
+                     "status rings"
+                 })
+        {
+            Assert.Contains(token, layout, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     private static string ReadRepoFile(string relativePath)
