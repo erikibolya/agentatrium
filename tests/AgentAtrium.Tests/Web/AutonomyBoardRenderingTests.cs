@@ -680,6 +680,48 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-testid=\"autonomy-banner-stop\"", host.Html);
     }
 
+    [Fact]
+    public async Task Home_LiveRefresh_SwitchesTheBannerToReportReadyWhenTheSessionCompletes()
+    {
+        var graph = await SeedProjectAsync();
+        var session = await SeedSessionAsync(
+            graph.Project.Id,
+            AutonomySessionStatus.Running,
+            stopReason: null,
+            scheduledFor: Now.AddMinutes(-10),
+            endsAt: Now.AddMinutes(50));
+
+        await using var host = await HomeHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            graph.Project.Name,
+            "board",
+            refreshInterval: TimeSpan.FromMilliseconds(200));
+
+        Assert.Contains("data-state=\"active\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-banner-stop\"", host.Html);
+
+        // The supervisor completes the session while the board stays open. The live refresh must
+        // re-read the persisted row, drop the Stop control and show report-ready without a manual
+        // reload; an ended session may not keep showing Active/Stop because the banner cached it.
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.AutonomySessions.SingleAsync(candidate => candidate.Id == session.Id);
+            row.Status = AutonomySessionStatus.Completed;
+            row.StopReason = AutonomyStopReason.EndTimeReached;
+            row.EndedAt = Now;
+            row.Summary = "The session completed its proposal.";
+            await db.SaveChangesAsync();
+        }
+
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-state=\"report-ready\""),
+            "the live banner to show the persisted terminal state");
+
+        Assert.DoesNotContain("data-testid=\"autonomy-banner-stop\"", host.Html);
+        Assert.Contains($"href=\"/autonomy/{session.Id}\"", host.Html);
+    }
+
     private static DayOfWeek ToDayOfWeek(AutonomyWeekday days) => days switch
     {
         AutonomyWeekday.Monday => DayOfWeek.Monday,
