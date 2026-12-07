@@ -835,43 +835,11 @@ function drawIdleAgents(scene: Container, current: Session): void {
   }
 }
 
-type DeskLayout = {
-  x: number;
-  y: number;
-  columns: number;
-  rows: number;
-};
-
 function idleClock(current: Session, plan: IdlePlan): number {
   // Reduced motion freezes the seeded idle slot mid-pose instead of walking.
   return current.reduceMotion
     ? plan.epochMilliseconds + plan.slotSeconds * 500
     : Date.now();
-}
-
-function deskLayout(count: number): DeskLayout {
-  if (count <= 0) {
-    return { x: 0, y: 0, columns: 0, rows: 0 };
-  }
-
-  const columns = Math.min(MAX_COLUMNS, count);
-  const rows = Math.ceil(count / columns);
-  const totalWidth = columns * DESK_WIDTH + (columns - 1) * DESK_GAP;
-  return {
-    x: (DESIGN_WIDTH - totalWidth) / 2,
-    y: DESK_TOP,
-    columns,
-    rows
-  };
-}
-
-function deskPosition(layout: DeskLayout, seat: number): { x: number; y: number } {
-  const row = Math.floor(seat / layout.columns);
-  const column = seat % layout.columns;
-  return {
-    x: layout.x + column * (DESK_WIDTH + DESK_GAP),
-    y: layout.y + row * DESK_ROW_STEP
-  };
 }
 
 function desksOf(state: OfficeState): OfficeDesk[] {

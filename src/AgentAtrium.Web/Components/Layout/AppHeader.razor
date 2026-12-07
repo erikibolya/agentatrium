@@ -23,15 +23,6 @@
             <span data-testid="app-header-badge"
                   class="hidden rounded-full border border-[#334155] bg-[#172033] px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-[#94a3b8] sm:inline">@Badge</span>
         }
-        @if (OnHire.HasDelegate)
-        {
-            <button type="button"
-                    data-testid="hire-button"
-                    class="shrink-0 rounded-xl border border-lime-300/35 bg-lime-300/10 px-3 py-2 text-[11px] font-semibold text-lime-200 transition hover:border-lime-300/60 hover:bg-lime-300/20"
-                    @onclick="HireAsync">
-                <span class="text-[14px] leading-none">+</span> Hire agent
-            </button>
-        }
         <ProjectSwitcher ProjectId="ProjectId" OnSelect="OnSelectProject" />
         <a href="https://github.com/erikibolya/agentatrium" target="_blank" rel="noreferrer"
            data-testid="app-github"
@@ -58,9 +49,4 @@
 
     /// <summary>Home switches the project in place; the default navigates with the query string.</summary>
     [Parameter] public EventCallback<Guid> OnSelectProject { get; set; }
-
-    /// <summary>Opens the Hire flow from the shared header; absent on pages without a roster.</summary>
-    [Parameter] public EventCallback OnHire { get; set; }
-
-    private Task HireAsync() => OnHire.InvokeAsync();
 }

@@ -55,8 +55,9 @@ public sealed class SupervisorWorker(
     MaintenanceGate? maintenanceGate = null) : BackgroundService
 {
     /// <summary>
-    /// Maximum number of pipelines one poll or signal may start. The queue claim is finite, but
-    /// the bound keeps a broken work source from spinning the host.
+    /// The minimum number of pipelines one poll or signal may start. The real wake budget is the
+    /// roster capacity plus the reviewer slot, so a large floor is never capped; this floor keeps a
+    /// broken work source from spinning the host on an empty roster.
     /// </summary>
     public const int MaxTicksPerWake = 32;
 
@@ -162,7 +163,12 @@ public sealed class SupervisorWorker(
             if (mayStart)
             {
                 var builderBudget = coordinator.Capacity;
-                while (inFlight.Count < builderBudget && starts < MaxTicksPerWake)
+
+                // The wake must be able to fill the whole roster even when it is larger than the
+                // historical 32-pipeline bound; otherwise a big floor silently caps its own
+                // capacity. The extra slot is the reviewer lane.
+                var wakeBudget = Math.Max(MaxTicksPerWake, builderBudget + 1);
+                while (inFlight.Count < builderBudget && starts < wakeBudget)
                 {
                     starts++;
                     inFlight.Add(RunPipelineAsync(cancellationToken));
@@ -172,7 +178,7 @@ public sealed class SupervisorWorker(
                 // when a due review exists; the loop still reserves the single reviewer slot, so
                 // an already-running review makes this extra tick a harmless no-op.
                 if (inFlight.Count < builderBudget + 1
-                    && starts < MaxTicksPerWake
+                    && starts < wakeBudget
                     && await HasAnyDueReviewAsync(cancellationToken))
                 {
                     starts++;

@@ -277,6 +277,8 @@ public sealed class SupervisorLoop(
                         projectId);
                     return LoopOutcome.NoWork;
                 }
+                else
+                {
 
                 // A Ready row can also be unclaimable because its role has no agent at all. That
                 // is not an empty queue and not a claim race: say which role must be hired so the
@@ -380,6 +382,7 @@ public sealed class SupervisorLoop(
                     new StopDecision(LoopStopReason.QueueEmpty, detail),
                     now,
                     cancellationToken);
+                }
             }
         }
         catch
