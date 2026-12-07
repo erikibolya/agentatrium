@@ -97,6 +97,7 @@ type OfficeState = {
   meeting?: { id: string; label: string; decoration: boolean; note: string } | null;
   snapshotAt?: string | null;
   liveState?: string | null;
+  labels?: Record<string, string> | null;
 };
 
 type DotNetLike = {
@@ -649,7 +650,7 @@ function buildScene(current: Session): void {
   drawWallDressing(scene, current);
   drawDoors(scene, current);
   drawFurniture(scene, current);
-  drawRoomLabels(scene);
+  drawRoomLabels(scene, current.state);
   drawIdleAgents(scene, current);
   drawDesks(scene, current);
   drawWallSign(scene, current.state);
@@ -780,11 +781,20 @@ function activeIdleActivities(current: Session): Set<IdleActivityId> {
   return activities;
 }
 
-function drawRoomLabels(scene: Container): void {
-  label(scene, "LOUNGE", 208, 140, 10, PALETTE.inkSoft, "700", 0.5);
-  label(scene, "KITCHEN", 614, 140, 10, PALETTE.inkSoft, "700", 0.5);
-  label(scene, "REC", 968, 140, 10, PALETTE.inkSoft, "700", 0.5);
-  label(scene, "MEETING · DECORATION", 1262, 140, 9, PALETTE.inkSoft, "700", 0.5);
+function canvasLabel(state: OfficeState, key: string, fallback: string): string {
+  return state.labels?.[key] ?? fallback;
+}
+
+function idleLabel(state: OfficeState, fallback: string): string {
+  const key = `idle_${fallback.toLowerCase().replace(/ /g, "_")}`;
+  return canvasLabel(state, key, fallback);
+}
+
+function drawRoomLabels(scene: Container, state: OfficeState): void {
+  label(scene, canvasLabel(state, "room_lounge", "LOUNGE"), 208, 140, 10, PALETTE.inkSoft, "700", 0.5);
+  label(scene, canvasLabel(state, "room_kitchen", "KITCHEN"), 614, 140, 10, PALETTE.inkSoft, "700", 0.5);
+  label(scene, canvasLabel(state, "room_rec", "REC"), 968, 140, 10, PALETTE.inkSoft, "700", 0.5);
+  label(scene, canvasLabel(state, "room_meeting", "MEETING · DECORATION"), 1262, 140, 9, PALETTE.inkSoft, "700", 0.5);
 }
 
 function drawIdleAgents(scene: Container, current: Session): void {
@@ -807,7 +817,7 @@ function drawIdleAgents(scene: Container, current: Session): void {
     tag.rect(-46, -118, 92, 2).fill(PALETTE.trim, 0.8);
     tag.position.set(spot.x, spot.y);
     scene.addChild(tag);
-    const actionLabel = label(scene, spot.label, spot.x, spot.y - 111, 7, PALETTE.ink, "700", 0.5);
+    const actionLabel = label(scene, idleLabel(current.state, spot.label), spot.x, spot.y - 111, 7, PALETTE.ink, "700", 0.5);
     const badge = new Graphics();
     badge.rect(-3, -2, 7, 5).fill(agent?.color ?? PALETTE.lime, 0.95);
     badge.position.set(spot.x, spot.y - 56);
@@ -830,7 +840,7 @@ function drawIdleAgents(scene: Container, current: Session): void {
       sprite.position.set(next.x, next.y);
       sprite.scale.x = next.flip ? -CHARACTER_SCALE : CHARACTER_SCALE;
       tag.position.set(next.x, next.y);
-      actionLabel.text = next.label;
+      actionLabel.text = idleLabel(current.state, next.label);
       actionLabel.x = next.x;
       actionLabel.y = next.y - 111;
       badge.position.set(next.x, next.y - 56);
@@ -930,7 +940,7 @@ function drawDesks(scene: Container, current: Session): void {
     const position = deskSeatAt(selectedDesk.seat, desks.length);
     drawSelection(scene, current, selectedDesk, position.x, position.y);
     if (bubbleDesk) {
-      drawBubble(scene, bubbleDesk, position.x, position.y);
+      drawBubble(scene, bubbleDesk, position.x, position.y, current.state);
     }
   }
 
@@ -1016,7 +1026,7 @@ function drawDeskPlaque(
     desk.state === "Idle" || desk.state === "Offline" ? 0.22 : 0.92
   );
   label(scene, ring.glyph.toUpperCase(), chip.x + 13, chip.y + 14, 9, PALETTE.ink, "700", 0.5);
-  label(scene, stateLabel(desk.state).toUpperCase(), chip.x + 50, chip.y + 14, 7, PALETTE.ink, "700", 0.5);
+  label(scene, stateLabel(desk.state, current.state).toUpperCase(), chip.x + 50, chip.y + 14, 7, PALETTE.ink, "700", 0.5);
 }
 
 function drawStateRing(
@@ -1152,27 +1162,33 @@ function drawSelection(
   }
 }
 
-function bubbleTextFor(desk: OfficeDesk): string | null {
+function bubbleTextFor(desk: OfficeDesk, state: OfficeState): string | null {
   const task = desk.task ? truncate(desk.task, 70) : null;
 
   switch (desk.state) {
     case "Working":
       return task;
     case "Thinking":
-      return "Thinking";
-    case "WaitingForApproval":
-      return task ? `Waiting for approval · ${task}` : "Waiting for approval";
-    case "Error":
-      return task ? `Error · ${task}` : "Error";
-    case "Done":
-      return task ? `Done · ${task}` : "Done";
+      return canvasLabel(state, "bubble_thinking", "Thinking");
+    case "WaitingForApproval": {
+      const waiting = canvasLabel(state, "bubble_waiting", "Waiting for approval");
+      return task ? `${waiting} · ${task}` : waiting;
+    }
+    case "Error": {
+      const error = canvasLabel(state, "bubble_error", "Error");
+      return task ? `${error} · ${task}` : error;
+    }
+    case "Done": {
+      const done = canvasLabel(state, "bubble_done", "Done");
+      return task ? `${done} · ${task}` : done;
+    }
     default:
       return null;
   }
 }
 
-function drawBubble(scene: Container, desk: OfficeDesk, x: number, y: number): void {
-  const text = bubbleTextFor(desk);
+function drawBubble(scene: Container, desk: OfficeDesk, x: number, y: number, state: OfficeState): void {
+  const text = bubbleTextFor(desk, state);
   if (!text) {
     return;
   }
@@ -1386,12 +1402,12 @@ function drawWallSign(scene: Container, state: OfficeState): void {
 
   const stamp = snapshotClock(state.snapshotAt);
   const readState = state.liveState === "paused"
-    ? "PAUSED"
+    ? canvasLabel(state, "live_paused", "PAUSED")
     : state.liveState === "live"
-      ? "LIVE"
+      ? canvasLabel(state, "live_live", "LIVE")
       : state.liveState === "offline"
-        ? "OFFLINE"
-        : "NO READ";
+        ? canvasLabel(state, "live_offline", "OFFLINE")
+        : canvasLabel(state, "live_noread", "NO READ");
   const readColor = state.liveState === "paused"
     ? PALETTE.amber
     : state.liveState === "live"
@@ -1505,22 +1521,22 @@ function stateColorFor(state: OfficeAgentState): string {
   }
 }
 
-function stateLabel(state: OfficeAgentState): string {
+function stateLabel(state: OfficeAgentState, office: OfficeState): string {
   switch (state) {
     case "Working":
-      return "Working";
+      return canvasLabel(office, "state_working", "Working");
     case "Thinking":
-      return "Thinking";
+      return canvasLabel(office, "state_thinking", "Thinking");
     case "WaitingForApproval":
-      return "Needs you";
+      return canvasLabel(office, "state_waiting", "Needs you");
     case "Error":
-      return "Error";
+      return canvasLabel(office, "state_error", "Error");
     case "Done":
-      return "Done";
+      return canvasLabel(office, "state_done", "Done");
     case "Idle":
-      return "Idle";
+      return canvasLabel(office, "state_idle", "Idle");
     default:
-      return "Offline";
+      return canvasLabel(office, "state_offline", "Offline");
   }
 }
 

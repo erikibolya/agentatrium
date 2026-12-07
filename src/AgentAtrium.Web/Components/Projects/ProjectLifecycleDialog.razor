@@ -1,4 +1,4 @@
-@using AgentAtrium.Core.Domain
+﻿@using AgentAtrium.Core.Domain
 @using AgentAtrium.Web.Models
 @using AgentAtrium.Web.Services
 @using Microsoft.JSInterop
@@ -22,7 +22,7 @@
                  class="relative w-full max-w-2xl overflow-hidden rounded-2xl border border-[#334155] bg-[#111827] text-[#e2e8f0] shadow-2xl shadow-black/60"
                  @onkeydown="HandleKeyDownAsync">
             <div class="border-b border-[#334155] px-5 py-4">
-                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-[#38bdf8]">Project lifecycle</p>
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-[#38bdf8]">@UiText.Lifecycle.Title</p>
                 <h2 id="@TitleId" data-testid="@TitleTestId" class="mt-1 text-xl font-semibold text-white">@Title</h2>
                 <p id="@DescriptionId" data-testid="@DescriptionTestId" class="mt-2 text-[12px] leading-5 text-[#94a3b8]">@Description</p>
             </div>
@@ -57,45 +57,45 @@
                 @if (Action == ProjectLifecycleDialogAction.Archive)
                 {
                     <section data-testid="project-archive-kept" class="rounded-xl border border-[#334155] bg-[#0b1120]/70 px-3 py-3">
-                        <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">What will be kept</p>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Lifecycle.WhatKept</p>
                         <ul class="mt-2 space-y-1 text-[11px] leading-5 text-[#cbd5e1]">
-                            <li>@($"{Counts.Tasks} tasks, {Counts.Runs} runs and {Counts.Agents} agents, including their review verdicts and decisions.")</li>
-                            <li>@($"{Counts.Worktrees} worktrees and {Counts.Branches} local atrium branches.")</li>
-                            <li>Evidence in .atrium/evidence and intake files in .atrium/intake.</li>
-                            <li>@($"The repository checkout at {Project.RepoPath}; it is never deleted.")</li>
+                            <li>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.KeptTasks, Counts.Tasks, Counts.Runs, Counts.Agents)</li>
+                            <li>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.KeptWorktrees, Counts.Worktrees, Counts.Branches)</li>
+                            <li>@UiText.Lifecycle.ArchiveKeptEvidence</li>
+                            <li>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.KeptCheckout, Project.RepoPath)</li>
                         </ul>
                     </section>
-                    <p data-testid="project-archive-note" class="text-[11px] leading-5 text-[#94a3b8]">The loop is stopped and no new work starts while the project is archived. A run already in flight finishes and stays in the history.</p>
+                    <p data-testid="project-archive-note" class="text-[11px] leading-5 text-[#94a3b8]">@UiText.Lifecycle.ArchiveKeptBody</p>
                 }
                 else if (Action == ProjectLifecycleDialogAction.Delete)
                 {
                     <section data-testid="project-delete-removed" class="rounded-xl border border-[#f87171]/25 bg-[#f87171]/[0.06] px-3 py-3">
-                        <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fca5a5]">What will be removed</p>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fca5a5]">@UiText.Lifecycle.WhatRemoved</p>
                         <ul class="mt-2 space-y-1 text-[11px] leading-5 text-[#fecaca]">
-                            <li>The project row, its settings, budget and loop state.</li>
-                            <li data-count="agents">@($"{Counts.Agents} agents and their desks.")</li>
+                            <li>@UiText.Lifecycle.DeleteRemovedBody</li>
+                            <li data-count="agents">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.RemovedAgents, Counts.Agents)</li>
                             <li data-count="tasks">
-                                @($"{Counts.Tasks} tasks, {Counts.Runs} runs, {Counts.RunEvents} run events and {Counts.Approvals} review approvals.")
+                                @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.RemovedTasks, Counts.Tasks, Counts.Runs, Counts.RunEvents, Counts.Approvals)
                                 <span data-count="runs" class="sr-only" aria-hidden="true">@Counts.Runs</span>
                                 <span data-count="run-events" class="sr-only" aria-hidden="true">@Counts.RunEvents</span>
                                 <span data-count="approvals" class="sr-only" aria-hidden="true">@Counts.Approvals</span>
                             </li>
-                            <li data-count="worktrees">@($"{Counts.Worktrees} worktrees under {WorktreeRoot}.")</li>
+                            <li data-count="worktrees">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.RemovedWorktrees, Counts.Worktrees, WorktreeRoot)</li>
                             <li data-count="branches">
-                                @($"{Counts.Branches} local branches named atrium/<taskId> ({Counts.UnmergedBranches} not merged into {Project.DefaultBranch}).")
+                                @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.RemovedBranches, Counts.Branches, Counts.UnmergedBranches, Project.DefaultBranch)
                                 <span data-count="unmerged-branches" class="sr-only" aria-hidden="true">@Counts.UnmergedBranches</span>
                             </li>
-                            <li data-count="evidence">Evidence in .atrium/evidence/&lt;runId&gt; (@Counts.EvidenceDirectories run folders).</li>
-                            <li data-count="intake">Intake files in .atrium/intake/&lt;taskId&gt; (@Counts.IntakeDirectories task folders).</li>
+                            <li data-count="evidence">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.RemovedEvidence, Counts.EvidenceDirectories)</li>
+                            <li data-count="intake">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.RemovedIntake, Counts.IntakeDirectories)</li>
                         </ul>
                     </section>
 
                     <section data-testid="project-delete-kept" class="rounded-xl border border-[#334155] bg-[#0b1120]/70 px-3 py-3">
-                        <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">What will be kept</p>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Lifecycle.WhatKept</p>
                         <ul class="mt-2 space-y-1 text-[11px] leading-5 text-[#cbd5e1]">
-                            <li>@($"The repository checkout at {Project.RepoPath}, including its .git directory and every file AgentAtrium did not create.")</li>
-                            <li>OpenCode session history on the OpenCode server. AgentAtrium removes only its stored session ids.</li>
-                            <li>Every other project and every path outside this project's recorded worktrees, evidence and intake folders.</li>
+                            <li>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.KeptCheckoutFull, Project.RepoPath)</li>
+                            <li>@UiText.Lifecycle.DeleteKeptOpenCode</li>
+                            <li>@UiText.Lifecycle.DeleteKeptOther</li>
                         </ul>
                     </section>
 
@@ -106,14 +106,14 @@
                                  aria-labelledby="@ReplacementLabelId"
                                  aria-describedby="@ReplacementRequiredId"
                                  class="rounded-xl border border-[#fbbf24]/30 bg-[#fbbf24]/[0.06] px-3 py-3">
-                            <p id="@ReplacementLabelId" class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fcd34d]">Replacement project</p>
+                            <p id="@ReplacementLabelId" class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fcd34d]">@UiText.Lifecycle.Replacement</p>
                             <p class="mt-1 text-[11px] leading-5 text-[#fde68a]">
-                                This is the last active project. Choose the project the board should open after @Project.Name is deleted. Only archived projects are available; the chosen project is restored when you confirm.
+                                @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.ReplacementHint, Project.Name)
                             </p>
                             @if (ArchivedReplacementOptions.Count == 0)
                             {
                                 <p data-testid="project-delete-replacement-none" class="mt-2 text-[11px] leading-5 text-[#fecaca]">
-                                    There is no other project to choose as the replacement. Create or restore another project before deleting this one.
+                                    @UiText.Lifecycle.ReplacementNone
                                 </p>
                             }
                             else
@@ -137,20 +137,20 @@
                                 </div>
                             }
                             <p id="@ReplacementRequiredId" data-testid="project-delete-replacement-required" class="mt-1 text-[10px] leading-5 text-[#fcd34d]">
-                                Choose a replacement project before deleting. At least one project must stay active.
+                                @UiText.Lifecycle.ReplacementRequired
                             </p>
                             @if (SelectedReplacementName is { } selectedName)
                             {
                                 <p role="status" aria-live="polite" data-testid="project-lifecycle-status-message" class="mt-1 text-[10px] leading-5 text-[#d9f99d]">
-                                    @($"The board will open {selectedName} after the delete.")
+                                    @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.ReplacementSelected, selectedName)
                                 </p>
                             }
                         </section>
                     }
 
                     <section class="rounded-xl border border-[#334155] bg-[#0b1120]/70 px-3 py-3">
-                        <label for="@NameInputId" class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@($"Type \"{Project.Name}\" to confirm")</label>
-                        <p id="@NameHintId" data-testid="project-delete-name-hint" class="mt-1 text-[10px] text-[#64748b]">The project name is case-sensitive.</p>
+                        <label for="@NameInputId" class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.TypeConfirm, Project.Name)</label>
+                        <p id="@NameHintId" data-testid="project-delete-name-hint" class="mt-1 text-[10px] text-[#64748b]">@UiText.Lifecycle.NameCaseSensitive</p>
                         <input id="@NameInputId"
                                data-testid="project-delete-name"
                                autofocus
@@ -164,7 +164,7 @@
                         @if (ShowNameError)
                         {
                             <p id="@NameErrorId" data-testid="project-delete-name-error" role="alert" class="mt-1 text-[10px] leading-5 text-[#fca5a5]">
-                                @($"The project name does not match. Type \"{Project.Name}\" exactly to enable Delete project permanently.")
+                                @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.NameMismatchHint, Project.Name)
                             </p>
                         }
                     </section>
@@ -172,7 +172,7 @@
                 else
                 {
                     <p class="text-[11px] leading-5 text-[#94a3b8]">
-                        The loop stays stopped, so no work starts until you press Start. Tasks, runs, agents, evidence, intake files, worktrees and branches are unchanged.
+                        @UiText.Lifecycle.RestoreNote
                     </p>
                 }
             </div>
@@ -320,44 +320,41 @@
 
     private string Title => Action switch
     {
-        ProjectLifecycleDialogAction.Archive => $"Archive \"{Project.Name}\"?",
-        ProjectLifecycleDialogAction.Delete => $"Delete \"{Project.Name}\" permanently?",
-        _ => $"Restore \"{Project.Name}\"?"
+        ProjectLifecycleDialogAction.Archive => string.Format(UiText.Lifecycle.ArchiveQuestion, Project.Name),
+        ProjectLifecycleDialogAction.Delete => string.Format(UiText.Lifecycle.DeleteQuestion, Project.Name),
+        _ => string.Format(UiText.Lifecycle.RestoreQuestion, Project.Name)
     };
 
     private string Description => Action switch
     {
-        ProjectLifecycleDialogAction.Archive =>
-            $"Archiving stops the project loop and hides {Project.Name} from the project switcher and the board default. Tasks, runs, agents, approvals, evidence, intake files, worktrees and branches are kept as read-only history. You can restore {Project.Name} at any time.",
-        ProjectLifecycleDialogAction.Delete =>
-            $"This cannot be undone. Deleting {Project.Name} removes the project row and the workspace artifacts listed below. The repository checkout is never deleted.",
-        _ =>
-            $"Restoring makes {Project.Name} active again and puts it back in the project switcher. The loop stays stopped, so no work starts until you press Start. Tasks, runs, agents, evidence, intake files, worktrees and branches are unchanged."
+        ProjectLifecycleDialogAction.Archive => string.Format(UiText.Lifecycle.ArchiveDescription, Project.Name),
+        ProjectLifecycleDialogAction.Delete => string.Format(UiText.Lifecycle.DeleteDescription, Project.Name),
+        _ => string.Format(UiText.Lifecycle.RestoreDescription, Project.Name)
     };
 
     private string CancelText => _cleanupFailed
-        ? "Close"
+        ? UiText.Common.Close
         : IsBlocker
-            ? "Close"
+            ? UiText.Common.Close
             : Action switch
             {
-                ProjectLifecycleDialogAction.Archive => "Keep project active",
-                ProjectLifecycleDialogAction.Delete => "Cancel",
-                _ => "Keep project archived"
+                ProjectLifecycleDialogAction.Archive => UiText.Lifecycle.KeepActive,
+                ProjectLifecycleDialogAction.Delete => UiText.Common.Cancel,
+                _ => UiText.Lifecycle.KeepArchived
             };
 
     private string ConfirmText => Busy
         ? Action switch
         {
-            ProjectLifecycleDialogAction.Archive => $"Archiving {Project.Name}…",
-            ProjectLifecycleDialogAction.Delete => $"Deleting {Project.Name}…",
-            _ => $"Restoring {Project.Name}…"
+            ProjectLifecycleDialogAction.Archive => string.Format(UiText.Lifecycle.WorkingArchive, Project.Name),
+            ProjectLifecycleDialogAction.Delete => string.Format(UiText.Lifecycle.WorkingDelete, Project.Name),
+            _ => string.Format(UiText.Lifecycle.WorkingRestore, Project.Name)
         }
         : Action switch
         {
-            ProjectLifecycleDialogAction.Archive => "Archive project",
-            ProjectLifecycleDialogAction.Delete => "Delete project permanently",
-            _ => "Restore project"
+            ProjectLifecycleDialogAction.Archive => UiText.Lifecycle.ArchiveProject,
+            ProjectLifecycleDialogAction.Delete => UiText.Lifecycle.DeleteProject,
+            _ => UiText.Lifecycle.RestoreProject
         };
 
     private string NameDescribedBy => ShowNameError ? $"{NameHintId} {NameErrorId}" : NameHintId;
@@ -416,11 +413,11 @@
     private bool IsBlocker => Action == ProjectLifecycleDialogAction.Delete &&
         _errorReason is "active_run" or "live_lease" or "active_session" or "opencode_unreachable";
 
-    private string BlockerHeading => Action == ProjectLifecycleDialogAction.Archive ? "Archive is blocked" : "Delete is blocked";
+    private string BlockerHeading => Action == ProjectLifecycleDialogAction.Archive ? UiText.Lifecycle.ArchiveBlocked : UiText.Lifecycle.DeleteBlocked;
 
     private string BlockerIntro => Action == ProjectLifecycleDialogAction.Archive
-        ? "Resolve these items before the project can be archived:"
-        : "Resolve these items before the project can be deleted:";
+        ? UiText.Lifecycle.ResolveArchive
+        : UiText.Lifecycle.ResolveDelete;
 
     private string ErrorReason => _errorReason ?? string.Empty;
 
@@ -441,26 +438,19 @@
         _ => "request_failed"
     };
 
-    private const string HumanOnlyCopy =
-        "Project archive and delete are human-only actions. No change was made.";
+    private static string HumanOnlyCopy => UiText.Lifecycle.HumanOnly;
 
-    private const string RaceCopy =
-        "The project changed while this confirmation was open. Nothing was archived or deleted. Review the current state and try again.";
+    private static string RaceCopy => UiText.Lifecycle.RaceConflict;
 
-    private const string ArchiveLastActiveCopy =
-        "This is the only active project. At least one project must stay active, so archive is unavailable. Delete it with a replacement instead.";
+    private static string ArchiveLastActiveCopy => UiText.Lifecycle.LastActive;
 
-    private const string ReplacementRequiredCopy =
-        "Choose a replacement project before deleting. At least one project must stay active.";
+    private static string ReplacementRequiredCopy => UiText.Lifecycle.ReplacementRequired;
 
-    private const string ReplacementInvalidCopy =
-        "The replacement project is no longer valid. Nothing was deleted. Re-read the project list and choose again.";
+    private static string ReplacementInvalidCopy => UiText.Lifecycle.ReplacementInvalid;
 
-    private const string PathErrorCopy =
-        "Nothing was deleted. AgentAtrium refused a path that is not a recorded worktree of this project. The repository checkout is untouched.";
+    private static string PathErrorCopy => UiText.Lifecycle.InvalidPath;
 
-    private const string OpenCodeUnreachableCopy =
-        "AgentAtrium cannot reach OpenCode, so it cannot prove that no session is active. Restore the OpenCode connection and try again.";
+    private static string OpenCodeUnreachableCopy => UiText.Lifecycle.OpenCodeUnreachable;
 
     /// <summary>
     /// Maps a typed service refusal to the documented copy. The service message is never rendered
@@ -485,7 +475,7 @@
                 ProjectLifecycleError.OpenCodeUnreachable => OpenCodeUnreachableCopy,
                 ProjectLifecycleError.InvalidWorktreePath => PathErrorCopy,
                 ProjectLifecycleError.CleanupFailed => CleanupFailureCopy(message),
-                _ => $"Nothing was deleted. {RaceCopy} The project is unchanged."
+                _ => string.Format(UiText.Lifecycle.DeletedWithErrors, RaceCopy)
             };
         }
 
@@ -496,14 +486,14 @@
                 ProjectLifecycleError.HumanOnly => HumanOnlyCopy,
                 ProjectLifecycleError.LastActiveProject => ArchiveLastActiveCopy,
                 ProjectLifecycleError.CleanupFailed => CleanupFailureCopy(message),
-                _ => $"Nothing was archived. {RaceCopy} The project is unchanged."
+                _ => string.Format(UiText.Lifecycle.ArchiveRace, RaceCopy)
             };
         }
 
         return error switch
         {
             ProjectLifecycleError.HumanOnly => HumanOnlyCopy,
-            _ => $"The project could not be restored. {RaceCopy}"
+            _ => string.Format(UiText.Lifecycle.RestoreFailed, RaceCopy)
         };
     }
 
@@ -563,7 +553,7 @@
             }
         }
 
-        return $"The project row and its dependent rows were deleted, but some workspace artifacts could not be removed: {errors}. The repository checkout was kept.";
+        return string.Format(UiText.Lifecycle.CleanupFailed, errors);
     }
 
     protected override void OnParametersSet()

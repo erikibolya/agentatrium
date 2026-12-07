@@ -1,0 +1,396 @@
+﻿using System.Globalization;
+using System.Net;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Localization;
+using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using AgentAtrium.Web.Components.Pages;
+using AgentAtrium.Web.Infrastructure;
+using AgentAtrium.Web.Localization;
+using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Localization;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// End-to-end localization checks over the real pages: the Czech catalog renders the board, the
+/// office, the runs history and the header, the switcher persists the choice through the request
+/// pipeline, and the document language follows the same code.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class LocalizationRenderingTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    [Fact]
+    public async Task Board_RendersCzechAndEnglishChrome()
+    {
+        var graph = await SeedGraphAsync();
+        var directory = new SingleProjectDirectory(graph.Project.Id, graph.Project.Name);
+
+        var czech = WebUtility.HtmlDecode(await RenderPageAsync(typeof(Home), directory, [], "cs"));
+        Assert.Contains(">Nástěnka</a>", czech);
+        Assert.Contains(">Kancelář</a>", czech);
+        Assert.Contains(">Běhy</a>", czech);
+        Assert.Contains(">Nastavení</a>", czech);
+        Assert.Contains("Hledat", czech);
+        Assert.Contains(">Aktivní</span>", czech);
+        Assert.Contains(">Hotové</span>", czech);
+        Assert.DoesNotContain(">Board</a>", czech);
+
+        var english = WebUtility.HtmlDecode(await RenderPageAsync(typeof(Home), directory, [], "en"));
+        Assert.Contains(">Board</a>", english);
+        Assert.Contains("Search", english);
+        Assert.Contains(">Active</span>", english);
+        Assert.DoesNotContain(">Nástěnka</a>", english);
+    }
+
+    [Fact]
+    public async Task Header_SwitchesToCzechAndEnglish_AndMarksTheActiveLanguage()
+    {
+        var graph = await SeedGraphAsync();
+        var directory = new SingleProjectDirectory(graph.Project.Id, graph.Project.Name);
+
+        var czech = WebUtility.HtmlDecode(await RenderPageAsync(typeof(Home), directory, [], "cs"));
+        Assert.Contains("data-testid=\"language-switcher\"", czech);
+        Assert.Contains("data-testid=\"language-cs\"", czech);
+        Assert.Contains("aria-current=\"true\"", czech);
+        Assert.Contains("?lang=cs", czech.Replace("&amp;", "&"));
+        Assert.Contains("?lang=en", czech.Replace("&amp;", "&"));
+        Assert.Contains("aria-label=\"Jazyk\"", czech);
+
+        var english = WebUtility.HtmlDecode(await RenderPageAsync(typeof(Home), directory, [], "en"));
+        Assert.Contains("aria-label=\"Language\"", english);
+        Assert.Contains(">EN</a>", english);
+    }
+
+    [Fact]
+    public async Task Office_RendersCzechRoomChromeAndHireAction()
+    {
+        var graph = await SeedGraphAsync();
+        var directory = new SingleProjectDirectory(graph.Project.Id, graph.Project.Name);
+
+        var czech = WebUtility.HtmlDecode(await RenderPageAsync(
+            typeof(Home),
+            directory,
+            new Dictionary<string, object?> { ["InitialView"] = "office" },
+            "cs"));
+
+        Assert.Contains("Stavové prstence", czech);
+        Assert.Contains("Přijmout agenta", czech);
+        Assert.DoesNotContain("Status rings", czech);
+    }
+
+    [Fact]
+    public async Task RunHistory_RendersCzechTableAndEnglishTable()
+    {
+        var graph = await SeedGraphAsync();
+        await SeedRunAsync(graph);
+
+        var czech = WebUtility.HtmlDecode(await RenderPageAsync(
+            typeof(RunHistory),
+            new SingleProjectDirectory(graph.Project.Id, graph.Project.Name),
+            new Dictionary<string, object?> { ["Project"] = graph.Project.Id },
+            "cs"));
+
+        Assert.Contains("Historie běhů", czech);
+        Assert.Contains("Jen pro čtení", czech);
+        Assert.Contains("Všechny běhy", czech);
+        Assert.Contains("Zahájeno", czech);
+        Assert.Contains("Náklady", czech);
+        Assert.DoesNotContain("Run history", czech);
+
+        var english = WebUtility.HtmlDecode(await RenderPageAsync(
+            typeof(RunHistory),
+            new SingleProjectDirectory(graph.Project.Id, graph.Project.Name),
+            new Dictionary<string, object?> { ["Project"] = graph.Project.Id },
+            "en"));
+
+        Assert.Contains("Run history", english);
+        Assert.Contains("Read-only", english);
+    }
+
+    [Fact]
+    public async Task ErrorAndNotFoundPages_RenderCzech()
+    {
+        using var culture = CultureScope.Use("cs");
+
+        var notFound = WebUtility.HtmlDecode(await RenderAsync<NotFound>());
+        Assert.Contains("Nenalezeno", notFound);
+        Assert.Contains("hledaný obsah neexistuje", notFound);
+    }
+
+    [Fact]
+    public void HtmlLanguageCode_FollowsTheChosenCulture()
+    {
+        using (CultureScope.Use("cs"))
+        {
+            Assert.Equal("cs", AtriumCulture.HtmlLanguageCode);
+            Assert.Equal("Nástěnka", UiText.Nav.Board);
+        }
+
+
+        using (CultureScope.Use("en-GB"))
+        {
+            Assert.Equal("en", AtriumCulture.HtmlLanguageCode);
+            Assert.Equal("Board", UiText.Nav.Board);
+        }
+
+        using (CultureScope.Use("de-DE"))
+        {
+            Assert.Equal("en", AtriumCulture.HtmlLanguageCode);
+        }
+    }
+
+    [Fact]
+    public async Task RequestCultureProvider_PrefersExplicitThenCookieThenBrowserThenEnglish()
+    {
+        var provider = new AtriumRequestCultureProvider();
+
+        var explicitChoice = await provider.DetermineProviderCultureResult(
+            Context(query: "?lang=cs", cookie: "en", acceptLanguage: "en-US,en;q=0.9"));
+        Assert.True(string.Equals("cs", explicitChoice!.Cultures.Single().ToString(), StringComparison.Ordinal));
+
+        var cookieChoice = await provider.DetermineProviderCultureResult(
+            Context(cookie: "cs", acceptLanguage: "en-US,en;q=0.9"));
+        Assert.True(string.Equals("cs", cookieChoice!.Cultures.Single().ToString(), StringComparison.Ordinal));
+
+        var browserChoice = await provider.DetermineProviderCultureResult(
+            Context(acceptLanguage: "en;q=0.2, cs;q=0.9"));
+        Assert.True(string.Equals("cs", browserChoice!.Cultures.Single().ToString(), StringComparison.Ordinal));
+
+        var fallback = await provider.DetermineProviderCultureResult(
+            Context(acceptLanguage: "de-DE,de;q=0.9"));
+        Assert.Null(fallback);
+    }
+
+    [Fact]
+    public async Task LanguageSwitchMiddleware_PersistsTheCookieAndTheSingletonRow()
+    {
+        await using var provider = BuildStoreServices();
+        var builder = new ApplicationBuilder(provider);
+        builder.UseAtriumLanguageSelection();
+        var pipeline = builder.Build();
+
+        var context = new DefaultHttpContext
+        {
+            RequestServices = provider,
+            Request =
+            {
+                Scheme = "http",
+                Host = new HostString("localhost"),
+                Path = "/",
+                QueryString = new QueryString("?lang=cs&project=abc")
+            }
+        };
+        context.Response.Body = new MemoryStream();
+
+        using var english = CultureScope.Use("en");
+        await pipeline(context);
+
+        Assert.Equal(StatusCodes.Status302Found, context.Response.StatusCode);
+        Assert.Equal("/?project=abc", context.Response.Headers.Location.ToString());
+        Assert.Contains("atrium-lang=cs", context.Response.Headers.SetCookie.ToString());
+
+        var store = provider.GetRequiredService<LanguageSettingStore>();
+        Assert.Equal("cs", await store.GetLanguageAsync());
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.LanguageSettings.SingleAsync(setting => setting.Id == LanguageSetting.SingletonId);
+        Assert.Equal("cs", row.Language);
+    }
+
+    [Fact]
+    public async Task LanguageSettingStore_SeedsEnglishAndRejectsUnsupportedCodes()
+    {
+        await using var provider = BuildStoreServices();
+        var store = provider.GetRequiredService<LanguageSettingStore>();
+
+        Assert.Equal("en", await store.GetLanguageAsync());
+        Assert.Equal("cs", await store.SetLanguageAsync("cs"));
+        Assert.Equal("cs", await store.GetLanguageAsync());
+        Assert.Equal("en", await store.SetLanguageAsync("en-GB"));
+
+        await Assert.ThrowsAsync<ArgumentException>(() => store.SetLanguageAsync("de"));
+    }
+
+    private ServiceProvider BuildStoreServices()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IDbContextFactory<AtriumDbContext>>(Database.CreateFactory());
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<LanguageSettingStore>();
+        services.AddSingleton<ILanguageSettingSource>(
+            provider => provider.GetRequiredService<LanguageSettingStore>());
+        return services.BuildServiceProvider();
+    }
+
+    private static DefaultHttpContext Context(
+        string? query = null,
+        string? cookie = null,
+        string? acceptLanguage = null)
+    {
+        var context = new DefaultHttpContext();
+        if (query is not null)
+        {
+            context.Request.QueryString = new QueryString(query);
+        }
+
+        if (cookie is not null)
+        {
+            context.Request.Headers.Cookie = $"atrium-lang={cookie}";
+        }
+
+        if (acceptLanguage is not null)
+        {
+            context.Request.Headers.AcceptLanguage = acceptLanguage;
+        }
+
+        return context;
+    }
+
+    private async Task<string> RenderPageAsync(
+        Type componentType,
+        IProjectDirectory directory,
+        Dictionary<string, object?> parameters,
+        string culture)
+    {
+        using var scope = CultureScope.Use(culture);
+        var services = BuildPageServices(directory);
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
+
+        return await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = await renderer.RenderComponentAsync(
+                componentType,
+                ParameterView.FromDictionary(parameters));
+            return output.ToHtmlString();
+        });
+    }
+
+    private async Task<string> RenderAsync<T>()
+        where T : IComponent
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
+        services.AddRazorComponents();
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
+        return await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = await renderer.RenderComponentAsync<T>(ParameterView.Empty);
+            return output.ToHtmlString();
+        });
+    }
+
+    private ServiceCollection BuildPageServices(IProjectDirectory directory)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
+        services.AddRazorComponents();
+        services.AddSingleton<IDbContextFactory<AtriumDbContext>>(Database.CreateFactory());
+        services.AddSingleton<RunQueryService>();
+        services.AddSingleton<IRunQueryService>(provider => provider.GetRequiredService<RunQueryService>());
+        services.AddSingleton<IOpenCodeClient>(new OfflineOpenCodeClient());
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(new SupervisorState(TimeProvider.System));
+        services.AddSingleton(new SupervisorSignal(TimeProvider.System));
+        services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+        services.AddSingleton(new ProjectLoopStore(Database.CreateFactory(), TimeProvider.System));
+        services.AddSingleton<ITaskQueue>(new DapperTaskQueue(Database.CreateFactory()));
+        services.AddSingleton<LoopControlService>();
+        services.AddSingleton<IReviewService, StubReviewService>();
+        services.AddSingleton(directory);
+        services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
+        services.AddSingleton<ITaskService>(new StubTaskService());
+        services.AddSingleton<ITaskRetryService>(new StubTaskRetryService());
+        services.AddSingleton<IAutonomySessionService, StubAutonomySessionService>();
+        services.AddSingleton<DashboardService>();
+        services.AddSingleton<IDashboardService>(provider => provider.GetRequiredService<DashboardService>());
+        services.AddSingleton<NavigationManager>(new StubNavigationManager());
+        return services;
+    }
+
+    private async Task<TaskGraph> SeedGraphAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        return await TestData.SeedTaskGraphAsync(db);
+    }
+
+    private async Task SeedRunAsync(TaskGraph graph)
+    {
+        await using var db = Database.CreateDbContext();
+        db.Runs.Add(new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Succeeded,
+            Attempt = 1,
+            StartedAt = new DateTimeOffset(2026, 12, 6, 9, 0, 0, TimeSpan.Zero),
+            EndedAt = new DateTimeOffset(2026, 12, 6, 9, 4, 0, TimeSpan.Zero)
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private sealed class SingleProjectDirectory(Guid id, string name) : IProjectDirectory
+    {
+        public Task<IReadOnlyList<ProjectOption>> ListAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<ProjectOption>>([new ProjectOption(id, name)]);
+    }
+
+    private sealed class OfflineOpenCodeClient : IOpenCodeClient
+    {
+        public Task<OpenCodeHealth> GetHealthAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new OpenCodeHealth(false, null, "offline"));
+
+        public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>([]);
+
+        public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
+            string sessionId,
+            int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
+            CancellationToken cancellationToken = default) =>
+            Task.FromException<OpenCodeSessionTranscript>(new OpenCodeSessionNotFoundException(sessionId));
+    }
+
+    private sealed class CultureScope : IDisposable
+    {
+        private readonly CultureInfo _previousCulture;
+        private readonly CultureInfo _previousUiCulture;
+
+        private CultureScope(CultureInfo culture)
+        {
+            _previousCulture = CultureInfo.CurrentCulture;
+            _previousUiCulture = CultureInfo.CurrentUICulture;
+            CultureInfo.CurrentCulture = culture;
+            CultureInfo.CurrentUICulture = culture;
+        }
+
+        public static CultureScope Use(string culture) => new(CultureInfo.GetCultureInfo(culture));
+
+        public void Dispose()
+        {
+            CultureInfo.CurrentCulture = _previousCulture;
+            CultureInfo.CurrentUICulture = _previousUiCulture;
+        }
+    }
+}

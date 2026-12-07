@@ -1,4 +1,4 @@
-@using AgentAtrium.Core.OpenCode
+﻿@using AgentAtrium.Core.OpenCode
 @using AgentAtrium.Web.Models
 @inject IDeskTranscriptService Transcripts
 @implements IAsyncDisposable
@@ -12,14 +12,14 @@
         <button type="button"
                 data-desk-action="back-to-office"
                 class="border border-white/10 bg-white/[0.03] px-3 py-2 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-300 transition hover:border-white/25 hover:text-white"
-                @onclick="BackAsync">← Back to office</button>
+                @onclick="BackAsync">@UiText.Office.BackToOffice</button>
 
         <div class="flex min-w-0 items-center gap-3">
             <span class="grid h-9 w-9 shrink-0 place-items-center border border-black/40 text-[10px] font-black text-[#08111b]"
                   style="background-color:@Agent.Color">@Agent.Initials</span>
             <div class="min-w-0">
                 <p class="truncate text-sm font-semibold text-white">@Agent.Name</p>
-                <p class="truncate font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">@Agent.Role · desk @(Agent.DeskIndex + 1)</p>
+                <p class="truncate font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Desk.RoleDesk, UiText.Roles.Display(Agent.Role), Agent.DeskIndex + 1)</p>
             </div>
         </div>
 
@@ -42,19 +42,19 @@
     @if (!Snapshot.OpenCode.IsOnline)
     {
         <div data-desk-banner="offline" class="shrink-0 border-b border-amber-300/20 bg-amber-300/[0.06] px-4 py-2 text-[11px] leading-5 text-amber-100 lg:px-6">
-            OpenCode is offline. The desk shows the last known persisted run, but no session is read and polling is stopped.
+            @UiText.Office.OfflineLong
         </div>
     }
     else if (LiveState == "paused")
     {
         <div data-desk-banner="paused" class="shrink-0 border-b border-amber-300/20 bg-amber-300/[0.06] px-4 py-2 text-[11px] leading-5 text-amber-100 lg:px-6">
-            The board's last refresh failed. The agent and project are the last good snapshot; the transcript may be stale.
+            @UiText.Office.PausedLong
         </div>
     }
 
     <div class="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_330px] lg:grid-rows-1">
         <section class="relative flex min-h-0 items-center justify-center overflow-hidden px-3 py-4 lg:px-8"
-                 aria-label="Desk close-up">
+                 aria-label="@UiText.Office.DeskCloseUp">
             <div class="pointer-events-none absolute inset-0 opacity-40"
                  style="background-image:linear-gradient(rgba(148,163,184,0.06) 1px,transparent 1px),linear-gradient(90deg,rgba(148,163,184,0.06) 1px,transparent 1px);background-size:28px 28px"></div>
 
@@ -62,10 +62,10 @@
                 <div data-testid="desk-monitor"
                      class="relative border-[10px] border-[#1b2637] bg-[#05080f] shadow-[0_30px_90px_rgba(0,0,0,0.6),0_0_0_1px_rgba(255,255,255,0.06)]">
                     <div class="flex h-8 items-center justify-between border-b border-white/10 bg-[#111a27] px-3">
-                        <span class="font-mono text-[8px] uppercase tracking-[0.2em] text-slate-500">AgentAtrium · desk monitor</span>
+                        <span class="font-mono text-[8px] uppercase tracking-[0.2em] text-slate-500">@UiText.Office.DeskMonitor</span>
                         <span class="flex items-center gap-1.5 font-mono text-[8px] uppercase tracking-[0.12em] @(Snapshot.OpenCode.IsOnline ? "text-lime-300" : "text-amber-300")">
                             <span class="h-1.5 w-1.5 rounded-full @(Snapshot.OpenCode.IsOnline ? "bg-lime-300" : "bg-amber-300")"></span>
-                            @(Snapshot.OpenCode.IsOnline ? "OpenCode" : "offline")
+                            @(Snapshot.OpenCode.IsOnline ? UiText.ProjectPanel.OpenCode : UiText.Office.Offline)
                         </span>
                     </div>
 
@@ -75,8 +75,8 @@
                         {
                             <div data-desk-state-panel="offline" class="flex h-full min-h-[220px] items-center justify-center">
                                 <div class="max-w-md border border-amber-300/25 bg-amber-300/[0.05] p-5 text-center">
-                                    <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-amber-200">OpenCode offline</p>
-                                    <p class="mt-2 text-[12px] leading-5 text-amber-100/90">No transcript is read while OpenCode is offline. The desk resumes when the next dashboard snapshot reports it online.</p>
+                                    <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-amber-200">@UiText.Office.OpenCodeOffline</p>
+                                    <p class="mt-2 text-[12px] leading-5 text-amber-100/90">@UiText.Office.OpenCodeOfflineHint</p>
                                 </div>
                             </div>
                         }
@@ -84,14 +84,14 @@
                         {
                             <div data-desk-state-panel="loading" class="flex h-full min-h-[220px] flex-col items-center justify-center gap-3 text-center">
                                 <span class="h-6 w-6 animate-pulse border-2 border-lime-300/40 border-t-lime-300"></span>
-                                <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">Reading the persisted session</p>
+                                <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">@UiText.Office.ReadingSession</p>
                             </div>
                         }
                         else if (_loadError is not null)
                         {
                             <div data-desk-state-panel="error" class="flex h-full min-h-[220px] items-center justify-center">
                                 <div class="max-w-md border border-red-300/25 bg-red-300/[0.06] p-4 text-center">
-                                    <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-red-200">Transcript error</p>
+                                    <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-red-200">@UiText.Office.TranscriptError</p>
                                     <p class="mt-2 text-[12px] leading-5 text-red-100/90">@_loadError</p>
                                 </div>
                             </div>
@@ -100,7 +100,7 @@
                         {
                             <div data-desk-state-panel="no-run" class="flex h-full min-h-[220px] items-center justify-center">
                                 <div class="max-w-md border border-dashed border-white/15 p-5 text-center">
-                                    <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">No active run</p>
+                                    <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">@UiText.Office.NoActiveRun</p>
                                     <p class="mt-2 text-[12px] leading-5 text-slate-400">@noRun.Message</p>
                                 </div>
                             </div>
@@ -109,7 +109,7 @@
                         {
                             <div data-desk-state-panel="no-session" class="flex h-full min-h-[220px] items-center justify-center">
                                 <div class="max-w-md border border-dashed border-white/15 p-5 text-center">
-                                    <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-amber-200/80">No session</p>
+                                    <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-amber-200/80">@UiText.Office.NoSession</p>
                                     <p class="mt-2 text-[12px] leading-5 text-slate-400">@noSession.Message</p>
                                     @if (!string.IsNullOrWhiteSpace(noSession.SessionId))
                                     {
@@ -123,7 +123,7 @@
                             <div data-desk-state-panel="@(unavailable.State == DeskTranscriptState.Unavailable ? "offline" : "error")"
                                  class="flex h-full min-h-[220px] items-center justify-center">
                                 <div class="max-w-md border border-amber-300/25 bg-amber-300/[0.05] p-5 text-center">
-                                    <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-amber-200">@(unavailable.State == DeskTranscriptState.Unavailable ? "OpenCode unavailable" : "OpenCode error")</p>
+                                    <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-amber-200">@(unavailable.State == DeskTranscriptState.Unavailable ? UiText.Office.OpenCodeUnavailable : UiText.Office.OpenCodeError)</p>
                                     <p class="mt-2 text-[12px] leading-5 text-amber-100/90">@unavailable.Message</p>
                                 </div>
                             </div>
@@ -132,8 +132,8 @@
                         {
                             <div data-desk-state-panel="empty" class="flex h-full min-h-[220px] items-center justify-center">
                                 <div class="max-w-md border border-dashed border-white/15 p-5 text-center">
-                                    <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">No messages yet</p>
-                                    <p class="mt-2 text-[12px] leading-5 text-slate-400">The persisted OpenCode session exists but has not produced a readable message.</p>
+                                    <p class="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">@UiText.Office.NoMessages</p>
+                                    <p class="mt-2 text-[12px] leading-5 text-slate-400">@UiText.Office.NoMessagesHint</p>
                                 </div>
                             </div>
                         }
@@ -201,7 +201,7 @@
                                                             {
                                                                 <figure data-part="image" data-image-state="available" class="border border-white/10 bg-black/20 p-2">
                                                                     <img src="@part.Url"
-                                                                         alt="Generated image from the OpenCode session"
+                                                                         alt="@UiText.Office.GeneratedImageAlt"
                                                                          loading="lazy"
                                                                          class="mx-auto max-h-72 w-auto border border-white/10" />
                                                                     @if (!string.IsNullOrWhiteSpace(part.Name))
@@ -213,16 +213,16 @@
                                                             else if (part.IsAvailable && !string.IsNullOrWhiteSpace(part.Path))
                                                             {
                                                                 <div data-part="image" data-image-state="path" class="border border-white/10 bg-black/20 p-3">
-                                                                    <p class="font-mono text-[8px] uppercase tracking-[0.14em] text-slate-500">Generated image on disk</p>
+                                                                    <p class="font-mono text-[8px] uppercase tracking-[0.14em] text-slate-500">@UiText.Office.GeneratedImageOnDisk</p>
                                                                     <p class="mt-1 break-all font-mono text-[10px] text-slate-300">@part.Path</p>
-                                                                    <p class="mt-1 text-[10px] leading-4 text-slate-500">The part carried a filesystem path, not a browser URL.</p>
+                                                                    <p class="mt-1 text-[10px] leading-4 text-slate-500">@UiText.Office.GeneratedImagePathOnly</p>
                                                                 </div>
                                                             }
                                                             else
                                                             {
                                                                 <div data-part="image" data-image-state="unavailable" class="border border-amber-300/25 bg-amber-300/[0.05] p-3">
-                                                                    <p class="font-mono text-[8px] uppercase tracking-[0.14em] text-amber-200">Generated image unavailable</p>
-                                                                    <p class="mt-1 text-[11px] leading-5 text-amber-100/90">@(part.Text ?? part.Detail ?? "The OpenCode image part had no usable URL or path.")</p>
+                                                                    <p class="font-mono text-[8px] uppercase tracking-[0.14em] text-amber-200">@UiText.Office.GeneratedImageUnavailable</p>
+                                                                    <p class="mt-1 text-[11px] leading-5 text-amber-100/90">@(part.Text ?? part.Detail ?? UiText.Office.GeneratedImageUnavailableDetail)</p>
                                                                 </div>
                                                             }
                                                             break;
@@ -241,7 +241,7 @@
                         else
                         {
                             <div data-desk-state-panel="loading" class="flex h-full min-h-[220px] items-center justify-center">
-                                <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">Waiting for the desk read</p>
+                                <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">@UiText.Desk.WaitingForDeskRead</p>
                             </div>
                         }
                     </div>
@@ -304,26 +304,26 @@
             else
             {
                 <p data-testid="desk-no-run" class="mt-3 border border-dashed border-white/10 p-3 text-[11px] leading-5 text-slate-500">
-                    No active run evidence to project yet.
+                    @UiText.Desk.NoActiveRunEvidence
                 </p>
             }
 
-            <p class="mt-5 font-mono text-[9px] uppercase tracking-[0.2em] text-slate-500">Project</p>
+            <p class="mt-5 font-mono text-[9px] uppercase tracking-[0.2em] text-slate-500">@UiText.Office.Project</p>
             <div class="mt-2 border border-white/10 bg-white/[0.02] p-3">
                 <div class="flex items-start justify-between gap-2">
                     <p class="min-w-0 truncate text-[12px] font-semibold text-white">@Snapshot.ProjectName</p>
                     <span class="shrink-0 border border-lime-300/20 bg-lime-300/10 px-1.5 py-0.5 font-mono text-[8px] uppercase tracking-[0.1em] text-lime-200">@Snapshot.Branch</span>
                 </div>
                 <p class="mt-1 break-all font-mono text-[9px] text-slate-500">@Snapshot.ProjectPath</p>
-                <p class="mt-2 text-[10px] leading-4 text-slate-500">@(Agent.CurrentTask ?? "No current task on this agent.")</p>
+                <p class="mt-2 text-[10px] leading-4 text-slate-500">@(Agent.CurrentTask ?? UiText.Desk.NoCurrentTask)</p>
             </div>
 
-            <p class="mt-5 font-mono text-[9px] uppercase tracking-[0.2em] text-slate-500">Read policy</p>
+            <p class="mt-5 font-mono text-[9px] uppercase tracking-[0.2em] text-slate-500">@UiText.Desk.ReadPolicy</p>
             <p class="mt-2 text-[10px] leading-4 text-slate-500">
-                The newest active persisted run by agent is read, then only its stored OpenCode session.
-                Polling is bounded to
-                @(PollInterval > TimeSpan.Zero ? $"{PollInterval.TotalSeconds:0.#} s" : "a single read")
-                and stops when you leave the desk or OpenCode goes offline.
+                @string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.Desk.ReadPolicyText,
+                    PollInterval > TimeSpan.Zero ? $"{PollInterval.TotalSeconds:0.#} s" : UiText.Desk.SingleRead)
             </p>
         </aside>
     </div>
@@ -385,11 +385,11 @@
 
     private string LiveLabel => LiveKey switch
     {
-        "offline" => "Offline",
-        "paused" => "Paused",
-        "error" => "Error",
-        "live" => "Live",
-        _ => "No read"
+        "offline" => UiText.Office.Offline,
+        "paused" => UiText.Office.Paused,
+        "error" => UiText.Status.Error,
+        "live" => UiText.Office.Live,
+        _ => UiText.Office.NoRead
     };
 
     private string LiveTime => LiveKey is "live" or "paused"
@@ -398,11 +398,11 @@
 
     private string LiveTitle => LiveKey switch
     {
-        "offline" => "OpenCode is offline; the desk does not read or poll a session.",
-        "paused" => "The board's last refresh failed; the agent and project come from the last good snapshot.",
-        "error" => "The persisted run or OpenCode transcript could not be read.",
-        "live" => "The newest active run's OpenCode session is being read on the bounded interval.",
-        _ => "No transcript has been read yet."
+        "offline" => UiText.Desk.OfflineHint,
+        "paused" => UiText.Desk.PausedHint,
+        "error" => UiText.Desk.ErrorHint,
+        "live" => UiText.Desk.LiveHint,
+        _ => UiText.Desk.NoReadHint
     };
 
     protected override void OnParametersSet()

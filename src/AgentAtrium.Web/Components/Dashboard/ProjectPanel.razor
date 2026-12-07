@@ -1,4 +1,4 @@
-@using AgentAtrium.Web.Components.Office
+﻿@using AgentAtrium.Web.Components.Office
 
 @* The one project/team/loop panel. Board and Office both render this component on the left with
    the same content, order and 320 px width, so the two views cannot drift into separate sidebars.
@@ -8,7 +8,7 @@
        class="hidden h-full w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]/70 lg:flex">
     <div data-testid="project-panel-project" class="border-b border-[#334155] p-5">
         <div class="flex items-center justify-between gap-2">
-            <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Project</p>
+            <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.Project</p>
             <span data-testid="live-indicator"
                   data-live="@LiveState"
                   title="@LiveTitle"
@@ -26,11 +26,11 @@
             <div class="mt-4 grid grid-cols-2 gap-3">
                 <div>
                     <p class="text-[22px] font-semibold text-white">@Snapshot.Agents.Count</p>
-                    <p class="text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Agents</p>
+                    <p class="text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.ProjectPanel.Agents</p>
                 </div>
                 <div>
                     <p class="text-[22px] font-semibold text-white">@Snapshot.Tasks.Count</p>
-                    <p class="text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Tasks</p>
+                    <p class="text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.ProjectPanel.Tasks</p>
                 </div>
             </div>
         </div>
@@ -39,13 +39,13 @@
     <div class="flex-1 overflow-y-auto p-5 scrollbar-thin">
         <section data-testid="project-panel-team" aria-labelledby="project-panel-team-heading">
             <div class="flex items-center justify-between gap-2">
-                <p id="project-panel-team-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Team</p>
+                <p id="project-panel-team-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.Team</p>
                 @if (OnHire.HasDelegate)
                 {
                     <button type="button"
                             data-testid="hire-button-sidebar"
                             class="rounded-lg border border-lime-300/30 bg-lime-300/10 px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-lime-200 transition hover:border-lime-300/60"
-                            @onclick="HireAsync">Hire agent</button>
+                            @onclick="HireAsync">@UiText.ProjectPanel.HireAgent</button>
                 }
             </div>
             <div class="mt-3 space-y-1.5">
@@ -60,7 +60,7 @@
                         <AgentLook Avatar="@teamAgent.Avatar" Size="22" />
                         <span class="min-w-0 flex-1 text-left">
                             <span class="block truncate text-[13px] font-medium text-white">@teamAgent.Name</span>
-                            <span class="block truncate text-[11px] text-[#94a3b8]">@teamAgent.Role</span>
+                            <span class="block truncate text-[11px] text-[#94a3b8]">@UiText.Roles.Display(teamAgent.Role)</span>
                         </span>
                         <span class="h-2 w-2 shrink-0 rounded-full @StateDot(teamAgent.State)"></span>
                     </button>
@@ -70,11 +70,11 @@
 
         <section data-testid="project-panel-rings" class="mt-7" aria-labelledby="project-panel-rings-heading">
             <div class="flex items-center justify-between gap-2">
-                <p id="project-panel-rings-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Status rings</p>
-                <span class="font-mono text-[9px] uppercase tracking-[0.08em] text-[#64748b]">Ring · chip · glyph</span>
+                <p id="project-panel-rings-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.StatusRings</p>
+                <span class="font-mono text-[9px] uppercase tracking-[0.08em] text-[#64748b]">@UiText.ProjectPanel.RingLegend</span>
             </div>
             <p class="mt-2 text-[11px] leading-4 text-[#94a3b8]">
-                The chip label is the state; the ring is a glance aid. The lime ring means selected.
+                @UiText.ProjectPanel.RingHint
             </p>
             <ul class="mt-3 space-y-1.5">
                 @foreach (var ring in OfficeDisplay.RingLegends)
@@ -93,24 +93,24 @@
                 <li data-ring-state="selection"
                     class="flex items-center gap-2 rounded-lg border border-lime-300/30 bg-lime-300/[0.06] px-2.5 py-1.5">
                     <span class="h-3.5 w-3.5 shrink-0 rounded-md border-2 border-[#b8f36b]" aria-hidden="true"></span>
-                    <span class="w-16 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-lime-200">Selected</span>
+                    <span class="w-16 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-lime-200">@UiText.ProjectPanel.Selected</span>
                     <span class="grid h-4 w-4 shrink-0 place-items-center rounded border border-[#334155] bg-[#0b1120] font-mono text-[9px] text-[#cbd5e1]" aria-hidden="true">*</span>
-                    <span class="min-w-0 truncate font-mono text-[9px] text-[#94a3b8]" title="@OfficeDisplay.SelectionRingDescription">Lime desk + character ring and marker</span>
+                    <span class="min-w-0 truncate font-mono text-[9px] text-[#94a3b8]" title="@OfficeDisplay.SelectionRingDescription">@UiText.ProjectPanel.SelectionDescription</span>
                 </li>
             </ul>
         </section>
 
         <section data-testid="project-panel-supervisor" class="mt-7" aria-labelledby="project-panel-supervisor-heading">
-            <p id="project-panel-supervisor-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Supervisor</p>
+            <p id="project-panel-supervisor-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.Supervisor</p>
             <LoopPanel ProjectId="ProjectId" />
         </section>
 
         <section data-testid="project-panel-opencode" class="mt-7" aria-labelledby="project-panel-opencode-heading">
-            <p id="project-panel-opencode-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">OpenCode</p>
+            <p id="project-panel-opencode-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.OpenCode</p>
             <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4" data-testid="opencode-card">
                 <div class="flex items-center gap-2">
                     <span class="h-2 w-2 rounded-full @OpenCodeDot"></span>
-                    <span class="text-[13px] font-medium text-white">@(Snapshot.OpenCode.IsOnline ? "Connected" : "Offline")</span>
+                    <span class="text-[13px] font-medium text-white">@(Snapshot.OpenCode.IsOnline ? UiText.ProjectPanel.Connected : UiText.Status.Offline)</span>
                     <span data-testid="opencode-stream-state"
                           data-connected="@(Snapshot.OpenCodeStreamConnected ? "true" : "false")"
                           class="ml-auto font-mono text-[10px] uppercase tracking-[0.1em] @OpenCodeStreamTone">@OpenCodeStreamLabel</span>
@@ -121,16 +121,16 @@
                     <p data-testid="opencode-worker"
                        data-worker="@workerName"
                        class="mt-1 truncate font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]"
-                       title="The active run's OpenCode is read from this worker">worker @workerName</p>
+                       title="@UiText.ProjectPanel.ActiveWorker">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerPrefix, workerName)</p>
                 }
                 @if (Snapshot.OpenCodeWorkerStale && Snapshot.OpenCodeWorkerFetchedAt is { } lastSeen)
                 {
                     <p data-testid="opencode-last-seen"
                        data-last-seen="@lastSeen.ToString("O")"
                        class="mt-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#fbbf24]"
-                       title="The worker has not answered a fresh live read yet">last seen @FormatTime(lastSeen) · refreshing</p>
+                       title="@UiText.ProjectPanel.WorkerNoAnswer">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.LastSeen, FormatTime(lastSeen))</p>
                 }
-                <p class="mt-1 text-[11px] uppercase tracking-[0.14em] text-[#64748b]">@Snapshot.SessionCount active session(s)</p>
+                <p class="mt-1 text-[11px] uppercase tracking-[0.14em] text-[#64748b]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.ActiveSessions, Snapshot.SessionCount)</p>
 
                 @if (LiveSessions.Count == 0)
                 {
@@ -153,21 +153,21 @@
                                     <span data-testid="opencode-session-status"
                                           class="shrink-0 rounded-full border border-[#334155] px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#94a3b8]">@session.Status</span>
                                 </div>
-                                <p data-testid="opencode-session-directory" class="mt-1 truncate font-mono text-[10px] text-[#64748b]" title="@(session.Directory ?? "directory unknown")">@(session.Directory ?? "directory unknown")</p>
+                                <p data-testid="opencode-session-directory" class="mt-1 truncate font-mono text-[10px] text-[#64748b]" title="@(session.Directory ?? UiText.ProjectPanel.DirectoryUnknown)">@(session.Directory ?? UiText.ProjectPanel.DirectoryUnknown)</p>
                                 <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
                                     @if (session.WaitingForApproval)
                                     {
-                                        <span data-testid="opencode-waiting" class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#fbbf24]">Needs approval</span>
+                                        <span data-testid="opencode-waiting" class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#fbbf24]">@UiText.ProjectPanel.NeedsApproval</span>
                                     }
                                     @if (session.IsReasoning)
                                     {
-                                        <span data-testid="opencode-reasoning" class="rounded-full border border-[#a78bfa]/30 bg-[#a78bfa]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#c4b5fd]">Reasoning</span>
+                                        <span data-testid="opencode-reasoning" class="rounded-full border border-[#a78bfa]/30 bg-[#a78bfa]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#c4b5fd]">@UiText.ProjectPanel.Reasoning</span>
                                     }
                                 </div>
                                 <p data-testid="opencode-current-tool"
                                    data-tool-status="@(session.CurrentToolStatus ?? "none")"
                                    class="mt-1.5 truncate font-mono text-[11px] text-[#cbd5e1]">
-                                    @(session.CurrentTool is null ? "No tool running" : $"{session.CurrentTool} · {session.CurrentToolStatus ?? "running"}")
+                                    @(session.CurrentTool is null ? UiText.ProjectPanel.NoTool : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.RunningTool, session.CurrentTool, session.CurrentToolStatus ?? UiText.ProjectPanel.Running))
                                 </p>
                                 @if (session.Tools.Count > 0)
                                 {
@@ -181,7 +181,7 @@
                                         }
                                     </ol>
                                 }
-                                <p class="mt-1.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#64748b]">last event @FormatTime(session.LastEventAt)</p>
+                                <p class="mt-1.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#64748b]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.LastEvent, FormatTime(session.LastEventAt))</p>
                             </li>
                         }
                     </ul>
@@ -219,10 +219,10 @@
     private string OpenCodeDot => Snapshot.OpenCode.IsOnline ? "bg-[#a3e635]" : "bg-[#fbbf24]";
 
     private string OpenCodeStreamLabel => Snapshot.OpenCodeStreamConnected
-        ? "stream live"
+        ? UiText.ProjectPanel.StreamLive
         : Snapshot.OpenCode.IsOnline
-            ? "stream offline"
-            : "offline";
+            ? UiText.ProjectPanel.StreamOffline
+            : UiText.Status.Offline;
 
     private string OpenCodeStreamTone => Snapshot.OpenCodeStreamConnected
         ? Snapshot.OpenCodeWorkerStale
@@ -235,14 +235,14 @@
     private string OpenCodeEmptyText => Snapshot.OpenCodeWorkerName is { } worker
         ? Snapshot.OpenCode.IsOnline
             ? Snapshot.OpenCodeStreamConnected
-                ? $"Worker '{worker}' OpenCode is connected; no session is active."
-                : $"Worker '{worker}' OpenCode is reachable but its live stream is offline. No live session is known right now."
-            : $"Worker '{worker}' OpenCode is offline. No live session is known right now."
+                ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerConnected, worker)
+                : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerStreamOffline, worker)
+            : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerOffline, worker)
         : Snapshot.OpenCode.IsOnline
             ? Snapshot.OpenCodeStreamConnected
-                ? "The stream is connected; no session is active."
-                : "The stream is offline. No live session is known right now."
-            : "OpenCode is offline. The board shows the last known state only when one exists.";
+                ? UiText.ProjectPanel.StreamConnected
+                : UiText.ProjectPanel.StreamOfflineHint
+            : UiText.ProjectPanel.OpenCodeOffline;
 
     private string AgentRowClass(AgentCard agent) =>
         $"flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition {(SelectedAgentId == agent.Id ? "border-[#38bdf8]/40 bg-[#38bdf8]/10" : "border-transparent hover:border-[#334155] hover:bg-[#172033]")}";

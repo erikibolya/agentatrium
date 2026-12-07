@@ -1,7 +1,8 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
+using AgentAtrium.Web.Localization;
 
 namespace AgentAtrium.Web.Services;
 
@@ -54,25 +55,25 @@ public sealed class TaskIntakeService(
         if (text.Length is 0 or > MaxMessageLength)
         {
             return IntakeResult.Failed(
-                $"A request is required and must be at most {MaxMessageLength} characters.");
+                string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.IntakeMessageInvalid, MaxMessageLength));
         }
 
         if (budgetUsd is < 0m)
         {
             return IntakeResult.Failed(
-                "The task budget must be zero or greater; leave it blank for no per-task cap.");
+                UiText.Messages.BudgetNotNegative);
         }
 
         if (attachments.Count > MaxAttachments)
         {
-            return IntakeResult.Failed($"At most {MaxAttachments} attachments are allowed.");
+            return IntakeResult.Failed(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Intake.MaxAttachments, MaxAttachments));
         }
 
         var totalBytes = attachments.Sum(attachment => (long)attachment.Bytes.Length);
         if (totalBytes > MaxTotalAttachmentBytes ||
             attachments.Any(attachment => attachment.Bytes.Length > MaxAttachmentBytes))
         {
-            return IntakeResult.Failed("Attachments exceed the 10 MB total / 5 MB per-file limit.");
+            return IntakeResult.Failed(UiText.Messages.IntakeAttachmentTotal);
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
@@ -81,7 +82,7 @@ public sealed class TaskIntakeService(
             .SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
         if (project is null)
         {
-            return IntakeResult.Failed("The project no longer exists.");
+            return IntakeResult.Failed(UiText.Messages.ProjectGone);
         }
 
         var orchestratorRoleId = await db.Agents.AsNoTracking()
@@ -95,7 +96,7 @@ public sealed class TaskIntakeService(
         if (orchestratorRoleId is null)
         {
             return IntakeResult.Failed(
-                "This project has no Orchestrator agent. Add an agent for the Orchestrator role first.");
+                UiText.Messages.NoOrchestrator);
         }
 
         var goalId = Guid.CreateVersion7();
@@ -130,7 +131,7 @@ public sealed class TaskIntakeService(
                     var full = Path.GetFullPath(serverPath);
                     if (!full.StartsWith(root, StringComparison.Ordinal))
                     {
-                        return IntakeResult.Failed("An attachment path escaped the project checkout.");
+                        return IntakeResult.Failed(UiText.Messages.AttachmentPathEscaped);
                     }
 
                     Directory.CreateDirectory(Path.GetDirectoryName(full)!);
@@ -142,19 +143,19 @@ public sealed class TaskIntakeService(
         }
         catch (WorkerUnavailableException ex)
         {
-            return IntakeResult.Failed("The project worker is offline: " + ex.Message);
+            return IntakeResult.Failed(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.WorkerOffline, ex.Message));
         }
         catch (WorkerCommandFailedException ex)
         {
-            return IntakeResult.Failed("The worker could not store the attachment: " + ex.Message);
+            return IntakeResult.Failed(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.WorkerStoreFailed, ex.Message));
         }
         catch (WorkerCommandTimeoutException ex)
         {
-            return IntakeResult.Failed("The worker timed out while storing the attachment: " + ex.Message);
+            return IntakeResult.Failed(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.WorkerTimedOut, ex.Message));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return IntakeResult.Failed("The attachment could not be stored: " + ex.Message);
+            return IntakeResult.Failed(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.AttachmentStoreFailed, ex.Message));
         }
 
         var title = BuildTitle(text);

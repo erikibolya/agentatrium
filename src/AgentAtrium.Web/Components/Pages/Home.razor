@@ -13,14 +13,14 @@
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
-<PageTitle>AgentAtrium — @(_view switch { "office" => "Office", "desk" => "Desk", _ => "Board" })</PageTitle>
+<PageTitle>@PageTitleText</PageTitle>
 
 @if (_loading)
 {
     <div class="flex min-h-screen items-center justify-center bg-[#0b1120]">
         <div class="text-center">
             <div class="mx-auto grid h-12 w-12 animate-pulse place-items-center rounded-2xl bg-[#38bdf8] text-[14px] font-black text-[#0b1120]">AA</div>
-            <p class="mt-4 font-mono text-[11px] uppercase tracking-[0.3em] text-[#94a3b8]">Opening the atrium</p>
+            <p class="mt-4 font-mono text-[11px] uppercase tracking-[0.3em] text-[#94a3b8]">@UiText.Board.Opening</p>
         </div>
     </div>
 }
@@ -28,10 +28,10 @@ else if (_snapshot is null)
 {
     <div class="flex min-h-screen items-center justify-center bg-[#0b1120] px-6">
         <div class="max-w-md rounded-2xl border border-[#334155] bg-[#111827] p-6 text-center">
-            <p class="font-mono text-[11px] uppercase tracking-[0.24em] @(EmptyIsError ? "text-amber-300" : "text-[#38bdf8]")">@(EmptyIsError ? "Read failed" : "Empty atrium")</p>
-            <h1 class="mt-3 text-[22px] font-semibold text-white">@(EmptyIsError ? "The board could not be read." : "No project is persisted yet.")</h1>
+            <p class="font-mono text-[11px] uppercase tracking-[0.24em] @(EmptyIsError ? "text-amber-300" : "text-[#38bdf8]")">@(EmptyIsError ? UiText.Board.ReadFailed : UiText.Board.EmptyAtrium)</p>
+            <h1 class="mt-3 text-[22px] font-semibold text-white">@(EmptyIsError ? UiText.Board.BoardCouldNotBeRead : UiText.Board.NoProject)</h1>
             <p class="mt-2 text-[14px] leading-6 text-[#94a3b8]">@EmptyMessage</p>
-            <p class="mt-2 text-[13px] leading-5 text-[#94a3b8]">The board is read-only and shows persisted state only. It never substitutes demo data. @RefreshHint</p>
+            <p class="mt-2 text-[13px] leading-5 text-[#94a3b8]">@UiText.Board.ReadOnlyHint @RefreshHint</p>
             <p class="mt-4 inline-flex items-center gap-2 rounded-full border px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.16em] @LiveTone"
                data-testid="live-indicator"
                data-live="@LiveState"
@@ -60,10 +60,10 @@ else
             <div role="alert"
                  data-testid="live-error"
                  class="shrink-0 border-b border-amber-300/20 bg-amber-300/[0.06] px-4 py-2 text-[12px] leading-5 text-amber-100 lg:px-6">
-                Live refresh failed: @_refreshError
+                @UiText.Board.LiveRefreshFailed @_refreshError
                 @if (_lastGoodAt is { } lastGood)
                 {
-                    <span class="text-amber-100/70"> · showing the last good snapshot from @FormatTime(lastGood)</span>
+                    <span class="text-amber-100/70">@UiText.Board.ShowingLastGood@FormatTime(lastGood)</span>
                 }
             </div>
         }
@@ -92,26 +92,26 @@ else
                     <section class="rounded-2xl border border-[#334155] bg-[#111827]/80 p-5 lg:p-6">
                         <div class="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
                             <div>
-                                <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">Floor 01 / Operations</p>
+                                <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">@UiText.Board.Floor</p>
                                 <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">@Snapshot.ProjectName</h1>
-                                <p class="mt-2 max-w-2xl text-[14px] leading-6 text-[#94a3b8]">A live operations floor for autonomous agents. Board first, office second, real OpenCode sessions underneath.</p>
+                                <p class="mt-2 max-w-2xl text-[14px] leading-6 text-[#94a3b8]">@UiText.Board.Subtitle</p>
                             </div>
                             <div class="flex shrink-0 flex-wrap items-center gap-2">
                                 <button type="button"
                                         id="board-search-trigger"
                                         data-testid="search-button"
                                         aria-keyshortcuts="Control+K Meta+K"
-                                        title="Search active tasks · Ctrl/Cmd+K"
+                                        title="@UiText.Board.SearchTitle"
                                         class="inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3.5 py-2 text-[12px] font-semibold text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white"
                                         @onclick="OpenSearch">
-                                    <span aria-hidden="true" class="text-[13px] leading-none">⌕</span> Search
+                                    <span aria-hidden="true" class="text-[13px] leading-none">⌕</span> @UiText.Board.Search
                                     <span class="hidden rounded border border-[#334155] px-1 py-0.5 font-mono text-[9px] text-[#64748b] sm:inline">Ctrl K</span>
                                 </button>
                                 <button type="button"
                                         data-testid="new-task-button"
                                         class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70 hover:bg-[#38bdf8]/15"
                                         @onclick="OpenNewTaskAsync">
-                                    <span class="text-[15px] leading-none">+</span> New task
+                                    <span class="text-[15px] leading-none">+</span> @UiText.Board.NewTask
                                 </button>
                             </div>
                         </div>
@@ -154,7 +154,7 @@ else
 
                     <section class="mt-4 space-y-2" data-testid="board">
                         <div class="flex flex-wrap items-end justify-between gap-3 px-1">
-                            <div role="tablist" aria-label="Board tasks" class="inline-flex items-center gap-1 rounded-xl border border-[#334155] bg-[#172033] p-1">
+                            <div role="tablist" aria-label="@UiText.Board.BoardTasksAria" class="inline-flex items-center gap-1 rounded-xl border border-[#334155] bg-[#172033] p-1">
                                 <button type="button"
                                         role="tab"
                                         id="board-tab-active"
@@ -164,7 +164,7 @@ else
                                         class="@BoardTabClass("active")"
                                         @onclick='() => SelectBoardTab("active")'>
                                     <span class="h-2 w-2 rounded-full bg-sky-400"></span>
-                                    <span>Active</span>
+                                    <span>@UiText.Board.ActiveTab</span>
                                     <span data-testid="board-tab-active-count"
                                           class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("active") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@ActiveTasks.Count</span>
                                 </button>
@@ -177,12 +177,12 @@ else
                                         class="@BoardTabClass("done")"
                                         @onclick='() => SelectBoardTab("done")'>
                                     <span class="h-2 w-2 rounded-full bg-emerald-400"></span>
-                                    <span>Done</span>
+                                    <span>@UiText.Board.DoneTab</span>
                                     <span data-testid="board-tab-done-count"
                                           class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("done") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@DoneTasks.Count</span>
                                 </button>
                             </div>
-                            <p class="text-[11px] text-[#64748b]">@(IsBoardTab("active") ? "Everything that is not finished yet · review and blocked first" : "Newest first · shipped this cycle")</p>
+                            <p class="text-[11px] text-[#64748b]">@(IsBoardTab("active") ? UiText.Board.ActiveHint : UiText.Board.DoneHint)</p>
                         </div>
 
                         <div id="board-panel"
@@ -262,11 +262,11 @@ else
                     <div class="shrink-0 border-b border-[#334155] p-5">
                         <div class="flex items-start justify-between gap-3">
                             <div class="min-w-0">
-                                <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Selected task</p>
+                                <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Board.SelectedTask</p>
                                 <h2 class="mt-1.5 truncate text-[15px] font-semibold text-white" title="@selectedTask.Title">@selectedTask.Title</h2>
                                 <p class="mt-1 truncate text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@selectedTask.Role · @DisplayStatus(selectedTask)</p>
                                 <div data-testid="sidebar-priority" class="mt-2 flex items-center gap-2">
-                                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">Priority</span>
+                                    <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Common.Priority</span>
                                     <TaskPriorityControl Task="selectedTask"
                                                          Editable="IsPriorityEditable(selectedTask)"
                                                          Busy="@(_priorityBusyTaskId == selectedTask.Id)"
@@ -291,13 +291,13 @@ else
                                     data-testid="task-parent-link"
                                     class="mt-3 inline-flex max-w-full items-center gap-1 truncate rounded-full border border-[#f472b6]/30 bg-[#f472b6]/10 px-2 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#fbcfe8]"
                                     @onclick="() => SelectTaskAsync(parent)">
-                                Part of goal · @parent.Title
+                                @UiText.Board.PartOfGoal@parent.Title
                             </button>
                         }
                         @if (ChildTasksOf(selectedTask) is { Count: > 0 } featureChildren)
                         {
                             <div data-testid="goal-children" class="mt-3 rounded-xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] p-3">
-                                <p class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#7dd3fc]">Feature tasks · @featureChildren.Count</p>
+                                <p class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#7dd3fc]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Board.FeatureTasks, featureChildren.Count)</p>
                                 <div class="mt-2 space-y-1.5">
                                     @foreach (var child in featureChildren)
                                     {
@@ -318,7 +318,7 @@ else
 
                     <div class="p-5" data-testid="task-run-panel" data-run-id="@(_runDetail?.Id)">
                         <div class="flex items-center justify-between gap-2">
-                            <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Run evidence</p>
+                            <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Board.RunEvidence</p>
                             @if (selectedTask.LatestRun is { } latestRun)
                             {
                                 <span class="font-mono text-[11px] text-[#94a3b8]" title="@latestRun.Id">run @ShortId(latestRun.Id)</span>
@@ -328,67 +328,67 @@ else
                         @if (selectedTask.LatestRun is null)
                         {
                             <div data-testid="no-run">
-                                <p class="mt-3 text-[14px] leading-6 text-[#94a3b8]">No run selected.</p>
-                                <p class="mt-1 text-[12px] leading-5 text-[#64748b]">This task has no persisted run yet. The panel only shows rows from the run history.</p>
+                                <p class="mt-3 text-[14px] leading-6 text-[#94a3b8]">@UiText.Board.NoRunSelected</p>
+                                <p class="mt-1 text-[12px] leading-5 text-[#64748b]">@UiText.Board.NoPersistedRun</p>
                             </div>
                         }
                         else if (_runDetail is { } detail)
                         {
                             <div data-testid="run-detail" data-run-id="@detail.Id">
                                 <div class="mt-2 flex items-center justify-between gap-2">
-                                    <p class="font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Attempt #@detail.Attempt</p>
+                                    <p class="font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Board.AttemptHash@detail.Attempt</p>
                                     <RunStatusPill Status="detail.Status" />
                                 </div>
                                 <p class="mt-2 font-mono text-[11px] leading-5 text-[#94a3b8]">
                                     @RunDisplay.Timestamp(detail.StartedAt) → @RunDisplay.Timestamp(detail.EndedAt) · @RunDisplay.Duration(detail.Duration) · @RunDisplay.Cost(detail.CostUsd)
                                 </p>
 
-                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Summary</h3>
+                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Common.Summary</h3>
                                 <p class="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 @(string.IsNullOrWhiteSpace(detail.Summary) ? "text-[#64748b]" : "text-[#cbd5e1]")">@RunDisplay.Text(detail.Summary)</p>
 
-                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Diff stat</h3>
+                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Common.DiffStat</h3>
                                 <pre class="mt-1 max-h-40 overflow-auto rounded-xl border border-[#334155] bg-black/30 p-2 font-mono text-[11px] leading-4 whitespace-pre-wrap text-[#cbd5e1]">@RunDisplay.Text(detail.DiffStat)</pre>
 
-                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Commit and branch</h3>
+                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Board.CommitAndBranch</h3>
                                 <dl class="mt-1 space-y-1.5">
                                     <div>
-                                        <dt class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">Commit</dt>
+                                        <dt class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Common.Commit</dt>
                                         <dd data-testid="run-commit" class="break-all font-mono text-[11px] text-[#cbd5e1]">@RunDisplay.Text(detail.CommitSha)</dd>
                                     </div>
                                     <div>
-                                        <dt class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">Branch</dt>
+                                        <dt class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Common.Branch</dt>
                                         <dd class="break-all font-mono text-[11px] text-[#cbd5e1]">@RunDisplay.Text(detail.BranchName)</dd>
                                     </div>
                                     <div>
-                                        <dt class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">Worktree</dt>
+                                        <dt class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Common.Worktree</dt>
                                         <dd class="break-all font-mono text-[11px] text-[#94a3b8]">@RunDisplay.Text(detail.WorktreePath)</dd>
                                     </div>
                                 </dl>
 
                                 <div class="mt-4 flex items-center justify-between gap-2">
-                                    <h3 class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Verify</h3>
+                                    <h3 class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Common.Verify</h3>
                                     <span data-testid="verify-exit"
                                           class="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] @ExitTone(detail.VerifyExitCode)">Exit @(detail.VerifyExitCode?.ToString(CultureInfo.InvariantCulture) ?? RunDisplay.Missing)</span>
                                 </div>
                                 <p class="mt-1 break-all font-mono text-[11px] text-[#cbd5e1]">@RunDisplay.Text(detail.VerifyCommand)</p>
                                 <p class="mt-0.5 font-mono text-[10px] text-[#64748b]">@RunDisplay.Milliseconds(detail.VerifyDurationMs)</p>
-                                <p class="mt-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">stdout</p>
+                                <p class="mt-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Board.Stdout</p>
                                 <pre class="mt-1 max-h-40 overflow-auto rounded-xl border border-[#334155] bg-black/30 p-2 font-mono text-[11px] leading-4 whitespace-pre-wrap text-[#cbd5e1]">@Excerpt(detail.VerifyStdout)</pre>
-                                <p class="mt-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">stderr</p>
+                                <p class="mt-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Board.Stderr</p>
                                 <pre class="mt-1 max-h-40 overflow-auto rounded-xl border border-[#334155] bg-black/30 p-2 font-mono text-[11px] leading-4 whitespace-pre-wrap text-[#cbd5e1]">@Excerpt(detail.VerifyStderr)</pre>
 
-                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Failure</h3>
+                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Common.Failure</h3>
                                 <p data-testid="run-failure" class="mt-1 break-words text-[12px] leading-5 @(string.IsNullOrWhiteSpace(detail.FailureReason) ? "text-[#64748b]" : "text-red-200/90")">@RunDisplay.Text(detail.FailureReason)</p>
 
-                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Feedback</h3>
+                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Common.Feedback</h3>
                                 <p class="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-[#cbd5e1]">@RunDisplay.Text(detail.Feedback)</p>
 
                                 <ReviewPanel Detail="detail" OnDecided="OnReviewDecidedAsync" />
 
-                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Timeline</h3>
+                                <h3 class="mt-4 font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Common.Timeline</h3>
                                 @if (detail.Events.Count == 0)
                                 {
-                                    <p data-testid="run-events-empty" class="mt-1 text-[12px] leading-5 text-[#64748b]">No run events recorded.</p>
+                                    <p data-testid="run-events-empty" class="mt-1 text-[12px] leading-5 text-[#64748b]">@UiText.Board.NoRunEvents</p>
                                 }
                                 else
                                 {
@@ -412,7 +412,7 @@ else
                         }
                         else
                         {
-                            <p class="mt-3 text-[14px] text-[#94a3b8]">Loading run evidence…</p>
+                            <p class="mt-3 text-[14px] text-[#94a3b8]">@UiText.Board.LoadingRunEvidence</p>
                         }
                     </div>
                 }
@@ -430,23 +430,23 @@ else
                             <StatusPill State="selectedAgent.State" />
                         </div>
                         <div class="mt-4 rounded-2xl border border-[#334155] bg-[#172033] p-4">
-                            <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">Current task</p>
-                            <p class="mt-1 text-[14px] leading-5 text-white">@(selectedAgent.CurrentTask ?? "Waiting for work")</p>
-                            <p class="mt-2 font-mono text-[11px] text-[#94a3b8]">Desk @(selectedAgent.DeskIndex + 1) · $@selectedAgent.CostToday.ToString("0.00", CultureInfo.InvariantCulture) today</p>
+                            <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Board.CurrentTask</p>
+                            <p class="mt-1 text-[14px] leading-5 text-white">@(selectedAgent.CurrentTask ?? UiText.Board.WaitingForWork)</p>
+                            <p class="mt-2 font-mono text-[11px] text-[#94a3b8]">@string.Format(CultureInfo.CurrentCulture, UiText.Board.DeskToday, selectedAgent.DeskIndex + 1, selectedAgent.CostToday.ToString("0.00", CultureInfo.InvariantCulture))</p>
                         </div>
                     </div>
                     <div class="p-5" data-testid="agent-run-panel">
-                        <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Run evidence</p>
-                        <p data-testid="no-run-selected" class="mt-3 text-[14px] leading-6 text-[#94a3b8]">No run selected.</p>
+                        <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Board.RunEvidence</p>
+                        <p data-testid="no-run-selected" class="mt-3 text-[14px] leading-6 text-[#94a3b8]">@UiText.Board.NoRunSelected</p>
                         <p class="mt-1 text-[12px] leading-5 text-[#64748b]">
-                            Select a task card to see its latest persisted run. The full history is on
-                            <a href="/runs" class="text-[#94a3b8] underline decoration-[#334155] transition hover:text-white">Runs</a>.
+                            @UiText.Board.SelectHint
+                            <a href="/runs" class="text-[#94a3b8] underline decoration-[#334155] transition hover:text-white">@UiText.Nav.Runs</a>.
                         </p>
                     </div>
                 }
                 else
                 {
-                    <div class="flex flex-1 items-center justify-center p-6 text-center text-[14px] text-[#94a3b8]">Select an agent or a task to inspect persisted state.</div>
+                    <div class="flex flex-1 items-center justify-center p-6 text-center text-[14px] text-[#94a3b8]">@UiText.Board.SelectAgentOrTask</div>
                 }
             </aside>
             }
@@ -468,18 +468,18 @@ else
                      @onclick:stopPropagation>
                     <div class="flex items-start justify-between gap-3">
                         <div>
-                            <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">New request</p>
-                            <h2 id="new-task-title" class="mt-1 text-[18px] font-semibold text-white">Talk to Aria</h2>
-                            <p class="mt-1 text-[12px] leading-5 text-[#94a3b8]">Describe the feature in one message. Aria will read it, split it into tasks for the right specialists, and keep the steps under one goal.</p>
+                            <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">@UiText.Board.NewRequest</p>
+                            <h2 id="new-task-title" class="mt-1 text-[18px] font-semibold text-white">@UiText.Board.TalkToAria</h2>
+                            <p class="mt-1 text-[12px] leading-5 text-[#94a3b8]">@UiText.Board.IntakeDescription</p>
                         </div>
-                        <button type="button" class="rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTaskAsync">Close</button>
+                        <button type="button" class="rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTaskAsync">@UiText.Common.Close</button>
                     </div>
 
                     <div id="intake-composer" class="mt-4 rounded-2xl border border-[#334155] bg-[#0b1120]">
                         <textarea data-testid="new-task-message"
                                   rows="6"
                                   class="w-full resize-none rounded-t-2xl border-0 bg-transparent px-3 py-3 text-[13px] leading-6 text-[#e2e8f0] outline-none placeholder:text-[#64748b]"
-                                  placeholder="What should we build? Add screenshots, files or context…"
+                                  placeholder="@UiText.Board.ComposerPlaceholder"
                                   @bind="_intakeText"
                                   @bind:event="oninput"></textarea>
 
@@ -495,10 +495,10 @@ else
                                         }
                                         else
                                         {
-                                            <span class="grid h-10 w-10 place-items-center rounded-lg bg-[#0b1120] font-mono text-[9px] uppercase text-[#94a3b8]">FILE</span>
+                                            <span class="grid h-10 w-10 place-items-center rounded-lg bg-[#0b1120] font-mono text-[9px] uppercase text-[#94a3b8]">@UiText.Board.File</span>
                                         }
                                         <span class="max-w-[220px] truncate text-[11px] text-[#cbd5e1]">@attachment.FileName</span>
-                                        <button type="button" class="rounded-md px-1 text-[13px] text-[#94a3b8] hover:text-white" aria-label="Remove @attachment.FileName" @onclick="() => RemoveIntakeAttachment(attachment)">×</button>
+                                        <button type="button" class="rounded-md px-1 text-[13px] text-[#94a3b8] hover:text-white" aria-label="@string.Format(CultureInfo.CurrentCulture, UiText.Intake.RemoveAttachmentAria, attachment.FileName)" @onclick="() => RemoveIntakeAttachment(attachment)">×</button>
                                     </div>
                                 }
                             </div>
@@ -506,28 +506,28 @@ else
 
                         <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[#334155] p-2">
                             <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">
-                                + Attach
+                                @UiText.Board.Attach
                                 <InputFile OnChange="OnFilesSelectedAsync"
                                            multiple
                                            class="hidden"
                                            accept="image/*,.pdf,.txt,.md,.json,.log,.zip,.csv" />
                             </label>
-                            <span data-testid="intake-paste-hint" class="text-[10px] leading-4 text-[#64748b]">Paste images or files with Ctrl+V</span>
-                            <span class="ml-auto font-mono text-[10px] text-[#64748b]">@_intakeAttachments.Count/@TaskIntakeService.MaxAttachments · max @(TaskIntakeService.MaxTotalAttachmentBytes / (1024 * 1024)) MB</span>
+                            <span data-testid="intake-paste-hint" class="text-[10px] leading-4 text-[#64748b]">@UiText.Board.PasteHint</span>
+                            <span class="ml-auto font-mono text-[10px] text-[#64748b]">@string.Format(CultureInfo.CurrentCulture, UiText.Board.AttachmentCounter, _intakeAttachments.Count, TaskIntakeService.MaxAttachments, TaskIntakeService.MaxTotalAttachmentBytes / (1024 * 1024))</span>
                         </div>
                     </div>
 
                     <div class="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2" data-testid="new-task-budget-row">
-                        <label for="new-task-budget" class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Task budget (USD)</label>
+                        <label for="new-task-budget" class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Board.TaskBudget</label>
                         <input id="new-task-budget"
                                data-testid="new-task-budget"
                                type="number"
                                min="0"
                                step="0.01"
-                               placeholder="No per-task cap"
+                               placeholder="@UiText.Board.NoPerTaskCap"
                                class="w-36 rounded-lg border border-[#334155] bg-[#0b1120] px-2 py-1 font-mono text-[11px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60"
                                @bind="_intakeBudget" />
-                        <span class="text-[10px] leading-4 text-[#64748b]">Blank leaves the task uncapped; 0 means no spend.</span>
+                        <span class="text-[10px] leading-4 text-[#64748b]">@UiText.Board.BudgetHint</span>
                     </div>
 
                     @if (_taskError is not null)
@@ -536,14 +536,14 @@ else
                     }
 
                     <div class="mt-4 flex items-center justify-between gap-3">
-                        <p class="text-[11px] leading-4 text-[#64748b]">The goal gets its own planning run; every child task gets a worktree, reviewer and merge.</p>
+                        <p class="text-[11px] leading-4 text-[#64748b]">@UiText.Board.GoalPlanningHint</p>
                         <div class="flex shrink-0 items-center gap-2">
-                            <button type="button" class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTaskAsync">Cancel</button>
+                            <button type="button" class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:text-white" @onclick="CloseNewTaskAsync">@UiText.Common.Cancel</button>
                             <button type="button"
                                     data-testid="new-task-send"
                                     disabled="@_intakeBusy"
                                     class="rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/70 disabled:opacity-40"
-                                    @onclick="SendIntakeAsync">Send to Aria</button>
+                                    @onclick="SendIntakeAsync">@UiText.Board.SendToAria</button>
                         </div>
                     </div>
                 </div>
@@ -563,16 +563,16 @@ else
         else if (_showHire && _hireLoading)
         {
             <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm" data-testid="hire-loading">
-                <p class="rounded-2xl border border-[#334155] bg-[#111827] px-4 py-3 font-mono text-[11px] uppercase tracking-[0.16em] text-slate-300">Preparing the recruiting desk…</p>
+                <p class="rounded-2xl border border-[#334155] bg-[#111827] px-4 py-3 font-mono text-[11px] uppercase tracking-[0.16em] text-slate-300">@UiText.Hire.Preparing</p>
             </div>
         }
         else if (_showHire && _hireSettings is null)
         {
             <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm" data-testid="hire-load-error">
                 <div class="w-full max-w-md rounded-2xl border border-[#334155] bg-[#111827] p-4">
-                    <p class="text-[14px] font-semibold text-white">The recruiting desk could not open.</p>
-                    <p role="alert" class="mt-1 text-[12px] leading-5 text-amber-200">@(_hireError ?? "The roster could not be read.")</p>
-                    <button type="button" class="mt-3 rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-slate-300" @onclick="CloseHireAsync">Close</button>
+                    <p class="text-[14px] font-semibold text-white">@UiText.Hire.CouldNotOpen</p>
+                    <p role="alert" class="mt-1 text-[12px] leading-5 text-amber-200">@(_hireError ?? UiText.Board.RosterCouldNotBeRead)</p>
+                    <button type="button" class="mt-3 rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-slate-300" @onclick="CloseHireAsync">@UiText.Common.Close</button>
                 </div>
             </div>
         }
@@ -657,6 +657,13 @@ else
 
     private DashboardSnapshot Snapshot => _snapshot!;
 
+    private string PageTitleText => _view switch
+    {
+        "office" => "AgentAtrium — " + UiText.Nav.Office,
+        "desk" => "AgentAtrium — " + UiText.Office.DeskCloseUp,
+        _ => UiText.Board.PageTitle
+    };
+
     private AgentCard? SelectedAgent =>
         _snapshot?.Agents.FirstOrDefault(a => a.Id == _selectedAgentId);
 
@@ -699,33 +706,35 @@ else
 
     private string LiveText => _refreshError is not null
         ? _lastGoodAt is { } pausedAt
-            ? $"Paused · last update {FormatTime(pausedAt)}"
-            : "Paused · no successful read"
+            ? string.Format(CultureInfo.CurrentCulture, UiText.Board.PausedLastUpdate, FormatTime(pausedAt))
+            : UiText.Board.PausedNoRead
         : _snapshot is null
-            ? "No snapshot yet"
+            ? UiText.Board.NoSnapshot
             : _lastGoodAt is { } liveAt
-                ? $"Live · updated {FormatTime(liveAt)}"
-                : "Waiting for the first read";
+                ? string.Format(CultureInfo.CurrentCulture, UiText.Board.LiveUpdated, FormatTime(liveAt))
+                : UiText.Board.WaitingForFirstRead;
 
-    private string LiveTitle => _refreshError ?? "The board re-reads Postgres on the refresh interval.";
+    private string LiveTitle => _refreshError ?? UiText.Board.ReReadsPostgres;
 
     private bool EmptyIsError => _initialError is not null;
 
-    private string EmptyMessage => _initialError
-        ?? "The database answered but has no project to draw. A fresh database is seeded on startup; if the project is gone, add one and the board will pick it up on the next refresh.";
+    private string EmptyMessage => _initialError ?? UiText.Board.EmptyBoardMessage;
 
     private string RefreshHint => RefreshInterval > TimeSpan.Zero
-        ? $"Retrying every {RefreshInterval.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture)} s."
-        : "Automatic refresh is disabled; reload to retry.";
+        ? string.Format(
+            CultureInfo.CurrentCulture,
+            UiText.Board.RetryingEvery,
+            RefreshInterval.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture))
+        : UiText.Board.RefreshDisabled;
 
     private IReadOnlyList<Stat> Stats => _snapshot is null
         ? []
         : new[]
         {
-            new Stat("Active agents", ActiveAgents.ToString(), "thinking or working"),
-            new Stat("In flight", InFlight.ToString(), "running + review"),
-            new Stat("Needs you", NeedsYou.ToString(), "review or blocked"),
-            new Stat("Spend today", $"${SpendToday:0.00}", "sum of agent cost today")
+            new Stat(UiText.Board.ActiveAgents, ActiveAgents.ToString(), UiText.Board.ActiveAgentsHint),
+            new Stat(UiText.Board.InFlight, InFlight.ToString(), UiText.Board.InFlightHint),
+            new Stat(UiText.Board.NeedsYou, NeedsYou.ToString(), UiText.Board.NeedsYouHint),
+            new Stat(UiText.Board.SpendToday, $"${SpendToday:0.00}", UiText.Board.SpendTodayHint)
         };
 
     /// <summary>
@@ -961,7 +970,7 @@ else
             _runDetail = detail;
             if (detail is null)
             {
-                _runDetailError = "The latest run is no longer in the database.";
+                _runDetailError = UiText.Messages.LatestRunNotFound;
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -975,7 +984,7 @@ else
             }
 
             _runDetail = null;
-            _runDetailError = $"Could not load the run evidence: {Describe(ex)}";
+            _runDetailError = string.Format(CultureInfo.CurrentCulture, UiText.Messages.RunEvidenceFailed, Describe(ex));
 
             // The failure may be transient; forgetting the id lets the next refresh retry the
             // same run instead of pinning the panel to the error forever.
@@ -1063,7 +1072,7 @@ else
 
         if (Snapshot.ProjectId is not { } projectId)
         {
-            _priorityError = "Priority cannot be saved because the board has no project.";
+            _priorityError = UiText.Messages.PriorityNoProject;
             return;
         }
 
@@ -1081,7 +1090,7 @@ else
 
             if (!result.Succeeded)
             {
-                _priorityError = result.Error ?? "Priority wasn't saved. Try again.";
+                _priorityError = result.Error ?? UiText.Messages.PriorityNotSaved;
             }
 
             // The persisted snapshot is authoritative, on success and on rejection alike. The
@@ -1090,14 +1099,15 @@ else
 
             if (result.Succeeded)
             {
+                var priority = result.CurrentPriority ?? request.Priority;
                 _taskMessage = _refreshError is null
-                    ? $"Priority set to P{result.CurrentPriority ?? request.Priority}. The board was re-read."
-                    : $"Priority set to P{result.CurrentPriority ?? request.Priority}. The board could not be re-read.";
+                    ? string.Format(CultureInfo.CurrentCulture, UiText.Messages.PrioritySet, priority)
+                    : string.Format(CultureInfo.CurrentCulture, UiText.Messages.PrioritySetNoRead, priority);
             }
         }
         catch (Exception ex)
         {
-            _priorityError = $"Priority wasn't saved: {Describe(ex)}";
+            _priorityError = string.Format(CultureInfo.CurrentCulture, UiText.Messages.PriorityFailed, Describe(ex));
         }
         finally
         {
@@ -1189,7 +1199,7 @@ else
                 .ThenBy(task => task.CreatedAt)
                 .ToArray();
 
-    private string BoardEmptyText => IsBoardTab("active") ? "No active tasks." : "Nothing has shipped yet.";
+    private string BoardEmptyText => IsBoardTab("active") ? UiText.Board.EmptyActive : UiText.Board.EmptyDone;
 
     private bool IsBoardTab(string tab) => string.Equals(_boardTab, tab, StringComparison.Ordinal);
 
@@ -1198,7 +1208,7 @@ else
         task.ChildTaskCount > 0 && task.ChildTasksDone < task.ChildTaskCount;
 
     private static string DisplayStatus(TaskCard task) =>
-        IsIncompleteGoal(task) ? "Delegated" : task.Status.ToString();
+        IsIncompleteGoal(task) ? UiText.Status.Delegated : UiText.Status.TaskLabel(task.Status);
 
     private static int StatusRank(WorkItemStatus status) => status switch
     {
@@ -1305,7 +1315,7 @@ else
         }
         catch (Exception)
         {
-            _hireError = "The roster could not be read. Close and try again.";
+            _hireError = UiText.Hire.CouldNotRead;
         }
         finally
         {
@@ -1344,7 +1354,7 @@ else
             var result = await settings.HireAgentAsync(projectId, input);
             if (!result.Succeeded)
             {
-                _hireError = result.Error ?? "The hire was not saved.";
+                _hireError = result.Error ?? UiText.Hire.NotSaved;
                 return;
             }
 
@@ -1352,12 +1362,16 @@ else
                 string.Equals(agent.DisplayName, input.DisplayName.Trim(), StringComparison.OrdinalIgnoreCase));
             _hireSettings = result.Settings;
             _showHire = false;
-            _hireMessage = $"{input.DisplayName.Trim()} joined as {hired?.RoleName ?? "an agent"}. That role's capacity grew by one.";
+            _hireMessage = string.Format(
+                CultureInfo.CurrentCulture,
+                UiText.Hire.Joined,
+                input.DisplayName.Trim(),
+                UiText.Roles.Display(hired?.RoleName));
             await RefreshAsync();
         }
         catch (Exception)
         {
-            _hireError = "The hire could not be saved. Try again.";
+            _hireError = UiText.Hire.SaveFailed;
         }
         finally
         {
@@ -1656,7 +1670,7 @@ else
         }
         catch (Exception)
         {
-            _taskError = "The selected file could not be read.";
+            _taskError = UiText.Intake.FileReadFailed;
         }
     }
 
@@ -1689,7 +1703,7 @@ else
             }
             catch (FormatException)
             {
-                _taskError = "The pasted file could not be read.";
+                _taskError = UiText.Intake.PasteReadFailed;
                 continue;
             }
 
@@ -1726,14 +1740,14 @@ else
     {
         if (_intakeAttachments.Count >= TaskIntakeService.MaxAttachments)
         {
-            _taskError = $"At most {TaskIntakeService.MaxAttachments} attachments are allowed.";
+            _taskError = string.Format(CultureInfo.CurrentCulture, UiText.Intake.MaxAttachments, TaskIntakeService.MaxAttachments);
             return IntakeAttachmentAdmission.Stop;
         }
 
         var perFileMegabytes = TaskIntakeService.MaxAttachmentBytes / (1024 * 1024);
         if (size > TaskIntakeService.MaxAttachmentBytes)
         {
-            _taskError = $"{fileName} is larger than the {perFileMegabytes} MB limit.";
+            _taskError = string.Format(CultureInfo.CurrentCulture, UiText.Intake.FileTooLarge, fileName, perFileMegabytes);
             return IntakeAttachmentAdmission.Skip;
         }
 
@@ -1741,7 +1755,7 @@ else
         if (total > TaskIntakeService.MaxTotalAttachmentBytes)
         {
             var totalMegabytes = TaskIntakeService.MaxTotalAttachmentBytes / (1024 * 1024);
-            _taskError = $"Attachments exceed the {totalMegabytes} MB total limit.";
+            _taskError = string.Format(CultureInfo.CurrentCulture, UiText.Intake.TotalTooLarge, totalMegabytes);
             return IntakeAttachmentAdmission.Stop;
         }
 
@@ -1766,7 +1780,7 @@ else
         if (Snapshot.ProjectId is not { } projectId)
         {
             _intakeBusy = false;
-            _taskError = "The board has no persisted project.";
+            _taskError = UiText.Intake.NoProject;
             return;
         }
 
@@ -1774,7 +1788,7 @@ else
         {
             if (_intakeBudget is < 0m)
             {
-                _taskError = "The task budget must be zero or greater; leave it blank for no per-task cap.";
+                _taskError = UiText.Intake.NegativeBudget;
                 return;
             }
 
@@ -1790,13 +1804,13 @@ else
             }
 
             _showNewTask = false;
-            _taskMessage = "Sent to Aria · the orchestrator is planning the tasks.";
+            _taskMessage = UiText.Intake.Sent;
             await ReleaseIntakePasteAsync();
             await RefreshAsync();
         }
         catch (Exception)
         {
-            _taskError = "The request could not be saved to the database.";
+            _taskError = UiText.Intake.SaveFailed;
         }
         finally
         {
@@ -1826,18 +1840,18 @@ else
             var result = await TaskRetry.RetryBlockedAsync(task.Id);
             if (!result.Succeeded)
             {
-                _boardError = result.Error ?? "The task could not be retried.";
+                _boardError = result.Error ?? UiText.Messages.TaskRetryFailed;
                 return;
             }
 
             _taskMessage = result.LoopRestarted
-                ? $"Retrying \"{task.Title}\" · the task is back in the ready queue and the project loop restarted."
-                : $"Retrying \"{task.Title}\" · the task is back in the ready queue.";
+                ? string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskRetriedLoop, task.Title)
+                : string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskRetried, task.Title);
             await RefreshAsync();
         }
         catch (Exception ex)
         {
-            _boardError = $"The task could not be retried: {Describe(ex)}";
+            _boardError = string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskRetryFailedDetail, Describe(ex));
         }
         finally
         {

@@ -68,6 +68,25 @@ public sealed class ReviewPromptRendererTests
         Assert.Throws<ArgumentOutOfRangeException>(() => ReviewPromptRenderer.Render(input));
     }
 
+    [Fact]
+    public void Render_CzechOutputLanguage_CarriesTheCzechDirective()
+    {
+        var prompt = ReviewPromptRenderer.Render(Input() with { OutputLanguage = "cs" });
+
+        Assert.Contains("## Output language", prompt);
+        Assert.Contains("in Czech (čeština)", prompt);
+        Assert.Contains("review summary", prompt);
+    }
+
+    [Fact]
+    public void Render_EnglishOutputLanguage_CarriesTheEnglishDirective()
+    {
+        var prompt = ReviewPromptRenderer.Render(Input() with { OutputLanguage = "en" });
+
+        Assert.Contains("## Output language", prompt);
+        Assert.Contains("in English.", prompt);
+    }
+
     private static string Render() => ReviewPromptRenderer.Render(Input());
 
     private static ReviewPromptInput Input() => new()

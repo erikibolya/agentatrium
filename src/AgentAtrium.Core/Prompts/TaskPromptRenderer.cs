@@ -56,6 +56,8 @@ public static class TaskPromptRenderer
         Add(lines, OrPlaceholder(input.AcceptanceCriteria, "(not provided)"));
         Add(lines);
 
+        AddOutputLanguage(lines, input.OutputLanguage);
+
         if (input.Attempt > 1)
         {
             AddPreviousAttempt(lines, input);
@@ -70,6 +72,20 @@ public static class TaskPromptRenderer
         AddConstraints(lines, worktree);
 
         return string.Join("\n", lines);
+    }
+
+    private static void AddOutputLanguage(List<string> lines, string? language)
+    {
+        var directive = PromptOutputLanguage.Directive(language);
+        if (directive.Length == 0)
+        {
+            return;
+        }
+
+        Add(lines, "## Output language");
+        Add(lines);
+        Add(lines, directive);
+        Add(lines);
     }
 
     private static void AddPreviousAttempt(List<string> lines, TaskPromptInput input)

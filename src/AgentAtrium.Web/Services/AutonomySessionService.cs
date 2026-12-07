@@ -1,8 +1,9 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
+using AgentAtrium.Web.Localization;
 
 namespace AgentAtrium.Web.Services;
 
@@ -80,7 +81,7 @@ public sealed class AutonomySessionService(
         if (errors.Count > 0)
         {
             return AutonomyActionResult.Failure(
-                "Check the highlighted fields and try again.",
+                UiText.Messages.AutonomyFields,
                 errors,
                 input.ProjectId is { } projectId ? await GetBoardAsync(projectId, cancellationToken) : null);
         }
@@ -131,8 +132,8 @@ public sealed class AutonomySessionService(
         if (recurrence == AutonomyRecurrence.OneOff && duration is < 1 or > 480)
         {
             return AutonomyActionResult.Failure(
-                "A one-off session must be between 1 and 480 minutes.",
-                [new AutonomyFieldError("end", "A one-off session must be between 1 and 480 minutes.")],
+                UiText.Messages.AutonomyOneOffDuration,
+                [new AutonomyFieldError("end", UiText.Messages.AutonomyOneOffDuration)],
                 input.ProjectId is { } durationProjectId
                     ? await GetBoardAsync(durationProjectId, cancellationToken)
                     : null);
@@ -167,17 +168,17 @@ public sealed class AutonomySessionService(
                 ? result.Issues
                     .Select(issue => new AutonomyFieldError(issue.Field, issue.Message))
                     .ToArray()
-                : [new AutonomyFieldError("project", result.Message ?? "Autonomy was not started.")];
+                : [new AutonomyFieldError("project", result.Message ?? UiText.Messages.AutonomyNotStarted)];
 
             return AutonomyActionResult.Failure(
-                result.Message ?? "Autonomy was not started.",
+                result.Message ?? UiText.Messages.AutonomyNotStarted,
                 issues,
                 board);
         }
 
         var message = result.Session is null
-            ? $"Schedule saved. The first session starts at {startLocal:yyyy-MM-dd HH:mm}."
-            : "Autonomy session started.";
+            ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.ScheduleSaved, startLocal.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture))
+            : UiText.Messages.AutonomyStarted;
 
         Changed?.Invoke();
         return AutonomyActionResult.Success(board!, result.Session?.Id, message);
@@ -196,13 +197,13 @@ public sealed class AutonomySessionService(
         if (!result.Succeeded)
         {
             return AutonomyActionResult.Failure(
-                result.Message ?? "Autonomy was not stopped.",
-                [new AutonomyFieldError("project", result.Message ?? "Autonomy was not stopped.")],
+                result.Message ?? UiText.Messages.AutonomyNotStopped,
+                [new AutonomyFieldError("project", result.Message ?? UiText.Messages.AutonomyNotStopped)],
                 board);
         }
 
         Changed?.Invoke();
-        return AutonomyActionResult.Success(board!, null, "Autonomy session stopped.");
+        return AutonomyActionResult.Success(board!, null, UiText.Messages.AutonomyStopped);
     }
 
     /// <summary>Reads one persisted session for the report page, or null when the id is unknown.</summary>
@@ -319,48 +320,48 @@ public sealed class AutonomySessionService(
 
         if (input.ProjectId is null || input.ProjectId == Guid.Empty)
         {
-            errors.Add(new AutonomyFieldError("project", "Choose a project."));
+            errors.Add(new AutonomyFieldError("project", UiText.Messages.ChooseProject));
         }
 
         if (input.Start is null)
         {
-            errors.Add(new AutonomyFieldError("start", "Enter a start time."));
+            errors.Add(new AutonomyFieldError("start", UiText.Messages.EnterStart));
         }
 
         if (input.End is null)
         {
-            errors.Add(new AutonomyFieldError("end", "Enter an end time."));
+            errors.Add(new AutonomyFieldError("end", UiText.Messages.EnterEnd));
         }
 
         if (input.Start is { } start && input.End is { } end && end <= start)
         {
-            errors.Add(new AutonomyFieldError("end", "End must be after start."));
+            errors.Add(new AutonomyFieldError("end", UiText.Messages.EndAfterStart));
         }
 
         if (string.IsNullOrWhiteSpace(input.Cadence))
         {
-            errors.Add(new AutonomyFieldError("cadence", "Choose a cadence."));
+            errors.Add(new AutonomyFieldError("cadence", UiText.Messages.ChooseCadence));
         }
         else
         {
             var (recurrence, interval, days) = ParseCadence(input.Cadence, input.Start ?? DateTime.Now);
             if (recurrence == (AutonomyRecurrence)(-1))
             {
-                errors.Add(new AutonomyFieldError("cadence", "Choose a supported cadence."));
+                errors.Add(new AutonomyFieldError("cadence", UiText.Messages.ChooseSupportedCadence));
             }
             else if (recurrence == AutonomyRecurrence.Interval && interval is null)
             {
-                errors.Add(new AutonomyFieldError("cadence", "Choose a supported cadence."));
+                errors.Add(new AutonomyFieldError("cadence", UiText.Messages.ChooseSupportedCadence));
             }
             else if (recurrence == AutonomyRecurrence.Weekly && days == AutonomyWeekday.None)
             {
-                errors.Add(new AutonomyFieldError("cadence", "A weekly schedule needs at least one weekday."));
+                errors.Add(new AutonomyFieldError("cadence", UiText.Messages.WeeklyNeedsDay));
             }
         }
 
         if (string.IsNullOrWhiteSpace(input.TimeZoneId))
         {
-            errors.Add(new AutonomyFieldError("timezone", "Choose an IANA timezone."));
+            errors.Add(new AutonomyFieldError("timezone", UiText.Messages.ChooseTimeZone));
         }
         else
         {
@@ -370,30 +371,30 @@ public sealed class AutonomySessionService(
             }
             catch (Exception exception) when (exception is TimeZoneNotFoundException or InvalidTimeZoneException)
             {
-                errors.Add(new AutonomyFieldError("timezone", $"Unknown timezone '{input.TimeZoneId}'."));
+                errors.Add(new AutonomyFieldError("timezone", string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.UnknownTimeZone, input.TimeZoneId)));
             }
         }
 
         if (input.BudgetCapUsd is null)
         {
-            errors.Add(new AutonomyFieldError("budgetCap", "Enter a budget cap."));
+            errors.Add(new AutonomyFieldError("budgetCap", UiText.Messages.EnterBudgetCap));
         }
         else if (!AutonomyScheduleLimits.IsValidBudgetCap(input.BudgetCapUsd.Value))
         {
             errors.Add(new AutonomyFieldError(
                 "budgetCap",
-                $"Budget cap must be between ${AutonomyScheduleLimits.MinBudgetCapUsd:0.00} and ${AutonomyScheduleLimits.MaxBudgetCapUsd:0.00}."));
+                string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.BudgetCapRange, AutonomyScheduleLimits.MinBudgetCapUsd, AutonomyScheduleLimits.MaxBudgetCapUsd)));
         }
 
         if (input.MaxProposals is null)
         {
-            errors.Add(new AutonomyFieldError("maxProposals", "Enter the maximum proposals."));
+            errors.Add(new AutonomyFieldError("maxProposals", UiText.Messages.EnterMaxProposals));
         }
         else if (!AutonomyScheduleLimits.IsValidMaxProposals(input.MaxProposals.Value))
         {
             errors.Add(new AutonomyFieldError(
                 "maxProposals",
-                $"Max proposals must be between {AutonomyScheduleLimits.MinMaxProposals} and {AutonomyScheduleLimits.MaxMaxProposals}."));
+                string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.MaxProposalsRange, AutonomyScheduleLimits.MinMaxProposals, AutonomyScheduleLimits.MaxMaxProposals)));
         }
 
         return errors;

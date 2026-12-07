@@ -60,6 +60,9 @@ public static class DependencyInjection
             provider.GetRequiredService<TimeProvider>(),
             maxInfrastructureFailures));
         services.AddSingleton<MaintenanceDrainStore>();
+        services.AddSingleton<LanguageSettingStore>();
+        services.TryAddSingleton<AgentAtrium.Core.Localization.ILanguageSettingSource>(
+            provider => provider.GetRequiredService<LanguageSettingStore>());
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
         services.AddSingleton<IRunEventSink, RunEventStore>();
         services.Configure<ReviewEvidenceOptions>(configuration.GetSection(ReviewEvidenceOptions.SectionName));

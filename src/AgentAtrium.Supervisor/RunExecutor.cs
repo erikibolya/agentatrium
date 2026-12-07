@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using AgentAtrium.Core.Delegation;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Localization;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Prompts;
@@ -65,7 +66,8 @@ public sealed class RunExecutor(
     IWorkerPathMapper workerPaths,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
-    ILogger<RunExecutor> logger) : IRunExecutor
+    ILogger<RunExecutor> logger,
+    ILanguageSettingSource? language = null) : IRunExecutor
 {
     internal const int FeedbackCapBytes = 4 * 1024;
     internal const int VerifyStreamCapBytes = 64 * 1024;
@@ -196,7 +198,7 @@ public sealed class RunExecutor(
         var promptWorktree = await workerPaths.MapAsync(run.WorkerId, handle.Path, cancellationToken);
         var promptRepository = await workerPaths.MapAsync(run.WorkerId, project.RepoPath, cancellationToken);
         var promptEvidence = await workerPaths.MapAsync(run.WorkerId, evidencePath, cancellationToken);
-        var prompt = RenderPrompt(
+        var prompt = await RenderPromptAsync(
             project,
             claim.Task,
             promptWorktree,
@@ -204,7 +206,8 @@ public sealed class RunExecutor(
             claim.Attempt,
             previous,
             previousReview,
-            promptEvidence);
+            promptEvidence,
+            cancellationToken);
         if (prompt.Error is not null)
         {
             return await FailAsync(execution,
@@ -1557,7 +1560,7 @@ public sealed class RunExecutor(
         return new WorktreeResult(handle, null);
     }
 
-    private static PromptResult RenderPrompt(
+    private async Task<PromptResult> RenderPromptAsync(
         Project project,
         TaskItem task,
         string worktreePath,
@@ -1565,8 +1568,22 @@ public sealed class RunExecutor(
         int attempt,
         Run? previous,
         string? previousReviewFeedback,
-        string evidencePath)
+        string evidencePath,
+        CancellationToken cancellationToken)
     {
+        string? outputLanguage = null;
+        try
+        {
+            outputLanguage = await (language ?? EnglishLanguageSettingSource.Instance)
+                .GetLanguageAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                ex,
+                "The persisted output language could not be read; the builder prompt falls back to English.");
+        }
+
         try
         {
             var text = TaskPromptRenderer.Render(new TaskPromptInput
@@ -1587,7 +1604,8 @@ public sealed class RunExecutor(
                 PreviousFeedback = previousReviewFeedback ?? previous?.Feedback,
                 AutonomyRules = task.AutonomySessionId is null
                     ? null
-                    : AutonomyPrompt.Rules
+                    : AutonomyPrompt.Rules,
+                OutputLanguage = outputLanguage
             });
 
             return new PromptResult(text, null);

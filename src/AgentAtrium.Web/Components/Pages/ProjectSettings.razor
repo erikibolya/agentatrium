@@ -1,4 +1,4 @@
-@page "/settings"
+﻿@page "/settings"
 @page "/settings/{ProjectId:guid}"
 @using AgentAtrium.Core.Domain
 @using AgentAtrium.Web.Components.Projects
@@ -8,7 +8,7 @@
 @inject NavigationManager Navigation
 @inject ILogger<ProjectSettings> Logger
 
-<PageTitle>AgentAtrium — Settings</PageTitle>
+<PageTitle>@UiText.Settings.PageTitle</PageTitle>
 
 <div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased" data-testid="project-settings-page">
     <div inert="@(_dialogOpen ? "true" : null)">
@@ -17,7 +17,7 @@
             <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
             <div>
                 <p class="font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
-                <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Project settings</p>
+                <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Settings.Heading</p>
             </div>
         </a>
         <div class="order-3 w-full md:order-none md:w-auto">
@@ -25,7 +25,7 @@
         </div>
         <div class="flex items-center gap-2">
             <ProjectSwitcher ProjectId="@(_settings is { IsArchived: true } ? null : _settings?.ProjectId)" RefreshToken="@_directoryVersion" />
-            <a href="/" class="hidden rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">Back to board</a>
+            <a href="/" class="hidden rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">@UiText.Settings.BackToBoard</a>
         </div>
     </header>
 
@@ -33,7 +33,7 @@
         @if (_settings is null)
         {
             <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-6">
-                <p class="text-sm text-slate-400">No project is persisted yet. Settings are available after the first project exists.</p>
+                <p class="text-sm text-slate-400">@UiText.Settings.NoProject</p>
             </section>
         }
         else
@@ -51,12 +51,12 @@
             {
                 <section data-testid="project-archived-banner"
                          class="mb-4 rounded-3xl border border-amber-300/25 bg-amber-300/[0.06] p-4 lg:p-5">
-                    <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-200/80">Archived project</p>
+                    <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-200/80">@UiText.Settings.ArchivedProject</p>
                     <p class="mt-1 text-sm text-amber-100">
-                        Archived project. This is read-only history. Restore the project to run work again.
+                        @UiText.Settings.ArchivedBanner
                     </p>
                     <p data-testid="project-readonly-history" class="mt-2 text-[11px] text-amber-200/80">
-                        The loop is stopped and all controls are read-only while this project is archived.
+                        @UiText.Settings.ArchivedReadOnly
                     </p>
                 </section>
             }
@@ -65,70 +65,70 @@
             <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300/80">Project</p>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300/80">@UiText.Settings.Project</p>
                         <h1 class="mt-2 text-2xl font-semibold text-white">@_settings.Name</h1>
                         <p class="mt-1 max-w-2xl text-sm leading-6 text-slate-400">
-                            Everything on this page is persisted in PostgreSQL. The model on an agent overrides the role model for this project only.
+                            @UiText.Settings.PersistedHint
                         </p>
                     </div>
-                    <span class="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 font-mono text-[9px] uppercase tracking-[0.16em] text-slate-400">@_settings.ReviewMode review</span>
+                    <span class="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 font-mono text-[9px] uppercase tracking-[0.16em] text-slate-400">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.ReviewModeSuffix, _settings.ReviewMode == ReviewMode.Human ? UiText.Settings.HumanReview : UiText.Settings.AutonomousReview)</span>
                 </div>
 
                 <form class="mt-5 grid gap-4 md:grid-cols-2" @onsubmit="SaveProjectAsync" @onsubmit:preventDefault>
                     <label class="block">
-                        <span class="@LabelClass">Project name</span>
+                        <span class="@LabelClass">@UiText.Settings.ProjectName</span>
                         <input data-testid="settings-project-name" class="@InputClass" @bind="_project.Name" />
                     </label>
                     <label class="block">
-                        <span class="@LabelClass">Repository path</span>
+                        <span class="@LabelClass">@UiText.Settings.RepositoryPath</span>
                         <input data-testid="settings-project-repo" class="@InputClass" @bind="_project.RepoPath" />
                     </label>
                     <label class="block">
-                        <span class="@LabelClass">Default branch</span>
+                        <span class="@LabelClass">@UiText.Settings.DefaultBranch</span>
                         <input data-testid="settings-project-branch" class="@InputClass" @bind="_project.DefaultBranch" />
                     </label>
                     <label class="block">
-                        <span class="@LabelClass">Worktree root (optional)</span>
+                        <span class="@LabelClass">@UiText.Settings.WorktreeRoot</span>
                         <input class="@InputClass" @bind="_project.WorktreeRoot" />
                     </label>
                     <label class="block">
-                        <span class="@LabelClass">Setup command (optional)</span>
+                        <span class="@LabelClass">@UiText.Settings.SetupCommand</span>
                         <input class="@InputClass" @bind="_project.SetupCommand" />
                     </label>
                     <label class="block">
-                        <span class="@LabelClass">Verify command (optional)</span>
+                        <span class="@LabelClass">@UiText.Settings.VerifyCommand</span>
                         <input data-testid="settings-project-verify" class="@InputClass" @bind="_project.VerifyCommand" />
                     </label>
                     <label class="block">
-                        <span class="@LabelClass">Project budget (USD)</span>
+                        <span class="@LabelClass">@UiText.Settings.ProjectBudget</span>
                         <input class="@InputClass" type="number" min="0" step="0.01" @bind="_project.BudgetUsd" />
                     </label>
                     <label class="block">
-                        <span class="@LabelClass">Daily budget (USD, empty = disabled)</span>
+                        <span class="@LabelClass">@UiText.Settings.DailyBudget</span>
                         <input class="@InputClass" type="number" min="0" step="0.01" @bind="_project.DailyBudgetUsd" />
                     </label>
                     <label class="block">
-                        <span class="@LabelClass">Review mode</span>
+                        <span class="@LabelClass">@UiText.Settings.ReviewMode</span>
                         <select data-testid="settings-review-mode" class="@InputClass" @bind="_project.ReviewMode">
                             @foreach (var mode in Enum.GetValues<ReviewMode>())
                             {
-                                <option value="@mode">@(mode == ReviewMode.Human ? "Human approval" : "Full autonomy")</option>
+                                <option value="@mode">@(mode == ReviewMode.Human ? UiText.Settings.HumanReview : UiText.Loop.FullAutonomy)</option>
                             }
                         </select>
                     </label>
                     <label class="block">
-                        <span class="@LabelClass">Reviewer role</span>
+                        <span class="@LabelClass">@UiText.Settings.ReviewerRole</span>
                         <select data-testid="settings-reviewer-role" class="@InputClass" @bind="_project.ReviewerRoleName">
                             @foreach (var role in _settings.Roles)
                             {
-                                <option value="@role.Name">@role.Name</option>
+                                <option value="@role.Name">@UiText.Roles.Display(role.Name)</option>
                             }
                         </select>
                     </label>
                     <label class="block">
-                        <span class="@LabelClass">Default worker</span>
+                        <span class="@LabelClass">@UiText.Settings.DefaultWorker</span>
                         <select data-testid="settings-default-worker" class="@InputClass" @bind="_project.DefaultWorkerId">
-                            <option value="">Local OpenCode (server)</option>
+                            <option value="">@UiText.Settings.LocalOpenCode</option>
                             @foreach (var worker in _settings.Workers ?? [])
                             {
                                 <option value="@worker.Id">@worker.Name @(worker.Online ? "· online" : "· offline")</option>
@@ -140,11 +140,11 @@
                           _project.DefaultBranch.Equals("master", StringComparison.OrdinalIgnoreCase)))
                     {
                         <p data-testid="settings-autonomy-warning" class="md:col-span-2 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-2 text-[10px] leading-4 text-amber-100">
-                            Autonomous merge is refused on main/master. Approved runs will block with ReviewMergeFailed; use a dev/release branch or keep Human approval.
+                            @UiText.Settings.AutonomyWarning
                         </p>
                     }
                     <div class="md:col-span-2">
-                        <button type="submit" data-testid="settings-save-project" class="@ButtonClass">Save project</button>
+                        <button type="submit" data-testid="settings-save-project" class="@ButtonClass">@UiText.Settings.SaveProject</button>
                     </div>
                 </form>
             </section>
@@ -152,10 +152,10 @@
             <section class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
                 <div class="flex flex-wrap items-end justify-between gap-3">
                     <div>
-                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-violet-300/80">Agents</p>
-                        <h2 class="mt-1 text-xl font-semibold text-white">Who is connected to this project</h2>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-violet-300/80">@UiText.Settings.Agents</p>
+                        <h2 class="mt-1 text-xl font-semibold text-white">@UiText.Settings.AgentsSubtitle</h2>
                     </div>
-                    <p class="text-[11px] text-slate-500">An empty model uses the role model. A non-empty model overrides it for this project.</p>
+                    <p class="text-[11px] text-slate-500">@UiText.Settings.AgentsHint</p>
                 </div>
 
                 <div class="mt-4 space-y-2">
@@ -166,22 +166,22 @@
                                 <AgentAvatar Initials="@draft.View.Initials" Color="@draft.View.Color" Size="32" />
                                 <span class="min-w-0 flex-1">
                                     <span class="block truncate text-[14px] font-semibold text-white">@draft.View.DisplayName</span>
-                                    <span class="block truncate text-[11px] text-[#94a3b8]">@draft.View.RoleName · @draft.View.EffectiveModel · @draft.View.RunCount run(s)</span>
+                                    <span class="block truncate text-[11px] text-[#94a3b8]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.AgentRowSummary, UiText.Roles.Display(draft.View.RoleName), draft.View.EffectiveModel, draft.View.RunCount)</span>
                                 </span>
-                                <span class="rounded-lg border border-[#334155] px-2 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#94a3b8] group-open:border-[#38bdf8]/40 group-open:text-[#7dd3fc]">Edit</span>
+                                <span class="rounded-lg border border-[#334155] px-2 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#94a3b8] group-open:border-[#38bdf8]/40 group-open:text-[#7dd3fc]">@UiText.Common.Edit</span>
                             </summary>
                         <form class="border-t border-[#334155] p-3" @onsubmit="() => SaveAgentAsync(draft)" @onsubmit:preventDefault>
                             <div class="grid gap-3 md:grid-cols-12">
                                 <label class="md:col-span-3">
-                                    <span class="@LabelClass">Display name</span>
+                                    <span class="@LabelClass">@UiText.Settings.DisplayName</span>
                                     <input class="@InputClass" @bind="draft.Input.DisplayName" />
                                 </label>
                                 <label class="md:col-span-1">
-                                    <span class="@LabelClass">Initials</span>
+                                    <span class="@LabelClass">@UiText.Settings.Initials</span>
                                     <input class="@InputClass" @bind="draft.Input.Initials" />
                                 </label>
                                 <label class="md:col-span-2">
-                                    <span class="@LabelClass">Role</span>
+                                    <span class="@LabelClass">@UiText.Settings.Role</span>
                                     <select class="@InputClass" @bind="draft.Input.RoleId">
                                         @foreach (var role in _settings.Roles)
                                         {
@@ -190,19 +190,19 @@
                                     </select>
                                 </label>
                                 <label class="md:col-span-3">
-                                    <span class="@LabelClass">Model override (optional)</span>
+                                    <span class="@LabelClass">@UiText.Settings.ModelOverride</span>
                                     <input class="@InputClass" placeholder="@draft.View.EffectiveModel" @bind="draft.Input.Model" />
                                 </label>
                                 <label class="md:col-span-1">
-                                    <span class="@LabelClass">Desk</span>
+                                    <span class="@LabelClass">@UiText.Settings.Desk</span>
                                     <input class="@InputClass" type="number" min="0" @bind="draft.Input.DeskIndex" />
                                 </label>
                                 <label class="md:col-span-1">
-                                    <span class="@LabelClass">Colour</span>
+                                    <span class="@LabelClass">@UiText.Settings.Colour</span>
                                     <input class="@InputClass" @bind="draft.Input.Color" />
                                 </label>
                                 <label class="md:col-span-1">
-                                    <span class="@LabelClass">Look</span>
+                                    <span class="@LabelClass">@UiText.Settings.Look</span>
                                     <select class="@InputClass" @bind="draft.Input.Avatar">
                                         @foreach (var look in AgentAvatars.All)
                                         {
@@ -211,9 +211,9 @@
                                     </select>
                                 </label>
                                 <label class="md:col-span-5">
-                                    <span class="@LabelClass">Worker</span>
+                                    <span class="@LabelClass">@UiText.Settings.Worker</span>
                                     <select class="@InputClass" @bind="draft.Input.WorkerId">
-                                        <option value="">Project default</option>
+                                        <option value="">@UiText.Settings.ProjectDefault</option>
                                         @foreach (var worker in _settings.Workers ?? [])
                                         {
                                             <option value="@worker.Id">@worker.Name @(worker.Online ? "· online" : "· offline")</option>
@@ -226,8 +226,8 @@
                                     @draft.View.RoleName · @draft.View.RunCount run(s) · effective @draft.View.EffectiveModel
                                 </p>
                                 <div class="flex gap-2">
-                                    <button type="submit" class="@SmallButtonClass">Save agent</button>
-                                    <button type="button" class="@DangerButtonClass" disabled="@(!draft.View.CanDelete)" @onclick="() => RemoveAgentAsync(draft)">Remove</button>
+                                    <button type="submit" class="@SmallButtonClass">@UiText.Settings.SaveAgent</button>
+                                    <button type="button" class="@DangerButtonClass" disabled="@(!draft.View.CanDelete)" @onclick="() => RemoveAgentAsync(draft)">@UiText.Common.Remove</button>
                                 </div>
                             </div>
                         </form>
@@ -237,21 +237,21 @@
 
                 <details data-testid="settings-add-agent-panel" class="group mt-3 rounded-2xl border border-dashed border-[#334155] bg-white/[0.02]">
                     <summary class="flex cursor-pointer list-none items-center justify-between p-3 [&::-webkit-details-marker]:hidden">
-                        <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Add an agent</span>
-                        <span class="rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2 py-1 text-[11px] font-semibold text-[#7dd3fc]">+ Add agent</span>
+                        <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Settings.AddAnAgent</span>
+                        <span class="rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2 py-1 text-[11px] font-semibold text-[#7dd3fc]">@UiText.Settings.AddAgent</span>
                     </summary>
                     <form class="border-t border-[#334155] p-3" @onsubmit="AddAgentAsync" @onsubmit:preventDefault>
                     <div class="grid gap-3 md:grid-cols-12">
                         <label class="md:col-span-3">
-                            <span class="@LabelClass">Display name</span>
+                            <span class="@LabelClass">@UiText.Settings.DisplayName</span>
                             <input data-testid="settings-new-agent-name" class="@InputClass" @bind="_newAgent.DisplayName" />
                         </label>
                         <label class="md:col-span-1">
-                            <span class="@LabelClass">Initials</span>
+                            <span class="@LabelClass">@UiText.Settings.Initials</span>
                             <input class="@InputClass" @bind="_newAgent.Initials" />
                         </label>
                         <label class="md:col-span-2">
-                            <span class="@LabelClass">Role</span>
+                            <span class="@LabelClass">@UiText.Settings.Role</span>
                             <select class="@InputClass" @bind="_newAgent.RoleId">
                                 @foreach (var role in _settings.Roles)
                                 {
@@ -260,19 +260,19 @@
                             </select>
                         </label>
                         <label class="md:col-span-3">
-                            <span class="@LabelClass">Model override (optional)</span>
+                            <span class="@LabelClass">@UiText.Settings.ModelOverride</span>
                             <input class="@InputClass" @bind="_newAgent.Model" />
                         </label>
                         <label class="md:col-span-1">
-                            <span class="@LabelClass">Desk</span>
+                            <span class="@LabelClass">@UiText.Settings.Desk</span>
                             <input class="@InputClass" type="number" min="0" @bind="_newAgent.DeskIndex" />
                         </label>
                         <label class="md:col-span-1">
-                            <span class="@LabelClass">Colour</span>
+                            <span class="@LabelClass">@UiText.Settings.Colour</span>
                             <input class="@InputClass" @bind="_newAgent.Color" />
                         </label>
                         <label class="md:col-span-1">
-                            <span class="@LabelClass">Look</span>
+                            <span class="@LabelClass">@UiText.Settings.Look</span>
                             <select class="@InputClass" @bind="_newAgent.Avatar">
                                 @foreach (var look in AgentAvatars.All)
                                 {
@@ -281,9 +281,9 @@
                             </select>
                         </label>
                         <label class="md:col-span-5">
-                            <span class="@LabelClass">Worker</span>
+                            <span class="@LabelClass">@UiText.Settings.Worker</span>
                             <select class="@InputClass" @bind="_newAgent.WorkerId">
-                                <option value="">Project default</option>
+                                <option value="">@UiText.Settings.ProjectDefault</option>
                                 @foreach (var worker in _settings.Workers ?? [])
                                 {
                                     <option value="@worker.Id">@worker.Name @(worker.Online ? "· online" : "· offline")</option>
@@ -291,15 +291,15 @@
                             </select>
                         </label>
                     </div>
-                    <button type="submit" data-testid="settings-add-agent" class="@ButtonClass mt-3">Add agent</button>
+                    <button type="submit" data-testid="settings-add-agent" class="@ButtonClass mt-3">@UiText.Settings.AddAgent</button>
                     </form>
                 </details>
             </section>
 
             <section class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
-                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-300/80">Role library</p>
-                <h2 class="mt-1 text-xl font-semibold text-white">Reusable agent definitions</h2>
-                <p class="mt-1 text-[11px] leading-5 text-slate-500">A role is shared by every project. A change here is the fallback for every agent that has no model override; per-project models are edited on the agent cards above.</p>
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-300/80">@UiText.Settings.RoleLibrary</p>
+                <h2 class="mt-1 text-xl font-semibold text-white">@UiText.Settings.RoleLibrarySubtitle</h2>
+                <p class="mt-1 text-[11px] leading-5 text-slate-500">@UiText.Settings.RoleLibraryHint</p>
 
                 <div class="mt-4 space-y-2">
                     @foreach (var role in _roles)
@@ -308,33 +308,33 @@
                             <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-3 [&::-webkit-details-marker]:hidden">
                                 <span class="min-w-0">
                                     <span class="block truncate text-[14px] font-semibold text-white">@role.View.Name</span>
-                                    <span class="block truncate text-[11px] text-[#94a3b8]">@role.View.AgentName · @(string.IsNullOrWhiteSpace(role.View.Model) ? "role model" : role.View.Model)</span>
+                                    <span class="block truncate text-[11px] text-[#94a3b8]">@role.View.AgentName · @(string.IsNullOrWhiteSpace(role.View.Model) ? UiText.Hire.RoleModel : role.View.Model)</span>
                                 </span>
                                 <span class="flex shrink-0 items-center gap-2">
-                                    <span class="font-mono text-[10px] text-[#94a3b8]">@role.View.AgentsInProject agent(s)</span>
-                                    <span class="rounded-lg border border-[#334155] px-2 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#94a3b8] group-open:border-[#38bdf8]/40 group-open:text-[#7dd3fc]">Edit</span>
+                                    <span class="font-mono text-[10px] text-[#94a3b8]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.AgentsInProject, role.View.AgentsInProject)</span>
+                                    <span class="rounded-lg border border-[#334155] px-2 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#94a3b8] group-open:border-[#38bdf8]/40 group-open:text-[#7dd3fc]">@UiText.Common.Edit</span>
                                 </span>
                             </summary>
                             <form class="border-t border-[#334155] p-3" @onsubmit="() => SaveRoleAsync(role)" @onsubmit:preventDefault>
                             <div class="grid gap-3 md:grid-cols-2">
                                 <label>
-                                    <span class="@LabelClass">OpenCode agent name</span>
+                                    <span class="@LabelClass">@UiText.Settings.OpenCodeAgentName</span>
                                     <input class="@InputClass" @bind="role.Input.AgentName" />
                                 </label>
                                 <label>
-                                    <span class="@LabelClass">Model</span>
-                                    <input class="@InputClass" placeholder="provider/model" @bind="role.Input.Model" />
+                                    <span class="@LabelClass">@UiText.Settings.Model</span>
+                                    <input class="@InputClass" placeholder="@UiText.Settings.ProviderModel" @bind="role.Input.Model" />
                                 </label>
                                 <label class="md:col-span-2">
-                                    <span class="@LabelClass">System prompt</span>
+                                    <span class="@LabelClass">@UiText.Settings.SystemPrompt</span>
                                     <textarea class="@InputClass min-h-20" @bind="role.Input.SystemPrompt"></textarea>
                                 </label>
                                 <label class="md:col-span-2">
-                                    <span class="@LabelClass">Permissions JSON</span>
+                                    <span class="@LabelClass">@UiText.Settings.PermissionsJson</span>
                                     <input class="@InputClass font-mono" @bind="role.Input.PermissionsJson" />
                                 </label>
                             </div>
-                            <button type="submit" class="@SmallButtonClass mt-3">Save role</button>
+                            <button type="submit" class="@SmallButtonClass mt-3">@UiText.Settings.SaveRole</button>
                             </form>
                         </details>
                     }
@@ -345,10 +345,10 @@
             <section data-testid="project-danger-zone"
                      aria-describedby="project-danger-description"
                      class="mt-4 rounded-3xl border border-red-300/20 bg-red-950/[0.18] p-5 lg:p-6">
-                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-red-300/80">Lifecycle</p>
-                <h2 class="mt-1 text-xl font-semibold text-white">Danger zone</h2>
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-red-300/80">@UiText.Settings.Lifecycle</p>
+                <h2 class="mt-1 text-xl font-semibold text-white">@UiText.Settings.DangerZone</h2>
                 <p id="project-danger-description" class="mt-2 max-w-3xl text-[11px] leading-5 text-red-100/80">
-                    Archive is reversible. Delete is permanent. Both actions are recorded with the human actor.
+                    @UiText.Settings.LifecycleNote
                 </p>
 
                 <div data-testid="project-lifecycle-status"
@@ -356,21 +356,21 @@
                      data-archived-at="@_settings.ArchivedAt?.ToUniversalTime().ToString("O")"
                      class="mt-4 flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-black/20 px-3 py-2">
                     <span class="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[9px] uppercase tracking-[0.14em] text-slate-200">
-                        @(_settings.IsArchived ? "Archived" : "Active")
+                        @(_settings.IsArchived ? UiText.Projects.Archived : UiText.Projects.Active)
                     </span>
                     @if (_settings.ArchivedAt is { } archivedAt)
                     {
-                        <span class="text-[11px] text-amber-100">@($"Archived {archivedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")}")</span>
+                        <span class="text-[11px] text-amber-100">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Runs.ArchivedAt, archivedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"))</span>
                     }
                     <span data-testid="project-lifecycle-audit" class="text-[10px] text-slate-400">
                         @(_settings.ArchivedAt is { } stamp
-                            ? $"Last lifecycle action: archived by human on {stamp.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")}."
-                            : "Last lifecycle action: none recorded.")
+                            ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.LastLifecycleArchived, stamp.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"))
+                            : UiText.Settings.LastLifecycleNone)
                     </span>
                 </div>
 
                 <p data-testid="danger-human-only" class="mt-3 text-[10px] leading-5 text-red-200/70">
-                    Only a human can archive, restore or delete a project. Agents, the supervisor and API clients cannot.
+                    @UiText.Settings.ActorNote
                 </p>
 
                 <div class="mt-4 flex flex-wrap gap-2">
@@ -379,9 +379,9 @@
                         <button type="button"
                                 id="danger-restore-project"
                                 data-testid="danger-restore-project"
-                                aria-label="@($"Restore project {_settings.Name}")"
+                                aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.RestoreAria, _settings.Name)"
                                 class="@LifecycleButtonClass"
-                                @onclick="OpenRestoreAsync">Restore project</button>
+                                @onclick="OpenRestoreAsync">@UiText.Settings.RestoreProject</button>
                     }
                     else
                     {
@@ -389,22 +389,22 @@
                         <button type="button"
                                 id="danger-archive-project"
                                 data-testid="danger-archive-project"
-                                aria-label="@($"Archive project {_settings.Name}")"
+                                aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.ArchiveAria, _settings.Name)"
                                 aria-disabled="@(lastActive ? "true" : null)"
                                 aria-describedby="@(lastActive ? "project-archive-last-active" : null)"
                                 disabled="@lastActive"
                                 class="@LifecycleButtonClass"
-                                @onclick="OpenArchiveAsync">Archive project</button>
+                                @onclick="OpenArchiveAsync">@UiText.Settings.ArchiveProject</button>
                         <button type="button"
                                 id="danger-delete-project"
                                 data-testid="danger-delete-project"
-                                aria-label="@($"Delete project {_settings.Name} permanently")"
+                                aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.DeleteAria, _settings.Name)"
                                 class="@DangerButtonClass"
-                                @onclick="OpenDeleteAsync">Delete project permanently</button>
+                                @onclick="OpenDeleteAsync">@UiText.Settings.DeleteProject</button>
                         @if (lastActive)
                         {
                             <p id="project-archive-last-active" data-testid="project-archive-last-active" class="w-full text-[10px] leading-5 text-red-100/80">
-                                This is the only active project. At least one project must stay active, so archive is unavailable. Delete it with a replacement instead.
+                                @UiText.Lifecycle.LastActive
                             </p>
                         }
                     }
@@ -488,7 +488,7 @@
         catch (Exception ex)
         {
             Logger.LogError(ex, "Project settings could not be read.");
-            _error = "Project settings could not be read from the database.";
+            _error = UiText.Settings.CouldNotReadDb;
         }
 
         try
@@ -676,7 +676,7 @@
         }
 
         _busy = true;
-        await RunAsync(() => Settings.UpdateProjectAsync(_settings.ProjectId, _project), "Project saved.");
+        await RunAsync(() => Settings.UpdateProjectAsync(_settings.ProjectId, _project), UiText.Settings.ProjectSaved);
         _busy = false;
     }
 
@@ -690,7 +690,7 @@
         _busy = true;
         await RunAsync(
             () => Settings.UpdateAgentAsync(_settings.ProjectId, draft.View.Id, draft.Input),
-            "Agent saved.");
+            UiText.Settings.AgentSaved);
         _busy = false;
     }
 
@@ -702,7 +702,7 @@
         }
 
         _busy = true;
-        await RunAsync(() => Settings.AddAgentAsync(_settings.ProjectId, _newAgent), "Agent added.");
+        await RunAsync(() => Settings.AddAgentAsync(_settings.ProjectId, _newAgent), UiText.Settings.AgentAdded);
         _busy = false;
     }
 
@@ -716,7 +716,7 @@
         _busy = true;
         await RunAsync(
             () => Settings.RemoveAgentAsync(_settings.ProjectId, draft.View.Id),
-            "Agent removed.");
+            UiText.Settings.AgentRemoved);
         _busy = false;
     }
 
@@ -730,7 +730,7 @@
         _busy = true;
         await RunAsync(
             () => Settings.UpdateRoleAsync(_settings.ProjectId, draft.View.Id, draft.Input),
-            "Role saved.");
+            UiText.Settings.RoleSaved);
         _busy = false;
     }
 
@@ -743,7 +743,7 @@
             var result = await operation();
             if (!result.Succeeded)
             {
-                _error = result.Error ?? "The change was not applied.";
+                _error = result.Error ?? UiText.Settings.ChangeNotApplied;
                 return;
             }
 
@@ -753,7 +753,7 @@
         catch (Exception ex)
         {
             Logger.LogError(ex, "A project settings write failed.");
-            _error = "The change failed. Reload and try again.";
+            _error = UiText.Settings.WriteFailedHint;
         }
     }
 

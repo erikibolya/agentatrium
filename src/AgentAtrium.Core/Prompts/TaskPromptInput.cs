@@ -40,4 +40,10 @@ public sealed record TaskPromptInput
     /// task leaves this null and its prompt is byte-identical to the pre-autonomy output.
     /// </summary>
     public string? AutonomyRules { get; init; }
+
+    /// <summary>
+    /// The language the model must write task text and the run summary in. Null keeps the prompt
+    /// unchanged; the supervisor passes the persisted setting so a normal run is explicit.
+    /// </summary>
+    public string? OutputLanguage { get; init; }
 }

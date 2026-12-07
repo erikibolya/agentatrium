@@ -1,4 +1,4 @@
-@using System.Globalization
+﻿@using System.Globalization
 @using Microsoft.Extensions.Logging
 @inject LoopControlService LoopControl
 @inject SupervisorEvents SupervisorEvents
@@ -8,15 +8,13 @@
 <div class="mt-3 rounded-2xl border border-white/10 bg-white/[0.02] p-4" data-testid="@TestId">
     @if (ProjectId is null)
     {
-        <p class="text-[11px] leading-5 text-slate-500">
-            Loop controls need a persisted project. No project is selected.
-        </p>
+        <p class="text-[11px] leading-5 text-slate-500">@UiText.Loop.NoProject</p>
     }
     else if (_status is null)
     {
         @if (string.IsNullOrWhiteSpace(_loadError))
         {
-            <p class="text-[11px] leading-5 text-slate-500">Reading the supervisor loop…</p>
+            <p class="text-[11px] leading-5 text-slate-500">@UiText.Loop.ReadingLoop</p>
         }
         else
         {
@@ -28,27 +26,27 @@
         <div class="flex items-center justify-between gap-2">
             <span class="inline-flex items-center gap-2">
                 <span class="h-1.5 w-1.5 rounded-full @WorkerDot" title="@WorkerTitle"></span>
-                <span class="rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.12em] @StatusPillClass">@_status.Status</span>
+                <span class="rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.12em] @StatusPillClass">@UiText.Status.LoopLabel(_status.Status)</span>
             </span>
-            <span class="font-mono text-[10px] text-slate-500" title="Last supervisor tick">tick @(LastTick)</span>
+            <span class="font-mono text-[10px] text-slate-500" title="@UiText.Loop.LastTick">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Loop.Tick, LastTick)</span>
         </div>
 
         <dl class="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] leading-5">
             <div>
-                <dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Queue</dt>
-                <dd class="text-slate-200">@_status.ReadyCount ready</dd>
+                <dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">@UiText.Loop.Queue</dt>
+                <dd class="text-slate-200">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Loop.ReadyCount, _status.ReadyCount)</dd>
             </div>
             <div>
-                <dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Active task</dt>
+                <dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">@UiText.Loop.ActiveTask</dt>
                 <dd class="truncate text-slate-200" title="@ActiveTaskLabel">@ActiveTaskLabel</dd>
             </div>
             <div class="col-span-2">
-                <dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Lease recovery</dt>
+                <dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">@UiText.Loop.LeaseRecovery</dt>
                 <dd class="text-slate-200" data-testid="@($"{IdPrefix}loop-recovery")">@RecoveryLabel</dd>
                 @if (_status.Worker.LastRecoveryError is { } recoveryError)
                 {
                     <p title="@recoveryError" class="mt-0.5 truncate text-[10px] leading-4 text-amber-200">
-                        Last attempt failed: @recoveryError
+                        @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Loop.LastAttemptFailed, recoveryError)
                     </p>
                 }
             </div>
@@ -56,14 +54,14 @@
 
         <div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
             <div class="flex items-center justify-between gap-2">
-                <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Roster capacity</p>
+                <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">@UiText.Loop.RosterCapacity</p>
                 <span data-testid="@($"{IdPrefix}loop-concurrency")"
-                      title="Active runs in this project / agents on this project's roster"
+                      title="@UiText.Loop.RosterTooltip"
                       class="font-mono text-[10px] text-slate-300">@ConcurrencyLabel</span>
             </div>
             @if (_status.RoleCapacities.Count == 0)
             {
-                <p class="mt-1 text-[10px] leading-4 text-slate-500">No agents on the roster. Hire one to open a role.</p>
+                <p class="mt-1 text-[10px] leading-4 text-slate-500">@UiText.Loop.NoAgents</p>
             }
             else
             {
@@ -74,19 +72,19 @@
                             data-agents="@role.Agents"
                             data-busy="@role.Busy"
                             class="flex items-center justify-between gap-2 font-mono text-[10px] text-slate-400">
-                            <span class="truncate">@role.Role</span>
-                            <span class="@(role.Available == 0 ? "text-amber-200" : "text-lime-200")">@role.Busy/@role.Agents busy</span>
+                            <span class="truncate">@UiText.Roles.Display(role.Role)</span>
+                            <span class="@(role.Available == 0 ? "text-amber-200" : "text-lime-200")">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Loop.BusyCount, role.Busy, role.Agents)</span>
                         </li>
                     }
                 </ul>
             }
-            <p class="mt-1.5 text-[10px] leading-4 text-slate-500">One run per agent. Hire an agent to raise its role.</p>
+            <p class="mt-1.5 text-[10px] leading-4 text-slate-500">@UiText.Loop.OneRunPerAgent</p>
         </div>
 
         @if (_status.StopReason is { } stopReason)
         {
             <div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
-                <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Stop reason</p>
+                <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">@UiText.Loop.StopReason</p>
                 <p class="mt-0.5 text-[11px] font-medium text-slate-200">@ReasonLabel(stopReason)</p>
                 @if (!string.IsNullOrWhiteSpace(_status.StopDetail))
                 {
@@ -96,9 +94,9 @@
         }
 
         <div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2" data-testid="@($"{IdPrefix}loop-budget")">
-            <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Budget</p>
+            <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">@UiText.Loop.Budget</p>
             <div class="mt-1 flex items-center justify-between gap-2">
-                <span class="text-[11px] text-slate-400">Project</span>
+                <span class="text-[11px] text-slate-400">@UiText.Loop.ProjectLabel</span>
                 <span data-testid="@($"{IdPrefix}loop-budget-project")"
                       data-exhausted="@(ProjectBudgetExhausted ? "true" : "false")"
                       class="font-mono text-[11px] @(ProjectBudgetExhausted ? "text-[#fca5a5]" : "text-slate-200")">@ProjectBudgetLabel</span>
@@ -106,7 +104,7 @@
             @if (_status.DailyBudgetUsd is { } dailyLimit)
             {
                 <div class="mt-1 flex items-center justify-between gap-2">
-                    <span class="text-[11px] text-slate-400">Today (UTC)</span>
+                    <span class="text-[11px] text-slate-400">@UiText.Loop.Today</span>
                     <span data-testid="@($"{IdPrefix}loop-budget-daily")"
                           data-exhausted="@(DailyBudgetExhausted ? "true" : "false")"
                           class="font-mono text-[11px] @(DailyBudgetExhausted ? "text-[#fca5a5]" : "text-slate-200")">@DailyBudgetLabel(dailyLimit)</span>
@@ -114,13 +112,13 @@
             }
             else
             {
-                <p data-testid="@($"{IdPrefix}loop-budget-daily")" class="mt-1 text-[10px] leading-4 text-slate-500">No daily limit</p>
+                <p data-testid="@($"{IdPrefix}loop-budget-daily")" class="mt-1 text-[10px] leading-4 text-slate-500">@UiText.Loop.NoDailyLimit</p>
             }
         </div>
 
         <div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2" data-testid="@($"{IdPrefix}loop-review-mode-panel")">
             <div class="flex items-center justify-between gap-2">
-                <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Review gate</p>
+                <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">@UiText.Loop.ReviewGate</p>
                 <span data-testid="@($"{IdPrefix}loop-review-mode")"
                       data-review-mode="@_status.ReviewMode"
                       class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] @ReviewModeTone">@ReviewModeLabel</span>
@@ -134,14 +132,14 @@
         </div>
 
         <p class="mt-3 font-mono text-[9px] leading-4 text-slate-600">
-            updated @UpdatedAt by @_status.UpdatedBy@DeadlineLine
+            @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Loop.UpdatedBy, UpdatedAt, _status.UpdatedBy)@DeadlineLine
         </p>
 
         <div class="mt-3 flex gap-2">
             @if (_status.Status == LoopStatus.Stopped && _status.StopReason == LoopStopReason.QueueEmpty)
             {
                 <p data-testid="@($"{IdPrefix}loop-auto-wait")" class="rounded-xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] px-3 py-2 text-[11px] leading-4 text-[#bae6fd]">
-                    Waiting for work · the loop restarts automatically when a task is ready.
+                    @UiText.Loop.WaitingForWork
                 </p>
             }
             else if (_status.Status == LoopStatus.Stopped)
@@ -150,7 +148,7 @@
                         data-loop-action="@($"{ActionPrefix}start")"
                         class="w-full rounded-xl border border-lime-300/30 bg-lime-300/10 px-3 py-2 text-[11px] font-semibold text-lime-200 transition hover:bg-lime-300/20 disabled:cursor-not-allowed disabled:opacity-50"
                         disabled="@_busy"
-                        @onclick="StartLoopAsync">Start loop</button>
+                        @onclick="StartLoopAsync">@UiText.Loop.StartLoop</button>
             }
             @if (_status.Status == LoopStatus.Running)
             {
@@ -158,12 +156,12 @@
                         data-loop-action="@($"{ActionPrefix}pause")"
                         class="flex-1 rounded-xl border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-[11px] font-semibold text-amber-100 transition hover:bg-amber-300/20 disabled:cursor-not-allowed disabled:opacity-50"
                         disabled="@_busy"
-                        @onclick="PauseLoopAsync">Pause</button>
+                        @onclick="PauseLoopAsync">@UiText.Loop.Pause</button>
                 <button type="button"
                         data-loop-action="@($"{ActionPrefix}stop")"
                         class="flex-1 rounded-xl border border-red-300/30 bg-red-300/10 px-3 py-2 text-[11px] font-semibold text-red-100 transition hover:bg-red-300/20 disabled:cursor-not-allowed disabled:opacity-50"
                         disabled="@_busy"
-                        @onclick="StopLoopAsync">Stop</button>
+                        @onclick="StopLoopAsync">@UiText.Loop.Stop</button>
             }
             @if (_status.Status == LoopStatus.Paused)
             {
@@ -171,12 +169,12 @@
                         data-loop-action="@($"{ActionPrefix}resume")"
                         class="flex-1 rounded-xl border border-lime-300/30 bg-lime-300/10 px-3 py-2 text-[11px] font-semibold text-lime-200 transition hover:bg-lime-300/20 disabled:cursor-not-allowed disabled:opacity-50"
                         disabled="@_busy"
-                        @onclick="ResumeLoopAsync">Resume</button>
+                        @onclick="ResumeLoopAsync">@UiText.Loop.Resume</button>
                 <button type="button"
                         data-loop-action="@($"{ActionPrefix}stop")"
                         class="flex-1 rounded-xl border border-red-300/30 bg-red-300/10 px-3 py-2 text-[11px] font-semibold text-red-100 transition hover:bg-red-300/20 disabled:cursor-not-allowed disabled:opacity-50"
                         disabled="@_busy"
-                        @onclick="StopLoopAsync">Stop</button>
+                        @onclick="StopLoopAsync">@UiText.Loop.Stop</button>
             }
         </div>
 
@@ -223,8 +221,8 @@
     private string WorkerDot => _status?.Worker.IsAlive == true ? "bg-lime-300" : "bg-slate-500";
 
     private string WorkerTitle => _status?.Worker.IsAlive == true
-        ? $"Supervisor {_status.Worker.WorkerId} is alive"
-        : "Supervisor worker is not running";
+        ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Loop.SupervisorAlive, _status.Worker.WorkerId)
+        : UiText.Loop.SupervisorNotRunning;
 
     private string LastTick => _status?.Worker.LastTick?.ToLocalTime().ToString("HH:mm:ss") ?? "—";
 
@@ -235,46 +233,54 @@
             var worker = _status?.Worker;
             if (worker?.LastRecoveryAt is not { } at)
             {
-                return "not run yet";
+                return UiText.Loop.NotRunYet;
             }
 
             var when = at.ToLocalTime().ToString("HH:mm:ss");
             if (!string.IsNullOrWhiteSpace(worker.LastRecoveryError))
             {
                 return worker.LastRecoveredCount is { } count
-                    ? $"{count} recovered · failed {when}"
-                    : $"failed {when}";
+                    ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Loop.Recovered, count, when)
+                    : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Loop.FailedAt, when);
             }
 
-            return $"{worker.LastRecoveredCount ?? 0} recovered · {when}";
+            return string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                UiText.Loop.RecoveredAt,
+                worker.LastRecoveredCount ?? 0,
+                when);
         }
     }
 
     private string UpdatedAt => _status?.UpdatedAt.ToLocalTime().ToString("HH:mm:ss") ?? "—";
 
     private string DeadlineLine => _status?.DeadlineAt is { } deadline
-        ? $" · deadline {deadline.ToLocalTime():HH:mm:ss}"
+        ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Loop.DeadlineSuffix, deadline.ToLocalTime().ToString("HH:mm:ss"))
         : string.Empty;
 
     private string ActiveTaskLabel => _status switch
     {
         null => "—",
-        { ActiveTask: { } task, ActiveRunCount: > 1 } => $"{task.Title} (+{_status.ActiveRunCount - 1})",
+        { ActiveTask: { } task, ActiveRunCount: > 1 } => string.Format(
+            System.Globalization.CultureInfo.CurrentCulture,
+            UiText.Loop.ActiveTaskWithMore,
+            task.Title,
+            _status.ActiveRunCount - 1),
         { ActiveTask: { } task } => task.Title,
-        _ => "None"
+        _ => UiText.Loop.None
     };
 
     private string ReviewModeLabel => _status?.ReviewMode == ReviewMode.Autonomous
-        ? "Full autonomy"
-        : "Human approval";
+        ? UiText.Loop.FullAutonomy
+        : UiText.Loop.HumansOnly;
 
     private string ReviewModeHint => _status?.ReviewMode == ReviewMode.Autonomous
-        ? "Reviewer-approved runs merge automatically. Rejects and reviewer errors retry automatically."
-        : "Reviewer-approved runs wait for you. Rejects and reviewer errors retry automatically.";
+        ? UiText.Loop.AutonomyModeHint
+        : UiText.Loop.HumanModeHint;
 
     private string ReviewModeAction => _status?.ReviewMode == ReviewMode.Autonomous
-        ? "Switch to human approval"
-        : "Enable full autonomy";
+        ? UiText.Loop.SwitchToHuman
+        : UiText.Loop.EnableAutonomy;
 
     private string ReviewModeTone => _status?.ReviewMode == ReviewMode.Autonomous
         ? "border-violet-300/30 bg-violet-300/10 text-violet-200"
@@ -284,8 +290,11 @@
     /// This project's active runs against its own roster capacity, not the process-wide pool and
     /// not a stored limit. With several live projects the pool is wider than one project's roster.
     /// </summary>
-    private string ConcurrencyLabel =>
-        $"{_status?.ActiveRunCount ?? 0} / {_status?.ProjectCapacity ?? 0} active";
+    private string ConcurrencyLabel => string.Format(
+        System.Globalization.CultureInfo.CurrentCulture,
+        UiText.Loop.ActiveRuns,
+        _status?.ActiveRunCount ?? 0,
+        _status?.ProjectCapacity ?? 0);
 
     private string ProjectBudgetLabel => _status is null
         ? "—"
@@ -397,14 +406,14 @@
             }
             else
             {
-                _message = result.Message ?? "The review mode was not changed.";
+                _message = result.Message ?? UiText.Loop.ReviewModeNotChanged;
                 await LoadAsync();
             }
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Review mode switch for project {ProjectId} failed.", projectId);
-            _message = "The review mode switch failed. Reload and try again.";
+            _message = UiText.Loop.ReviewModeFailed;
             await LoadAsync();
         }
         finally
@@ -440,14 +449,14 @@
             }
             else
             {
-                _message = result.Message ?? $"The {action} action was not applied.";
+                _message = result.Message ?? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Loop.ActionNotApplied, UiText.Loop.ActionName(action));
                 await LoadAsync();
             }
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Loop {Action} for project {ProjectId} failed.", action, projectId);
-            _message = $"The {action} action failed. Reload and try again.";
+            _message = string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Loop.ActionFailed, UiText.Loop.ActionName(action));
             await LoadAsync();
         }
         finally
@@ -477,14 +486,14 @@
             else
             {
                 _status = null;
-                _loadError = result.Message ?? "Could not read the supervisor loop.";
+                _loadError = result.Message ?? UiText.Loop.CouldNotRead;
             }
         }
         catch (Exception ex)
         {
             Logger.LogWarning(ex, "Could not read the loop for project {ProjectId}.", projectId);
             _status = null;
-            _loadError = "Could not read the supervisor loop from the database.";
+            _loadError = UiText.Loop.CouldNotReadDb;
         }
     }
 
@@ -520,13 +529,13 @@
 
     private static string ReasonLabel(LoopStopReason reason) => reason switch
     {
-        LoopStopReason.QueueEmpty => "Queue empty",
-        LoopStopReason.BudgetExhausted => "Budget exhausted",
-        LoopStopReason.Deadline => "Deadline reached",
-        LoopStopReason.RepeatedFailure => "Repeated failures",
-        LoopStopReason.PausedByHuman => "Paused by human",
-        LoopStopReason.StoppedByHuman => "Stopped by human",
-        LoopStopReason.PausedForDeploy => "Paused for deploy",
+        LoopStopReason.QueueEmpty => UiText.Loop.QueueEmpty,
+        LoopStopReason.BudgetExhausted => UiText.Loop.BudgetExhausted,
+        LoopStopReason.Deadline => UiText.Loop.DeadlineReached,
+        LoopStopReason.RepeatedFailure => UiText.Loop.RepeatedFailures,
+        LoopStopReason.PausedByHuman => UiText.Loop.PausedByHuman,
+        LoopStopReason.StoppedByHuman => UiText.Loop.StoppedByHuman,
+        LoopStopReason.PausedForDeploy => UiText.Loop.PausedForDeploy,
         _ => reason.ToString()
     };
 
