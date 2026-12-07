@@ -1,0 +1,200 @@
+@page "/autonomy/{SessionId:guid}"
+@using System.Globalization
+@inject IAutonomySessionService Autonomy
+@inject ILogger<AutonomySessionPage> Logger
+
+<PageTitle>AgentAtrium — Autonomy report</PageTitle>
+
+<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased">
+    <header class="flex flex-wrap items-center justify-between gap-3 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 lg:px-6">
+        <a href="/" class="flex items-center gap-3">
+            <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120]">AA</div>
+            <div>
+                <p class="font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
+                <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Autonomy report</p>
+            </div>
+        </a>
+        <a href="/" class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Back to board</a>
+    </header>
+
+    <main class="mx-auto max-w-5xl p-4 lg:p-6">
+        @if (_detail is null && _error is null)
+        {
+            <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-6">
+                <p class="text-sm text-slate-400">Reading the persisted autonomy session…</p>
+            </section>
+        }
+        else if (_detail is null)
+        {
+            <section role="alert" data-testid="autonomy-report-empty" class="rounded-3xl border border-amber-300/20 bg-amber-300/[0.06] p-6">
+                <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-amber-200/80">Not found</p>
+                <h1 class="mt-2 text-xl font-semibold text-white">No autonomy session with this id.</h1>
+                <p class="mt-2 text-sm leading-6 text-slate-300">@_error</p>
+            </section>
+        }
+        else
+        {
+            <section data-testid="autonomy-report" data-session-id="@_detail.Id" class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div class="min-w-0">
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-violet-300/80">Autonomy session</p>
+                        <h1 class="mt-2 break-words text-2xl font-semibold text-white">@_detail.Objective</h1>
+                        <p data-testid="autonomy-report-window"
+                           data-start="@_detail.ScheduledFor.ToString("O")"
+                           data-end="@(_detail.EndsAt?.ToString("O") ?? string.Empty)"
+                           class="mt-2 font-mono text-[11px] text-slate-400">
+                            @Window
+                        </p>
+                    </div>
+                    <span data-testid="autonomy-report-status"
+                          data-status="@_detail.Status"
+                          data-stop-reason="@(_detail.StopReason?.ToString() ?? string.Empty)"
+                          class="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 font-mono text-[10px] uppercase tracking-[0.16em] text-slate-200">@_detail.Status</span>
+                </div>
+
+                <dl class="mt-5 grid gap-3 sm:grid-cols-3">
+                    <div class="rounded-2xl border border-[#334155] bg-[#172033] p-3">
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">Proposals</dt>
+                        <dd data-testid="autonomy-report-proposals" class="mt-1 font-mono text-[18px] text-white">@_detail.ProposalCount / @_detail.MaxProposals</dd>
+                    </div>
+                    <div class="rounded-2xl border border-[#334155] bg-[#172033] p-3">
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">Budget use</dt>
+                        <dd data-testid="autonomy-report-budget" class="mt-1 font-mono text-[18px] text-white">$@_detail.SpendUsd.ToString("0.00", CultureInfo.InvariantCulture) / $@_detail.BudgetCapUsd.ToString("0.00", CultureInfo.InvariantCulture)</dd>
+                    </div>
+                    <div class="rounded-2xl border border-[#334155] bg-[#172033] p-3">
+                        <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">Stop</dt>
+                        <dd data-testid="autonomy-report-stop" class="mt-1 text-[12px] text-white">@StopLabel</dd>
+                    </div>
+                </dl>
+
+                @if (!string.IsNullOrWhiteSpace(_detail.Summary) || !string.IsNullOrWhiteSpace(_detail.StopDetail))
+                {
+                    <div class="mt-5 rounded-2xl border border-[#334155] bg-[#172033] p-4">
+                        <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-slate-500">Summary</p>
+                        <p data-testid="autonomy-report-summary" class="mt-1 whitespace-pre-wrap break-words text-[13px] leading-6 text-slate-200">@(_detail.Summary ?? _detail.StopDetail)</p>
+                    </div>
+                }
+
+                <div class="mt-5">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-slate-500">Tasks</p>
+                    @if (_detail.Tasks.Count == 0)
+                    {
+                        <p data-testid="autonomy-report-tasks-empty" class="mt-2 text-[12px] leading-5 text-slate-500">No task was linked to this session.</p>
+                    }
+                    else
+                    {
+                        <ul class="mt-2 space-y-1.5">
+                            @foreach (var task in _detail.Tasks)
+                            {
+                                <li data-testid="autonomy-report-task"
+                                    data-task-id="@task.Id"
+                                    data-task-status="@task.Status"
+                                    class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3 py-2">
+                                    <span class="min-w-0 truncate text-[13px] text-slate-200">@task.Title</span>
+                                    <span class="shrink-0 font-mono text-[10px] uppercase tracking-[0.1em] text-slate-400">@task.Status</span>
+                                </li>
+                            }
+                        </ul>
+                    }
+                </div>
+
+                <div class="mt-5">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-slate-500">Proposals</p>
+                    @if (_detail.Proposals.Count == 0)
+                    {
+                        <p data-testid="autonomy-report-proposals-empty" class="mt-2 text-[12px] leading-5 text-slate-500">No proposal was submitted in this session.</p>
+                    }
+                    else
+                    {
+                        <ol class="mt-2 space-y-2">
+                            @foreach (var proposal in _detail.Proposals)
+                            {
+                                <li data-testid="autonomy-report-proposal"
+                                    data-ordinal="@proposal.Ordinal"
+                                    data-proposal-status="@proposal.Status"
+                                    class="rounded-xl border border-[#334155] bg-[#172033] p-3">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <p class="min-w-0 text-[13px] font-semibold text-white">#@proposal.Ordinal · @proposal.Title</p>
+                                        <span class="font-mono text-[10px] uppercase tracking-[0.1em] text-slate-400">@proposal.Status</span>
+                                    </div>
+                                    <p class="mt-1 text-[12px] leading-5 text-slate-300">@proposal.Summary</p>
+                                    <p class="mt-1 text-[11px] leading-5 text-slate-500">@proposal.Rationale</p>
+                                </li>
+                            }
+                        </ol>
+                    }
+                </div>
+
+                <div class="mt-5" data-testid="autonomy-report-reports">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-slate-500">Written reports</p>
+                    @if (_detail.Reports.Count == 0)
+                    {
+                        <p data-testid="autonomy-report-reports-empty" class="mt-2 text-[12px] leading-5 text-slate-500">No written report was persisted. The summary above is the persisted session record.</p>
+                    }
+                    else
+                    {
+                        <div class="mt-2 space-y-2">
+                            @foreach (var report in _detail.Reports)
+                            {
+                                <article data-testid="autonomy-report-body"
+                                         data-report-kind="@report.Kind"
+                                         class="rounded-xl border border-[#334155] bg-[#172033] p-3">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <p class="text-[13px] font-semibold text-white">@report.Title</p>
+                                        <span class="font-mono text-[10px] uppercase tracking-[0.1em] text-slate-400">@report.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</span>
+                                    </div>
+                                    <p class="mt-1 whitespace-pre-wrap break-words text-[12px] leading-5 text-slate-300">@report.Body</p>
+                                </article>
+                            }
+                        </div>
+                    }
+                </div>
+            </section>
+        }
+    </main>
+</div>
+
+@code {
+    [Parameter] public Guid SessionId { get; set; }
+
+    private AutonomySessionDetail? _detail;
+    private string? _error;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _error = null;
+        try
+        {
+            _detail = await Autonomy.GetSessionAsync(SessionId, CancellationToken.None);
+            if (_detail is null)
+            {
+                _error = "The id does not match a persisted autonomy session.";
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Reading autonomy session {SessionId} failed.", SessionId);
+            _error = "The database did not answer.";
+        }
+    }
+
+    private string Window => _detail is null
+        ? "—"
+        : $"{_detail.ScheduledFor.ToLocalTime().ToString("yyyy-MM-dd HH:mm")} → {(_detail.EndsAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "open")}";
+
+    private string StopLabel => _detail?.StopReason switch
+    {
+        null => "Still active",
+        AutonomyStopReason.EndTimeReached => "End time reached",
+        AutonomyStopReason.StoppedByHuman => "Stopped by human",
+        AutonomyStopReason.BudgetExhausted => "Budget exhausted",
+        AutonomyStopReason.RepeatedFailure => "Repeated failures",
+        AutonomyStopReason.SupervisorPaused => "Supervisor paused",
+        AutonomyStopReason.SupervisorStopped => "Supervisor stopped",
+        AutonomyStopReason.ReviewModeAutonomous => "Refused: Autonomous review mode",
+        AutonomyStopReason.OrchestratorMissing => "Refused: no Orchestrator",
+        AutonomyStopReason.MultiTaskProposalRejected => "Refused: multi-task proposal",
+        AutonomyStopReason.ProposalCreationFailed => "Proposal creation failed",
+        var reason => reason.ToString()!
+    };
+}

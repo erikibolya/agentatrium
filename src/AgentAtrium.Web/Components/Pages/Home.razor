@@ -56,6 +56,7 @@ else
             </div>
 
             <div class="flex items-center gap-2 sm:gap-3">
+                <AutonomyDevelopmentDialog Projects="Snapshot.Projects" ProjectId="Snapshot.ProjectId" />
                 <ProjectSwitcher ProjectId="Snapshot.ProjectId" OnSelect="SelectProjectByIdAsync" />
                 <span data-testid="live-indicator"
                       data-live="@LiveState"
@@ -86,6 +87,10 @@ else
                 }
             </div>
         }
+
+        @* The banner reads the persisted autonomy session through AutonomySessionService. It renders
+           nothing when the project has no session, so the board never invents one. *@
+        <AutonomySessionBanner ProjectId="Snapshot.ProjectId" />
 
         <div class="flex flex-1 overflow-hidden">
             @if (_view == "board")

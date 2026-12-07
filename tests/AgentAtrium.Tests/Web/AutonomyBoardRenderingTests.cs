@@ -1,0 +1,938 @@
+#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Supervisor;
+using AgentAtrium.Web.Components.Dashboard;
+using AgentAtrium.Web.Components.Pages;
+using AgentAtrium.Web.Models;
+using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Microsoft.JSInterop;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// Acceptance coverage for the autonomous-development entry point, its dialog, the session banner
+/// and the persisted report page. The dialog and banner are rendered through the real components
+/// over the suite's PostgreSQL database; actions drive the rendered controls and then the tests
+/// re-read the durable schedule, session, proposal, task and report rows.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 7, 9, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task OpenButton_ShowsEveryDialogFieldAndThePersistedHumanMode()
+    {
+        var graph = await SeedProjectAsync();
+
+        await using var host = await DialogHost.StartAsync(Database, graph.Project.Id, graph.Project.Name);
+        Assert.Contains("data-testid=\"autonomy-open\"", host.Html);
+        Assert.DoesNotContain("data-testid=\"autonomy-dialog\"", host.Html);
+
+        await host.ClickAsync("autonomy-open");
+
+        Assert.Contains("data-testid=\"autonomy-dialog\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-project\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-start\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-end\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-cadence\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-timezone\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-budget\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-max-proposals\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-submit\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-review-mode\"", host.Html);
+        Assert.Contains("data-review-mode=\"Human\"", host.Html);
+        Assert.Contains(">One-off<", host.Html);
+        Assert.Contains(">Every 30 minutes<", host.Html);
+        Assert.Contains(">Every 60 minutes<", host.Html);
+        Assert.Contains(">Daily<", host.Html);
+        Assert.Contains(">Weekly<", host.Html);
+        Assert.Contains(">Europe/Prague<", host.Html);
+    }
+
+    [Fact]
+    public async Task Submit_WithMissingAndOutOfRangeFields_RendersTheAccessibleErrorSummary()
+    {
+        var graph = await SeedProjectAsync();
+        await using var host = await DialogHost.StartAsync(Database, graph.Project.Id, graph.Project.Name);
+        await host.ClickAsync("autonomy-open");
+
+        host.Dialog.Component.Start = null;
+        host.Dialog.Component.End = null;
+        host.Dialog.Component.Cadence = string.Empty;
+        host.Dialog.Component.TimeZoneId = "Nowhere/Nope";
+        host.Dialog.Component.BudgetCapUsd = -1m;
+        host.Dialog.Component.MaxProposals = 11;
+
+        await host.ClickAsync("autonomy-submit");
+
+        Assert.Contains("data-testid=\"autonomy-dialog-errors\"", host.Html);
+        Assert.Contains("role=\"alert\"", host.Html);
+        Assert.Contains("Enter a start time.", host.Html);
+        Assert.Contains("Enter an end time.", host.Html);
+        Assert.Contains("Choose a cadence.", host.Html);
+        Assert.Contains("Unknown timezone", host.Html);
+        Assert.Contains("Budget cap must be between", host.Html);
+        Assert.Contains("Max proposals must be between 0 and 10.", host.Html);
+        Assert.Equal(6, host.Dialog.Component.Errors.Count);
+        Assert.Equal(0, await CountSchedulesAsync());
+        Assert.Equal(0, await CountSessionsAsync());
+    }
+
+    [Fact]
+    public async Task Submit_WithEndBeforeStart_RefusesAsAFieldError()
+    {
+        var graph = await SeedProjectAsync();
+        await using var host = await DialogHost.StartAsync(Database, graph.Project.Id, graph.Project.Name);
+        await host.ClickAsync("autonomy-open");
+
+        host.Dialog.Component.Start = Now.UtcDateTime.AddHours(1);
+        host.Dialog.Component.End = Now.UtcDateTime;
+        host.Dialog.Component.TimeZoneId = "UTC";
+
+        await host.ClickAsync("autonomy-submit");
+
+        Assert.Contains("data-testid=\"autonomy-error-end\"", host.Html);
+        Assert.Contains("End must be after start.", host.Html);
+        Assert.Equal(0, await CountSchedulesAsync());
+    }
+
+    [Fact]
+    public async Task AutonomousReviewMode_ShowsTheBlockingMessageAndNeverChangesTheProjectMode()
+    {
+        var graph = await SeedProjectAsync(ReviewMode.Autonomous);
+        await using var host = await DialogHost.StartAsync(Database, graph.Project.Id, graph.Project.Name);
+        await host.ClickAsync("autonomy-open");
+
+        Assert.Contains("data-testid=\"autonomy-blocking-message\"", host.Html);
+        Assert.Contains("data-review-mode=\"Autonomous\"", host.Html);
+        Assert.Contains("Autonomy is blocked in Autonomous review mode", host.Html);
+        Assert.Contains("Switch Review mode to Human in Settings", host.Html);
+
+        host.Dialog.Component.Start = Now.UtcDateTime;
+        host.Dialog.Component.End = Now.UtcDateTime.AddMinutes(60);
+        host.Dialog.Component.TimeZoneId = "UTC";
+        await host.ClickAsync("autonomy-submit");
+
+        Assert.Contains("data-testid=\"autonomy-error-reviewMode\"", host.Html);
+        Assert.Contains("Autonomy is blocked in Autonomous review mode", host.Html);
+        Assert.Equal(0, await CountSchedulesAsync());
+        Assert.Equal(0, await CountSessionsAsync());
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            ReviewMode.Autonomous,
+            (await db.Projects.AsNoTracking().SingleAsync(row => row.Id == graph.Project.Id)).ReviewMode);
+    }
+
+    [Fact]
+    public async Task OneOffSchedule_SubmitsAndPersistsTheScheduleAndItsFirstSession()
+    {
+        var graph = await SeedProjectAsync();
+        await using var host = await DialogHost.StartAsync(Database, graph.Project.Id, graph.Project.Name);
+        await host.ClickAsync("autonomy-open");
+
+        var start = Now.UtcDateTime.AddMinutes(-1);
+        host.Dialog.Component.Start = start;
+        host.Dialog.Component.End = start.AddMinutes(60);
+        host.Dialog.Component.Cadence = "one-off";
+        host.Dialog.Component.TimeZoneId = "UTC";
+        host.Dialog.Component.BudgetCapUsd = 10m;
+        host.Dialog.Component.MaxProposals = 1;
+        host.Dialog.Component.Objective = "Improve the login flow.";
+
+        await host.ClickAsync("autonomy-submit");
+
+        Assert.Contains("data-testid=\"autonomy-message\"", host.Html);
+        Assert.Contains("Autonomy session started.", host.Html);
+        Assert.NotNull(host.Dialog.Component.Board?.Session);
+        Assert.StartsWith("Autonomy: Improve the login flow.", host.Dialog.Component.Board!.Session!.CurrentTaskTitle);
+
+        await using var db = Database.CreateDbContext();
+        var schedule = await db.AutonomySchedules.AsNoTracking().SingleAsync();
+        Assert.Equal(graph.Project.Id, schedule.ProjectId);
+        Assert.Equal(AutonomyRecurrence.OneOff, schedule.Recurrence);
+        Assert.Equal("UTC", schedule.TimeZoneId);
+        Assert.Equal(new DateTimeOffset(start, TimeSpan.Zero), schedule.StartAt);
+        Assert.Equal(new DateTimeOffset(start.AddMinutes(60), TimeSpan.Zero), schedule.EndAt);
+        Assert.Equal(60, schedule.DurationMinutes);
+        Assert.Equal(1, schedule.MaxProposals);
+        Assert.Equal(10m, schedule.BudgetCapUsd);
+        Assert.Contains("Improve the login flow.", schedule.Objective);
+
+        var session = await db.AutonomySessions.AsNoTracking().SingleAsync();
+        Assert.Equal(schedule.Id, session.ScheduleId);
+        Assert.Equal(new DateTimeOffset(start, TimeSpan.Zero), session.ScheduledFor);
+        Assert.Equal(session.ScheduledFor.AddMinutes(60), session.EndsAt);
+        Assert.Equal(AutonomySessionStatus.WaitingForDecision, session.Status);
+        Assert.Equal(1, await db.AutonomyProposals.AsNoTracking().CountAsync());
+        Assert.Equal(1, await db.TaskItems.AsNoTracking().CountAsync(task => task.AutonomySessionId == session.Id));
+    }
+
+    [Theory]
+    [InlineData("interval-30", AutonomyRecurrence.Interval, 30)]
+    [InlineData("interval-60", AutonomyRecurrence.Interval, 60)]
+    [InlineData("daily", AutonomyRecurrence.Daily, null)]
+    [InlineData("weekly", AutonomyRecurrence.Weekly, null)]
+    public async Task RecurringSchedules_SubmitAndPersistTheirCadence(
+        string cadence,
+        AutonomyRecurrence recurrence,
+        int? intervalMinutes)
+    {
+        var graph = await SeedProjectAsync();
+        await using var host = await DialogHost.StartAsync(Database, graph.Project.Id, graph.Project.Name);
+        await host.ClickAsync("autonomy-open");
+
+        var start = Now.UtcDateTime.AddMinutes(-1);
+        host.Dialog.Component.Start = start;
+        host.Dialog.Component.End = start.AddMinutes(120);
+        host.Dialog.Component.Cadence = cadence;
+        host.Dialog.Component.TimeZoneId = "UTC";
+        host.Dialog.Component.BudgetCapUsd = 15m;
+        host.Dialog.Component.MaxProposals = 2;
+
+        await host.ClickAsync("autonomy-submit");
+
+        Assert.NotNull(host.Dialog.Component.Board?.Session);
+        await using var db = Database.CreateDbContext();
+        var schedule = await db.AutonomySchedules.AsNoTracking().SingleAsync();
+        Assert.Equal(recurrence, schedule.Recurrence);
+        Assert.Equal(intervalMinutes, schedule.IntervalMinutes);
+        Assert.Equal(2, schedule.MaxProposals);
+        Assert.Equal(15m, schedule.BudgetCapUsd);
+        Assert.Equal("UTC", schedule.TimeZoneId);
+        Assert.NotNull(schedule.EndAt);
+
+        if (recurrence == AutonomyRecurrence.Weekly)
+        {
+            Assert.NotEqual(AutonomyWeekday.None, schedule.DaysOfWeek);
+            Assert.Equal(start.DayOfWeek, ToDayOfWeek(schedule.DaysOfWeek));
+        }
+
+        var session = await db.AutonomySessions.AsNoTracking().SingleAsync();
+        Assert.Equal(schedule.Id, session.ScheduleId);
+    }
+
+    [Theory]
+    [InlineData("active", AutonomySessionStatus.Running, null, 50, true)]
+    [InlineData("ending", AutonomySessionStatus.Running, null, 3, true)]
+    [InlineData("report-ready", AutonomySessionStatus.Completed, AutonomyStopReason.EndTimeReached, -1, false)]
+    [InlineData("stopped", AutonomySessionStatus.Cancelled, AutonomyStopReason.StoppedByHuman, -1, false)]
+    [InlineData("refused", AutonomySessionStatus.Skipped, AutonomyStopReason.ReviewModeAutonomous, -1, false)]
+    public async Task Banner_RendersEveryPersistedStateWithTheWindowTaskAndReportLink(
+        string expectedState,
+        AutonomySessionStatus status,
+        AutonomyStopReason? stopReason,
+        int endsInMinutes,
+        bool hasStop)
+    {
+        var graph = await SeedProjectAsync();
+        var session = await SeedSessionAsync(
+            graph.Project.Id,
+            status,
+            stopReason,
+            scheduledFor: Now.AddMinutes(-10),
+            endsAt: Now.AddMinutes(endsInMinutes),
+            summary: status == AutonomySessionStatus.Completed ? "The session completed its proposal." : null,
+            error: stopReason == AutonomyStopReason.ReviewModeAutonomous
+                ? "Autonomy is blocked in Autonomous review mode."
+                : null);
+        await SeedProposalAsync(session.Id, "Autonomy: Harden the login flow", 1);
+        var task = await SeedTaskAsync(
+            graph,
+            session.Id,
+            "Harden the login flow",
+            status == AutonomySessionStatus.Running ? WorkItemStatus.Running : WorkItemStatus.Done,
+            runCost: 5m);
+
+        await using var host = await BannerHost.StartAsync(Database, graph.Project.Id);
+
+        Assert.Contains("data-testid=\"autonomy-banner\"", host.Html);
+        Assert.Contains($"data-state=\"{expectedState}\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-banner-window\"", host.Html);
+        Assert.Contains($"data-start=\"{session.ScheduledFor:O}\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-banner-remaining\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-banner-proposals\"", host.Html);
+        Assert.Contains("1 / 2", host.Html);
+        Assert.Contains("data-testid=\"autonomy-banner-budget\"", host.Html);
+        Assert.Contains("$5.00 / $25.00", host.Html);
+        Assert.Contains("data-testid=\"autonomy-banner-task\"", host.Html);
+        Assert.Contains("Harden the login flow", host.Html);
+        Assert.Contains($"data-task-id=\"{task.Id}\"", host.Html);
+        Assert.Contains($"href=\"/autonomy/{session.Id}\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-banner-report-link\"", host.Html);
+
+        if (hasStop)
+        {
+            Assert.Contains("data-testid=\"autonomy-banner-stop\"", host.Html);
+        }
+        else
+        {
+            Assert.DoesNotContain("data-testid=\"autonomy-banner-stop\"", host.Html);
+        }
+
+        if (expectedState == "ending")
+        {
+            Assert.Contains(">3m<", host.Html);
+        }
+        else if (expectedState == "active")
+        {
+            Assert.Contains(">50m<", host.Html);
+        }
+    }
+
+    [Fact]
+    public async Task StopAction_PersistsStoppedByHumanAndRendersTheStoppedState()
+    {
+        var graph = await SeedProjectAsync();
+        var session = await SeedSessionAsync(
+            graph.Project.Id,
+            AutonomySessionStatus.Running,
+            stopReason: null,
+            scheduledFor: Now.AddMinutes(-10),
+            endsAt: Now.AddMinutes(50));
+        var task = await SeedTaskAsync(graph, session.Id, "Harden the login flow", WorkItemStatus.Running);
+        var queued = await SeedTaskAsync(graph, session.Id, "Queued follow-up", WorkItemStatus.Ready);
+
+        await using var host = await BannerHost.StartAsync(Database, graph.Project.Id);
+        Assert.Contains("data-state=\"active\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-banner-stop\"", host.Html);
+
+        await host.ClickAsync("autonomy-banner-stop");
+
+        Assert.Contains("data-state=\"stopped\"", host.Html);
+        Assert.Contains("Autonomy session stopped.", host.Html);
+        Assert.DoesNotContain("data-testid=\"autonomy-banner-stop\"", host.Html);
+        Assert.Contains("Harden the login flow", host.Html);
+
+        await using var db = Database.CreateDbContext();
+        var persisted = await db.AutonomySessions.AsNoTracking().SingleAsync(row => row.Id == session.Id);
+        Assert.Equal(AutonomySessionStatus.Cancelled, persisted.Status);
+        Assert.Equal(AutonomyStopReason.StoppedByHuman, persisted.StopReason);
+        Assert.NotNull(persisted.EndedAt);
+
+        // In-flight work finishes under the normal supervisor semantics; only queued autonomy
+        // work is cancelled by the session stop.
+        var persistedTask = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == task.Id);
+        Assert.Equal(WorkItemStatus.Running, persistedTask.Status);
+        var persistedQueued = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == queued.Id);
+        Assert.Equal(WorkItemStatus.Cancelled, persistedQueued.Status);
+    }
+
+    [Fact]
+    public async Task NoSession_RendersNoBannerAndInventsNothing_EvenWhenTheLoopIsPaused()
+    {
+        var graph = await SeedProjectAsync(loopStatus: LoopStatus.Paused);
+
+        await using var host = await BannerHost.StartAsync(Database, graph.Project.Id);
+
+        Assert.DoesNotContain("data-testid=\"autonomy-banner\"", host.Html);
+        Assert.DoesNotContain("autonomy-banner-stop", host.Html);
+        Assert.DoesNotContain("No linked task yet", host.Html);
+        Assert.Equal(0, await CountSessionsAsync());
+    }
+
+    [Fact]
+    public async Task ActiveSession_WithPausedSupervisor_RendersThePausedHint()
+    {
+        var graph = await SeedProjectAsync(loopStatus: LoopStatus.Paused);
+        await SeedSessionAsync(
+            graph.Project.Id,
+            AutonomySessionStatus.Running,
+            stopReason: null,
+            scheduledFor: Now.AddMinutes(-10),
+            endsAt: Now.AddMinutes(50));
+
+        await using var host = await BannerHost.StartAsync(Database, graph.Project.Id);
+
+        Assert.Contains("data-testid=\"autonomy-banner\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-banner-paused\"", host.Html);
+        Assert.Contains("Supervisor paused", host.Html);
+        Assert.Contains("data-state=\"active\"", host.Html);
+    }
+
+    [Fact]
+    public async Task ReportLink_OpensThePersistedSessionReport()
+    {
+        var graph = await SeedProjectAsync();
+        var session = await SeedSessionAsync(
+            graph.Project.Id,
+            AutonomySessionStatus.Completed,
+            AutonomyStopReason.EndTimeReached,
+            scheduledFor: Now.AddMinutes(-70),
+            endsAt: Now.AddMinutes(-10),
+            summary: "The session completed its proposal.");
+        var proposal = await SeedProposalAsync(session.Id, "Autonomy: Harden the login flow", 1);
+        await SeedTaskAsync(graph, session.Id, "Harden the login flow", WorkItemStatus.Done);
+        await SeedReportAsync(session.Id, "Outcome", "Proposal validated", "The login-flow change passed review.");
+
+        await using (var banner = await BannerHost.StartAsync(Database, graph.Project.Id))
+        {
+            Assert.Contains($"href=\"/autonomy/{session.Id}\"", banner.Html);
+        }
+
+        await using var host = await ReportHost.StartAsync(Database, session.Id);
+
+        Assert.Contains("data-testid=\"autonomy-report\"", host.Html);
+        Assert.Contains($"data-session-id=\"{session.Id}\"", host.Html);
+        Assert.Contains("data-testid=\"autonomy-report-status\"", host.Html);
+        Assert.Contains("data-status=\"Completed\"", host.Html);
+        Assert.Contains("The session completed its proposal.", host.Html);
+        Assert.Contains("Harden the login flow", host.Html);
+        Assert.Contains("Autonomy: Harden the login flow", host.Html);
+        Assert.Contains("data-testid=\"autonomy-report-body\"", host.Html);
+        Assert.Contains("The login-flow change passed review.", host.Html);
+        Assert.Contains($"data-proposal-status=\"{AutonomyProposalStatus.Submitted}\"", host.Html);
+        Assert.NotNull(proposal);
+    }
+
+    [Theory]
+    [InlineData("board")]
+    [InlineData("office")]
+    public async Task Home_RendersTheAutonomyButtonWithoutInventingASessionOnBothViews(string view)
+    {
+        var graph = await SeedProjectAsync();
+        await using var host = await HomeHost.StartAsync(Database, graph.Project.Id, graph.Project.Name, view);
+
+        Assert.Contains("data-testid=\"autonomy-open\"", host.Html);
+        Assert.DoesNotContain("data-testid=\"autonomy-banner\"", host.Html);
+
+        await host.ClickAsync("autonomy-open");
+        Assert.Contains("data-testid=\"autonomy-dialog\"", host.Html);
+        Assert.Contains("data-review-mode=\"Human\"", host.Html);
+    }
+
+    private static DayOfWeek ToDayOfWeek(AutonomyWeekday days) => days switch
+    {
+        AutonomyWeekday.Monday => DayOfWeek.Monday,
+        AutonomyWeekday.Tuesday => DayOfWeek.Tuesday,
+        AutonomyWeekday.Wednesday => DayOfWeek.Wednesday,
+        AutonomyWeekday.Thursday => DayOfWeek.Thursday,
+        AutonomyWeekday.Friday => DayOfWeek.Friday,
+        AutonomyWeekday.Saturday => DayOfWeek.Saturday,
+        _ => DayOfWeek.Sunday
+    };
+
+    private async Task<int> CountSchedulesAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.AutonomySchedules.AsNoTracking().CountAsync();
+    }
+
+    private async Task<int> CountSessionsAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.AutonomySessions.AsNoTracking().CountAsync();
+    }
+
+    private async Task<ProjectGraph> SeedProjectAsync(
+        ReviewMode reviewMode = ReviewMode.Human,
+        LoopStatus loopStatus = LoopStatus.Running)
+    {
+        await using var db = Database.CreateDbContext();
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var project = TestData.NewProject($"autonomy-board-{suffix}");
+        project.ReviewMode = reviewMode;
+
+        var role = new Role
+        {
+            Name = "Orchestrator",
+            AgentName = "orchestrator",
+            SystemPrompt = "test",
+            PermissionsJson = "{}"
+        };
+        var agent = new AgentInstance
+        {
+            Project = project,
+            Role = role,
+            DisplayName = "Aria",
+            Initials = "AR",
+            Color = "#ffffff",
+            DeskIndex = 0
+        };
+
+        db.AddRange(project, role, agent);
+        db.ProjectLoops.Add(new ProjectLoop
+        {
+            ProjectId = project.Id,
+            Status = loopStatus,
+            StartedAt = loopStatus is LoopStatus.Running or LoopStatus.Paused ? Now.AddHours(-1) : null,
+            DeadlineAt = loopStatus is LoopStatus.Running or LoopStatus.Paused ? Now.AddHours(7) : null,
+            UpdatedAt = Now,
+            UpdatedBy = ProjectLoopActors.Human
+        });
+        await db.SaveChangesAsync();
+        return new ProjectGraph(project, role, agent);
+    }
+
+    private async Task<AutonomySession> SeedSessionAsync(
+        Guid projectId,
+        AutonomySessionStatus status,
+        AutonomyStopReason? stopReason,
+        DateTimeOffset scheduledFor,
+        DateTimeOffset endsAt,
+        string? summary = null,
+        string? error = null)
+    {
+        var session = new AutonomySession
+        {
+            Id = Guid.CreateVersion7(),
+            ProjectId = projectId,
+            ScheduleId = null,
+            OccurrenceKey = $"manual:{Guid.NewGuid():N}",
+            ScheduledFor = scheduledFor,
+            Status = status,
+            Objective = "Improve the board.",
+            StopReason = stopReason,
+            EndsAt = endsAt,
+            MaxProposals = 2,
+            BudgetCapUsd = 25m,
+            CreatedAt = scheduledFor.AddMinutes(-1),
+            StartedAt = status is AutonomySessionStatus.Planned or AutonomySessionStatus.Skipped
+                ? null
+                : scheduledFor,
+            EndedAt = status is AutonomySessionStatus.Completed or AutonomySessionStatus.Failed
+                or AutonomySessionStatus.Cancelled or AutonomySessionStatus.Skipped
+                ? endsAt
+                : null,
+            Summary = summary,
+            Error = error
+        };
+
+        await using var db = Database.CreateDbContext();
+        db.AutonomySessions.Add(session);
+        await db.SaveChangesAsync();
+        return session;
+    }
+
+    private async Task<AutonomyProposal> SeedProposalAsync(Guid sessionId, string title, int ordinal)
+    {
+        var proposal = new AutonomyProposal
+        {
+            Id = Guid.CreateVersion7(),
+            SessionId = sessionId,
+            Ordinal = ordinal,
+            Title = title,
+            Summary = "A small, independently verifiable improvement.",
+            Rationale = "The session selected this improvement.",
+            Status = AutonomyProposalStatus.Submitted,
+            CreatedAt = Now.AddMinutes(-8)
+        };
+
+        await using var db = Database.CreateDbContext();
+        db.AutonomyProposals.Add(proposal);
+        await db.SaveChangesAsync();
+        return proposal;
+    }
+
+    private async Task<TaskItem> SeedTaskAsync(
+        ProjectGraph graph,
+        Guid sessionId,
+        string title,
+        WorkItemStatus status,
+        decimal? runCost = null)
+    {
+        var task = new TaskItem
+        {
+            Id = Guid.CreateVersion7(),
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            Title = title,
+            Description = "autonomy work",
+            AcceptanceCriteria = "done",
+            Status = status,
+            Priority = 2,
+            Attempts = status == WorkItemStatus.Running ? 1 : 0,
+            MaxAttempts = 3,
+            CreatedAt = Now.AddMinutes(-9),
+            AvailableAt = Now.AddMinutes(-9),
+            StartedAt = status is WorkItemStatus.Running or WorkItemStatus.Done ? Now.AddMinutes(-8) : null,
+            CompletedAt = status == WorkItemStatus.Done ? Now.AddMinutes(-3) : null,
+            WorkScope = AutonomyWorkScope.ForSession(sessionId),
+            AutonomySessionId = sessionId
+        };
+
+        await using var db = Database.CreateDbContext();
+        db.TaskItems.Add(task);
+
+        if (runCost is { } cost)
+        {
+            db.Runs.Add(new Run
+            {
+                Id = Guid.CreateVersion7(),
+                TaskId = task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 1,
+                StartedAt = Now.AddMinutes(-7),
+                EndedAt = Now.AddMinutes(-4),
+                CostUsd = cost
+            });
+        }
+
+        await db.SaveChangesAsync();
+        return task;
+    }
+
+    private async Task SeedReportAsync(Guid sessionId, string kind, string title, string body)
+    {
+        await using var db = Database.CreateDbContext();
+        db.AutonomyReports.Add(new AutonomyReport
+        {
+            Id = Guid.CreateVersion7(),
+            SessionId = sessionId,
+            Kind = Enum.Parse<AutonomyReportKind>(kind),
+            Title = title,
+            Body = body,
+            CreatedAt = Now.AddMinutes(-2)
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private static ServiceProvider BuildProvider(DatabaseHarness database)
+    {
+        var factory = database.CreateFactory();
+        var clock = new ManualTimeProvider(Now);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton(new ProjectLoopStore(factory, clock));
+        services.AddSingleton(new SupervisorSignal(clock));
+        services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+        services.AddSingleton(Options.Create(new SupervisorOptions
+        {
+            WorkerId = "autonomy-board-test",
+            MaxConsecutiveFailures = 3
+        }));
+        services.AddSingleton(Options.Create(new AutonomyOptions
+        {
+            DefaultDurationMinutes = 60,
+            DefaultMaxProposals = 1,
+            DefaultBudgetCapUsd = 25m
+        }));
+        services.AddSingleton<AutonomySessionRunner>();
+        services.AddSingleton<AutonomySessionService>();
+        services.AddSingleton<IAutonomySessionService>(provider => provider.GetRequiredService<AutonomySessionService>());
+        return services.BuildServiceProvider();
+    }
+
+    private sealed record ProjectGraph(Project Project, Role Role, AgentInstance Agent);
+
+    private sealed class DialogHost : IAsyncDisposable
+    {
+        private readonly ServiceProvider _provider;
+        private readonly ComponentTestRenderer _renderer;
+        private readonly ParameterView _parameters;
+
+        private DialogHost(
+            ServiceProvider provider,
+            ComponentTestRenderer renderer,
+            ParameterView parameters,
+            RenderedComponent<AutonomyDevelopmentDialog> dialog)
+        {
+            _provider = provider;
+            _renderer = renderer;
+            _parameters = parameters;
+            Dialog = dialog;
+        }
+
+        public RenderedComponent<AutonomyDevelopmentDialog> Dialog { get; }
+
+        public string Html => _renderer.GetHtml(Dialog.ComponentId);
+
+        public static async Task<DialogHost> StartAsync(DatabaseHarness database, Guid projectId, string projectName)
+        {
+            var provider = BuildProvider(database);
+            var renderer = new ComponentTestRenderer(provider);
+            var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Projects"] = new[] { new ProjectSummary(projectId, projectName) },
+                ["ProjectId"] = projectId
+            });
+
+            var dialog = await renderer.RenderAsync<AutonomyDevelopmentDialog>(parameters);
+            return new DialogHost(provider, renderer, parameters, dialog);
+        }
+
+        public async Task ClickAsync(string testId)
+        {
+            Task nextRender = Task.CompletedTask;
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                await _renderer.DispatchEventAsync(
+                    Dialog.ComponentId,
+                    "data-testid",
+                    testId,
+                    "onclick",
+                    new MouseEventArgs());
+
+                nextRender = _renderer.NextRenderAsync();
+                await Dialog.Component.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _renderer.DisposeAsync();
+            await _provider.DisposeAsync();
+        }
+    }
+
+    private sealed class BannerHost : IAsyncDisposable
+    {
+        private readonly ServiceProvider _provider;
+        private readonly ComponentTestRenderer _renderer;
+        private readonly ParameterView _parameters;
+        private readonly RenderedComponent<AutonomySessionBanner> _banner;
+
+        private BannerHost(
+            ServiceProvider provider,
+            ComponentTestRenderer renderer,
+            ParameterView parameters,
+            RenderedComponent<AutonomySessionBanner> banner)
+        {
+            _provider = provider;
+            _renderer = renderer;
+            _parameters = parameters;
+            _banner = banner;
+        }
+
+        public string Html => _renderer.GetHtml(_banner.ComponentId);
+
+        public static async Task<BannerHost> StartAsync(DatabaseHarness database, Guid projectId)
+        {
+            var provider = BuildProvider(database);
+            var renderer = new ComponentTestRenderer(provider);
+            var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["ProjectId"] = projectId
+            });
+
+            var banner = await renderer.RenderAsync<AutonomySessionBanner>(parameters);
+            return new BannerHost(provider, renderer, parameters, banner);
+        }
+
+        public async Task ClickAsync(string testId)
+        {
+            Task nextRender = Task.CompletedTask;
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                await _renderer.DispatchEventAsync(
+                    _banner.ComponentId,
+                    "data-testid",
+                    testId,
+                    "onclick",
+                    new MouseEventArgs());
+
+                nextRender = _renderer.NextRenderAsync();
+                await _banner.Component.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _renderer.DisposeAsync();
+            await _provider.DisposeAsync();
+        }
+    }
+
+    private sealed class ReportHost : IAsyncDisposable
+    {
+        private readonly ServiceProvider _provider;
+        private readonly ComponentTestRenderer _renderer;
+        private readonly RenderedComponent<AutonomySessionPage> _page;
+
+        private ReportHost(
+            ServiceProvider provider,
+            ComponentTestRenderer renderer,
+            RenderedComponent<AutonomySessionPage> page)
+        {
+            _provider = provider;
+            _renderer = renderer;
+            _page = page;
+        }
+
+        public string Html => _renderer.GetHtml(_page.ComponentId);
+
+        public static async Task<ReportHost> StartAsync(DatabaseHarness database, Guid sessionId)
+        {
+            var provider = BuildProvider(database);
+            var renderer = new ComponentTestRenderer(provider);
+            var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["SessionId"] = sessionId
+            });
+
+            var page = await renderer.RenderAsync<AutonomySessionPage>(parameters);
+            return new ReportHost(provider, renderer, page);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _renderer.DisposeAsync();
+            await _provider.DisposeAsync();
+        }
+    }
+
+    private sealed class HomeHost : IAsyncDisposable
+    {
+        private readonly ServiceProvider _provider;
+        private readonly ComponentTestRenderer _renderer;
+        private readonly ParameterView _parameters;
+        private readonly RenderedComponent<Home> _home;
+
+        private HomeHost(
+            ServiceProvider provider,
+            ComponentTestRenderer renderer,
+            ParameterView parameters,
+            RenderedComponent<Home> home)
+        {
+            _provider = provider;
+            _renderer = renderer;
+            _parameters = parameters;
+            _home = home;
+        }
+
+        public string Html => _renderer.GetHtml(_home.ComponentId);
+
+        public static async Task<HomeHost> StartAsync(
+            DatabaseHarness database,
+            Guid projectId,
+            string projectName,
+            string view)
+        {
+            var factory = database.CreateFactory();
+            var clock = new ManualTimeProvider(Now);
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+            services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment());
+            var js = new FakeJSRuntime();
+            services.AddSingleton<IJSRuntime>(js);
+            services.AddSingleton<NavigationManager>(new StubNavigationManager());
+            services.AddSingleton<IDashboardService>(new StaticDashboardService(BuildSnapshot(projectId, projectName)));
+            services.AddSingleton<IRunQueryService>(new EmptyRunQueryService());
+            services.AddSingleton<ITaskService>(new StubTaskService());
+            services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
+            services.AddSingleton<IReviewService, StubReviewService>();
+            services.AddSingleton<IProjectDirectory>(new EmptyProjectDirectory());
+
+            services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
+            services.AddSingleton<TimeProvider>(clock);
+            services.AddSingleton(new ProjectLoopStore(factory, clock));
+            services.AddSingleton(new SupervisorState(clock));
+            services.AddSingleton(new SupervisorSignal(clock));
+            services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+            services.AddSingleton(Options.Create(new SupervisorOptions
+            {
+                WorkerId = "autonomy-board-home-test",
+                MaxConsecutiveFailures = 3
+            }));
+            services.AddSingleton(Options.Create(new AutonomyOptions
+            {
+                DefaultDurationMinutes = 60,
+                DefaultMaxProposals = 1,
+                DefaultBudgetCapUsd = 25m
+            }));
+            services.AddSingleton<ITaskQueue>(new DapperTaskQueue(factory));
+            services.AddSingleton<LoopControlService>();
+            services.AddSingleton<AutonomySessionRunner>();
+            services.AddSingleton<AutonomySessionService>();
+            services.AddSingleton<IAutonomySessionService>(provider => provider.GetRequiredService<AutonomySessionService>());
+            services.AddRazorComponents();
+
+            var provider = services.BuildServiceProvider();
+            var renderer = new ComponentTestRenderer(provider);
+            var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["RefreshInterval"] = TimeSpan.Zero,
+                ["InitialView"] = view,
+                ["ProjectId"] = projectId
+            });
+
+            var home = await renderer.RenderAsync<Home>(parameters);
+            return new HomeHost(provider, renderer, parameters, home);
+        }
+
+        public async Task ClickAsync(string testId)
+        {
+            Task nextRender = Task.CompletedTask;
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                await _renderer.DispatchEventAsync(
+                    _home.ComponentId,
+                    "data-testid",
+                    testId,
+                    "onclick",
+                    new MouseEventArgs());
+
+                nextRender = _renderer.NextRenderAsync();
+                await _home.Component.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _renderer.DisposeAsync();
+            await _provider.DisposeAsync();
+        }
+    }
+
+    private sealed class StaticDashboardService(DashboardSnapshot snapshot) : IDashboardService
+    {
+        public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<DashboardSnapshot?>(snapshot);
+    }
+
+    private sealed class EmptyRunQueryService : IRunQueryService
+    {
+        public Task<RunDetail?> GetAsync(Guid runId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<RunDetail?>(null);
+    }
+
+    private static DashboardSnapshot BuildSnapshot(Guid projectId, string projectName) => new(
+        projectId,
+        projectName,
+        "/tmp/autonomy-home",
+        "dev",
+        [
+            new AgentCard(
+                Guid.Parse("11111111-1111-4111-8111-111111111111"),
+                "Aria",
+                "Orchestrator",
+                "AR",
+                "#38bdf8",
+                AgentState.Idle,
+                null,
+                0,
+                null,
+                0m)
+        ],
+        [],
+        new OpenCodeHealth(false, null, "offline"),
+        0,
+        new SupervisorSnapshot(false, string.Empty, "idle", null, null),
+        [new ProjectSummary(projectId, projectName)]);
+}

@@ -239,3 +239,40 @@ internal sealed class StubTaskIntakeService : AgentAtrium.Web.Services.ITaskInta
         Task.FromResult(AgentAtrium.Web.Services.IntakeResult.Failed(
             "The intake service is not exercised by this rendering test."));
 }
+
+/// <summary>
+/// A read-only autonomy service for board tests that only render the surrounding page. It reports
+/// no session, so the banner stays absent and the dialog's button remains reachable.
+/// </summary>
+internal sealed class StubAutonomySessionService : AgentAtrium.Web.Services.IAutonomySessionService
+{
+    public event Action? Changed
+    {
+        add { }
+        remove { }
+    }
+
+    public Task<AgentAtrium.Web.Models.AutonomyBoardView?> GetBoardAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<AgentAtrium.Web.Models.AutonomyBoardView?>(null);
+
+    public Task<AgentAtrium.Web.Models.AutonomyActionResult> StartAsync(
+        AgentAtrium.Web.Models.AutonomyStartInput input,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Models.AutonomyActionResult.Failure(
+            "The autonomy service is not exercised by this rendering test.",
+            [new AgentAtrium.Web.Models.AutonomyFieldError("project", "Not configured.")]));
+
+    public Task<AgentAtrium.Web.Models.AutonomyActionResult> StopAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Models.AutonomyActionResult.Failure(
+            "The autonomy service is not exercised by this rendering test.",
+            [new AgentAtrium.Web.Models.AutonomyFieldError("project", "Not configured.")]));
+
+    public Task<AgentAtrium.Web.Models.AutonomySessionDetail?> GetSessionAsync(
+        Guid sessionId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<AgentAtrium.Web.Models.AutonomySessionDetail?>(null);
+}

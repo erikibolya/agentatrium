@@ -1,0 +1,334 @@
+@using System.Globalization
+@using Microsoft.Extensions.Logging
+@inject IAutonomySessionService Autonomy
+@inject ILogger<AutonomySessionBanner> Logger
+@implements IDisposable
+
+@if (_loadError is not null)
+{
+    <div role="alert"
+         data-testid="autonomy-banner-error"
+         class="shrink-0 border-b border-amber-300/20 bg-amber-300/[0.06] px-4 py-2 text-[12px] leading-5 text-amber-100 lg:px-6">
+        Autonomy state could not be read: @_loadError
+    </div>
+}
+else if (Session is { } session)
+{
+    <section data-testid="@TestId"
+             data-state="@StateKey"
+             aria-live="polite"
+             class="shrink-0 border-b px-4 py-2.5 lg:px-6 @Tone">
+        <div class="mx-auto flex max-w-[1700px] flex-wrap items-center gap-x-4 gap-y-2">
+            <span data-testid="@($"{TestId}-state")"
+                  class="inline-flex items-center gap-2 rounded-full border px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.12em]">
+                <span class="h-1.5 w-1.5 rounded-full @Dot"></span>
+                @StateLabel
+            </span>
+
+            <div class="min-w-0 flex-1">
+                <p data-testid="@($"{TestId}-window")"
+                   data-start="@session.ScheduledFor.ToString("O")"
+                   data-end="@(session.EndsAt?.ToString("O") ?? string.Empty)"
+                   class="truncate font-mono text-[11px] text-slate-200"
+                   title="@WindowLabel">
+                    Window @WindowLabel
+                </p>
+                <p class="mt-0.5 truncate text-[11px] leading-4 text-slate-400" title="@session.Objective">
+                    @session.Objective
+                </p>
+            </div>
+
+            <dl class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                <div>
+                    <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">Remaining</dt>
+                    <dd data-testid="@($"{TestId}-remaining")"
+                        data-remaining-minutes="@RemainingMinutes"
+                        class="font-mono text-slate-200">@RemainingLabel</dd>
+                </div>
+                <div>
+                    <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">Proposals</dt>
+                    <dd data-testid="@($"{TestId}-proposals")"
+                        data-proposals="@session.ProposalCount"
+                        data-max-proposals="@session.MaxProposals"
+                        class="font-mono text-slate-200">@session.ProposalCount / @session.MaxProposals</dd>
+                </div>
+                <div>
+                    <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">Budget</dt>
+                    <dd data-testid="@($"{TestId}-budget")"
+                        data-spend="@session.SpendUsd.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)"
+                        data-budget-cap="@session.BudgetCapUsd.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)"
+                        class="font-mono text-slate-200">$@session.SpendUsd.ToString("0.00", CultureInfo.InvariantCulture) / $@session.BudgetCapUsd.ToString("0.00", CultureInfo.InvariantCulture)</dd>
+                </div>
+                <div class="min-w-0 max-w-[260px]">
+                    <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">Current task</dt>
+                    <dd data-testid="@($"{TestId}-task")"
+                        data-task-id="@(session.CurrentTaskId?.ToString() ?? string.Empty)"
+                        data-task-status="@(session.CurrentTaskStatus?.ToString() ?? string.Empty)"
+                        class="truncate text-slate-200"
+                        title="@(session.CurrentTaskTitle ?? "No linked task yet")">@(session.CurrentTaskTitle ?? "No linked task yet")</dd>
+                </div>
+            </dl>
+
+            <div class="flex shrink-0 items-center gap-2">
+                @if (IsActive)
+                {
+                    <button type="button"
+                            data-testid="@($"{TestId}-stop")"
+                            disabled="@_busy"
+                            class="rounded-xl border border-red-300/30 bg-red-300/10 px-3 py-1.5 text-[11px] font-semibold text-red-100 transition hover:bg-red-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+                            @onclick="StopAsync">Stop</button>
+                }
+                <a data-testid="@($"{TestId}-report-link")"
+                   href="@session.ReportUrl"
+                   class="rounded-xl border border-white/15 bg-white/[0.04] px-3 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-white/30 hover:text-white">Report</a>
+            </div>
+        </div>
+
+        @if (_board is { LoopStatus: LoopStatus.Paused })
+        {
+            <p data-testid="@($"{TestId}-paused")" class="mx-auto mt-1.5 max-w-[1700px] text-[11px] leading-4 text-amber-200">
+                Supervisor paused · this session cannot propose until the loop resumes.
+            </p>
+        }
+
+        @if (!string.IsNullOrWhiteSpace(_message))
+        {
+            <p role="status" data-testid="@($"{TestId}-message")" class="mx-auto mt-1.5 max-w-[1700px] text-[11px] leading-4 text-slate-200">@_message</p>
+        }
+        else if (!string.IsNullOrWhiteSpace(_actionError))
+        {
+            <p role="alert" data-testid="@($"{TestId}-error")" class="mx-auto mt-1.5 max-w-[1700px] text-[11px] leading-4 text-red-200">@_actionError</p>
+        }
+    </section>
+}
+
+@code {
+    [Parameter] public Guid? ProjectId { get; set; }
+
+    [Parameter] public string TestId { get; set; } = "autonomy-banner";
+
+    private AutonomyBoardView? _board;
+    private string? _loadError;
+    private string? _message;
+    private string? _actionError;
+    private bool _busy;
+    private bool _subscribed;
+    private Guid? _loadedProjectId;
+
+    /// <summary>The persisted session shown by the banner, or null when the project has none.</summary>
+    public AutonomySessionCard? Session => _board?.Session;
+
+    protected override void OnInitialized()
+    {
+        Autonomy.Changed += OnChanged;
+        _subscribed = true;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedProjectId == ProjectId && _board is not null)
+        {
+            return;
+        }
+
+        _loadedProjectId = ProjectId;
+        await LoadAsync();
+    }
+
+    /// <summary>Stops the active session through the persisted control path and re-reads the board.</summary>
+    public async Task StopAsync()
+    {
+        if (ProjectId is not { } projectId || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        _actionError = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await Autonomy.StopAsync(projectId, CancellationToken.None);
+            if (result.Succeeded)
+            {
+                _board = result.Board;
+                _message = result.Message;
+            }
+            else
+            {
+                _actionError = result.Message ?? "The autonomy session was not stopped.";
+                if (result.Board is not null)
+                {
+                    _board = result.Board;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Stopping the autonomy session for project {ProjectId} failed.", projectId);
+            _actionError = "The autonomy session was not stopped. Reload and try again.";
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        if (ProjectId is not { } projectId)
+        {
+            _board = null;
+            _loadError = null;
+            return;
+        }
+
+        try
+        {
+            _board = await Autonomy.GetBoardAsync(projectId);
+            _loadError = null;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not read autonomy state for project {ProjectId}.", projectId);
+            _board = null;
+            _loadError = "The database did not answer.";
+        }
+    }
+
+    private void OnChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        if (_subscribed)
+        {
+            Autonomy.Changed -= OnChanged;
+        }
+    }
+
+    private bool IsActive => Session?.Status is AutonomySessionStatus.Planned
+        or AutonomySessionStatus.Running
+        or AutonomySessionStatus.WaitingForDecision;
+
+    private AutonomyBannerState State
+    {
+        get
+        {
+            if (Session is not { } session)
+            {
+                return AutonomyBannerState.Active;
+            }
+
+            var now = _board?.Now ?? DateTimeOffset.UtcNow;
+            return session.Status switch
+            {
+                AutonomySessionStatus.Skipped => AutonomyBannerState.Refused,
+                AutonomySessionStatus.Cancelled => AutonomyBannerState.Stopped,
+                AutonomySessionStatus.Completed or AutonomySessionStatus.Failed => AutonomyBannerState.ReportReady,
+                _ when session.Status == AutonomySessionStatus.Planned
+                    && session.ScheduledFor > now.AddSeconds(30) =>
+                    AutonomyBannerState.Scheduled,
+                _ when session.EndsAt is { } ends
+                    && ends <= now.AddMinutes(AutonomyScheduleLimits.EndingSoonMinutes) =>
+                    AutonomyBannerState.Ending,
+                _ => AutonomyBannerState.Active
+            };
+        }
+    }
+
+    private string StateKey => State switch
+    {
+        AutonomyBannerState.Scheduled => "scheduled",
+        AutonomyBannerState.Ending => "ending",
+        AutonomyBannerState.ReportReady => "report-ready",
+        AutonomyBannerState.Stopped => "stopped",
+        AutonomyBannerState.Refused => "refused",
+        _ => "active"
+    };
+
+    private string StateLabel => State switch
+    {
+        AutonomyBannerState.Scheduled => "Scheduled",
+        AutonomyBannerState.Ending => "Ending",
+        AutonomyBannerState.ReportReady => "Report ready",
+        AutonomyBannerState.Stopped => "Stopped",
+        AutonomyBannerState.Refused => "Refused",
+        _ => "Active"
+    };
+
+    private string Tone => State switch
+    {
+        AutonomyBannerState.Active => "border-lime-300/25 bg-lime-300/[0.06] text-lime-100",
+        AutonomyBannerState.Ending => "border-amber-300/25 bg-amber-300/[0.06] text-amber-100",
+        AutonomyBannerState.ReportReady => "border-violet-300/25 bg-violet-300/[0.06] text-violet-100",
+        AutonomyBannerState.Stopped => "border-slate-300/20 bg-slate-300/[0.06] text-slate-200",
+        AutonomyBannerState.Refused => "border-red-300/25 bg-red-300/[0.06] text-red-100",
+        _ => "border-sky-300/25 bg-sky-300/[0.06] text-sky-100"
+    };
+
+    private string Dot => State switch
+    {
+        AutonomyBannerState.Active => "bg-lime-300",
+        AutonomyBannerState.Ending => "bg-amber-300",
+        AutonomyBannerState.ReportReady => "bg-violet-300",
+        AutonomyBannerState.Refused => "bg-red-300",
+        AutonomyBannerState.Stopped => "bg-slate-400",
+        _ => "bg-sky-300"
+    };
+
+    private string WindowLabel
+    {
+        get
+        {
+            if (Session is not { } session)
+            {
+                return "—";
+            }
+
+            var start = session.ScheduledFor.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+            var end = session.EndsAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "open";
+            return $"{start} → {end}";
+        }
+    }
+
+    private int RemainingMinutes
+    {
+        get
+        {
+            if (Session?.EndsAt is not { } ends)
+            {
+                return 0;
+            }
+
+            var remaining = ends - (_board?.Now ?? DateTimeOffset.UtcNow);
+            return Math.Max(0, (int)Math.Ceiling(remaining.TotalMinutes));
+        }
+    }
+
+    private string RemainingLabel
+    {
+        get
+        {
+            if (Session?.EndsAt is null)
+            {
+                return "open";
+            }
+
+            var minutes = RemainingMinutes;
+            return minutes >= 60
+                ? $"{minutes / 60}h {minutes % 60}m"
+                : $"{minutes}m";
+        }
+    }
+}
