@@ -620,7 +620,7 @@ function buildScene(current: Session): void {
       const selected = current.state.selectedAgentId;
       const ring = scene.getChildByName(`selection-${selected}`);
       if (ring) {
-        ring.alpha = 0.7 + Math.sin(seconds * 5) * 0.25;
+        ring.alpha = current.reduceMotion ? 0.9 : 0.7 + Math.sin(seconds * 5) * 0.25;
       }
     });
   }
@@ -726,7 +726,7 @@ function activeIdleActivities(current: Session): Set<IdleActivityId> {
       continue;
     }
 
-    const slot = currentIdleSlot(desk.idle, Date.now());
+    const slot = currentIdleSlot(desk.idle, idleClock(current, desk.idle));
     if (slot) {
       activities.add(slot.slot.id);
     }

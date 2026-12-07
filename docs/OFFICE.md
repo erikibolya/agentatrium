@@ -172,7 +172,8 @@ refresh reaches the scene without a new snapshot.
   database, first read failure and paused last-good update.
 - `OfficeAssetManifestTests` — the v2 pack name, credit, file dimensions and SHA-256 for every
   committed scene sprite, the exact PNG inventory (no loose pack files), the six animation strips
-  and their 4–8 fps frame metadata, and the 17 character poses including Offline and Error.
+  and their 4–8 fps frame metadata, the 17 character poses including Offline and Error, every
+  sprite and animation referenced by `office-pixel.ts`, and the seven-state/six-activity pose map.
 - `web/test/office-assets.test.mjs` — the runtime sprite list, manifest hashes and every
   sprite/animation name referenced by `office-pixel.ts`; no raw pack file is committed.
 - `web/test/office-state.test.mjs` — all seven persisted states map to a visible pose, Offline and

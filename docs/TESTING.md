@@ -237,9 +237,9 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | The manifest keeps an exact PNG inventory with no raw pack files | `OfficeAssetManifestTests.Manifest_RecordsThePackCreditAndEveryCommittedAsset` / `web/test/office-assets.test.mjs` ("every committed office PNG…") | ✅ |
 | The six animation strips carry 4–8 fps frame metadata and dimensions | `OfficeAssetManifestTests.Manifest_RecordsSteppedAnimationFrameMetadata` | ✅ |
 | The character sheet keeps all six idle frames plus distinct Offline and Error poses | `OfficeAssetManifestTests.Manifest_KeepsAllCharacterPosesIncludingOfflineAndError` / `web/test/office-state.test.mjs` | ✅ |
-| Every sprite and animation referenced by `office-pixel.ts` resolves in the manifest | `web/test/office-assets.test.mjs` ("every sprite and animation referenced…") | ✅ |
+| Every sprite and animation referenced by `office-pixel.ts` resolves in the manifest | `OfficeAssetManifestTests.SceneSource_ReferencesOnlyAssetsThatExistInTheManifest` / `web/test/office-assets.test.mjs` ("every sprite and animation referenced…") | ✅ |
 | Frame stepping advances, wraps and freezes on frame 0 under reduced motion | `web/test/office-animation.test.mjs` | ✅ |
-| All seven persisted states and all six idle activities keep a visible pose mapping | `web/test/office-state.test.mjs` | ✅ |
+| All seven persisted states and all six idle activities keep a visible pose mapping | `OfficeAssetManifestTests.StateAndIdleMapping_CoversAllSevenStatesAndSixActivities` / `web/test/office-state.test.mjs` | ✅ |
 | The global project switcher lists persisted projects and preserves the page in the URL | `ProjectSwitcherTests.ProjectSwitcher_RendersPersistedProjectsAndNavigatesWithTheQuery` / `HomeLiveRenderingTests.Home_ProjectSwitcher_ListsEveryProjectAndLoadsTheSelectedBoard` | ✅ |
 | The chat intake persists one Orchestrator goal and stores its attachment | `TaskIntakeServiceTests.CreateAsync_PersistsAnOrchestratorGoalAndStoresTheAttachment` / `HomeLiveRenderingTests.Home_NewTask_ModalSendsTheMessageToAriaAndReloadsTheBoard` | ✅ |
 | The orchestrator plan parser accepts a valid plan and rejects unknown roles, blank fields and duplicates | `TaskDelegationParserTests.Parse_AcceptsAFencedPlanAndResolvesRolesCaseInsensitively` / `Parse_RejectsMalformedPlans` / `Parse_RejectsDuplicateTitles` | ✅ |

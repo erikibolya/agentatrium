@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -147,6 +148,117 @@ public sealed class OfficeAssetManifestTests
     }
 
     [Fact]
+    public void SceneSource_ReferencesOnlyAssetsThatExistInTheManifest()
+    {
+        var manifestPath = RepoPath("src/AgentAtrium.Web/wwwroot/office/office-assets.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        var root = document.RootElement;
+
+        var files = root.GetProperty("files").EnumerateArray()
+            .Select(file => file.GetProperty("file").GetString()!)
+            .ToHashSet(StringComparer.Ordinal);
+        var animations = root.GetProperty("animations").EnumerateArray()
+            .Select(animation => animation.GetProperty("id").GetString()!)
+            .ToHashSet(StringComparer.Ordinal);
+
+        var source = ReadRepoFile("web/src/office-pixel.ts");
+        var referenced = new HashSet<string>(StringComparer.Ordinal);
+
+        // addSprite(scene, current, "desk", ...)
+        foreach (Match match in Regex.Matches(
+                     source,
+                     "addSprite\\(\\s*scene,\\s*current,\\s*\"([^\"]+)\""))
+        {
+            referenced.Add(match.Groups[1].Value);
+        }
+
+        // FURNITURE, DOORS and AMBIENT_MACHINES entries: { name: "door", ... }
+        foreach (Match match in Regex.Matches(source, "\\{\\s*name:\\s*\"([^\"]+)\""))
+        {
+            referenced.Add(match.Groups[1].Value);
+        }
+
+        // current.textures.get("room-shell")
+        foreach (Match match in Regex.Matches(source, "textures\\.get\\(\"([^\"]+)\"\\)"))
+        {
+            referenced.Add(match.Groups[1].Value);
+        }
+
+        Assert.NotEmpty(referenced);
+        foreach (var name in referenced)
+        {
+            Assert.True(
+                files.Contains($"{name}.png") || animations.Contains(name),
+                $"office-pixel.ts references {name}, but the manifest cannot resolve it.");
+        }
+
+        // AMBIENT_MACHINES and TRIGGERED_MACHINES name their animation strips.
+        var referencedAnimations = Regex.Matches(source, "animation:\\s*\"([^\"]+)\"")
+            .Select(match => match.Groups[1].Value)
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.NotEmpty(referencedAnimations);
+        foreach (var animation in referencedAnimations)
+        {
+            Assert.Contains(animation, animations);
+        }
+
+        // The loader must take both lists, otherwise a referenced sheet or sprite can be skipped.
+        Assert.Contains("SPRITE_FILES", source);
+        Assert.Contains("ANIMATION_SHEETS.map", source);
+    }
+
+    [Fact]
+    public void StateAndIdleMapping_CoversAllSevenStatesAndSixActivities()
+    {
+        var source = ReadRepoFile("web/src/office-idle.ts");
+
+        var states = new[]
+        {
+            "Offline", "Idle", "Thinking", "Working", "WaitingForApproval", "Error", "Done"
+        };
+
+        foreach (var state in states)
+        {
+            Assert.Matches($@"\b{state}:\s*\{{\s*frames:\s*\[[^\]]+\]", source);
+        }
+
+        Assert.Matches(@"Offline:\s*\{\s*frames:\s*\[\s*CHARACTER_POSES\.offline\s*\]", source);
+        Assert.Matches(@"Error:\s*\{\s*frames:\s*\[\s*CHARACTER_POSES\.error\s*\]", source);
+        Assert.Matches(@"WaitingForApproval:\s*\{\s*frames:\s*\[\s*CHARACTER_POSES\.waiting\s*\]", source);
+
+        var activities = new[]
+        {
+            "coffee", "lounge", "fridge", "tableTennis", "waterCooler", "windowGaze"
+        };
+
+        var activityList = Regex.Match(
+            source,
+            "IDLE_ACTIVITY_IDS\\s*=\\s*\\[(?<body>[^\\]]+)\\]",
+            RegexOptions.Singleline);
+        Assert.True(activityList.Success, "office-idle.ts declares IDLE_ACTIVITY_IDS.");
+
+        var frameMap = Regex.Match(
+            source,
+            "IDLE_ACTIVITY_FRAMES[^=]*=\\s*\\{(?<body>[^}]+)\\}",
+            RegexOptions.Singleline);
+        Assert.True(frameMap.Success, "office-idle.ts declares IDLE_ACTIVITY_FRAMES.");
+
+        foreach (var activity in activities)
+        {
+            Assert.Contains($"\"{activity}\"", activityList.Groups["body"].Value);
+            Assert.Matches($@"\b{activity}:\s*CHARACTER_POSES\.", frameMap.Groups["body"].Value);
+        }
+
+        // All six idle activities keep a distinct character column.
+        Assert.Contains("coffee: CHARACTER_POSES.coffee", frameMap.Groups["body"].Value);
+        Assert.Contains("lounge: CHARACTER_POSES.newspaperA", frameMap.Groups["body"].Value);
+        Assert.Contains("fridge: CHARACTER_POSES.fridge", frameMap.Groups["body"].Value);
+        Assert.Contains("tableTennis: CHARACTER_POSES.tableTennis", frameMap.Groups["body"].Value);
+        Assert.Contains("waterCooler: CHARACTER_POSES.waterCooler", frameMap.Groups["body"].Value);
+        Assert.Contains("windowGaze: CHARACTER_POSES.windowGaze", frameMap.Groups["body"].Value);
+    }
+
+    [Fact]
     public void Docs_CreditThePackAndRecordEverySourceCategory()
     {
         var assets = ReadRepoFile("docs/OFFICE_ASSETS.md");
@@ -169,6 +281,31 @@ public sealed class OfficeAssetManifestTests
                  })
         {
             Assert.Contains(source, assets);
+        }
+
+        // Every committed runtime PNG has an explicit source entry and the same hash as the
+        // runtime manifest in the asset document.
+        using var document = JsonDocument.Parse(
+            ReadRepoFile("src/AgentAtrium.Web/wwwroot/office/office-assets.json"));
+        foreach (var file in document.RootElement.GetProperty("files").EnumerateArray())
+        {
+            var name = file.GetProperty("file").GetString()!;
+            Assert.Contains(name, assets);
+            Assert.Contains(file.GetProperty("sha256").GetString()!, assets);
+        }
+
+        foreach (var file in ExpectedFiles)
+        {
+            Assert.Contains(file, assets);
+        }
+
+        foreach (var category in new[]
+                 {
+                     "Walls", "Floors", "Rugs", "Windows", "Doors", "Furniture",
+                     "Machines", "Desk props"
+                 })
+        {
+            Assert.Contains($"| {category} |", assets);
         }
 
         var notices = ReadRepoFile("THIRD_PARTY_NOTICES.md");
