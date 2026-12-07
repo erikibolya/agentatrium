@@ -64,8 +64,9 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Same(coordinator, provider.GetRequiredService<SupervisorRunCoordinator>());
         Assert.Same(coordinator, provider.GetRequiredService<SupervisorLoop>().Coordinator);
 
-        var settings = provider.GetRequiredService<SupervisorSettingsStore>();
-        Assert.Same(settings, provider.GetRequiredService<SupervisorSettingsStore>());
+        var capacity = provider.GetRequiredService<ISupervisorCapacity>();
+        Assert.IsType<RosterSupervisorCapacity>(capacity);
+        Assert.Same(capacity, provider.GetRequiredService<ISupervisorCapacity>());
 
         var recovery = provider.GetRequiredService<SupervisorRecovery>();
         Assert.Same(recovery, provider.GetRequiredService<SupervisorRecovery>());
@@ -124,7 +125,6 @@ public sealed class SupervisorDependencyInjectionTests
             ["Supervisor:MaxLoopHours"] = "19",
             ["Supervisor:RetryBackoffSeconds"] = "23",
             ["Supervisor:MaxConsecutiveFailures"] = "29",
-            ["Supervisor:MaxConcurrentRuns"] = "5",
             ["Supervisor:RequireNonEmptyDiff"] = "false",
             ["Supervisor:AutoCompleteReview"] = "false",
             ["Supervisor:ReviewTimeoutSeconds"] = "31",
@@ -145,7 +145,6 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Equal(19, options.MaxLoopHours);
         Assert.Equal(23, options.RetryBackoffSeconds);
         Assert.Equal(29, options.MaxConsecutiveFailures);
-        Assert.Equal(5, options.MaxConcurrentRuns);
         Assert.False(options.RequireNonEmptyDiff);
         Assert.False(options.AutoCompleteReview);
         Assert.Equal(31, options.ReviewTimeoutSeconds);
@@ -170,7 +169,6 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Equal(8, options.MaxLoopHours);
         Assert.Equal(30, options.RetryBackoffSeconds);
         Assert.Equal(3, options.MaxConsecutiveFailures);
-        Assert.Equal(2, options.MaxConcurrentRuns);
         Assert.True(options.RequireNonEmptyDiff);
         Assert.False(options.AutoCompleteReview);
         Assert.Equal(900, options.ReviewTimeoutSeconds);
@@ -192,9 +190,6 @@ public sealed class SupervisorDependencyInjectionTests
     [InlineData("Supervisor:MaxLoopHours", "0")]
     [InlineData("Supervisor:RetryBackoffSeconds", "-1")]
     [InlineData("Supervisor:MaxConsecutiveFailures", "0")]
-    [InlineData("Supervisor:MaxConcurrentRuns", "0")]
-    [InlineData("Supervisor:MaxConcurrentRuns", "-1")]
-    [InlineData("Supervisor:MaxConcurrentRuns", "33")]
     [InlineData("Supervisor:ReviewTimeoutSeconds", "0")]
     [InlineData("Supervisor:OpenCodeCommandTimeoutSeconds", "0")]
     [InlineData("Supervisor:OpenCodeCommandTimeoutSeconds", "-1")]

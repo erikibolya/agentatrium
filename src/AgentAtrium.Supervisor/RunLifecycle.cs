@@ -175,6 +175,7 @@ public sealed class RunLifecycle(
                     UPDATE "TaskItems"
                     SET "Status" = {toName},
                         "CompletedAt" = {now},
+                        "ClaimedAgentId" = NULL,
                         "StopReason" = NULL,
                         "StopDetail" = NULL
                     WHERE "Id" = {claim.TaskId}
@@ -340,6 +341,7 @@ public sealed class RunLifecycle(
                         "CompletedAt" = {now},
                         "LeaseOwner" = NULL,
                         "LeaseUntil" = NULL,
+                        "ClaimedAgentId" = NULL,
                         "StopReason" = NULL,
                         "StopDetail" = NULL
                     WHERE "Id" = {claim.TaskId}
@@ -541,6 +543,7 @@ public sealed class RunLifecycle(
                         "CompletedAt" = {completedAt},
                         "LeaseOwner" = NULL,
                         "LeaseUntil" = NULL,
+                        "ClaimedAgentId" = NULL,
                         "StopReason" = {stopReasonName},
                         "StopDetail" = {detail}
                     WHERE "Id" = {claim.TaskId}
@@ -699,6 +702,7 @@ public sealed class RunLifecycle(
                     SET "Status" = {toName},
                         "LeaseOwner" = NULL,
                         "LeaseUntil" = NULL,
+                        "ClaimedAgentId" = NULL,
                         "StopReason" = {stopReason.ToString()},
                         "StopDetail" = {detail}
                     WHERE "Id" = {claim.TaskId}
@@ -855,6 +859,7 @@ public sealed class RunLifecycle(
                         "AvailableAt" = {now},
                         "LeaseOwner" = NULL,
                         "LeaseUntil" = NULL,
+                        "ClaimedAgentId" = NULL,
                         "StartedAt" = NULL,
                         "CompletedAt" = NULL,
                         "StopReason" = NULL,

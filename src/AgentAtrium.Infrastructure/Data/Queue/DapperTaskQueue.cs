@@ -87,31 +87,64 @@ public sealed class DapperTaskQueue(
           )
         """;
 
+    /// <summary>
+    /// Claims one task together with one idle agent of that task's role. The roster is the
+    /// concurrency source: a role with N agents can have at most N claimed tasks, and an agent can
+    /// hold at most one active run. An agent is idle when no other Running task reserved it and no
+    /// active run row belongs to it. The task order is unchanged (priority, then oldest); the agent
+    /// order is desk order, so an idle agent is preferred and a busy agent is never reused while an
+    /// idle same-role agent exists. When every agent of the role is busy, the join returns no row
+    /// and the task simply waits.
+    /// </summary>
+    /// <remarks>
+    /// <c>FOR UPDATE OF t, a SKIP LOCKED</c> locks the selected task and agent in one statement, so
+    /// two concurrent claimants can never reserve the same agent. A locked agent makes the
+    /// candidate skip to another agent or to no claim at all; it never blocks the caller.
+    /// </remarks>
     private static readonly string ClaimSql = $"""
-        UPDATE "TaskItems"
+        WITH candidate AS (
+            SELECT t."Id" AS task_id, a."Id" AS agent_id
+            FROM "TaskItems" AS t
+            JOIN "Agents" AS a
+              ON a."ProjectId" = t."ProjectId"
+             AND a."RoleId" = t."RoleId"
+            WHERE t."ProjectId" = @projectId
+              AND t."AvailableAt" <= @now
+              AND {ClaimablePredicateSql}
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM "TaskItems" AS busy
+                  WHERE busy."ProjectId" = t."ProjectId"
+                    AND busy."ClaimedAgentId" = a."Id"
+                    AND busy."Status" = 'Running'
+              )
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM "Runs" AS active_run
+                  WHERE active_run."AgentInstanceId" = a."Id"
+                    AND active_run."Status" IN ('Starting', 'Running', 'WaitingForApproval')
+              )
+              AND EXISTS (
+                  SELECT 1
+                  FROM "Projects"
+                  WHERE "Id" = @projectId
+                    AND "ArchivedAt" IS NULL
+              )
+            ORDER BY t."Priority" ASC, t."CreatedAt" ASC, t."Id" ASC, a."DeskIndex" ASC, a."Id" ASC
+            LIMIT 1
+            FOR UPDATE OF t, a SKIP LOCKED
+        )
+        UPDATE "TaskItems" AS t
         SET "Status" = 'Running',
             "Attempts" = "Attempts" + 1,
             "AgentAttempts" = "AgentAttempts" + 1,
             "LeaseOwner" = @owner,
             "LeaseUntil" = @leaseUntil,
-            "StartedAt" = @now
-        WHERE "Id" = (
-            SELECT t."Id"
-            FROM "TaskItems" AS t
-            WHERE t."ProjectId" = @projectId
-              AND t."AvailableAt" <= @now
-              AND {ClaimablePredicateSql}
-            ORDER BY t."Priority" ASC, t."CreatedAt" ASC, t."Id" ASC
-            FOR UPDATE SKIP LOCKED
-            LIMIT 1
-        )
-          AND EXISTS (
-              SELECT 1
-              FROM "Projects"
-              WHERE "Id" = @projectId
-                AND "ArchivedAt" IS NULL
-          )
-        RETURNING *;
+            "StartedAt" = @now,
+            "ClaimedAgentId" = candidate.agent_id
+        FROM candidate
+        WHERE t."Id" = candidate.task_id
+        RETURNING t.*;
         """;
 
     private const string RenewSql = """
@@ -128,7 +161,8 @@ public sealed class DapperTaskQueue(
         SET "Status" = 'Ready',
             "LeaseOwner" = NULL,
             "LeaseUntil" = NULL,
-            "StartedAt" = NULL
+            "StartedAt" = NULL,
+            "ClaimedAgentId" = NULL
         WHERE "Id" = @taskId
           AND "LeaseOwner" = @owner
           AND "Attempts" = @attempt
@@ -141,6 +175,7 @@ public sealed class DapperTaskQueue(
             "LeaseOwner" = NULL,
             "LeaseUntil" = NULL,
             "StartedAt" = NULL,
+            "ClaimedAgentId" = NULL,
             "AvailableAt" = @availableAt
         WHERE "Id" = @taskId
           AND "LeaseOwner" = @owner
@@ -154,6 +189,7 @@ public sealed class DapperTaskQueue(
             "LeaseOwner" = NULL,
             "LeaseUntil" = NULL,
             "StartedAt" = NULL,
+            "ClaimedAgentId" = NULL,
             "AvailableAt" = @availableAt,
             "AgentAttempts" = GREATEST("AgentAttempts" - 1, 0),
             "InfrastructureAttempts" = "InfrastructureAttempts" + 1
@@ -168,12 +204,27 @@ public sealed class DapperTaskQueue(
         SET "Status" = 'Blocked',
             "LeaseOwner" = NULL,
             "LeaseUntil" = NULL,
+            "ClaimedAgentId" = NULL,
             "StopReason" = @reason,
             "StopDetail" = @detail
         WHERE "Id" = @taskId
           AND "LeaseOwner" = @owner
           AND "Attempts" = @attempt
           AND "Status" = 'Running';
+        """;
+
+    /// <summary>
+    /// A Ready row is only claimable when its role has at least one agent on the project roster.
+    /// The claim joins the agent, so a role with zero agents (or a task without a role) can never
+    /// be claimed; the count and next-ready reads carry the same predicate to stay consistent.
+    /// </summary>
+    private const string StaffedPredicateSql = """
+        EXISTS (
+            SELECT 1
+            FROM "Agents" AS roster_agent
+            WHERE roster_agent."ProjectId" = t."ProjectId"
+              AND roster_agent."RoleId" = t."RoleId"
+        )
         """;
 
     /// <summary>
@@ -195,6 +246,7 @@ public sealed class DapperTaskQueue(
         WHERE t."ProjectId" = @projectId
           AND t."AvailableAt" <= @now
           AND {ClaimablePredicateSql}
+          AND {StaffedPredicateSql}
           AND {ActiveProjectPredicateSql};
         """;
 
@@ -203,7 +255,26 @@ public sealed class DapperTaskQueue(
         FROM "TaskItems" AS t
         WHERE t."ProjectId" = @projectId
           AND {ClaimablePredicateSql}
+          AND {StaffedPredicateSql}
           AND {ActiveProjectPredicateSql};
+        """;
+
+    /// <summary>
+    /// Finds otherwise-claimable work that is waiting only for a same-role agent. The role name is
+    /// reported so the board can say "hire a Designer" instead of a generic claim-race message.
+    /// </summary>
+    private static readonly string UnstaffedReadySql = $"""
+        SELECT COALESCE(role."Name", 'unassigned') AS "Role", COUNT(*)::int AS "ReadyCount"
+        FROM "TaskItems" AS t
+        LEFT JOIN "Roles" AS role ON role."Id" = t."RoleId"
+        WHERE t."ProjectId" = @projectId
+          AND t."AvailableAt" <= @now
+          AND {ClaimablePredicateSql}
+          AND NOT {StaffedPredicateSql}
+          AND {ActiveProjectPredicateSql}
+        GROUP BY COALESCE(role."Name", 'unassigned')
+        ORDER BY MIN(t."Priority") ASC, MIN(t."CreatedAt") ASC, MIN(COALESCE(role."Name", 'unassigned'))
+        LIMIT 1;
         """;
 
     private const string SelectExpiredSql = """
@@ -231,6 +302,7 @@ public sealed class DapperTaskQueue(
         SET "Status" = 'Review',
             "LeaseOwner" = NULL,
             "LeaseUntil" = NULL,
+            "ClaimedAgentId" = NULL,
             "StopReason" = NULL,
             "StopDetail" = NULL
         WHERE "Id" = @taskId
@@ -284,6 +356,7 @@ public sealed class DapperTaskQueue(
             "LeaseOwner" = NULL,
             "LeaseUntil" = NULL,
             "StartedAt" = NULL,
+            "ClaimedAgentId" = NULL,
             "AvailableAt" = @availableAt,
             "AgentAttempts" = GREATEST("AgentAttempts" - 1, 0),
             "InfrastructureAttempts" = "InfrastructureAttempts" + 1
@@ -296,6 +369,7 @@ public sealed class DapperTaskQueue(
         SET "Status" = 'Blocked',
             "LeaseOwner" = NULL,
             "LeaseUntil" = NULL,
+            "ClaimedAgentId" = NULL,
             "StopReason" = @reason,
             "StopDetail" = @detail,
             "InfrastructureAttempts" = @infrastructureFailures
@@ -504,6 +578,22 @@ public sealed class DapperTaskQueue(
                 cancellationToken: cancellationToken));
 
         return AsUtc(nextReadyAt);
+    }
+
+    /// <inheritdoc />
+    public async Task<UnstaffedReadyWork?> GetUnstaffedReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var row = await db.Database.GetDbConnection().QuerySingleOrDefaultAsync<UnstaffedRow>(
+            new CommandDefinition(
+                UnstaffedReadySql,
+                new { projectId, now = _time.GetUtcNow() },
+                cancellationToken: cancellationToken));
+
+        return row is null ? null : new UnstaffedReadyWork(row.Role, row.ReadyCount);
     }
 
     /// <inheritdoc />
@@ -773,6 +863,7 @@ public sealed class DapperTaskQueue(
         public DateTime? CompletedAt { get; set; }
         public string LeaseOwner { get; set; } = string.Empty;
         public DateTime LeaseUntil { get; set; }
+        public Guid? ClaimedAgentId { get; set; }
         public string? StopReason { get; set; }
         public string? StopDetail { get; set; }
         public decimal? BudgetUsd { get; set; }
@@ -801,6 +892,7 @@ public sealed class DapperTaskQueue(
             CompletedAt = AsUtc(CompletedAt),
             LeaseOwner = LeaseOwner,
             LeaseUntil = AsUtc(LeaseUntil),
+            ClaimedAgentId = ClaimedAgentId,
             StopReason = StopReason is null ? null : Enum.Parse<TaskStopReason>(StopReason),
             StopDetail = StopDetail,
             BudgetUsd = BudgetUsd,
@@ -810,6 +902,12 @@ public sealed class DapperTaskQueue(
             DependsOnTaskIds = JsonSerializer.Deserialize<List<Guid>>(DependsOnTaskIds, EventJsonOptions)
                 ?? new List<Guid>()
         };
+    }
+
+    private sealed class UnstaffedRow
+    {
+        public string Role { get; set; } = string.Empty;
+        public int ReadyCount { get; set; }
     }
 
     private sealed class ExpiredRow

@@ -21,4 +21,7 @@ public sealed record TaskClaim(
     public Guid TaskId => Task.Id;
 
     public Guid ProjectId => Task.ProjectId;
+
+    /// <summary>The idle agent the queue reserved for this claim (null on a legacy/hand-built claim).</summary>
+    public Guid? ClaimedAgentId => Task.ClaimedAgentId;
 }

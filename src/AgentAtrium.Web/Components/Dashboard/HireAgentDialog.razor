@@ -1,0 +1,270 @@
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Models
+
+@* The primary hiring flow. It is deliberately small and game-like: pick a role, give the new
+   teammate a unique name, choose a pixel look and a model, then confirm against a live preview. *@
+<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm"
+     data-testid="hire-modal"
+     @onclick="CloseAsync">
+    <div role="dialog"
+         aria-modal="true"
+         aria-labelledby="hire-title"
+         class="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-3xl border border-[#334155] bg-[#0b1120] p-4 shadow-2xl lg:p-5"
+         @onclick:stopPropagation>
+        <div class="flex items-start justify-between gap-3">
+            <div>
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300">Recruiting desk</p>
+                <h2 id="hire-title" class="mt-1 text-[22px] font-semibold text-white">Hire an agent</h2>
+                <p class="mt-1 max-w-xl text-[12px] leading-5 text-slate-400">
+                    Every hire adds a desk to @ProjectName and one more parallel run for the chosen role.
+                </p>
+            </div>
+            <button type="button"
+                    data-testid="hire-close"
+                    class="rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-slate-400 transition hover:text-white"
+                    @onclick="CloseAsync">Close</button>
+        </div>
+
+        <div class="mt-4 grid gap-4 lg:grid-cols-[1.15fr_0.85fr]">
+            <div class="space-y-4">
+                <section aria-labelledby="hire-role-heading">
+                    <div class="flex items-center justify-between gap-2">
+                        <h3 id="hire-role-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">1 · Choose a role</h3>
+                        <span class="font-mono text-[10px] text-slate-500">capacity grows by one</span>
+                    </div>
+                    <div class="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                        @foreach (var role in Roles)
+                        {
+                            var roleSelected = role.Id == _roleId;
+                            <button type="button"
+                                    data-testid="hire-role"
+                                    data-role="@role.Name"
+                                    data-selected="@(roleSelected ? "true" : "false")"
+                                    class="rounded-2xl border p-2.5 text-left transition @(roleSelected ? "border-lime-300/60 bg-lime-300/10" : "border-[#334155] bg-[#111827] hover:border-[#38bdf8]/40")"
+                                    @onclick="() => SelectRole(role)">
+                                <span class="block truncate text-[12px] font-semibold text-white">@role.Name</span>
+                                <span class="mt-0.5 block truncate font-mono text-[10px] text-slate-500">@AgentCount(role) agent(s) · @role.Model</span>
+                                <span class="mt-1.5 inline-flex rounded-full border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] @(roleSelected ? "border-lime-300/30 text-lime-200" : "border-white/10 text-slate-400")">
+                                    @(AgentCount(role)) to @(AgentCount(role) + 1)
+                                </span>
+                            </button>
+                        }
+                    </div>
+                </section>
+
+                <section aria-labelledby="hire-look-heading">
+                    <h3 id="hire-look-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">2 · Pick a look</h3>
+                    <div class="mt-2 grid grid-cols-3 gap-2">
+                        @foreach (var look in AgentAvatars.All)
+                        {
+                            var lookSelected = string.Equals(look.Id, _avatar, StringComparison.Ordinal);
+                            <button type="button"
+                                    data-testid="hire-look"
+                                    data-look="@look.Id"
+                                    data-selected="@(lookSelected ? "true" : "false")"
+                                    class="flex flex-col items-center gap-1 rounded-2xl border p-2 transition @(lookSelected ? "border-lime-300/60 bg-lime-300/10" : "border-[#334155] bg-[#111827] hover:border-[#38bdf8]/40")"
+                                    @onclick="() => SelectAvatar(look.Id)">
+                                <AgentLook Avatar="@look.Id" Size="34" />
+                                <span class="text-[11px] font-semibold text-white">@look.Name</span>
+                                <span class="text-center text-[9px] leading-3 text-slate-500">@look.Blurb</span>
+                            </button>
+                        }
+                    </div>
+                </section>
+
+                <section aria-labelledby="hire-name-heading" class="grid gap-3 sm:grid-cols-2">
+                    <div>
+                        <h3 id="hire-name-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">3 · Name</h3>
+                        <input data-testid="hire-name"
+                               class="mt-2 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-[13px] text-slate-100 outline-none transition focus:border-lime-300/40"
+                               placeholder="e.g. Wren"
+                               value="@_name"
+                               @oninput="OnNameChanged" />
+                        <p class="mt-1 font-mono text-[10px] @NameTone">@NameHint</p>
+                    </div>
+                    <div>
+                        <h3 class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">4 · Model</h3>
+                        <input data-testid="hire-model"
+                               list="hire-model-options"
+                               class="mt-2 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-[13px] text-slate-100 outline-none transition focus:border-lime-300/40"
+                               placeholder="@RoleModelPlaceholder"
+                               value="@_model"
+                               @oninput="OnModelChanged" />
+                        <datalist id="hire-model-options">
+                            @foreach (var option in ModelOptions)
+                            {
+                                <option value="@option"></option>
+                            }
+                        </datalist>
+                        <p class="mt-1 font-mono text-[10px] text-slate-500">Empty uses the role model.</p>
+                    </div>
+                </section>
+            </div>
+
+            <aside class="rounded-2xl border border-[#334155] bg-[#111827] p-4" data-testid="hire-preview">
+                <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">Preview</p>
+                <div class="mt-4 flex items-center gap-3">
+                    <div class="grid h-20 w-16 place-items-center rounded-2xl border-2 border-[#0b1120] bg-[#0b1120]" style="box-shadow: inset 0 0 0 1px rgba(255,255,255,0.08)">
+                        <AgentLook Avatar="@_avatar" Size="54" />
+                    </div>
+                    <div class="min-w-0">
+                        <p data-testid="hire-preview-name" class="truncate text-[16px] font-semibold text-white">@PreviewName</p>
+                        <p class="truncate text-[11px] text-slate-400">@PreviewRole</p>
+                        <p class="mt-1 font-mono text-[10px] uppercase tracking-[0.08em]" style="color:@PreviewColor">@PreviewLookName look</p>
+                    </div>
+                </div>
+                <dl class="mt-4 space-y-2 border-t border-[#334155] pt-3 font-mono text-[10px]">
+                    <div class="flex items-center justify-between gap-2">
+                        <dt class="uppercase tracking-[0.08em] text-slate-500">Desk</dt>
+                        <dd class="text-slate-200">#@(NextDeskIndex + 1)</dd>
+                    </div>
+                    <div class="flex items-center justify-between gap-2">
+                        <dt class="uppercase tracking-[0.08em] text-slate-500">Role capacity</dt>
+                        <dd data-testid="hire-preview-capacity" data-before="@AgentCount(SelectedRole)" data-after="@PreviewCapacity" class="text-lime-200">@PreviewCapacityLabel</dd>
+                    </div>
+                    <div class="flex items-center justify-between gap-2">
+                        <dt class="uppercase tracking-[0.08em] text-slate-500">Model</dt>
+                        <dd class="max-w-[150px] truncate text-slate-200" title="@PreviewModel">@PreviewModel</dd>
+                    </div>
+                </dl>
+
+                @if (!string.IsNullOrWhiteSpace(Error))
+                {
+                    <p data-testid="hire-error" role="alert" class="mt-3 rounded-xl border border-red-300/25 bg-red-300/[0.08] px-2.5 py-2 text-[11px] leading-4 text-red-100">@Error</p>
+                }
+
+                <button type="button"
+                        data-testid="hire-confirm"
+                        disabled="@(Busy || !CanHire)"
+                        class="mt-4 w-full rounded-xl border border-lime-300/40 bg-lime-300/15 px-3 py-2.5 text-[12px] font-semibold uppercase tracking-[0.12em] text-lime-100 transition hover:bg-lime-300/25 disabled:cursor-not-allowed disabled:opacity-40"
+                        @onclick="HireAsync">Hire @PreviewName</button>
+                <p class="mt-2 text-center font-mono text-[9px] uppercase tracking-[0.08em] text-slate-600">Persists immediately · wakes the supervisor</p>
+            </aside>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string ProjectName { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public IReadOnlyList<RoleSettingsView> Roles { get; set; } = [];
+    [Parameter, EditorRequired] public IReadOnlyList<AgentSettingsView> Agents { get; set; } = [];
+    [Parameter] public EventCallback<HireAgentInput> OnHire { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public string? Error { get; set; }
+
+    private Guid _roleId;
+    private string _name = string.Empty;
+    private string _avatar = AgentAvatars.Default.Id;
+    private string _model = string.Empty;
+
+    protected override void OnParametersSet()
+    {
+        if (_roleId == Guid.Empty && Roles.Count > 0)
+        {
+            _roleId = Roles[0].Id;
+        }
+    }
+
+    public RoleSettingsView? SelectedRole => Roles.FirstOrDefault(role => role.Id == _roleId) ?? Roles.FirstOrDefault();
+
+    public string Name => _name;
+
+    public string Avatar => _avatar;
+
+    public string Model => _model;
+
+    public string PreviewName => string.IsNullOrWhiteSpace(_name) ? "New hire" : _name.Trim();
+
+    public string PreviewRole => SelectedRole?.Name ?? "Choose a role";
+
+    public string PreviewLookName => AgentAvatars.Resolve(_avatar).Name;
+
+    public string PreviewColor => AgentAvatars.Resolve(_avatar).Color;
+
+    public string PreviewModel => string.IsNullOrWhiteSpace(_model)
+        ? (SelectedRole is { } role ? $"{role.Model} (role)" : "role model")
+        : _model.Trim();
+
+    public int NextDeskIndex
+    {
+        get
+        {
+            var occupied = Agents.Select(agent => agent.DeskIndex).ToHashSet();
+            var desk = 0;
+            while (occupied.Contains(desk))
+            {
+                desk++;
+            }
+
+            return desk;
+        }
+    }
+
+    public int PreviewCapacity => AgentCount(SelectedRole) + 1;
+
+    public string PreviewCapacityLabel => $"{AgentCount(SelectedRole)} → {PreviewCapacity}";
+
+    public bool CanHire =>
+        SelectedRole is not null &&
+        !string.IsNullOrWhiteSpace(_name) &&
+        !NameTaken(_name) &&
+        AgentAvatars.IsValid(_avatar);
+
+    private string NameHint => string.IsNullOrWhiteSpace(_name)
+        ? "Names are unique on this roster."
+        : NameTaken(_name)
+            ? "That name is already on the roster."
+            : "Available.";
+
+    private string NameTone => NameTaken(_name) ? "text-amber-200" : "text-slate-500";
+
+    private string RoleModelPlaceholder => SelectedRole is { } role && !string.IsNullOrWhiteSpace(role.Model)
+        ? role.Model
+        : "provider/model";
+
+    private IReadOnlyList<string> ModelOptions =>
+        Roles
+            .Select(role => role.Model ?? string.Empty)
+            .Concat(Agents.Select(agent => agent.EffectiveModel))
+            .Where(model => !string.IsNullOrWhiteSpace(model))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+    public void SelectRole(RoleSettingsView role)
+    {
+        _roleId = role.Id;
+        _model = string.Empty;
+    }
+
+    public void SelectAvatar(string avatarId) => _avatar = AgentAvatars.Resolve(avatarId).Id;
+
+    public void OnNameChanged(ChangeEventArgs args) => _name = args.Value?.ToString() ?? string.Empty;
+
+    public void OnModelChanged(ChangeEventArgs args) => _model = args.Value?.ToString() ?? string.Empty;
+
+    public Task CloseAsync() => OnClose.InvokeAsync();
+
+    public async Task HireAsync()
+    {
+        if (!CanHire || Busy)
+        {
+            return;
+        }
+
+        await OnHire.InvokeAsync(new HireAgentInput
+        {
+            RoleId = SelectedRole!.Id,
+            DisplayName = _name.Trim(),
+            Avatar = _avatar,
+            Model = string.IsNullOrWhiteSpace(_model) ? null : _model.Trim()
+        });
+    }
+
+    private int AgentCount(RoleSettingsView? role) =>
+        role is null ? 0 : Agents.Count(agent => agent.RoleId == role.Id);
+
+    private bool NameTaken(string name) =>
+        !string.IsNullOrWhiteSpace(name) &&
+        Agents.Any(agent => string.Equals(agent.DisplayName.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase));
+}

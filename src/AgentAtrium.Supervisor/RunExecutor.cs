@@ -1055,6 +1055,8 @@ public sealed class RunExecutor(
                     $"Role '{roleId}' does not exist."));
         }
 
+        // The queue reserves an idle agent of the role when it claims the task, so concurrent
+        // tasks of one role use distinct agents. AssignRunAsync honours that reservation.
         if (string.IsNullOrWhiteSpace(role.AgentName))
         {
             return Resolution.Failed(
@@ -1200,13 +1202,39 @@ public sealed class RunExecutor(
                             $"No agent instance can execute project '{claim.ProjectId}' role '{role.Id}'."));
                 }
 
-                // An idle agent always wins. Only when every eligible agent is busy is one
-                // reused, and then the least busy (then lowest desk) agent is chosen.
-                var selected = eligible
-                    .OrderBy(candidate => candidate.ActiveRuns)
-                    .ThenBy(candidate => candidate.Agent.DeskIndex)
-                    .ThenBy(candidate => candidate.Agent.Id)
-                    .First();
+                // The queue reserved an idle agent atomically at claim time; use exactly that one.
+                // A hand-built or legacy claim without a reservation keeps the idle-first order.
+                EligibleAgent? selected;
+                if (claim.Task.ClaimedAgentId is { } reservedAgentId)
+                {
+                    selected = eligible.FirstOrDefault(
+                        candidate => candidate.Agent.Id == reservedAgentId);
+                    if (selected is null)
+                    {
+                        // The reserved agent may have gone offline, been revoked, or lost its
+                        // model since the claim. Never fail a valid claim while another healthy
+                        // same-role agent can run it: fall back to the normal idle-first choice.
+                        logger.LogWarning(
+                            "The agent '{ReservedAgentId}' reserved for task {TaskId} is no longer eligible; falling back to another eligible same-role agent.",
+                            reservedAgentId,
+                            claim.TaskId);
+                        selected = eligible
+                            .OrderBy(candidate => candidate.ActiveRuns)
+                            .ThenBy(candidate => candidate.Agent.DeskIndex)
+                            .ThenBy(candidate => candidate.Agent.Id)
+                            .First();
+                    }
+                }
+                else
+                {
+                    // An idle agent always wins. Only when every eligible agent is busy is one
+                    // reused, and then the least busy (then lowest desk) agent is chosen.
+                    selected = eligible
+                        .OrderBy(candidate => candidate.ActiveRuns)
+                        .ThenBy(candidate => candidate.Agent.DeskIndex)
+                        .ThenBy(candidate => candidate.Agent.Id)
+                        .First();
+                }
 
                 Run? run;
                 try
@@ -1584,6 +1612,7 @@ public sealed class RunExecutor(
             created = await openCode.CreateSessionAsync(
                 handle.Path,
                 $"{agentDisplayName} · {task.Title}",
+                OpenCodeSessionKind.Run,
                 cancellationToken);
         }
         catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
@@ -2440,6 +2469,7 @@ public sealed class RunExecutor(
                     SET "Status" = {review},
                         "LeaseOwner" = NULL,
                         "LeaseUntil" = NULL,
+                        "ClaimedAgentId" = NULL,
                         "StopReason" = NULL,
                         "StopDetail" = NULL
                     WHERE "Id" = {claim.TaskId}

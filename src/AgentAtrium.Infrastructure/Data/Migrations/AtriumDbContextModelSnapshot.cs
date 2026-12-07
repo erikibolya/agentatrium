@@ -28,6 +28,13 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("Avatar")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("sprout");
+
                     b.Property<string>("Color")
                         .IsRequired()
                         .HasMaxLength(16)
@@ -782,27 +789,6 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("RunEvents");
                 });
 
-            modelBuilder.Entity("AgentAtrium.Core.Domain.SupervisorSettings", b =>
-                {
-                    b.Property<int>("Id")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("MaxConcurrentRuns")
-                        .HasColumnType("integer");
-
-                    b.Property<DateTimeOffset>("UpdatedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("UpdatedBy")
-                        .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.HasKey("Id");
-
-                    b.ToTable("SupervisorSettings");
-                });
-
             modelBuilder.Entity("AgentAtrium.Core.Domain.TaskItem", b =>
                 {
                     b.Property<Guid>("Id")
@@ -833,6 +819,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<decimal?>("BudgetUsd")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
+
+                    b.Property<Guid?>("ClaimedAgentId")
+                        .HasColumnType("uuid");
 
                     b.Property<DateTimeOffset?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
@@ -906,6 +895,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasIndex("AutonomyProposalId");
 
                     b.HasIndex("AutonomySessionId");
+
+                    b.HasIndex("ClaimedAgentId");
 
                     b.HasIndex("ParentTaskId");
 

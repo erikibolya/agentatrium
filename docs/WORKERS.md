@@ -77,7 +77,15 @@ The worker never waits for a command to finish inside the poll loop. The loop cl
 command as soon as the previous claim is handed to a lane, and each kind family executes on its own
 bounded lane:
 
-- `opencode.*` — one serial slot, so session calls keep their order.
+- `opencode.*` — starts with the configured floor (`OpenCodeConcurrency`, eight by default) and
+  widens to the server's roster total on every heartbeat, up to 64. A role with several agents can
+  therefore run several sessions at once without raising a local setting. Session calls for one
+  agent remain ordered by the supervisor; separate agents do not queue behind each other.
+- `opencode.*` reviewer commands — one reserved slot (`OpenCodeReviewConcurrency`). The server
+  marks every command of a review session with `reviewer: true` (create-session carries the
+  explicit `OpenCodeSessionKind.Review`, later calls inherit it from the returned session id), so
+  the reviewer lane never accepts builder work. A completed run's review therefore gets an
+  OpenCode slot even when every run lane is busy and cannot hit its create-session deadline.
 - `git.*` — one serial slot; a hung git operation cannot hold the OpenCode or verify lane.
 - `command.run` — one slot for verify/setup; a long build only occupies this lane.
 - `files.write` — one slot for intake attachments.
@@ -85,6 +93,20 @@ bounded lane:
 Each lane has its own bounded queue (16 commands by default) and its own consumer tasks. The
 heartbeat and the server's command-lease extension run independently of every lane, so a hung
 command cannot stop presence or lease renewal.
+
+The `opencode.*` width is a worker-side echo of the roster, not a second supervisor limit. The
+supervisor still decides how many agents may run in parallel; the lane only has to be wide enough
+not to serialize them. The worker heartbeat returns the number of agents on the server's active
+roster; the runtime compares it with the local lane and starts extra consumers when the roster is
+larger. A hire therefore widens the live lane on the next heartbeat, without a restart. The lane
+never shrinks, and 64 is the hard ceiling for one worker; a bigger floor registers another worker.
+
+The configured width is a floor, not a ceiling: **OpenCode lanes (min)** in the tray settings
+(or `OpenCodeConcurrency` in `%APPDATA%\AgentAtrium\worker.json`) is passed to the runtime when the
+worker starts and applies on the next **Save & start**. The value is clamped to 1..64. Embedded
+hosts can pass `WorkerCommandRuntimeOptions` to `WorkerRuntime.StartAsync` or its constructor; a
+worker with a smaller OpenCode box lowers the floor there. The reported lane width is visible in
+the tray status while the worker is running.
 
 Every command also has an explicit deadline. `WorkerCommandTimeouts` in `AgentAtrium.Core` is the
 single source of truth used by both the server waiters and the worker:

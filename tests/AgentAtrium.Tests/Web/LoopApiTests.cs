@@ -143,62 +143,34 @@ public sealed class LoopApiTests(PostgresFixture fixture) : DatabaseTestBase(fix
     }
 
     [Fact]
-    public async Task SupervisorSettings_RoundTripsThroughTheApiAndSurvivesARestartedHost()
+    public async Task GlobalConcurrencySettingsEndpoint_IsGone_AndCapacityComesFromTheRoster()
     {
-        await using (var first = await LoopApiHost.StartAsync(Database))
-        {
-            var initial = await first.Client.GetFromJsonAsync<SupervisorSettingsResponse>("/api/loop/settings");
-            Assert.NotNull(initial);
-            Assert.Equal(SupervisorConcurrencyLimits.Default, initial.MaxConcurrentRuns);
-
-            var response = await first.Client.PutAsJsonAsync(
-                "/api/loop/settings",
-                new SupervisorSettingsRequest(5));
-            response.EnsureSuccessStatusCode();
-
-            var saved = await response.Content.ReadFromJsonAsync<SupervisorSettingsResponse>();
-            Assert.NotNull(saved);
-            Assert.Equal(5, saved.MaxConcurrentRuns);
-            Assert.Equal(ProjectLoopActors.Human, saved.UpdatedBy);
-
-            var readBack = await first.Client.GetFromJsonAsync<SupervisorSettingsResponse>("/api/loop/settings");
-            Assert.Equal(5, readBack!.MaxConcurrentRuns);
-        }
-
-        // A new host/provider stands in for a process restart: the value comes from PostgreSQL.
-        await using (var restarted = await LoopApiHost.StartAsync(Database))
-        {
-            var persisted = await restarted.Client.GetFromJsonAsync<SupervisorSettingsResponse>(
-                "/api/loop/settings");
-            Assert.NotNull(persisted);
-            Assert.Equal(5, persisted.MaxConcurrentRuns);
-        }
-
-        await using var db = Database.CreateDbContext();
-        var row = await db.SupervisorSettings.AsNoTracking().SingleAsync();
-        Assert.Equal(5, row.MaxConcurrentRuns);
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    [InlineData(33)]
-    public async Task SupervisorSettings_InvalidValue_ReturnsBadRequestAndWritesNothing(int value)
-    {
+        var graph = await SeedGraphAsync(LoopStatus.Stopped);
         await using var host = await LoopApiHost.StartAsync(Database);
 
-        var response = await host.Client.PutAsJsonAsync(
+        var read = await host.Client.GetAsync("/api/loop/settings");
+        Assert.True(
+            read.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed,
+            $"Expected no settings endpoint, got {(int)read.StatusCode}.");
+
+        var write = await host.Client.PutAsJsonAsync(
             "/api/loop/settings",
-            new SupervisorSettingsRequest(value));
+            new { maxConcurrentRuns = 4 });
+        Assert.True(
+            write.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed,
+            $"Expected no settings endpoint, got {(int)write.StatusCode}.");
 
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        var error = await response.Content.ReadFromJsonAsync<LoopErrorResponse>();
-        Assert.NotNull(error);
-        Assert.Equal("invalid_limit", error.Error);
-        Assert.Contains("between 1 and 32", error.Message);
-
-        await using var db = Database.CreateDbContext();
-        Assert.Empty(await db.SupervisorSettings.AsNoTracking().ToListAsync());
+        var status = await host.Client.GetFromJsonAsync<LoopStatusResponse>(
+            $"/api/loop/{graph.Project.Id}");
+        Assert.NotNull(status);
+        Assert.Equal(1, status.Capacity);
+        Assert.Equal(1, status.ProjectCapacity);
+        var role = Assert.Single(status.Roles);
+        Assert.Equal(graph.Role.Name, role.Role);
+        Assert.Equal(1, role.Agents);
+        Assert.Equal(0, role.Busy);
+        Assert.Equal(1, role.Available);
+        Assert.Equal(1, status.Worker.Capacity);
     }
 
     private static async Task<LoopStatusResponse> PostAsync(
@@ -279,11 +251,6 @@ public sealed class LoopApiTests(PostgresFixture fixture) : DatabaseTestBase(fix
             builder.Services.AddSingleton(new SupervisorState(time));
             builder.Services.AddSingleton(new SupervisorSignal(time));
             builder.Services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
-            builder.Services.AddSingleton(new SupervisorSettingsStore(
-                factory,
-                time,
-                Options.Create(new SupervisorOptions { WorkerId = "api-test" }),
-                NullLogger<SupervisorSettingsStore>.Instance));
             builder.Services.AddScoped<LoopControlService>();
 
             var app = builder.Build();

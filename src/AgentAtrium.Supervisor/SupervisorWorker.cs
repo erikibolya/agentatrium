@@ -14,17 +14,18 @@ namespace AgentAtrium.Supervisor;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A wake starts up to <c>Supervisor:MaxConcurrentRuns</c> <see cref="SupervisorLoop.ExecuteOnceAsync"/>
-/// pipelines. Each one remains the single-claim unit: it claims exactly one task through
-/// <see cref="IWorkSource"/> and executes it. The worker fills freed slots after a pipeline that
-/// ran a task and lets every other in-flight pipeline finish before it returns. The claim gate in
-/// <see cref="SupervisorRunCoordinator"/> ensures a QueueEmpty stop is never written while one of
-/// those pipelines is in flight.
+/// A wake opens one <see cref="SupervisorLoop.ExecuteOnceAsync"/> pipeline per roster agent, read
+/// from the persisted roster on every wake. Each one remains the single-claim unit: it claims
+/// exactly one task through <see cref="IWorkSource"/> and executes it. The worker fills freed slots
+/// after a pipeline that ran a task and lets every other in-flight pipeline finish before it
+/// returns. The claim gate in <see cref="SupervisorRunCoordinator"/> ensures a QueueEmpty stop is
+/// never written while one of those pipelines is in flight.
 /// </para>
 /// <para>
-/// The effective limit is read from the durable <c>SupervisorSettings</c> row on every wake. A
-/// value saved from the board signals the worker and applies on the next wake without a process
-/// restart. The options value is only the fallback before the first durable write.
+/// There is no global concurrency setting. Hiring an agent raises that role's capacity; the queue
+/// enforces the per-role and per-agent limit atomically, and the worker's pool width is the roster
+/// total. The roster is re-read before every refill and on a short interval while the pool is
+/// busy, so a new hire is usable inside the running pass without a process restart.
 /// </para>
 /// <para>
 /// Lease recovery is independent of the loop. It runs once before the first claim and then on the
@@ -51,24 +52,31 @@ public sealed class SupervisorWorker(
     IOptions<SupervisorOptions> options,
     TimeProvider time,
     ILogger<SupervisorWorker> logger,
-    SupervisorSettingsStore? settings = null,
+    ISupervisorCapacity? capacity = null,
     MaintenanceGate? maintenanceGate = null) : BackgroundService
 {
     /// <summary>
-    /// Maximum number of pipelines one poll or signal may start. The queue claim is finite, but
-    /// the bound keeps a broken work source from spinning the host.
+    /// The minimum number of pipelines one poll or signal may start. The real wake budget is the
+    /// roster capacity plus the reviewer slot, so a large floor is never capped; this floor keeps a
+    /// broken work source from spinning the host on an empty roster.
     /// </summary>
     public const int MaxTicksPerWake = 32;
+
+    /// <summary>
+    /// How often a busy pool re-reads the roster between pipeline completions. A hire wakes the
+    /// host loop, but a pass that is already draining a backlog must notice it without waiting for
+    /// the entire backlog, so the wait polls the roster on this short interval.
+    /// </summary>
+    public static readonly TimeSpan CapacityRefreshInterval = TimeSpan.FromSeconds(1);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var workerId = options.Value.WorkerId;
         state.MarkAlive(workerId);
         logger.LogInformation(
-            "Supervisor {WorkerId} started; polling every {PollIntervalSeconds}s, running up to {MaxConcurrentRuns} pipelines, recovering leases every {RecoveryIntervalSeconds}s and waking on control signals.",
+            "Supervisor {WorkerId} started; polling every {PollIntervalSeconds}s, pooling one pipeline per roster agent, recovering leases every {RecoveryIntervalSeconds}s and waking on control signals.",
             workerId,
             options.Value.PollIntervalSeconds,
-            options.Value.MaxConcurrentRuns,
             options.Value.RecoveryIntervalSeconds);
 
         // Validation rejects a non-positive value, but a direct Options.Create (tests, host-only
@@ -146,15 +154,18 @@ public sealed class SupervisorWorker(
     /// <remarks>
     /// Only a <see cref="LoopOutcomeKind.RanTask"/> refills slots. A no-work or idle result is
     /// not a reason to probe the queue again in the same wake; the next poll or control signal
-    /// does that, so an empty queue cannot spin the worker.
+    /// does that, so an empty queue cannot spin the worker. A roster change (a hire) is the other
+    /// reason to refill: the pool re-reads the roster before every refill and on a short refresh
+    /// interval while it waits, so a hire widens the running pass instead of waiting for the next
+    /// wake, which may be the whole backlog away.
     /// </remarks>
     public async Task RunPoolOnceAsync(CancellationToken cancellationToken = default)
     {
         state.MarkAlive(options.Value.WorkerId);
-        await RefreshConcurrencyLimitAsync(cancellationToken);
+        await RefreshCapacityAsync(cancellationToken);
 
         var coordinator = loop.Coordinator;
-        var inFlight = new List<Task<LoopOutcome>>();
+        var inFlight = new List<Pipeline>();
         var starts = 0;
         var mayStart = true;
 
@@ -162,22 +173,38 @@ public sealed class SupervisorWorker(
         {
             if (mayStart)
             {
-                var builderBudget = coordinator.MaxConcurrentRuns;
-                while (inFlight.Count < builderBudget && starts < MaxTicksPerWake)
+                // Read the roster again before each refill. A hire can land between two
+                // completions of one pass, and the pool must use the wider roster now rather
+                // than at the end of a pass that may drain the entire backlog first.
+                await RefreshCapacityAsync(cancellationToken);
+
+                var builderBudget = coordinator.Capacity;
+
+                // The wake must be able to fill the whole roster even when it is larger than the
+                // historical 32-pipeline bound; otherwise a big floor silently caps its own
+                // capacity. The extra slot is the reviewer lane.
+                var wakeBudget = Math.Max(MaxTicksPerWake, builderBudget + 1);
+
+                // Count builder pipelines only. The extra reviewer pipeline is not a builder slot,
+                // so a review in flight must not keep a freed builder lane idle.
+                var buildersInFlight = inFlight.Count(pipeline => pipeline.IsBuilder);
+                while (buildersInFlight < builderBudget && starts < wakeBudget)
                 {
                     starts++;
-                    inFlight.Add(RunPipelineAsync(cancellationToken));
+                    buildersInFlight++;
+                    inFlight.Add(new Pipeline(RunPipelineAsync(cancellationToken), IsBuilder: true));
                 }
 
                 // A full builder pool must not starve the reviewer. Add one extra pipeline only
-                // when a due review exists; the loop still reserves the single reviewer slot, so
-                // an already-running review makes this extra tick a harmless no-op.
-                if (inFlight.Count < builderBudget + 1
-                    && starts < MaxTicksPerWake
+                // when a due review exists and no reviewer pipeline is already running; the loop
+                // still reserves the single reviewer slot, so a duplicate extra tick is a no-op.
+                if (buildersInFlight >= builderBudget
+                    && !inFlight.Any(pipeline => !pipeline.IsBuilder)
+                    && starts < wakeBudget
                     && await HasAnyDueReviewAsync(cancellationToken))
                 {
                     starts++;
-                    inFlight.Add(RunPipelineAsync(cancellationToken));
+                    inFlight.Add(new Pipeline(RunPipelineAsync(cancellationToken), IsBuilder: false));
                 }
             }
 
@@ -186,8 +213,18 @@ public sealed class SupervisorWorker(
                 return;
             }
 
-            var completed = await Task.WhenAny(inFlight);
-            inFlight.Remove(completed);
+            var completion = Task.WhenAny(inFlight.Select(pipeline => pipeline.Task));
+            if (await WaitForCompletionOrCapacityChangeAsync(completion, cancellationToken))
+            {
+                // The roster grew while the pool was busy. Fill the newly opened slot in this
+                // pass instead of waiting for the next wake.
+                mayStart = true;
+                continue;
+            }
+
+            var completed = await completion;
+            var finished = inFlight.Single(pipeline => pipeline.Task == completed);
+            inFlight.Remove(finished);
             var outcome = await completed;
 
             if (outcome.Kind == LoopOutcomeKind.Stopped)
@@ -196,8 +233,9 @@ public sealed class SupervisorWorker(
                 // pipeline that was already running finish before the wake returns.
                 while (inFlight.Count > 0)
                 {
-                    var remaining = await Task.WhenAny(inFlight);
-                    inFlight.Remove(remaining);
+                    var remaining = await Task.WhenAny(inFlight.Select(pipeline => pipeline.Task));
+                    var draining = inFlight.Single(pipeline => pipeline.Task == remaining);
+                    inFlight.Remove(draining);
                     await remaining;
                 }
 
@@ -210,6 +248,45 @@ public sealed class SupervisorWorker(
 
             mayStart = outcome.Kind == LoopOutcomeKind.RanTask;
         }
+    }
+
+    /// <summary>
+    /// Waits for one pipeline to finish, refreshing the roster while the pool is busy. Returns
+    /// <see langword="true"/> when the capacity changed before the pipeline finished, so the
+    /// caller refills the new slot in the same pass. The refresh runs on the injected clock, so a
+    /// test advances time instead of sleeping. It does not consume <see cref="SupervisorSignal"/>:
+    /// control actions stay for the host loop, which owns the wake.
+    /// </summary>
+    private async Task<bool> WaitForCompletionOrCapacityChangeAsync(
+        Task completion,
+        CancellationToken cancellationToken)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        while (!completion.IsCompleted)
+        {
+            var delay = Task.Delay(CapacityRefreshInterval, time, linked.Token);
+            var completed = await Task.WhenAny(completion, delay);
+            if (completed == completion)
+            {
+                linked.Cancel();
+                await SupervisorSignal.ObserveCancellationAsync(delay);
+                cancellationToken.ThrowIfCancellationRequested();
+                return false;
+            }
+
+            await delay;
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var previous = loop.Coordinator.Capacity;
+            await RefreshCapacityAsync(cancellationToken);
+            if (loop.Coordinator.Capacity != previous)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -396,34 +473,31 @@ public sealed class SupervisorWorker(
     };
 
     /// <summary>
-    /// Reads the durable concurrency setting and applies it to the shared coordinator. A read
-    /// failure keeps the configured fallback; it never stops the worker or invents a higher limit.
+    /// Reads the persisted roster and applies the agent count to the shared pool. A read failure
+    /// keeps the last known capacity instead of shrinking or inventing a wider pool.
     /// </summary>
-    private async Task RefreshConcurrencyLimitAsync(CancellationToken cancellationToken)
+    private async Task RefreshCapacityAsync(CancellationToken cancellationToken)
     {
-        var fallback = options.Value.MaxConcurrentRuns;
-        var limit = fallback;
-
-        if (settings is not null)
+        if (capacity is null)
         {
-            try
-            {
-                limit = await settings.GetMaxConcurrentRunsAsync(cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(
-                    ex,
-                    "Could not read the durable supervisor concurrency limit; using the configured value {Limit}.",
-                    fallback);
-            }
+            return;
         }
 
-        loop.Coordinator.SetLimit(limit);
+        try
+        {
+            loop.Coordinator.SetCapacity(await capacity.GetCapacityAsync(cancellationToken));
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Could not read the agent roster for supervisor capacity; keeping the previous capacity {Capacity}.",
+                loop.Coordinator.Capacity);
+        }
     }
 
     private async Task<LoopOutcome> RunPipelineAsync(CancellationToken cancellationToken)
@@ -455,9 +529,17 @@ public sealed class SupervisorWorker(
     private static string StatusFor(LoopOutcome outcome) => outcome.Kind switch
     {
         LoopOutcomeKind.RanTask => "running",
+        LoopOutcomeKind.NoWork when outcome.WaitKind == LoopWaitKind.RoleStaffing => "waiting for role",
         LoopOutcomeKind.NoWork when outcome.NoWorkDetail is not null => "waiting for retry",
         LoopOutcomeKind.NoWork => "waiting",
         LoopOutcomeKind.Stopped => $"stopped ({outcome.StopReason})",
         _ => "idle"
     };
+
+    /// <summary>
+    /// One in-flight <see cref="SupervisorLoop.ExecuteOnceAsync"/> pipeline. The builder flag keeps
+    /// the reserved reviewer pipeline out of the builder-slot count so a finished builder is
+    /// refilled while a review is still running.
+    /// </summary>
+    private sealed record Pipeline(Task<LoopOutcome> Task, bool IsBuilder);
 }

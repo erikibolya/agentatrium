@@ -1,0 +1,49 @@
+@using AgentAtrium.Core.Domain
+
+@* A tiny CSS/SVG pixel character used by the hire picker and the roster. The office canvas uses
+   the matching sprite row; this preview keeps the same look legible in HTML. *@
+<svg data-testid="agent-look"
+     data-look="@Look.Id"
+     data-row="@Look.CharacterRow"
+     width="@Size"
+     height="@(Size * 4 / 3)"
+     viewBox="0 0 12 16"
+     role="img"
+     aria-label="@($"{Look.Name} look")"
+     shape-rendering="crispEdges"
+     class="shrink-0">
+    <rect x="3" y="1" width="6" height="5" fill="@Look.Color" />
+    <rect x="3" y="1" width="6" height="1" fill="#2b2622" />
+    @if (Look.CharacterRow == 0)
+    {
+        <rect x="2" y="6" width="8" height="1" fill="#2b2622" />
+        <rect x="4" y="6" width="4" height="1" fill="@Look.Color" />
+    }
+    else if (Look.CharacterRow == 1)
+    {
+        <rect x="3" y="6" width="6" height="1" fill="#2b2622" />
+        <rect x="2" y="1" width="1" height="3" fill="@Look.Color" />
+        <rect x="9" y="1" width="1" height="3" fill="@Look.Color" />
+    }
+    else
+    {
+        <rect x="3" y="6" width="6" height="1" fill="#2b2622" />
+        <rect x="4" y="1" width="4" height="1" fill="#fffdf4" />
+    }
+    <rect x="4" y="3" width="1" height="1" fill="#2b2622" />
+    <rect x="7" y="3" width="1" height="1" fill="#2b2622" />
+    <rect x="4" y="7" width="4" height="4" fill="@Look.Color" />
+    <rect x="3" y="8" width="1" height="2" fill="@Look.Color" />
+    <rect x="8" y="8" width="1" height="2" fill="@Look.Color" />
+    <rect x="4" y="11" width="1" height="3" fill="#2b2622" />
+    <rect x="7" y="11" width="1" height="3" fill="#2b2622" />
+    <rect x="3" y="14" width="2" height="1" fill="#2b2622" />
+    <rect x="7" y="14" width="2" height="1" fill="#2b2622" />
+</svg>
+
+@code {
+    [Parameter, EditorRequired] public string Avatar { get; set; } = AgentAvatars.Default.Id;
+    [Parameter] public int Size { get; set; } = 36;
+
+    private AgentAvatarLook Look => AgentAvatars.Resolve(Avatar);
+}

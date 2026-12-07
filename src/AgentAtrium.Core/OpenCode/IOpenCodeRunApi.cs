@@ -1,6 +1,20 @@
 namespace AgentAtrium.Core.OpenCode;
 
 /// <summary>
+/// Why a session is created. A worker reserves a separate command lane for
+/// <see cref="Review"/> sessions, so a reviewer never queues behind every active run's long-lived
+/// commands and hits its create-session deadline.
+/// </summary>
+public enum OpenCodeSessionKind
+{
+    /// <summary>A builder/autonomy run session. It may wait for a run lane slot.</summary>
+    Run,
+
+    /// <summary>A reviewer/QA session. It uses the worker's reserved reviewer lane.</summary>
+    Review
+}
+
+/// <summary>
 /// Request/response half of the OpenCode adapter used by the supervisor: create a session,
 /// select its agent and model, queue a prompt, wait for idle and collect the result.
 /// Event observation stays on <see cref="IOpenCodeEventStream"/>.
@@ -17,9 +31,14 @@ public interface IOpenCodeRunApi
     /// <c>POST /api/session</c> with <c>{ location: { directory }, title }</c>.
     /// Returns the directory the server actually used, so the caller can assert it equals the worktree.
     /// </summary>
+    /// <param name="sessionKind">
+    /// Run sessions use the worker's roster-sized lane; review sessions use its reserved reviewer
+    /// lane. Local callers ignore the value because there is no command bridge to reserve.
+    /// </param>
     Task<OpenCodeCreatedSession> CreateSessionAsync(
         string directory,
         string title,
+        OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
         CancellationToken cancellationToken = default);
 
     /// <summary>

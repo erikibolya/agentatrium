@@ -115,6 +115,211 @@ public sealed class WorkerRuntimeLivenessTests
     }
 
     [Fact]
+    public async Task OpenCodeLane_RunsTwoCommandsConcurrently_WhenCapacityAllows()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new BlockingOpenCodeExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 2
+        };
+
+        Assert.True(WorkerCommandRuntimeOptions.Default.OpenCodeConcurrency >= 2);
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var first = api.Enqueue(WorkerCommandKinds.OpenCodeCreateSession, """{"directory":"/one","title":"one"}""");
+        var second = api.Enqueue(WorkerCommandKinds.OpenCodeCreateSession, """{"directory":"/two","title":"two"}""");
+
+        await executor.WaitForStartedAsync(2).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, executor.MaxActive);
+
+        executor.ReleaseAll();
+        var firstResult = await api.WaitForResultAsync(first.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        var secondResult = await api.WaitForResultAsync(second.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(firstResult.Success);
+        Assert.True(secondResult.Success);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task OpenCodeLane_WidensToTheRosterCapacityReportedByAHeartbeat()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient { AgentCapacity = 2 };
+        var executor = new BlockingOpenCodeExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            // The local default is one, which would serialize the two-agent roster behind the
+            // first session; the heartbeat must widen the lane without a restart.
+            OpenCodeConcurrency = 1
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60,
+            OpenCodeConcurrency = 1
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (runtime.OpenCodeLaneWidth < 2 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(2, runtime.OpenCodeLaneWidth);
+
+        var first = api.Enqueue(WorkerCommandKinds.OpenCodeCreateSession, """{"directory":"/one","title":"one"}""");
+        var second = api.Enqueue(WorkerCommandKinds.OpenCodeCreateSession, """{"directory":"/two","title":"two"}""");
+
+        await executor.WaitForStartedAsync(2).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, executor.MaxActive);
+
+        executor.ReleaseAll();
+        await api.WaitForResultAsync(first.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        await api.WaitForResultAsync(second.Id).WaitAsync(TimeSpan.FromSeconds(5));
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task ReviewerCommand_GetsASlotWhileEveryRunLaneSlotIsBusy()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new ReviewerAwareExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 1,
+            OpenCodeReviewConcurrency = 1
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The active run occupies the only run slot. A reviewer create-session must still get a
+        // consumer from the reserved lane, otherwise it would sit behind the run until its
+        // 660-second server deadline.
+        var run = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/work","title":"Active run"}""");
+        await executor.RunStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var review = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/work","title":"Review: active run","reviewer":true}""");
+
+        var reviewResult = await api.WaitForResultAsync(review.Id).WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(reviewResult.Success);
+        Assert.False(api.IsCompleted(run.Id));
+        Assert.True(executor.ReviewStarted.Task.IsCompleted);
+
+        executor.ReleaseRun();
+        var runResult = await api.WaitForResultAsync(run.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(runResult.Success);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public void WorkerCommandLanes_ReserveReviewerCommandsForTheirOwnLane()
+    {
+        Assert.Equal(
+            WorkerCommandLane.OpenCode,
+            WorkerCommandLanes.Resolve(
+                WorkerCommandKinds.OpenCodeCreateSession,
+                """{"title":"run"}"""));
+        Assert.Equal(
+            WorkerCommandLane.OpenCodeReview,
+            WorkerCommandLanes.Resolve(
+                WorkerCommandKinds.OpenCodeWait,
+                """{"sessionId":"ses_review","reviewer":true}"""));
+        Assert.Equal(
+            WorkerCommandLane.OpenCode,
+            WorkerCommandLanes.Resolve(
+                WorkerCommandKinds.OpenCodeWait,
+                """{"sessionId":"ses_run","reviewer":false}"""));
+        Assert.False(WorkerCommandLanes.IsReviewerPayload("not json"));
+    }
+
+    [Fact]
+    public async Task StartOptions_ReplaceTheConstructorLaneWidthForTheSavedConfig()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new BlockingOpenCodeExecutor();
+        // The constructor default keeps the worker serial while the saved config asks for two
+        // lanes; StartAsync must use the per-start options a host derives from WorkerConfig.
+        var constructorOptions = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 1
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, constructorOptions);
+        await runtime.StartAsync(
+            new WorkerConfig
+            {
+                ServerUrl = "https://atrium.test",
+                Token = "token",
+                RepoRoot = directory.Path,
+                HeartbeatSeconds = 60,
+                OpenCodeConcurrency = 2
+            },
+            WorkerCommandRuntimeOptions.FromConfig(new WorkerConfig { OpenCodeConcurrency = 2 }));
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var first = api.Enqueue(WorkerCommandKinds.OpenCodeCreateSession, """{"directory":"/one","title":"one"}""");
+        var second = api.Enqueue(WorkerCommandKinds.OpenCodeCreateSession, """{"directory":"/two","title":"two"}""");
+
+        await executor.WaitForStartedAsync(2).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, executor.MaxActive);
+
+        executor.ReleaseAll();
+        await api.WaitForResultAsync(first.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        await api.WaitForResultAsync(second.Id).WaitAsync(TimeSpan.FromSeconds(5));
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public void WorkerCommandTimeouts_MapKindsToTheSharedServerDeadlines()
     {
         var now = new DateTimeOffset(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);
@@ -190,6 +395,9 @@ public sealed class WorkerRuntimeLivenessTests
         public bool IsCompleted(Guid commandId) =>
             _results.TryGetValue(commandId, out var result) && result.Task.IsCompleted;
 
+        /// <summary>The roster width the server reports. Tests raise it to prove lane widening.</summary>
+        public int AgentCapacity { get; set; } = 1;
+
         public Task<WorkerHeartbeatResponse> HeartbeatAsync(
             WorkerHeartbeatRequest request,
             CancellationToken cancellationToken = default)
@@ -200,7 +408,8 @@ public sealed class WorkerRuntimeLivenessTests
                 "erik-pc",
                 DateTimeOffset.UtcNow,
                 WorkerTokens.OnlineSeconds,
-                ["worker"]));
+                ["worker"],
+                AgentCapacity));
         }
 
         public Task<WorkerView> GetMeAsync(CancellationToken cancellationToken = default) =>
@@ -280,6 +489,133 @@ public sealed class WorkerRuntimeLivenessTests
                     """{"id":"ses_later","directory":"/work","title":"later"}""",
                 _ => "null"
             });
+        }
+    }
+
+    private sealed class BlockingOpenCodeExecutor : IWorkerCommandExecutor
+    {
+        private readonly object _gate = new();
+        private readonly List<TaskCompletionSource> _waiters = [];
+        private readonly List<(int Count, TaskCompletionSource Completion)> _startWaiters = [];
+        private bool _autoRelease;
+        private int _active;
+        private int _maxActive;
+        private int _started;
+
+        public int MaxActive
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _maxActive;
+                }
+            }
+        }
+
+        public Task WaitForStartedAsync(int count)
+        {
+            lock (_gate)
+            {
+                if (_started >= count)
+                {
+                    return Task.CompletedTask;
+                }
+
+                var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _startWaiters.Add((count, completion));
+                return completion.Task;
+            }
+        }
+
+        public void ReleaseAll()
+        {
+            lock (_gate)
+            {
+                _autoRelease = true;
+                foreach (var waiter in _waiters)
+                {
+                    waiter.TrySetResult();
+                }
+
+                _waiters.Clear();
+            }
+        }
+
+        public async Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default)
+        {
+            TaskCompletionSource? waiter = null;
+
+            lock (_gate)
+            {
+                _started++;
+                _active++;
+                _maxActive = Math.Max(_maxActive, _active);
+
+                for (var index = _startWaiters.Count - 1; index >= 0; index--)
+                {
+                    if (_startWaiters[index].Count <= _started)
+                    {
+                        _startWaiters[index].Completion.TrySetResult();
+                        _startWaiters.RemoveAt(index);
+                    }
+                }
+
+                if (!_autoRelease)
+                {
+                    waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _waiters.Add(waiter);
+                }
+            }
+
+            if (waiter is not null)
+            {
+                await waiter.Task.WaitAsync(cancellationToken);
+            }
+
+            lock (_gate)
+            {
+                _active--;
+            }
+
+            return """{"id":"ses_blocking","directory":"/work","title":"blocking"}""";
+        }
+    }
+
+    /// <summary>
+    /// Blocks the active run's create-session while immediately completing a reviewer command, so a
+    /// test can prove the reviewer path does not share the run lane's only consumer.
+    /// </summary>
+    private sealed class ReviewerAwareExecutor : IWorkerCommandExecutor
+    {
+        private readonly TaskCompletionSource _releaseRun =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource RunStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource ReviewStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void ReleaseRun() => _releaseRun.TrySetResult();
+
+        public async Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default)
+        {
+            if (WorkerCommandLanes.IsReviewerPayload(payloadJson))
+            {
+                ReviewStarted.TrySetResult();
+                return """{"id":"ses_review","directory":"/work","title":"Review: active run"}""";
+            }
+
+            RunStarted.TrySetResult();
+            await _releaseRun.Task.WaitAsync(cancellationToken);
+            return """{"id":"ses_run","directory":"/work","title":"Active run"}""";
         }
     }
 

@@ -1,5 +1,6 @@
 ﻿@page "/"
 @using System.Globalization
+@using Microsoft.Extensions.DependencyInjection
 @using AgentAtrium.Core.OpenCode
 @using AgentAtrium.Web.Models
 @inject IDashboardService Dashboard
@@ -7,6 +8,7 @@
 @inject ITaskService Tasks
 @inject ITaskIntakeService Intake
 @inject ITaskRetryService TaskRetry
+@inject IServiceProvider Services
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @implements IAsyncDisposable
@@ -77,6 +79,7 @@ else
                               ProjectId="Snapshot.ProjectId"
                               SelectedAgentId="_selectedAgentId"
                               OnSelectAgent="SelectAgentFromPanel"
+                              OnHire="OpenHireAsync"
                               LiveState="@LiveState"
                               LiveText="@LiveText"
                               LiveTitle="@LiveTitle" />
@@ -245,6 +248,7 @@ else
                                      LiveState="@LiveState"
                                      SelectedAgentId="_selectedAgentId"
                                      OnSelectAgent="SelectAgentFromOffice"
+                                     OnHire="OpenHireAsync"
                                      OnBackToBoard="ShowBoardAsync"
                                      OnOpenBoardReview="OpenBoardReviewAsync" />
                 </main>
@@ -546,6 +550,38 @@ else
             </div>
         }
 
+        @if (_showHire && _hireSettings is not null)
+        {
+            <HireAgentDialog ProjectName="@Snapshot.ProjectName"
+                             Roles="_hireSettings.Roles"
+                             Agents="_hireSettings.Agents"
+                             Busy="@_hireBusy"
+                             Error="@_hireError"
+                             OnHire="HireAgentAsync"
+                             OnClose="CloseHireAsync" />
+        }
+        else if (_showHire && _hireLoading)
+        {
+            <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm" data-testid="hire-loading">
+                <p class="rounded-2xl border border-[#334155] bg-[#111827] px-4 py-3 font-mono text-[11px] uppercase tracking-[0.16em] text-slate-300">Preparing the recruiting desk…</p>
+            </div>
+        }
+        else if (_showHire && _hireSettings is null)
+        {
+            <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm" data-testid="hire-load-error">
+                <div class="w-full max-w-md rounded-2xl border border-[#334155] bg-[#111827] p-4">
+                    <p class="text-[14px] font-semibold text-white">The recruiting desk could not open.</p>
+                    <p role="alert" class="mt-1 text-[12px] leading-5 text-amber-200">@(_hireError ?? "The roster could not be read.")</p>
+                    <button type="button" class="mt-3 rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-slate-300" @onclick="CloseHireAsync">Close</button>
+                </div>
+            </div>
+        }
+
+        @if (_hireMessage is not null)
+        {
+            <p data-testid="hire-success" role="status" class="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-lime-300/35 bg-[#111827]/95 px-4 py-2 text-[12px] text-lime-100 shadow-2xl">@_hireMessage</p>
+        }
+
         @if (_showSearch)
         {
             <TaskSearchDialog @ref="_searchDialog"
@@ -593,6 +629,12 @@ else
     private bool _showNewTask;
     private bool _showSearch;
     private TaskSearchDialog? _searchDialog;
+    private bool _showHire;
+    private bool _hireLoading;
+    private bool _hireBusy;
+    private ProjectSettingsView? _hireSettings;
+    private string? _hireError;
+    private string? _hireMessage;
     private bool _intakeBusy;
     private string? _taskError;
     private string? _taskMessage;
@@ -1239,6 +1281,89 @@ else
         await ReplaceUrlAsync(projectId);
         await RefreshAsync();
         StateHasChanged();
+    }
+
+    /// <summary>
+    /// Opens the Hire flow. The roster and role list are read fresh from PostgreSQL so a hire
+    /// never starts from a stale snapshot or a compiled-in role.
+    /// </summary>
+    public async Task OpenHireAsync()
+    {
+        _hireError = null;
+        _hireMessage = null;
+        _showHire = true;
+        _hireLoading = true;
+        StateHasChanged();
+
+        try
+        {
+            var settings = Services.GetService<ProjectSettingsService>()
+                ?? throw new InvalidOperationException("Project settings are not registered.");
+            _hireSettings = Snapshot.ProjectId is { } projectId
+                ? await settings.GetAsync(projectId)
+                : await settings.GetAsync();
+        }
+        catch (Exception)
+        {
+            _hireError = "The roster could not be read. Close and try again.";
+        }
+        finally
+        {
+            _hireLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    public Task CloseHireAsync()
+    {
+        _showHire = false;
+        _hireLoading = false;
+        _hireError = null;
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Persists the hire, closes the dialog and re-reads the board. The service already signals
+    /// the supervisor, so the new role capacity applies on the next wake without a restart.
+    /// </summary>
+    public async Task HireAgentAsync(HireAgentInput input)
+    {
+        if (_hireBusy || Snapshot.ProjectId is not { } projectId)
+        {
+            return;
+        }
+
+        _hireBusy = true;
+        _hireError = null;
+        StateHasChanged();
+
+        try
+        {
+            var settings = Services.GetService<ProjectSettingsService>()
+                ?? throw new InvalidOperationException("Project settings are not registered.");
+            var result = await settings.HireAgentAsync(projectId, input);
+            if (!result.Succeeded)
+            {
+                _hireError = result.Error ?? "The hire was not saved.";
+                return;
+            }
+
+            var hired = result.Settings!.Agents.FirstOrDefault(agent =>
+                string.Equals(agent.DisplayName, input.DisplayName.Trim(), StringComparison.OrdinalIgnoreCase));
+            _hireSettings = result.Settings;
+            _showHire = false;
+            _hireMessage = $"{input.DisplayName.Trim()} joined as {hired?.RoleName ?? "an agent"}. That role's capacity grew by one.";
+            await RefreshAsync();
+        }
+        catch (Exception)
+        {
+            _hireError = "The hire could not be saved. Try again.";
+        }
+        finally
+        {
+            _hireBusy = false;
+            StateHasChanged();
+        }
     }
 
     /// <summary>

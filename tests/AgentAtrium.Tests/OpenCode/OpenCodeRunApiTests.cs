@@ -27,7 +27,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "M2.8 run", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "M2.8 run", cancellationToken: timeout.Token);
 
             Assert.StartsWith("ses_", created.Id, StringComparison.Ordinal);
             Assert.Equal(directory, created.Directory);
@@ -65,7 +65,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Wrong directory", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Wrong directory", cancellationToken: timeout.Token);
 
             Assert.NotEqual(directory, created.Directory);
             Assert.Equal(directory, server.FindSession(created.Id)!.RequestedDirectory);
@@ -87,7 +87,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Agent selection", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Agent selection", cancellationToken: timeout.Token);
             var model = new OpenCodeModelRef("fake-model", "fake-provider", "fast");
 
             await api.SetAgentAsync(created.Id, "build", model, timeout.Token);
@@ -144,7 +144,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Agent only", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Agent only", cancellationToken: timeout.Token);
 
             await api.SetAgentAsync(created.Id, "build", model: null, timeout.Token);
 
@@ -170,7 +170,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Prompt", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Prompt", cancellationToken: timeout.Token);
 
             await api.PromptAsync(created.Id, "Implement the change", timeout.Token);
 
@@ -202,7 +202,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Prompt status", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Prompt status", cancellationToken: timeout.Token);
             await api.PromptAsync(created.Id, "Queue the message", timeout.Token);
             Assert.Equal("Queue the message", server.FindSession(created.Id)!.Prompt);
         }
@@ -224,7 +224,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Skill failure", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Skill failure", cancellationToken: timeout.Token);
 
             var exception = await Assert.ThrowsAsync<OpenCodeProtocolException>(() =>
                 api.PromptAsync(created.Id, "This triggers a skill", timeout.Token));
@@ -253,7 +253,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Proxy failure", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Proxy failure", cancellationToken: timeout.Token);
 
             var exception = await Assert.ThrowsAsync<OpenCodeUnavailableException>(() =>
                 api.PromptAsync(created.Id, "Fail through a proxy", timeout.Token));
@@ -280,7 +280,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Server failure", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Server failure", cancellationToken: timeout.Token);
 
             var exception = await Assert.ThrowsAsync<OpenCodeUnavailableException>(() =>
                 api.PromptAsync(created.Id, "Fail", timeout.Token));
@@ -305,7 +305,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Wait", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Wait", cancellationToken: timeout.Token);
             await api.PromptAsync(created.Id, "Do the work", timeout.Token);
 
             await api.WaitAsync(created.Id, DateTimeOffset.UtcNow.AddSeconds(5), timeout.Token);
@@ -356,7 +356,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Wait unavailable", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Wait unavailable", cancellationToken: timeout.Token);
 
             var exception = await Assert.ThrowsAsync<OpenCodeUnavailableException>(() =>
                 api.WaitAsync(created.Id, DateTimeOffset.UtcNow.AddSeconds(5), timeout.Token));
@@ -381,7 +381,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Stalled 503", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Stalled 503", cancellationToken: timeout.Token);
             await api.PromptAsync(created.Id, "Work", timeout.Token);
 
             server.Mode = FakeOpenCodeMode.Fail;
@@ -413,7 +413,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Timeout", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Timeout", cancellationToken: timeout.Token);
             await api.PromptAsync(created.Id, "Work until the deadline", timeout.Token);
 
             var deadline = DateTimeOffset.UtcNow.AddMilliseconds(600);
@@ -449,7 +449,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Expired deadline", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Expired deadline", cancellationToken: timeout.Token);
             await api.PromptAsync(created.Id, "Never observed running", timeout.Token);
 
             await Assert.ThrowsAsync<OpenCodeTimeoutException>(() =>
@@ -479,7 +479,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Messages", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Messages", cancellationToken: timeout.Token);
             await api.PromptAsync(created.Id, "Write the report", timeout.Token);
             await api.WaitAsync(created.Id, DateTimeOffset.UtcNow.AddSeconds(5), timeout.Token);
 
@@ -519,7 +519,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Paged messages", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Paged messages", cancellationToken: timeout.Token);
             await api.PromptAsync(created.Id, "Write the report", timeout.Token);
             await api.WaitAsync(created.Id, DateTimeOffset.UtcNow.AddSeconds(5), timeout.Token);
 
@@ -558,7 +558,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Failed idle", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Failed idle", cancellationToken: timeout.Token);
             await api.PromptAsync(created.Id, "Work", timeout.Token);
 
             server.Mode = FakeOpenCodeMode.Fail;
@@ -594,7 +594,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "No assistant text", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "No assistant text", cancellationToken: timeout.Token);
             await api.PromptAsync(created.Id, "Do not use this as the summary", timeout.Token);
             await api.WaitAsync(created.Id, DateTimeOffset.UtcNow.AddSeconds(5), timeout.Token);
 
@@ -621,7 +621,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Stats", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Stats", cancellationToken: timeout.Token);
             await api.PromptAsync(created.Id, "Spend some tokens", timeout.Token);
             await api.WaitAsync(created.Id, DateTimeOffset.UtcNow.AddSeconds(5), timeout.Token);
 
@@ -665,8 +665,8 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var first = await api.CreateSessionAsync(directory, "First", timeout.Token);
-            var second = await api.CreateSessionAsync(directory, "Second", timeout.Token);
+            var first = await api.CreateSessionAsync(directory, "First", cancellationToken: timeout.Token);
+            var second = await api.CreateSessionAsync(directory, "Second", cancellationToken: timeout.Token);
             await api.PromptAsync(first.Id, "Work on the first", timeout.Token);
             await api.PromptAsync(second.Id, "Work on the second", timeout.Token);
 
@@ -699,7 +699,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Diff", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Diff", cancellationToken: timeout.Token);
             await api.PromptAsync(created.Id, "Edit the file", timeout.Token);
             await api.WaitAsync(created.Id, DateTimeOffset.UtcNow.AddSeconds(5), timeout.Token);
 
@@ -764,7 +764,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Malformed", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Malformed", cancellationToken: timeout.Token);
             server.ReturnMalformedJson = true;
 
             var exception = await Assert.ThrowsAsync<OpenCodeProtocolException>(() =>
@@ -795,7 +795,7 @@ public sealed class OpenCodeRunApiTests
 
         try
         {
-            var created = await api.CreateSessionAsync(directory, "Prefixed base address", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Prefixed base address", cancellationToken: timeout.Token);
             await api.PromptAsync(created.Id, "Work", timeout.Token);
             await api.WaitAsync(created.Id, DateTimeOffset.UtcNow.AddSeconds(5), timeout.Token);
 

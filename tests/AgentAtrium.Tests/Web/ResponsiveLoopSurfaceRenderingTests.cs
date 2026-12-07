@@ -24,8 +24,8 @@ namespace AgentAtrium.Tests.Web;
 /// <summary>
 /// The narrow-screen doorway to the supervisor loop. Below lg the board's project sidebar is
 /// hidden, so <see cref="LoopPanelDrawer"/> renders the same <see cref="LoopPanel"/> in a drawer.
-/// These tests assert the responsive wrapper, the live values and that a concurrency change made
-/// through the narrow surface reaches the same durable row the desktop panel reads.
+/// These tests assert the responsive wrapper and the live values. Concurrency is no longer editable:
+/// both surfaces render the same read-only roster capacity.
 /// </summary>
 [Collection(DatabaseCollection.Name)]
 public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
@@ -33,16 +33,13 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
 
     [Fact]
-    public async Task NarrowDrawer_OpensWithTheSameLiveControlsAndPersistsAConcurrencyChange()
+    public async Task NarrowDrawer_OpensWithTheSameLiveControlsAndReadOnlyRosterCapacity()
     {
         var graph = await SeedLoopAsync(LoopStatus.Running);
-        await SetLimitAsync(3);
 
         await using var desktop = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
         await using var narrow = await LoopPanelDrawerHost.StartAsync(Database, graph.Project.Id);
 
-        // The narrow doorway is rendered in the lg:hidden wrapper; the desktop panel is a separate,
-        // unchanged surface in the sidebar.
         Assert.Contains("data-testid=\"loop-drawer\"", narrow.Html);
         Assert.Contains("data-responsive=\"narrow\"", narrow.Html);
         Assert.Contains("lg:hidden", narrow.Html);
@@ -50,8 +47,6 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
         Assert.Contains("aria-expanded=\"false\"", narrow.Html);
         Assert.DoesNotContain("data-testid=\"loop-panel-narrow\"", narrow.Html);
 
-        // The visible toggle is a real @onclick binding: dispatch the rendered event rather than
-        // calling the component method, so a broken binding fails the test.
         await narrow.ClickTestIdAsync("loop-drawer-toggle");
         await narrow.WaitForAsync("data-loop-action=\"narrow-pause\"");
 
@@ -67,39 +62,16 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
         Assert.Contains("data-testid=\"narrow-loop-concurrency\"", narrow.Html);
         Assert.Contains("data-testid=\"narrow-loop-review-mode\"", narrow.Html);
         Assert.Contains("data-testid=\"narrow-loop-recovery\"", narrow.Html);
-        Assert.Contains("data-testid=\"loop-limit-input-narrow\"", narrow.Html);
-        Assert.Contains("data-loop-action=\"narrow-save-limit\"", narrow.Html);
-        Assert.DoesNotContain("data-loop-action=\"save-limit\"", narrow.Html);
-        Assert.DoesNotContain("data-loop-action=\"toggle-review-mode\"", narrow.Html);
+        Assert.Contains("data-testid=\"narrow-loop-role-capacity\"", narrow.Html);
+        Assert.DoesNotContain("narrow-save-limit", narrow.Html);
+        Assert.DoesNotContain("loop-limit-input", narrow.Html);
 
-        // Both surfaces read the same durable settings and local status values.
-        Assert.Contains("0 / 3 active", narrow.Html);
-        Assert.Contains("value=\"3\"", narrow.Html);
-        Assert.Contains("0 / 3 active", desktop.Html);
-        Assert.Contains("value=\"3\"", desktop.Html);
+        // Both surfaces read the same roster-derived capacity; there is no editable limit.
+        Assert.Contains("0 / 1 active", narrow.Html);
+        Assert.Contains("0 / 1 active", desktop.Html);
         Assert.Contains("data-testid=\"loop-concurrency\"", desktop.Html);
-        Assert.Contains("data-loop-action=\"save-limit\"", desktop.Html);
-
-        // A user edits the narrow input and clicks Save through the rendered bindings.
-        await narrow.ChangeAsync("loop-limit-input-narrow", "5");
-        await narrow.ClickActionAsync("narrow-save-limit");
-        await narrow.WaitForAsync("0 / 5 active");
-
-        Assert.Contains("value=\"5\"", narrow.Html);
-        Assert.DoesNotContain("role=\"alert\"", narrow.Html);
-
-        await using (var db = Database.CreateDbContext())
-        {
-            var row = await db.SupervisorSettings.AsNoTracking().SingleAsync();
-            Assert.Equal(5, row.MaxConcurrentRuns);
-            Assert.Equal(ProjectLoopActors.Human, row.UpdatedBy);
-        }
-
-        // A fresh desktop panel reads the same row through LoopControlService, so the two surfaces
-        // never held separate copies of the durable state.
-        await using var desktopAfter = await LoopPanelHost.StartAsync(Database, graph.Project.Id);
-        Assert.Contains("0 / 5 active", desktopAfter.Html);
-        Assert.Contains("value=\"5\"", desktopAfter.Html);
+        Assert.DoesNotContain("save-limit", desktop.Html);
+        Assert.DoesNotContain("type=\"number\"", desktop.Html);
     }
 
     [Fact]
@@ -183,16 +155,15 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
     /// <summary>
     /// The real Board and Office page (both render <see cref="Home"/>) at a narrow viewport:
     /// the desktop sidebar is present but CSS-hidden below lg, and the mounted drawer is the
-    /// reachable control surface. The drawer and the desktop panel read the same row, and a
-    /// concurrency save made through the narrow surface is visible to a fresh desktop render.
+    /// reachable control surface. The drawer and the desktop panel read the same persisted loop
+    /// row and show the roster-derived capacity read-only; no global concurrency control remains.
     /// </summary>
     [Theory]
     [InlineData("board")]
     [InlineData("office")]
-    public async Task HomePage_NarrowViewport_ExposesTheLoopControlsAndPersistsAConcurrencyChange(string view)
+    public async Task HomePage_NarrowViewport_ExposesTheLoopControlsAndRosterCapacity(string view)
     {
         var graph = await SeedLoopAsync(LoopStatus.Running);
-        await SetLimitAsync(3);
 
         await using var home = await HomeHost.StartAsync(Database, graph.Project.Id, view);
 
@@ -212,7 +183,6 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
         Assert.Contains("aria-expanded=\"false\"", home.Html);
         Assert.DoesNotContain("data-testid=\"loop-panel-narrow\"", home.Html);
 
-        // The same drawer is the one mounted once in Home, so Board and Office behave identically.
         await home.ClickTestIdAsync("loop-drawer-toggle");
         await home.WaitForAsync("data-loop-action=\"narrow-pause\"");
 
@@ -222,55 +192,20 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
         Assert.Contains("data-loop-action=\"narrow-stop\"", home.Html);
         Assert.Contains("data-loop-action=\"narrow-toggle-review-mode\"", home.Html);
         Assert.Contains("data-testid=\"narrow-loop-review-mode\"", home.Html);
-        Assert.Contains("data-testid=\"loop-limit-input-narrow\"", home.Html);
+        Assert.Contains("data-testid=\"narrow-loop-role-capacity\"", home.Html);
 
-        // Both surfaces show the same live values from the same durable row.
-        Assert.Contains("0 / 3 active", home.Html);
+        Assert.Contains("0 / 1 active", home.Html);
         Assert.Contains("data-testid=\"loop-concurrency\"", home.Html);
-        Assert.Contains("value=\"3\"", home.Html);
-        Assert.Contains("data-loop-action=\"save-limit\"", home.Html);
+        Assert.DoesNotContain("loop-limit-input", home.Html);
+        Assert.DoesNotContain("save-limit", home.Html);
 
-        // Save a new limit through the rendered narrow input and button.
-        await home.ChangeAsync("loop-limit-input-narrow", "6");
-        await home.ClickActionAsync("narrow-save-limit");
-        await home.WaitForAsync("0 / 6 active");
-
-        Assert.Contains("value=\"6\"", home.Html);
-        Assert.DoesNotContain("role=\"alert\"", home.Html);
-
-        await using (var db = Database.CreateDbContext())
-        {
-            var row = await db.SupervisorSettings.AsNoTracking().SingleAsync();
-            Assert.Equal(6, row.MaxConcurrentRuns);
-            Assert.Equal(ProjectLoopActors.Human, row.UpdatedBy);
-        }
-
-        // A fresh page's desktop panel reads the same persisted value, proving there is no second
-        // state store behind the narrow surface.
-        await using var refreshed = await HomeHost.StartAsync(Database, graph.Project.Id, view);
-        Assert.Contains("data-testid=\"loop-panel\"", refreshed.Html);
-        Assert.Contains("0 / 6 active", refreshed.Html);
-        Assert.Contains("value=\"6\"", refreshed.Html);
-
-        // A key that is not Escape leaves the dialog open for further interaction.
         await home.KeyDownAsync("loop-drawer-panel", "Tab");
         Assert.Contains("data-testid=\"loop-panel-narrow\"", home.Html);
         Assert.Contains("aria-expanded=\"true\"", home.Html);
 
-        // Escape closes the dialog and returns to the trigger.
         await home.KeyDownAsync("loop-drawer-panel", "Escape");
         await home.WaitForGoneAsync("data-testid=\"loop-panel-narrow\"");
         Assert.Contains("aria-expanded=\"false\"", home.Html);
-    }
-
-    private async Task SetLimitAsync(int maxConcurrentRuns)
-    {
-        var store = new SupervisorSettingsStore(
-            Database.CreateFactory(),
-            TimeProvider.System,
-            Microsoft.Extensions.Options.Options.Create(new SupervisorOptions { WorkerId = "narrow-test" }),
-            NullLogger<SupervisorSettingsStore>.Instance);
-        Assert.True((await store.SetMaxConcurrentRunsAsync(maxConcurrentRuns, ProjectLoopActors.Human)).Succeeded);
     }
 
     private async Task<TaskGraph> SeedLoopAsync(
@@ -328,11 +263,6 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
         services.AddSingleton(new SupervisorState(time));
         services.AddSingleton(new SupervisorSignal(time));
         services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
-        services.AddSingleton(new SupervisorSettingsStore(
-            factory,
-            time,
-            Microsoft.Extensions.Options.Options.Create(new SupervisorOptions { WorkerId = "narrow-test" }),
-            NullLogger<SupervisorSettingsStore>.Instance));
         services.AddSingleton<LoopControlService>();
         services.AddSingleton<AgentAtrium.Web.Services.IAutonomySessionService, StubAutonomySessionService>();
         services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
@@ -567,15 +497,6 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
                 action,
                 "onclick",
                 new MouseEventArgs());
-
-        /// <summary>Dispatches the rendered <c>@onchange</c> of the concurrency input.</summary>
-        public Task ChangeAsync(string inputId, string value) =>
-            _renderer.DispatchEventAsync(
-                Drawer.ComponentId,
-                "id",
-                inputId,
-                "onchange",
-                new ChangeEventArgs { Value = value });
 
         /// <summary>Waits for the embedded panel's asynchronous status read to land in the markup.</summary>
         public Task WaitForAsync(string value) =>

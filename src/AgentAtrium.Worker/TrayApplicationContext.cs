@@ -65,7 +65,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         try
         {
             await _store.SaveAsync(config);
-            await _runtime.StartAsync(config);
+            await _runtime.StartAsync(config, WorkerCommandRuntimeOptions.FromConfig(config));
         }
         catch (Exception ex)
         {

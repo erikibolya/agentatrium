@@ -822,9 +822,12 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("data-testid=\"nav-runs\"", html);
         Assert.DoesNotContain("Runs</button>", html);
         Assert.Contains("data-testid=\"loop-panel\"", html);
+        Assert.Contains("data-testid=\"hire-button-sidebar\"", html);
+        Assert.Contains("Hire agent", rendered);
         Assert.DoesNotContain("Loop controls need a persisted project", rendered);
 
-        Assert.Contains("background-color:#ffffff;width:30px;height:30px", html);
+        Assert.Contains("data-testid=\"agent-look\"", html);
+        Assert.Contains("data-look=\"sprout\"", html);
         Assert.Contains("background-color:#ffffff;width:44px;height:44px", html);
         Assert.Contains(">TA<", rendered);
         Assert.DoesNotContain("teamAgent.Initials", html);
