@@ -38,7 +38,8 @@ public sealed record ProjectArtifactCounts(
     int Worktrees,
     int Branches,
     int EvidenceDirectories,
-    int IntakeDirectories);
+    int IntakeDirectories,
+    int UnmergedBranches = 0);
 
 /// <summary>Result of archiving a project. <see cref="Counts"/> is the retained history.</summary>
 public sealed record ProjectArchiveResult(

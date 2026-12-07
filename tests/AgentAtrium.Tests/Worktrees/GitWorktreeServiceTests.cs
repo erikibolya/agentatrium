@@ -1055,12 +1055,16 @@ public sealed class GitWorktreeServiceTests
         using var repo = new ToyRepoFixture();
         var project = CreateProject(repo);
         var task = CreateTask(project);
-        var service = new GitWorktreeService(
-            NullLogger<GitWorktreeService>.Instance,
-            TimeSpan.FromSeconds(1));
+        // Setup uses the production timeout; only the merge itself is bounded to one second,
+        // so a loaded test host cannot time out `git worktree add` and fail the test before
+        // the merge path is reached.
+        var service = CreateService();
         var handle = await service.CreateAsync(project, task);
         await File.WriteAllTextAsync(Path.Combine(handle.Path, "reviewed.txt"), "reviewed\n");
         var sha = await service.CommitAllAsync(handle, "feat: reviewed work");
+        var timeoutService = new GitWorktreeService(
+            NullLogger<GitWorktreeService>.Instance,
+            TimeSpan.FromSeconds(1));
 
         repo.WriteFile("main-only.txt", "main\n");
         var mainCommit = repo.Commit("test: main change");
@@ -1070,7 +1074,7 @@ public sealed class GitWorktreeServiceTests
         WriteSlowMergeHook(repo);
 
         var exception = await Assert.ThrowsAsync<WorktreeException>(
-            () => service.MergeIntoDefaultBranchAsync(project, handle.Branch, sha));
+            () => timeoutService.MergeIntoDefaultBranchAsync(project, handle.Branch, sha));
 
         Assert.Equal(WorktreeFailureReason.Timeout, exception.Reason);
         Assert.True(

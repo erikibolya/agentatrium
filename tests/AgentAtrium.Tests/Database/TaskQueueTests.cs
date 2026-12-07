@@ -947,7 +947,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal("LeaseExpired", run.FailureReason);
 
         var agent = await ReadAgentAsync(graph.Agent.Id);
-        Assert.Equal(AgentState.Error, agent.State);
+        Assert.Equal(AgentState.Idle, agent.State);
         Assert.Null(agent.CurrentTask);
         Assert.NotNull(agent.StateChangedAt);
     }

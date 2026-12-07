@@ -41,7 +41,7 @@ The relevant contracts are in `docs/SPEC.md` and `docs/DEVELOPMENT_LOOP.md`:
   reviewer findings and human feedback in the next prompt.
 - **Budgets and evidence**: project and daily budget gates, `RunEvents`, `RunDetail`, verify
   stdout/stderr/exit, diff stat, commit, branch, worktree, cost and tokens are persisted. The
-  board, the office sidebar and `/runs/{id}` read the same state.
+  board, the shared left project panel and `/runs/{id}` read the same state.
 
 There is no `Meeting` entity, table, migration, endpoint, event type, sidebar card, nav item or
 meeting seed row. The only occurrences of the word are the canvas label `drawMeetingRoom()` in

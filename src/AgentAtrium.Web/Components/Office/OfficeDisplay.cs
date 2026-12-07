@@ -6,12 +6,19 @@ namespace AgentAtrium.Web.Components.Office;
 /// <summary>
 /// Labels and Tailwind tone classes shared by the office sidebar. The canvas keeps its own pixel
 /// palette in <c>office-pixel.ts</c>; these classes are only for the HTML chrome around it.
-/// Cyan is the brand and selection accent, lime means working/healthy, pink covers review and
-/// thinking, amber needs a human and red is a failure.
+/// Cyan is the brand and selection accent, lime means working/healthy, violet is thinking, pink is
+/// the board's review chrome, amber needs a human and red is a failure.
 /// </summary>
 public static class OfficeDisplay
 {
     public const string Missing = "—";
+
+    public const string ApprovalId = "approval";
+    public const string ApprovalLabel = "APPROVAL";
+    public const string ApprovalSubtitle = "HUMAN REVIEW GATE";
+
+    /// <summary>The lime selection accent shared by the canvas and the office chrome.</summary>
+    public const string SelectionColor = "#b8f36b";
 
     public static string StateLabel(AgentState state) => state switch
     {
@@ -24,10 +31,109 @@ public static class OfficeDisplay
         _ => "Idle"
     };
 
+    /// <summary>The extra non-colour cue beside the chip label; never a replacement for it.</summary>
+    public static string StateGlyph(AgentState state) => state switch
+    {
+        AgentState.Working => ">",
+        AgentState.Thinking => "?",
+        AgentState.WaitingForApproval => "!",
+        AgentState.Error => "x",
+        AgentState.Done => "+",
+        AgentState.Offline => "-",
+        _ => "z"
+    };
+
+    /// <summary>The documented floor ring colour for the persisted state.</summary>
+    public static string StateRingColor(AgentState state) => state switch
+    {
+        AgentState.Working => "#b8f36b",
+        AgentState.Thinking => "#a78bfa",
+        AgentState.WaitingForApproval => "#fbbf24",
+        AgentState.Error => "#f87171",
+        AgentState.Done => "#34d399",
+        AgentState.Offline => "#64748b",
+        _ => "#94a3b8"
+    };
+
+    /// <summary>The ring shape, width and motion. The chip label remains the authority.</summary>
+    public static string StateRingDescription(AgentState state) => state switch
+    {
+        AgentState.Working => "solid 2 px ring at 90% · steady",
+        AgentState.Thinking => "solid 2 px ring at 85% · three staggered dots",
+        AgentState.WaitingForApproval => "solid 2 px ring + 1 px inner line · 2 s pulse",
+        AgentState.Error => "double ring: 1 px outer at 50% + 2 px inner · one 300 ms flash",
+        AgentState.Done => "solid 2 px ring · one 400 ms check, then steady",
+        AgentState.Offline => "dashed 4/4 ring at 2 px, 55% · steady",
+        _ => "solid 2 px ring at 40% · steady"
+    };
+
+    public const string SelectionRingDescription =
+        "lime desk ring 3 px + character ring 2 px + marker · 1.257 s pulse, solid under reduced motion";
+
+    public static readonly IReadOnlyList<OfficeRingLegend> RingLegends =
+    [
+        new(AgentState.Offline, "Offline", "-", StateRingColor(AgentState.Offline), StateRingDescription(AgentState.Offline)),
+        new(AgentState.Idle, "Idle", "z", StateRingColor(AgentState.Idle), StateRingDescription(AgentState.Idle)),
+        new(AgentState.Thinking, "Thinking", "?", StateRingColor(AgentState.Thinking), StateRingDescription(AgentState.Thinking)),
+        new(AgentState.Working, "Working", ">", StateRingColor(AgentState.Working), StateRingDescription(AgentState.Working)),
+        new(AgentState.WaitingForApproval, "Needs you", "!", StateRingColor(AgentState.WaitingForApproval), StateRingDescription(AgentState.WaitingForApproval)),
+        new(AgentState.Error, "Error", "x", StateRingColor(AgentState.Error), StateRingDescription(AgentState.Error)),
+        new(AgentState.Done, "Done", "+", StateRingColor(AgentState.Done), StateRingDescription(AgentState.Done))
+    ];
+
+    /// <summary>
+    /// The only source of the approval-desk copy is the persisted <c>Review</c> task count and the
+    /// page's read state. Zero is an honest empty state, never <c>0 in review</c>.
+    /// </summary>
+    public static string ApprovalCopy(int count, string? liveState, DateTimeOffset? snapshotAt)
+    {
+        if (count < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count), count, "A review count cannot be negative.");
+        }
+
+        var time = Timestamp(snapshotAt);
+
+        return liveState switch
+        {
+            "paused" => count == 0
+                ? $"Paused — no tasks in review from the last good snapshot at {time}."
+                : $"Paused — {count} in review from the last good snapshot at {time}.",
+            "offline" => count == 0
+                ? $"Desk offline — last read had no tasks in review at {time}."
+                : $"Desk offline — last read {count} in review at {time}.",
+            "live" => count switch
+            {
+                0 => "No tasks in review.",
+                1 => "1 in review",
+                _ => $"{count} in review"
+            },
+            _ => "Review gate — no read yet."
+        };
+    }
+
+    public static string ApprovalTone(int count, string? liveState) => liveState switch
+    {
+        "paused" => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
+        "offline" => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+        "live" when count > 0 => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
+        "live" => "border-[#334155] bg-[#1e293b] text-[#e2e8f0]",
+        _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
+    };
+
+    public static string ApprovalDot(int count, string? liveState) => liveState switch
+    {
+        "paused" => "bg-[#fbbf24]",
+        "offline" => "bg-[#f87171]",
+        "live" when count > 0 => "bg-[#fbbf24]",
+        "live" => "bg-[#94a3b8]",
+        _ => "bg-[#64748b]"
+    };
+
     public static string StateDot(AgentState state) => state switch
     {
         AgentState.Working => "bg-[#a3e635]",
-        AgentState.Thinking => "bg-[#f472b6]",
+        AgentState.Thinking => "bg-[#a78bfa]",
         AgentState.WaitingForApproval => "bg-[#fbbf24]",
         AgentState.Error => "bg-[#f87171]",
         AgentState.Done => "bg-[#34d399]",
@@ -38,7 +144,7 @@ public static class OfficeDisplay
     public static string StateChip(AgentState state) => state switch
     {
         AgentState.Working => "border-[#a3e635]/30 bg-[#a3e635]/10 text-[#d9f99d]",
-        AgentState.Thinking => "border-[#f472b6]/30 bg-[#f472b6]/10 text-[#fbcfe8]",
+        AgentState.Thinking => "border-[#a78bfa]/30 bg-[#a78bfa]/10 text-[#c4b5fd]",
         AgentState.WaitingForApproval => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
         AgentState.Error => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
         AgentState.Done => "border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]",
@@ -133,3 +239,11 @@ public static class OfficeDisplay
         return path.Length <= maxLength ? path : $"…{path[^maxLength..]}";
     }
 }
+
+/// <summary>One row of the visible ring legend in the office chrome.</summary>
+public sealed record OfficeRingLegend(
+    AgentState State,
+    string Label,
+    string Glyph,
+    string Color,
+    string Description);

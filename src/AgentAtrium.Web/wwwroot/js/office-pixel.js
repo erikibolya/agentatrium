@@ -274,7 +274,7 @@ ${i.join(`
             @in aColor: vec4<f32>;
         `,main:`
             vColor *= vec4<f32>(aColor.rgb * aColor.a, aColor.a);
-        `}},La={name:"color-bit",vertex:{header:`
+        `}},Va={name:"color-bit",vertex:{header:`
             in vec4 aColor;
         `,main:`
             vColor *= vec4(aColor.rgb * aColor.a, aColor.a);
@@ -642,7 +642,7 @@ fn mainFragment(
                 cv[2] = v.blue;
                 gl.uniform3f(ud[name].location, v.red, v.green, v.blue);
             }
-        `}]});function ll(s,t,e){let r=[`
+        `}]});function fl(s,t,e){let r=[`
         var v = null;
         var v2 = null;
         var t = 0;
@@ -845,14 +845,14 @@ fn mainFragment(
         var resources;
     `],i=!1,n=0,o=t._getProgramData(s.glProgram);for(let l in s.groups){let c=s.groups[l],h=c.layout?mC(c.layout):s._uniformBindMap[l];e.push(`
             resources = g[${l}].resources;
-        `);for(let u in c.resources){let d=c.resources[u];if(d instanceof Bt&&!d.ubo)e.push(`
+        `);for(let u in c.resources){let d=c.resources[u];if(d instanceof It&&!d.ubo)e.push(`
                     ugS.updateUniformGroup(resources[${u}], p, sD);
                 `);else if(d instanceof Bt||d instanceof wr){let f=h[Number(u)];s.glProgram._uniformBlockData[f]&&e.push(`
                         sS.bindUniformBlock(
                             resources[${u}],
                             '${f}'
                         );
-                    `)}else if(d instanceof st||d instanceof El){let f=h[Number(u)],m=o.uniformData[f];m&&(i||(i=!0,r.push(`
+                    `)}else if(d instanceof it||d instanceof Rl){let f=h[Number(u)],m=o.uniformData[f];m&&(i||(i=!0,r.push(`
                         var tS = r.texture;
                         `)),t._gl.uniform1i(m.location,n),e.push(`
                         tS.bind(resources[${u}], ${n});
@@ -939,7 +939,7 @@ fn mainFragment(
         var t = 0;
         var gl = renderer.gl;
         var name = null;
-    `];for(let r in s.uniforms){if(!t[r]){s.uniforms[r]instanceof Bt?s.uniforms[r].ubo?e.push(`
+    `];for(let r in s.uniforms){if(!t[r]){s.uniforms[r]instanceof It?s.uniforms[r].ubo?e.push(`
                         renderer.shader.bindUniformBlock(uv.${r}, "${r}");
                     `):e.push(`
                         renderer.shader.updateUniformGroup(uv.${r});

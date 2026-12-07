@@ -40,6 +40,13 @@
                         From goal · @(Task.ParentTitle ?? "delegated")
                     </span>
                 }
+                @if (Task.StopReason is { } stopReason && stopReason != TaskStopReason.None)
+                {
+                    <span data-testid="task-stop-badge"
+                          data-stop-reason="@stopReason"
+                          title="@(Task.StopDetail ?? "Persisted stop reason")"
+                          class="inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] @StopTone">@StopLabel</span>
+                }
             </span>
             <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#94a3b8]">
                 <span>@Task.Role</span>
@@ -70,6 +77,17 @@
                 <span class="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[9px] text-[#64748b]">
                     <span>@VerifyLabel</span>
                     <span class="truncate">@RunDisplay.Text(evidenceRun.BranchName) · @CommitShort(evidenceRun)</span>
+                </span>
+            }
+            @if (Task.Status == WorkItemStatus.Blocked)
+            {
+                <span data-testid="task-stop-reason"
+                      title="@(Task.StopDetail ?? StopReasonDisplay.Label(Task.StopReason))"
+                      class="mt-1 flex min-w-0 items-center gap-1.5 font-mono text-[9px] text-[#fca5a5]">
+                    <span class="shrink-0 rounded-full border border-[#f87171]/25 bg-[#f87171]/10 px-1.5 py-0.5 uppercase tracking-[0.08em]">
+                        @StopReasonDisplay.Label(Task.StopReason)
+                    </span>
+                    <span class="truncate">@RunDisplay.Text(Task.StopDetail)</span>
                 </span>
             }
         </span>
@@ -133,6 +151,20 @@
         $"{Task.ChildTasksRunning} of {Task.ChildTaskCount} steps is being worked on";
 
     private string DisplayStatus => IsIncompleteGoal ? "Delegated" : Task.Status.ToString();
+
+    private string StopLabel => Task.StopReason switch
+    {
+        TaskStopReason.BudgetExhausted => "Budget exhausted",
+        TaskStopReason.MaxAttempts => "Max attempts",
+        TaskStopReason.VerifyFailed => "Verify failed",
+        TaskStopReason.InfrastructureFailed => "Infrastructure",
+        null or TaskStopReason.None => string.Empty,
+        var reason => reason.ToString() ?? string.Empty
+    };
+
+    private string StopTone => Task.StopReason == TaskStopReason.BudgetExhausted
+        ? "border-[#f87171]/35 bg-[#f87171]/10 text-[#fecaca]"
+        : "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]";
 
     private string StatusLabel => IsIncompleteGoal
         ? "Delegated"
