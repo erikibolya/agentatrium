@@ -1075,6 +1075,117 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(ProjectLoopActors.Human, row.UpdatedBy);
     }
 
+    [Fact]
+    public async Task ExecuteOnce_WithADueReviewAndReadyWork_ReviewsInsteadOfClaiming()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Review,
+            availableAt: Now.AddMinutes(-1));
+        await AddRunsAsync(graph, RunStatus.Succeeded);
+
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(
+                graph.Task.Id,
+                graph.Project.Id,
+                graph.Task.Title,
+                TestClaim.For(graph.Task))
+        };
+        var reviewGate = new RecordingReviewGate();
+
+        var outcome = await CreateLoop(
+            source,
+            new ManualTimeProvider(Now),
+            reviewGate: reviewGate).ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.Equal(0, source.Calls);
+        var call = Assert.Single(reviewGate.Calls);
+        Assert.Equal(graph.Task.Id, call.TaskId);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithAReviewInFlight_StillClaimsAReadyTask()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Review,
+            availableAt: Now.AddMinutes(-1));
+        await AddRunsAsync(graph, RunStatus.Succeeded);
+
+        var source = new RecordingWorkSource();
+        var executor = new RecordingRunExecutor();
+        var lifecycle = new RecordingRunLifecycle
+        {
+            Result = new RunLifecycleResult
+            {
+                Action = RunLifecycleAction.ReviewPending,
+                FromStatus = WorkItemStatus.Running,
+                ToStatus = WorkItemStatus.Review
+            }
+        };
+        var reviewGate = new BlockingReviewGate();
+        var loop = CreateLoop(
+            source,
+            new ManualTimeProvider(Now),
+            executor: executor,
+            lifecycle: lifecycle,
+            reviewGate: reviewGate);
+
+        var reviewTask = loop.ExecuteOnceAsync();
+        await reviewGate.Started.WaitAsync(TimeSpan.FromSeconds(10));
+
+        source.Next = new WorkItem(
+            graph.Task.Id,
+            graph.Project.Id,
+            graph.Task.Title,
+            TestClaim.For(graph.Task));
+        var claimOutcome = await loop.ExecuteOnceAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(LoopOutcomeKind.RanTask, claimOutcome.Kind);
+        Assert.Single(executor.Claims);
+        Assert.Single(lifecycle.Calls);
+        Assert.Equal(1, reviewGate.Calls);
+
+        reviewGate.Complete();
+        var reviewOutcome = await reviewTask;
+        Assert.Equal(LoopOutcomeKind.NoWork, reviewOutcome.Kind);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithAReviewInFlight_DoesNotStartASecondReviewer()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Review,
+            availableAt: Now.AddMinutes(-1));
+        await AddRunsAsync(graph, RunStatus.Succeeded);
+
+        var reviewGate = new BlockingReviewGate();
+        var loop = CreateLoop(
+            new RecordingWorkSource(),
+            new ManualTimeProvider(Now),
+            reviewGate: reviewGate);
+
+        var first = loop.ExecuteOnceAsync();
+        await reviewGate.Started.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var second = await loop.ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, second.Kind);
+        Assert.Equal(1, reviewGate.Calls);
+
+        reviewGate.Complete();
+        await first;
+    }
+
     private SupervisorLoop CreateLoop(
         IWorkSource source,
         TimeProvider time,
@@ -1082,7 +1193,8 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         RecordingRunLifecycle? lifecycle = null,
         SupervisorState? state = null,
         SupervisorOptions? options = null,
-        ITaskQueue? queue = null)
+        ITaskQueue? queue = null,
+        IReviewGate? reviewGate = null)
     {
         var factory = Database.CreateFactory();
         var supervisorOptions = options ?? new SupervisorOptions();
@@ -1095,7 +1207,7 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
             source,
             executor ?? new RecordingRunExecutor(),
             lifecycle ?? new RecordingRunLifecycle(),
-            new NoOpReviewGate(),
+            reviewGate ?? new NoOpReviewGate(),
             state ?? new SupervisorState(time),
             Options.Create(supervisorOptions),
             time,
