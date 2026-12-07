@@ -301,6 +301,102 @@ public sealed class AutonomyReportServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task OnDemandVersion_DoesNotSuppressTheWindowEndVersion()
+    {
+        using var temp = new TemporaryReportRoot();
+        var (store, service) = CreateReportServices(temp, Now);
+        var scenario = await AutonomyReportScenarioFactory.SeedAsync(
+            Database,
+            Now,
+            store,
+            worktreePath: temp.Worktree);
+
+        var onDemand = await service.RegenerateAsync(scenario.Session.Id);
+        Assert.True(onDemand.Succeeded, onDemand.Message);
+        Assert.Equal("on_demand", onDemand.Report!.Trigger);
+        Assert.Equal(1, onDemand.Report.Version);
+
+        // The state changes after the on-demand snapshot. The window-end version must still be
+        // written and must describe the changed state, not return the earlier on-demand report.
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(row => row.Id == scenario.CompletedTask.Id);
+            task.Title = "Add the invoice parser with totals";
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal(1, await service.GenerateDueWindowEndReportsAsync());
+
+        var windowEnd = await service.GetAsync(scenario.Session.Id);
+        Assert.True(windowEnd.Succeeded, windowEnd.Message);
+        Assert.Equal("window_end", windowEnd.Report!.Trigger);
+        Assert.Equal(2, windowEnd.Report.Version);
+        Assert.NotEqual(onDemand.Report.ContentHash, windowEnd.Report.ContentHash);
+        Assert.Equal(
+            "Add the invoice parser with totals",
+            Assert.Single(windowEnd.Report.Report.CompletedTasks).Title);
+
+        // The window-end version now exists; a repeated sweep adds nothing.
+        Assert.Equal(0, await service.GenerateDueWindowEndReportsAsync());
+        await using var verify = Database.CreateDbContext();
+        var rows = await verify.AutonomyReports.AsNoTracking()
+            .OrderBy(report => report.Version)
+            .ToArrayAsync();
+        Assert.Equal([1, 2], rows.Select(row => row.Version).ToArray());
+        Assert.Equal(["on_demand", "window_end"], rows.Select(row => row.Trigger).ToArray());
+    }
+
+    [Fact]
+    public async Task StoredPayloadThatDoesNotMatchItsRow_IsRejectedInsteadOfReturningEmptyData()
+    {
+        using var temp = new TemporaryReportRoot();
+        var (store, service) = CreateReportServices(temp, Now);
+        var scenario = await AutonomyReportScenarioFactory.SeedAsync(
+            Database,
+            Now,
+            store,
+            worktreePath: temp.Worktree);
+
+        // A pre-payload row migrated to the current schema would deserialize to an empty payload:
+        // no session id and every field missing. Returning that would invent an empty report.
+        await using (var db = Database.CreateDbContext())
+        {
+            db.AutonomyReports.Add(new AutonomyReport
+            {
+                SessionId = scenario.Session.Id,
+                Kind = AutonomyReportKind.Outcome,
+                Title = "legacy report",
+                Body = "legacy",
+                SchemaVersion = AutonomyReportSchema.Version,
+                Version = 1,
+                ContentHash = string.Empty,
+                Trigger = "window_end",
+                WindowStart = scenario.Session.StartedAt,
+                WindowEnd = Now,
+                GeneratedAt = Now,
+                PayloadJson = "{}",
+                CreatedAt = Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var rejected = await service.GetAsync(scenario.Session.Id);
+        Assert.False(rejected.Succeeded);
+        Assert.Equal(AutonomyReportError.InvalidPayload, rejected.Error);
+        Assert.Null(rejected.Report);
+
+        var regenerated = await service.RegenerateAsync(scenario.Session.Id);
+        Assert.True(regenerated.Succeeded, regenerated.Message);
+        Assert.Equal(2, regenerated.Report!.Version);
+        Assert.Equal(scenario.Session.Id, regenerated.Report.Report.SessionId);
+
+        var read = await service.GetAsync(scenario.Session.Id);
+        Assert.True(read.Succeeded, read.Message);
+        Assert.Equal(2, read.Report!.Version);
+        Assert.Equal(scenario.Session.Id, read.Report.Report.SessionId);
+    }
+
+    [Fact]
     public async Task ContentHash_IgnoresGeneratedTimeAndChangesWithInputs()
     {
         using var temp = new TemporaryReportRoot();

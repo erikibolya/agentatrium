@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using AgentAtrium.Core.Autonomy;
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Autonomy;
 using AgentAtrium.Infrastructure.Data;
@@ -109,6 +110,62 @@ public sealed class AutonomyApiTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.NotNull(persisted);
         Assert.Equal(body.Id, persisted!.Id);
         Assert.Equal(body.Version, persisted.Version);
+    }
+
+    [Fact]
+    public async Task InvalidStoredPayload_ReturnsConflictAndRegenerateCreatesAValidVersion()
+    {
+        using var temp = new TemporaryReportRoot();
+        var store = CreateStore(temp);
+        var scenario = await AutonomyReportScenarioFactory.SeedAsync(
+            Database,
+            Now,
+            store,
+            worktreePath: temp.Worktree);
+        await using (var db = Database.CreateDbContext())
+        {
+            db.AutonomyReports.Add(new AutonomyReport
+            {
+                SessionId = scenario.Session.Id,
+                Kind = AutonomyReportKind.Outcome,
+                Title = "legacy report",
+                Body = "legacy",
+                SchemaVersion = AutonomyReportSchema.Version,
+                Version = 1,
+                ContentHash = string.Empty,
+                Trigger = "window_end",
+                WindowStart = scenario.Session.StartedAt,
+                WindowEnd = Now,
+                GeneratedAt = Now,
+                PayloadJson = "{}",
+                CreatedAt = Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using var host = await AutonomyApiHost.StartAsync(Database, store, Now);
+
+        // The legacy payload must not surface as an empty report.
+        var read = await host.Client.GetAsync($"/api/autonomy/sessions/{scenario.Session.Id}/report");
+        Assert.Equal(HttpStatusCode.Conflict, read.StatusCode);
+        var error = await read.Content.ReadFromJsonAsync<AutonomyReportErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal("report_invalid", error!.Error);
+
+        var create = await host.Client.PostAsync(
+            $"/api/autonomy/sessions/{scenario.Session.Id}/report/regenerate",
+            new StringContent(string.Empty));
+        Assert.Equal(HttpStatusCode.OK, create.StatusCode);
+        var body = await create.Content.ReadFromJsonAsync<AutonomyReportResponse>();
+        Assert.NotNull(body);
+        Assert.Equal(2, body!.Version);
+        Assert.Equal(scenario.Session.Id, body.Report.SessionId);
+
+        var healed = await host.Client.GetFromJsonAsync<AutonomyReportResponse>(
+            $"/api/autonomy/sessions/{scenario.Session.Id}/report");
+        Assert.NotNull(healed);
+        Assert.Equal(2, healed!.Version);
+        Assert.Equal(scenario.Session.Id, healed.Report.SessionId);
     }
 
     [Fact]

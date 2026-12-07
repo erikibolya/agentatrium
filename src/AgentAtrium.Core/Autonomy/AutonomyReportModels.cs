@@ -164,6 +164,12 @@ public enum AutonomyReportError
     /// <summary>Another writer won the version race.</summary>
     Conflict,
 
+    /// <summary>
+    /// A stored row does not contain a usable <c>autonomy-report/v1</c> payload for its session.
+    /// It is rejected instead of being returned as an empty report.
+    /// </summary>
+    InvalidPayload,
+
     Unexpected
 }
 
@@ -200,9 +206,11 @@ public interface IAutonomyReportService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Finds sessions whose window has ended and that have no report yet, then generates one for
-    /// each. The hosted sweep calls this so a session nobody reads still gets its end-of-window
-    /// report. Repeating the sweep creates no new version because the session now has a report.
+    /// Finds sessions whose window has ended and that have no <c>window_end</c> report yet, then
+    /// generates one for each. The hosted sweep calls this so a session nobody reads still gets its
+    /// end-of-window report. An earlier on-demand version does not suppress the window-end version.
+    /// Repeating the sweep creates no new version because the session now has a window-end report;
+    /// later changes are only captured by an explicit regeneration.
     /// </summary>
     /// <returns>The number of reports newly generated.</returns>
     Task<int> GenerateDueWindowEndReportsAsync(CancellationToken cancellationToken = default);

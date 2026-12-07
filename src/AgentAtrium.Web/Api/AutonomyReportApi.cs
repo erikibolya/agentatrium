@@ -70,6 +70,10 @@ public static class AutonomyReportApi
             new AutonomyReportErrorResponse(
                 "report_not_ready",
                 result.Message ?? "The session window has not ended and no on-demand report exists.")),
+        AutonomyReportError.InvalidPayload => Results.Conflict(
+            new AutonomyReportErrorResponse(
+                "report_invalid",
+                result.Message ?? "The stored autonomy report payload is not usable; regenerate it.")),
         AutonomyReportError.Conflict => Results.Conflict(
             new AutonomyReportErrorResponse(
                 "conflict",
