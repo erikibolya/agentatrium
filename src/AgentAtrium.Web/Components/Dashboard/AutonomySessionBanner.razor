@@ -106,6 +106,14 @@ else if (Session is { } session)
 @code {
     [Parameter] public Guid? ProjectId { get; set; }
 
+    /// <summary>
+    /// A value the parent changes on every board refresh. The renderer skips
+    /// <see cref="OnParametersSetAsync"/> for a retained child when every parameter is an unchanged
+    /// immutable value, so <see cref="ProjectId"/> alone would leave the banner frozen on the
+    /// session it read at load. The token is a change signal only; the banner always re-reads.
+    /// </summary>
+    [Parameter] public int RefreshToken { get; set; }
+
     [Parameter] public string TestId { get; set; } = "autonomy-banner";
 
     private AutonomyBoardView? _board;
@@ -133,9 +141,10 @@ else if (Session is { } session)
     }
 
     /// <summary>
-    /// Re-reads the persisted board on every parent refresh, even when the project id is unchanged.
-    /// The live board re-renders every few seconds and the supervisor writes sessions outside this
-    /// circuit, so an unchanged parameter is not a reason to keep a stale row on screen.
+    /// Re-reads the persisted board whenever the parent hands over a new refresh token. The live
+    /// board bumps the token on every read because the renderer otherwise skips a retained child
+    /// whose immutable parameters are unchanged. The supervisor writes sessions outside this
+    /// circuit, so an unchanged project id is not a reason to keep a stale row on screen.
     /// </summary>
     protected override async Task OnParametersSetAsync()
     {

@@ -551,6 +551,46 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-review-mode=\"Human\"", host.Html);
     }
 
+    [Fact]
+    public async Task Home_LiveRefresh_ShowsASupervisorSessionAndCountsDownTheRemainingTime()
+    {
+        var graph = await SeedProjectAsync();
+        await using var host = await HomeHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            graph.Project.Name,
+            "board",
+            refreshInterval: TimeSpan.FromMilliseconds(200));
+
+        Assert.DoesNotContain("data-testid=\"autonomy-banner\"", host.Html);
+
+        // The supervisor writes a session outside this circuit. The live board's own periodic
+        // refresh must pick it up without a manual reload or a remount of the banner.
+        await SeedSessionAsync(
+            graph.Project.Id,
+            AutonomySessionStatus.Running,
+            stopReason: null,
+            scheduledFor: Now.AddMinutes(-10),
+            endsAt: Now.AddMinutes(50));
+
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-testid=\"autonomy-banner\""),
+            "the supervisor's session to appear on the live board");
+        Assert.Contains("data-state=\"active\"", host.Html);
+        Assert.Contains("data-remaining-minutes=\"50\"", host.Html);
+
+        // Elapsed time reaches the banner through the shared clock on the next live refresh,
+        // so the countdown and the ending transition are not frozen at the initial read.
+        host.Clock.Advance(TimeSpan.FromMinutes(48));
+        await BoundedWait.UntilAsync(
+            () => host.ContainsAsync("data-remaining-minutes=\"2\""),
+            "the live banner to count down");
+
+        Assert.Contains("data-state=\"ending\"", host.Html);
+        Assert.Contains(">2m<", host.Html);
+        Assert.Contains("data-testid=\"autonomy-banner-stop\"", host.Html);
+    }
+
     private static DayOfWeek ToDayOfWeek(AutonomyWeekday days) => days switch
     {
         AutonomyWeekday.Monday => DayOfWeek.Monday,
@@ -997,11 +1037,18 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
 
         public string Html => _renderer.GetHtml(_home.ComponentId);
 
+        /// <summary>The shared clock the live board and its banner render from.</summary>
+        public ManualTimeProvider Clock => (ManualTimeProvider)_provider.GetRequiredService<TimeProvider>();
+
+        public Task<bool> ContainsAsync(string value) =>
+            _renderer.Dispatcher.InvokeAsync(() => Html.Contains(value, StringComparison.Ordinal));
+
         public static async Task<HomeHost> StartAsync(
             DatabaseHarness database,
             Guid projectId,
             string projectName,
-            string view)
+            string view,
+            TimeSpan? refreshInterval = null)
         {
             var factory = database.CreateFactory();
             var clock = new ManualTimeProvider(Now);
@@ -1047,7 +1094,7 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
             var renderer = new ComponentTestRenderer(provider);
             var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
             {
-                ["RefreshInterval"] = TimeSpan.Zero,
+                ["RefreshInterval"] = refreshInterval ?? TimeSpan.Zero,
                 ["InitialView"] = view,
                 ["ProjectId"] = projectId
             });
