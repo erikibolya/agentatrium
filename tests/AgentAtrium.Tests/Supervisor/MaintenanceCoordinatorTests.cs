@@ -207,6 +207,46 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task ADrainActorLongerThanTheLoopRowLimitIsTruncatedInsteadOfFailing()
+    {
+        // ProjectLoopStore rejects actors longer than 32 characters. The drain must normalize to
+        // the same limit before it writes the loop row, otherwise a long CI label throws after the
+        // drain row exists and leaves claims blocked with a half-started drain.
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Ready);
+        var coordinator = CreateCoordinator(out _);
+
+        var drain = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: new string('a', 80),
+            TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), drain.State);
+        Assert.Equal(ProjectLoopStore.MaxActorLength, drain.Actor!.Length);
+        Assert.Equal(ProjectLoopStore.MaxActorLength, (await PersistedDrainActorAsync()).Length);
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(graph.Project.Id));
+        Assert.Equal(LoopStopReason.PausedForDeploy, await PersistedLoopReasonAsync(graph.Project.Id));
+    }
+
+    [Fact]
+    public async Task AFailedDrainWriteReopensTheClaimGateInsteadOfLeavingClaimsBlockedForever()
+    {
+        // If the durable write fails there is no drain row to report. The status endpoint would
+        // say Idle while every claim stayed blocked, and the CI cleanup treats Idle as "nothing to
+        // release". The gate this call closed must therefore be reopened before the exception.
+        var gate = new MaintenanceGate();
+        var coordinator = CreateCoordinator(
+            new ThrowingDbContextFactory(),
+            gate,
+            "maintenance-test-instance");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+                Actor: "ci-deploy",
+                TimeoutSeconds: 30)));
+
+        Assert.False(gate.ClaimsBlocked, "No drain row exists, so claims must not stay blocked.");
+    }
+
+    [Fact]
     public async Task StatusWithoutAnyDrainReportsIdleAndTheLiveCounts()
     {
         var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
@@ -255,7 +295,15 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
         SupervisorRunCoordinator? runPool = null)
     {
         returnedGate = gate;
-        var factory = Database.CreateFactory();
+        return CreateCoordinator(Database.CreateFactory(), gate, instanceId, runPool);
+    }
+
+    private static MaintenanceCoordinator CreateCoordinator(
+        IDbContextFactory<AtriumDbContext> factory,
+        MaintenanceGate gate,
+        string instanceId,
+        SupervisorRunCoordinator? runPool = null)
+    {
         var time = TimeProvider.System;
         return new MaintenanceCoordinator(
             factory,
@@ -393,9 +441,26 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
         return (await db.MaintenanceDrains.AsNoTracking().OrderByDescending(row => row.StartedAt).FirstAsync()).State;
     }
 
+    private async Task<string> PersistedDrainActorAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        return (await db.MaintenanceDrains.AsNoTracking().OrderByDescending(row => row.StartedAt).FirstAsync()).Actor;
+    }
+
     private async Task<int> CountRunsAsync(Guid projectId)
     {
         await using var db = Database.CreateDbContext();
         return await db.Runs.CountAsync(run => run.Task.ProjectId == projectId);
+    }
+
+    /// <summary>A factory whose contexts cannot be created, to exercise a failed durable write.</summary>
+    private sealed class ThrowingDbContextFactory : IDbContextFactory<AtriumDbContext>
+    {
+        public AtriumDbContext CreateDbContext() =>
+            throw new InvalidOperationException("The database is unavailable.");
+
+        public Task<AtriumDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
+            Task.FromException<AtriumDbContext>(
+                new InvalidOperationException("The database is unavailable."));
     }
 }

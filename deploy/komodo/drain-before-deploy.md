@@ -16,7 +16,8 @@ has no new digest to pull and cannot perform the restart the drain refused. Drai
 would leave the denied image in the registry, and the 15-minute schedule would restart the app
 mid-run anyway.
 
-`.github/workflows/ci.yml` therefore runs the steps in this order for a push to `dev`:
+`.github/workflows/ci.yml` therefore runs the steps in this order for every publish (a push to
+`dev`, a push to `main` or a `v*` tag):
 
 1. **Drain active Atrium work before publishing** — mandatory; a non-zero exit fails `publish-image`.
 2. **Build image** — builds into the runner, without pushing. A failure here is provably "no image".
@@ -119,9 +120,12 @@ The drain endpoint only exists in the drain-capable image. If `ATRIUM_MAINTENANC
 older image, `/api/maintenance/drain` returns `404`, the gate denies, and every publish is skipped.
 Do this once, in order:
 
-1. Merge this change with no agent run active. Set the repository variable
-   `ATRIUM_MAINTENANCE_ENABLED` to `false` for that one publish (or let the scheduled Global Auto
-   Update deploy the image). The CI step logs that the drain is explicitly disabled and pushes.
+1. Merge this change while no agent run is active, then publish the drain-capable image. Because
+   the gate is already enabled for the first publish, set the repository variable
+   `ATRIUM_MAINTENANCE_ENABLED` to `false` for exactly that one publish. The CI step logs that the
+   drain is explicitly disabled and pushes. (The scheduled Global Auto Update cannot bootstrap this
+   image: the enabled gate fails the publish before Build/Push, so no new digest exists for the
+   schedule to pull.)
 2. Wait until the new app container runs the drain-capable image.
 3. Verify the endpoint and the configuration:
 
@@ -186,9 +190,13 @@ digest**. Two rules keep it safe:
 If the schedule is disabled, the CI webhook is the only deploy path, and a failed webhook leaves
 the loops paused until you deploy or abort manually.
 
-Release builds (`main`/tag) do not run the dev drain: their image is published for a manual or
-production deploy. Any stack that auto-pulls `stable` must use `gated-deploy.sh`, or keep its
-auto-update disabled while agent work is live.
+Release publishes (`main`/`v*` tags) run the same drain before Build/Push. A denied drain leaves the
+previous `stable`/version digest in GHCR, so an auto-pulling production stack cannot restart
+mid-run. After a green release publish the drain intentionally stays paused: the production deploy
+(new app resumes at startup) or an explicit `atrium-maintenance.sh abort` completes it. If a stack
+auto-pulls `stable`, its restart is therefore already gated by the publish-time drain; a manual
+restart of an already-published image must still use `gated-deploy.sh` or wait for a publish-time
+drain.
 
 ### Non-CI deploys
 

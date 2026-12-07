@@ -63,11 +63,17 @@ public sealed class MaintenanceCoordinator(
     private readonly SemaphoreSlim _mutex = new(1, 1);
     private const int MaxPersistedMessageLength = 2000;
 
-    /// <summary>Deploy actors include the CI deployer and a human rolling a drain back.</summary>
+    /// <summary>
+    /// Normalizes the deploy actor to the same limit the durable loop row accepts. The CI deployer
+    /// and a human rolling a drain back may send any label; truncating here keeps
+    /// <see cref="ProjectLoopStore.ValidateActor"/> from throwing after a drain row already exists.
+    /// </summary>
     public static string NormalizeActor(string? actor)
     {
-        var value = string.IsNullOrWhiteSpace(actor) ? "deploy" : actor.Trim();
-        return value.Length <= 64 ? value : value[..64];
+        var value = string.IsNullOrWhiteSpace(actor) ? ProjectLoopActors.Deploy : actor.Trim();
+        return value.Length <= ProjectLoopStore.MaxActorLength
+            ? value
+            : value[..ProjectLoopStore.MaxActorLength];
     }
 
     /// <summary>
@@ -82,8 +88,10 @@ public sealed class MaintenanceCoordinator(
 
     /// <summary>
     /// Starts a drain (or reuses a Draining/Ready one), pauses every running loop for the deploy
-    /// and returns the fresh status. The claim gate is closed before the first database write, so a
+    /// and returns the fresh status. The claim gate closes before the first database write, so a
     /// supervisor tick that was already in flight cannot claim another task after the drain starts.
+    /// If that write fails before a durable drain row exists, the gate is reopened; otherwise the
+    /// app would report no drain while claims stayed blocked forever.
     /// </summary>
     public async Task<MaintenanceStatusView> BeginDrainAsync(
         MaintenanceDrainRequest request,
@@ -94,6 +102,7 @@ public sealed class MaintenanceCoordinator(
 
         await _mutex.WaitAsync(cancellationToken);
         var claimsHeld = false;
+        var keepClaimsBlocked = gate.ClaimsBlocked;
         try
         {
             // Take the supervisor claim gate before closing the drain gate. A tick that is already
@@ -110,39 +119,77 @@ public sealed class MaintenanceCoordinator(
             // Close the in-memory gate before reading rows; pausing the durable loops alone leaves
             // a window where an in-flight tick can still claim. The gate is set after the mutex so
             // a cancelled request cannot leave claims blocked without starting a drain.
-            gate.BlockClaims();
-
-            var latest = await drains.GetLatestAsync(cancellationToken);
-            if (latest is { State: MaintenanceDrainState.Draining or MaintenanceDrainState.Ready })
+            if (!keepClaimsBlocked)
             {
-                // A concurrent/repeated request joins the existing drain. Re-pause any loop a human
-                // started while the drain was active; the claim gate keeps it from running work.
-                await PauseDrainCandidatesAsync(latest.Id, actor, request.Reason, cancellationToken);
-                return await BuildStatusAsync(latest.Id, cancellationToken);
+                gate.BlockClaims();
             }
 
-            var counts = await LoadActiveWorkAsync(cancellationToken);
-            var now = time.GetUtcNow();
-            var timeout = ResolveTimeout(request.TimeoutSeconds);
-            var row = await drains.CreateAsync(
-                actor,
-                instance.Id,
-                now,
-                now.AddSeconds(timeout),
-                counts.ActiveRuns.Count,
-                counts.ReviewerSessions.Count,
-                cancellationToken);
+            try
+            {
+                var latest = await drains.GetLatestAsync(cancellationToken);
+                if (latest is
+                    {
+                        State: MaintenanceDrainState.Draining
+                            or MaintenanceDrainState.Ready
+                            or MaintenanceDrainState.TimedOut
+                    })
+                {
+                    // A timed-out drain still owns the closed gate until someone aborts/resumes it.
+                    keepClaimsBlocked = true;
+                }
 
-            logger.LogInformation(
-                "Deployment drain {DrainId} started by {Actor} with a {Timeout}s budget; {ActiveRuns} active run(s) and {Reviews} reviewer session(s) still live.",
-                row.Id,
-                actor,
-                timeout,
-                counts.ActiveRuns.Count,
-                counts.ReviewerSessions.Count);
+                if (latest is { State: MaintenanceDrainState.Draining or MaintenanceDrainState.Ready })
+                {
+                    // A concurrent/repeated request joins the existing drain. Re-pause any loop a human
+                    // started while the drain was active; the claim gate keeps it from running work.
+                    await PauseDrainCandidatesAsync(latest.Id, actor, request.Reason, cancellationToken);
+                    return await BuildStatusAsync(latest.Id, cancellationToken);
+                }
 
-            await PauseDrainCandidatesAsync(row.Id, actor, request.Reason, cancellationToken);
-            return await BuildStatusAsync(row.Id, cancellationToken);
+                var counts = await LoadActiveWorkAsync(cancellationToken);
+                var now = time.GetUtcNow();
+                var timeout = ResolveTimeout(request.TimeoutSeconds);
+                var row = await drains.CreateAsync(
+                    actor,
+                    instance.Id,
+                    now,
+                    now.AddSeconds(timeout),
+                    counts.ActiveRuns.Count,
+                    counts.ReviewerSessions.Count,
+                    cancellationToken);
+
+                // From here a durable drain row exists. A later failure must leave claims blocked:
+                // the status endpoint then reports the honest Draining row instead of an Idle app
+                // whose gate silently blocks every claim.
+                keepClaimsBlocked = true;
+
+                logger.LogInformation(
+                    "Deployment drain {DrainId} started by {Actor} with a {Timeout}s budget; {ActiveRuns} active run(s) and {Reviews} reviewer session(s) still live.",
+                    row.Id,
+                    actor,
+                    timeout,
+                    counts.ActiveRuns.Count,
+                    counts.ReviewerSessions.Count);
+
+                await PauseDrainCandidatesAsync(row.Id, actor, request.Reason, cancellationToken);
+                return await BuildStatusAsync(row.Id, cancellationToken);
+            }
+            catch
+            {
+                // The database write failed. Reopen only the gate this call closed, and only after
+                // confirming that no drain row was in fact committed (a dropped response or a
+                // cancelled await can happen after the insert). A pre-existing drain keeps it shut.
+                if (!keepClaimsBlocked)
+                {
+                    keepClaimsBlocked = await HasDrainStartedByThisInstanceAsync();
+                    if (!keepClaimsBlocked)
+                    {
+                        gate.AllowClaims();
+                    }
+                }
+
+                throw;
+            }
         }
         finally
         {
@@ -619,6 +666,32 @@ public sealed class MaintenanceCoordinator(
         var maximum = Math.Max(1, options.Value.MaxDrainTimeoutSeconds);
         var value = requestedSeconds ?? options.Value.DrainTimeoutSeconds;
         return Math.Clamp(value, 1, maximum);
+    }
+
+    /// <summary>
+    /// Best-effort check after a failed drain write. It confirms that this process did not leave a
+    /// committed drain row behind before the claim gate is reopened; an unreadable database answers
+    /// false because there is no row to report either, and keeping claims blocked would otherwise
+    /// outlive the failure.
+    /// </summary>
+    private async Task<bool> HasDrainStartedByThisInstanceAsync()
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var latest = await drains.GetLatestAsync(timeout.Token);
+            return latest is
+                   {
+                       State: MaintenanceDrainState.Draining
+                           or MaintenanceDrainState.Ready
+                           or MaintenanceDrainState.TimedOut
+                   }
+                   && string.Equals(latest.InstanceId, instance.Id, StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static string BuildTimeoutMessage(

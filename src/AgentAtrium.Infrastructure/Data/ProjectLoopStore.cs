@@ -27,7 +27,8 @@ public sealed class ProjectLoopStore
     /// <summary>The wall-clock budget used when no explicit duration is configured.</summary>
     public static readonly TimeSpan DefaultMaxLoopDuration = TimeSpan.FromHours(8);
 
-    private const int MaxActorLength = 32;
+    /// <summary>Longest actor the durable loop row accepts; shared with the deploy drain.</summary>
+    public const int MaxActorLength = 32;
 
     private readonly IDbContextFactory<AtriumDbContext> _factory;
     private readonly TimeProvider _time;

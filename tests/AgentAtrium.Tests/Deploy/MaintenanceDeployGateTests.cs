@@ -35,7 +35,10 @@ public sealed class MaintenanceDeployGateTests
         var drainStep = workflow[drain..build];
         Assert.DoesNotContain("continue-on-error", drainStep);
         Assert.Contains("atrium-maintenance.sh drain", drainStep);
-        Assert.Contains("if: github.ref == 'refs/heads/dev'", drainStep);
+        // The gate is app-wide for every publish, not dev only. A main/tag publish must not leave
+        // an ungated digest for an auto-pulling stable stack to restart mid-run.
+        Assert.DoesNotContain("if: github.ref", drainStep);
+        Assert.Contains("every publish", workflow, StringComparison.Ordinal);
 
         // Nothing may publish the image before the drain. If a push action or a raw docker push
         // ran earlier, a denied drain would leave a fresh digest for the 15-minute Komodo Global
@@ -58,6 +61,7 @@ public sealed class MaintenanceDeployGateTests
         Assert.Contains("ATRIUM_MAINTENANCE_DRAINED: '1'", workflow);
         Assert.Contains("name: Release the drain when no image was published", workflow);
         Assert.Contains("steps.push.outcome == 'skipped'", workflow);
+        Assert.DoesNotContain("github.ref == 'refs/heads/dev' && steps.push.outcome", workflow);
         Assert.Contains("name: Keep the drain paused after an unknown publish outcome", workflow);
         Assert.Contains("steps.push.outcome == 'failure'", workflow);
         Assert.Contains("atrium-maintenance.sh finish", workflow);

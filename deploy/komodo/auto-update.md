@@ -6,7 +6,8 @@ trigger a fresh image can sit in the registry until the next tick.
 
 `publish-image` in `.github/workflows/ci.yml` now has this order:
 
-1. **Drain active Atrium work before publishing** — app-wide drain, mandatory for `dev`.
+1. **Drain active Atrium work before publishing** — app-wide drain, mandatory for every publish
+   (`dev`, `main` and tags).
 2. **Build image** — no push; a build failure is provably "no image".
 3. **Push image** — only reached when the drain is `Ready` and the build succeeded.
 4. **Trigger Komodo auto-update** — sends the signed webhook and waits for `Resumed`.
@@ -14,7 +15,7 @@ trigger a fresh image can sit in the registry until the next tick.
    push step never started (`skipped`). A failed or cancelled push is an unknown outcome: the tag
    may already be new, so the drain stays paused with a clear next step.
 
-The ordering is the safety property. A denied or timed-out drain fails step 1, so no new `dev`
+The ordering is the safety property. A denied or timed-out drain fails step 1, so no new image
 digest is published; the scheduled Global Auto Update has nothing new to pull and cannot restart
 the app mid-run. Draining after the push would leave the refused image in GHCR, and the schedule
 would perform the very restart the drain refused.

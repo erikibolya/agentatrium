@@ -75,9 +75,10 @@ jobs:
 
   # Publish only after the build-test job is green. A merge to dev publishes the dev image;
   # a release tag publishes the version image and refreshes stable. The Komodo stack watches
-  # the dev tag. For dev, the app-wide drain runs BEFORE the push: a denied drain publishes no
-  # image, so the procedure's 15-minute Global Auto Update schedule cannot pull a fresh digest
-  # and restart the app mid-run. After the push, the trigger wakes Komodo immediately.
+  # the dev tag. The app-wide drain runs BEFORE the push for every publish (dev, main and tags):
+  # a denied drain publishes no image, so the procedure's 15-minute Global Auto Update schedule
+  # cannot pull a fresh digest and restart the app mid-run. After a dev push, the trigger wakes
+  # Komodo immediately.
   publish-image:
     needs: build-test
     if: >-
@@ -115,14 +116,13 @@ jobs:
             type=sha,prefix=sha-
             type=raw,value=stable,enable=${{ github.ref == 'refs/heads/main' }}
 
-      # The drain must run BEFORE the image is published. A denied or timed-out drain fails this
-      # step, so neither the build nor the push starts and GHCR keeps the previous dev image. The
-      # scheduled Komodo Global Auto Update then has no new digest to pull and cannot restart the
-      # app mid-run. Draining after the push (the old ordering) would leave that same image in
-      # GHCR, and the schedule would perform the very restart the drain refused. See
-      # deploy/komodo/drain-before-deploy.md.
+      # The drain must run BEFORE the image is published, for every publish (dev, main and tags).
+      # A denied or timed-out drain fails this step, so neither the build nor the push starts and
+      # GHCR keeps the previous digest. The scheduled Komodo Global Auto Update then has no new
+      # digest to pull and cannot restart the app mid-run. Draining after the push (the old
+      # ordering) would leave that same image in GHCR, and the schedule would perform the very
+      # restart the drain refused. See deploy/komodo/drain-before-deploy.md.
       - name: Drain active Atrium work before publishing
-        if: github.ref == 'refs/heads/dev'
         shell: bash
         env:
           ATRIUM_MAINTENANCE_URL: ${{ secrets.ATRIUM_MAINTENANCE_URL }}
@@ -199,7 +199,7 @@ jobs:
       # step never started; a failed or cancelled push is handled by the warning step below.
       # `finish` only aborts a still-paused drain and is a no-op when it is Aborted/Resumed/Idle.
       - name: Release the drain when no image was published
-        if: always() && github.ref == 'refs/heads/dev' && steps.push.outcome == 'skipped'
+        if: always() && steps.push.outcome == 'skipped'
         continue-on-error: true
         shell: bash
         env:
@@ -214,11 +214,11 @@ jobs:
       # already red; this step only makes the required next action explicit.
       - name: Keep the drain paused after an unknown publish outcome
         if: >-
-          always() && github.ref == 'refs/heads/dev' &&
+          always() &&
           (steps.push.outcome == 'failure' || steps.push.outcome == 'cancelled')
         continue-on-error: true
         shell: bash
         run: |
-          echo "::error::The image push did not finish cleanly; the dev tag may already point at the new image."
+          echo "::error::The image push did not finish cleanly; the image tag may already point at the new image."
           echo "::error::The Atrium drain stays PAUSED so no restart can interrupt a live run."
-          echo "Verify the dev digest, then deploy (the new app resumes the loops) or run deploy/komodo/atrium-maintenance.sh abort only if the tag was not updated."
+          echo "Verify the pushed digest, then deploy (the new app resumes the loops) or run deploy/komodo/atrium-maintenance.sh abort only if the tag was not updated."
