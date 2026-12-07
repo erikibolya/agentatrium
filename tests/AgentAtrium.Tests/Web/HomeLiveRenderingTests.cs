@@ -297,6 +297,58 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_OpenCodeCard_WhenTheWorkerReadIsStale_ShowsLastSeenInsteadOfReadingAsFreshlyLive()
+    {
+        var fetchedAt = Now.AddSeconds(-9);
+        var session = new OpenCodeLiveSession(
+            "ses_worker_stale",
+            "Fix the live stream",
+            @"D:\dev\AgentAtrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: false,
+            IsReasoning: false,
+            LastEventAt: fetchedAt,
+            Connected: true,
+            CostUsd: 0.2m,
+            InputTokens: 800,
+            OutputTokens: 40,
+            Tools: [new OpenCodeLiveTool("bash", "running", "call_bash", fetchedAt)],
+            EventCount: 5);
+
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Persisted board task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Plan the loop")],
+            latestRun: null) with
+        {
+            OpenCode = new OpenCodeHealth(
+                true,
+                "1.4.2",
+                "Worker 'erik-pc' OpenCode is connected with 1 active session(s)."),
+            SessionCount = 1,
+            LiveSessions = [session],
+            OpenCodeStreamConnected = true,
+            OpenCodeWorkerId = Guid.Parse("77777777-7777-4777-8777-777777777777"),
+            OpenCodeWorkerName = "erik-pc",
+            OpenCodeWorkerFetchedAt = fetchedAt,
+            OpenCodeWorkerStale = true
+        };
+
+        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"opencode-last-seen\"", html);
+        Assert.Contains($"data-last-seen=\"{fetchedAt:O}\"", rendered);
+        Assert.Contains("last seen", rendered);
+        Assert.Contains("refreshing", rendered);
+        Assert.Contains("Fix the live stream", rendered);
+        Assert.Contains("stream live", rendered);
+        Assert.DoesNotContain("stream offline", rendered);
+    }
+
+    [Fact]
     public async Task Home_OpenCodeCard_WhenTheWorkerIsUnreachable_ReflectsTheWorkerNotTheApp()
     {
         var snapshot = BuildSnapshot(

@@ -315,6 +315,58 @@ public sealed class OfficeSidebarRenderingTests
     }
 
     [Fact]
+    public async Task StaleWorkerRead_ShowsLastSeenWhileTheRefreshRuns()
+    {
+        var fetchedAt = OfficeTestSupport.Now.AddSeconds(-9);
+        var session = new OpenCodeLiveSession(
+            "ses_office_stale",
+            "Wire the event pipeline",
+            "/srv/dev/agentatrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: false,
+            IsReasoning: false,
+            LastEventAt: fetchedAt,
+            Connected: true,
+            CostUsd: 0.2m,
+            InputTokens: 400,
+            OutputTokens: 30,
+            Tools: [new OpenCodeLiveTool("bash", "running", "call_bash", fetchedAt)],
+            EventCount: 5);
+        var snapshot = OfficeTestSupport.CreateSnapshot() with
+        {
+            OpenCode = new OpenCodeHealth(
+                true,
+                "1.4.2",
+                "Worker 'erik-pc' OpenCode is connected with 1 active session(s)."),
+            SessionCount = 1,
+            LiveSessions = [session],
+            OpenCodeStreamConnected = true,
+            OpenCodeWorkerId = Guid.Parse("88888888-8888-4888-8888-888888888888"),
+            OpenCodeWorkerName = "erik-pc",
+            OpenCodeWorkerFetchedAt = fetchedAt,
+            OpenCodeWorkerStale = true
+        };
+
+        await using var host = await OfficeSidebarHost.StartAsync(
+            snapshot,
+            snapshot.Agents[0].Id,
+            liveState: "live",
+            snapshotAt: OfficeTestSupport.Now);
+        var html = host.Html;
+        var rendered = System.Net.WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"office-opencode-last-seen\"", html);
+        Assert.Contains($"data-last-seen=\"{fetchedAt:O}\"", rendered);
+        Assert.Contains("last seen", rendered);
+        Assert.Contains("refreshing", rendered);
+        Assert.Contains("Wire the event pipeline", html);
+        Assert.Contains("stream live", html);
+        Assert.DoesNotContain("stream offline", html);
+    }
+
+    [Fact]
     public async Task StreamFailure_MarksTheOfficeSessionOfflineAndNeverClaimsLive()
     {
         var staleSession = new OpenCodeLiveSession(

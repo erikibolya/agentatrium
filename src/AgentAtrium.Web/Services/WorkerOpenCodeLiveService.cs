@@ -18,7 +18,8 @@ public sealed record WorkerLiveResult(
     Guid WorkerId,
     string WorkerName,
     WorkerOpenCodeLive Live,
-    bool Reachable);
+    bool Reachable,
+    bool Stale = false);
 
 /// <summary>Tuning for <see cref="WorkerOpenCodeLiveService"/>; the defaults are production values.</summary>
 public sealed record WorkerOpenCodeLiveOptions
@@ -117,8 +118,9 @@ public sealed class WorkerOpenCodeLiveService : IWorkerOpenCodeLiveService
             {
                 // Serve the last good read now and let the bridge answer on its own schedule, so a
                 // slow or wedged worker does not hold this render for the full server timeout.
+                // Mark it stale so the card shows "last seen" instead of reading as freshly live.
                 StartBackgroundRefresh(worker);
-                return cached.Result;
+                return cached.Result with { Stale = true };
             }
         }
 

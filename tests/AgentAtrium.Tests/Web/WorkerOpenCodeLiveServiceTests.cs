@@ -62,22 +62,29 @@ public sealed class WorkerOpenCodeLiveServiceTests
         var service = CreateService(bridge, clock);
 
         var first = await service.GetAsync([new WorkerLiveRequest(WorkerId, "erik-pc")]);
-        Assert.Equal("ses_first", Assert.Single(Assert.Single(first).Live.Sessions).SessionId);
+        var fresh = Assert.Single(first);
+        Assert.Equal("ses_first", Assert.Single(fresh.Live.Sessions).SessionId);
+        Assert.False(fresh.Stale);
 
         // The cached read is old but still within the stale window: it must be served without
         // waiting for the bridge, while a refresh starts in the background.
         clock.Advance(TimeSpan.FromSeconds(5));
         var stale = await service.GetAsync([new WorkerLiveRequest(WorkerId, "erik-pc")]);
+        var staleResult = Assert.Single(stale);
 
         Assert.Equal(2, bridge.Calls);
-        Assert.Equal("ses_first", Assert.Single(Assert.Single(stale).Live.Sessions).SessionId);
+        Assert.Equal("ses_first", Assert.Single(staleResult.Live.Sessions).SessionId);
+        Assert.True(staleResult.Stale);
+        Assert.Equal(at, staleResult.Live.FetchedAt);
         Assert.False(refresh.Task.IsCompleted);
 
         // When the refresh answers it replaces the stale read for the next render.
-        refresh.SetResult(Payload("ses_second", at));
+        refresh.SetResult(Payload("ses_second", at.AddSeconds(3)));
         var live = await WaitForSessionAsync(service, "ses_second");
         Assert.True(live.Reachable);
         Assert.True(live.Live.IsOnline);
+        Assert.False(live.Stale);
+        Assert.Equal(at.AddSeconds(3), live.Live.FetchedAt);
     }
 
     [Fact]

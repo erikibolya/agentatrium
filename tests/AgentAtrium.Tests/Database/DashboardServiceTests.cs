@@ -579,9 +579,55 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal("ses_worker", session.SessionId);
         Assert.True(session.Connected);
         Assert.Equal("bash", session.CurrentTool);
+        Assert.Equal(at, snapshot.OpenCodeWorkerFetchedAt);
+        Assert.False(snapshot.OpenCodeWorkerStale);
         Assert.DoesNotContain(snapshot.LiveSessions!, candidate => candidate.SessionId == "ses_app");
         Assert.Equal(0, local.HealthCalls);
         Assert.Equal(0, local.SessionCalls);
+    }
+
+    [Fact]
+    public async Task GetSnapshot_WhenTheWorkerReadIsStale_MarksTheCardAndKeepsTheLastSeenTime()
+    {
+        await SeedActiveRunAsync("erik-pc");
+        var fetchedAt = DateTimeOffset.UtcNow.AddSeconds(-9);
+        var session = new OpenCodeLiveSession(
+            "ses_stale",
+            "Still running",
+            @"D:\dev\AgentAtrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: false,
+            IsReasoning: false,
+            LastEventAt: fetchedAt,
+            Connected: false,
+            CostUsd: 0.1m,
+            InputTokens: 10,
+            OutputTokens: 5,
+            Tools: [new OpenCodeLiveTool("bash", "running", "call_bash", fetchedAt)],
+            EventCount: 2);
+        var workerLive = new FixedWorkerLiveService(requests =>
+        [
+            new WorkerLiveResult(
+                requests[0].WorkerId,
+                requests[0].WorkerName,
+                new WorkerOpenCodeLive(true, "1.4.2", "OpenCode API reachable", [session], fetchedAt),
+                Reachable: true,
+                Stale: true)
+        ]);
+
+        var snapshot = await CreateService(
+                Database.CreateFactory(),
+                new CountingOpenCodeClient(0),
+                workerLive: workerLive)
+            .GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        Assert.True(snapshot.OpenCodeStreamConnected);
+        Assert.True(snapshot.OpenCodeWorkerStale);
+        Assert.Equal(fetchedAt, snapshot.OpenCodeWorkerFetchedAt);
+        Assert.Equal("ses_stale", Assert.Single(snapshot.LiveSessions!).SessionId);
     }
 
     [Fact]

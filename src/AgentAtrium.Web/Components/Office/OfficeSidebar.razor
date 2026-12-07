@@ -225,6 +225,13 @@
                            class="mt-1 truncate font-mono text-[10px] uppercase tracking-[0.06em] text-[#64748b]"
                            title="The active run's OpenCode is read from this worker">worker @workerName</p>
                     }
+                    @if (Snapshot.OpenCodeWorkerStale && Snapshot.OpenCodeWorkerFetchedAt is { } lastSeen)
+                    {
+                        <p data-testid="office-opencode-last-seen"
+                           data-last-seen="@lastSeen.ToString("O")"
+                           class="mt-1 font-mono text-[10px] uppercase tracking-[0.06em] text-[#fbbf24]"
+                           title="The worker has not answered a fresh live read yet">last seen @OfficeDisplay.Timestamp(lastSeen) · refreshing</p>
+                    }
                     <p class="mt-1 font-mono text-[10px] uppercase tracking-[0.06em] text-[#64748b]">
                         @Snapshot.SessionCount active session(s) · @OpenCodeStreamLabel
                     </p>
@@ -391,7 +398,9 @@
                 : "The stream is offline. No live session is known right now."
             : "OpenCode is offline. No live session is known right now.";
 
-    private string OpenCodeTone => Snapshot.OpenCode.IsOnline ? "text-[#a3e635]" : "text-[#fbbf24]";
+    private string OpenCodeTone => Snapshot.OpenCode.IsOnline && !Snapshot.OpenCodeWorkerStale
+        ? "text-[#a3e635]"
+        : "text-[#fbbf24]";
 
     private string OpenCodeDotClass => Snapshot.OpenCode.IsOnline ? "bg-[#a3e635]" : "bg-[#fbbf24]";
 

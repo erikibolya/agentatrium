@@ -60,6 +60,8 @@ public sealed class DashboardService(
             OpenCodeStreamConnected = live?.IsConnected ?? false,
             OpenCodeWorkerId = null,
             OpenCodeWorkerName = null,
+            OpenCodeWorkerFetchedAt = null,
+            OpenCodeWorkerStale = false,
             Supervisor = supervisor.Snapshot()
         };
     }
@@ -129,6 +131,10 @@ public sealed class DashboardService(
             OpenCodeStreamConnected = results.Count > 0 && online.Length == results.Count,
             OpenCodeWorkerId = results.Count == 1 ? results[0].WorkerId : null,
             OpenCodeWorkerName = names.Length == 0 ? null : string.Join(", ", names),
+            OpenCodeWorkerFetchedAt = results.Count == 0
+                ? null
+                : results.Min(result => result.Live.FetchedAt),
+            OpenCodeWorkerStale = results.Any(result => result.Reachable && result.Stale),
             Supervisor = supervisor.Snapshot()
         };
     }
