@@ -36,7 +36,7 @@
                 <span class="text-[12px] text-[#64748b]">Unassigned</span>
             }
         </div>
-        <span class="shrink-0 font-mono text-[11px] text-[#94a3b8]">@Elapsed(Task.StartedAt)</span>
+        <TaskTimingView Task="Task" Clock="Clock" LiveTickInterval="LiveTickInterval" />
     </div>
 
     @if (Task.LatestRun is { } run)
@@ -93,6 +93,12 @@
     [Parameter] public bool Selected { get; set; }
     [Parameter] public EventCallback<TaskCard> OnSelect { get; set; }
 
+    /// <summary>The clock behind the assigned stamp and the live work timer (fixed in tests).</summary>
+    [Parameter] public TimeProvider Clock { get; set; } = TimeProvider.System;
+
+    /// <summary>Re-render cadence of the live work timer; zero disables it in static renders.</summary>
+    [Parameter] public TimeSpan LiveTickInterval { get; set; } = TimeSpan.FromSeconds(30);
+
     private string AgentColor => Task.AgentColor ?? "#64748b";
 
     private string CardClass => Selected
@@ -136,25 +142,4 @@
         $"branch {RunDisplay.Text(Task.LatestRun?.BranchName)} · commit {RunDisplay.Text(Task.LatestRun?.CommitSha)}";
 
     private static string ShortId(Guid id) => id.ToString("N")[..8];
-
-    private static string Elapsed(DateTimeOffset? startedAt)
-    {
-        if (startedAt is null)
-        {
-            return "queued";
-        }
-
-        var span = DateTimeOffset.UtcNow - startedAt.Value;
-        if (span.TotalMinutes < 1)
-        {
-            return "now";
-        }
-
-        if (span.TotalHours < 1)
-        {
-            return $"{(int)span.TotalMinutes}m";
-        }
-
-        return $"{(int)span.TotalHours}h {span.Minutes}m";
-    }
 }

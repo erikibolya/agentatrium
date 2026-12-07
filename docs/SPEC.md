@@ -187,11 +187,13 @@ A ready task held back by a retry backoff is **not** an empty queue. The loop as
 
 A system **QueueEmpty** stop is not permanent. On every tick the supervisor checks for a stopped loop with no human stop and at least one claimable Ready task or a Review task; it restarts that loop as `Running` with the supervisor actor. A human Stop, a budget stop, a deadline stop and a repeated-failure stop are never overridden. This is what makes a project loop effectively continuous: a new task, a retry that becomes due, or a review that needs the gate starts the loop without a human pressing Start. The board keeps the Start button for a loop a human stopped deliberately.
 
+Agent availability is reconciled independently of the loop. On worker startup (before the first claim) and on every tick, `AgentStateReconciler` resets an agent that is `Error` but has no active run (`Starting`, `Running` or `WaitingForApproval`) to `Idle`, clears `CurrentTask` and stamps `StateChangedAt`. A blocked task keeps its `TaskStopReason` and `StopDetail`; the agent is free to take the next task. An agent that still owns an active run is never touched, and a reconciliation failure is logged without stopping the worker.
+
 The queue-empty decision is a snapshot, not a reservation. With more than one supervisor, another worker can claim or requeue the last Ready row between the `GetNextReadyAtAsync` read and `TryStopAsync`; the stop is still written and the Ready task waits for the next Start. Queue invariants are not violated, and the intended deployment is one worker per project. Budget and deadline checks are likewise per tick rather than atomic with a claim.
 
 A task in `Review` is also not an empty queue. When nothing is claimable, no run is active and no retry backoff is pending, the loop advances a missing reviewer verdict, a reviewer reject/error, or an approved run in `Autonomous` mode. What remains is reviewer-approved work waiting for a human in `Human` mode; the loop returns `NoWork` with a "waiting for a human review decision" detail and stays `Running`. An automatic retry or a human decision signals the worker. The loop stops `QueueEmpty` only when there is no claimable Ready task, no active run, no retry backoff and no Review task left to advance or wait on.
 
-Lease recovery is part of the supervisor, not a manual repair. On worker startup, before the first claim, and then every `Supervisor:RecoveryIntervalSeconds` (default 60), the worker calls `ITaskQueue.RecoverExpiredAsync` for every project. The recovery timer is independent of `ProjectLoops`: it runs while a loop is Running, Paused or Stopped, because an expired lease left by a crashed worker must not keep a task Running forever just because a human stopped the loop. It never claims work. A failed attempt is logged, reported in `SupervisorState` as the latest recovery error and retried on the next interval; it does not stop the worker or the host. Recovery itself is the queue transaction in section 10: the orphan run becomes `Failed`/`LeaseExpired` with a `run.failed` event, its pending approvals expire, the task returns to `Ready` after the 30-second recovery backoff (or is blocked at the attempt limit), and the recovered run's agent becomes `Idle` (retry) or `Error` (block) with `CurrentTask = null` and `StateChangedAt = now`; the latest-run agent is reset even when that run was already terminal before recovery (the crash landed before the lifecycle applied it), and an agent that still has another active run is left alone. A live lease and a Running row without a lease are untouched. The recovered task is claimable on the next tick after its backoff, as a new attempt with no duplicate run. Recovery does not add the recovered run's cost to `AgentInstance.CostToday`; the run row keeps the cost and the project budget counts it, but the display cache is not updated on this crash path.
+Lease recovery is part of the supervisor, not a manual repair. On worker startup, before the first claim, and then every `Supervisor:RecoveryIntervalSeconds` (default 60), the worker calls `ITaskQueue.RecoverExpiredAsync` for every project. The recovery timer is independent of `ProjectLoops`: it runs while a loop is Running, Paused or Stopped, because an expired lease left by a crashed worker must not keep a task Running forever just because a human stopped the loop. It never claims work. A failed attempt is logged, reported in `SupervisorState` as the latest recovery error and retried on the next interval; it does not stop the worker or the host. Recovery itself is the queue transaction in section 10: the orphan run becomes `Failed`/`LeaseExpired` with a `run.failed` event, its pending approvals expire, the task returns to `Ready` after the 30-second recovery backoff (or is blocked at the attempt limit), and the recovered run's agent becomes `Idle` with `CurrentTask = null` and `StateChangedAt = now`; the blocked task keeps its stop reason. The latest-run agent is reset even when that run was already terminal before recovery (the crash landed before the lifecycle applied it), and an agent that still has another active run is left alone. A live lease and a Running row without a lease are untouched. The recovered task is claimable on the next tick after its backoff, as a new attempt with no duplicate run. Recovery does not add the recovered run's cost to `AgentInstance.CostToday`; the run row keeps the cost and the project budget counts it, but the display cache is not updated on this crash path.
 
 The gates run in a fixed order: deadline, budget, repeated failure. The first one that fires is persisted in `ProjectLoops.StopReason` (`LoopStopReason.Deadline`, `BudgetExhausted` or `RepeatedFailure`) with a human-readable `StopDetail`, the supervisor actor and the tick time, in one conditional update that never overwrites a human's pause or stop. A stop detail includes the deadline or the exhausted limit and spend.
 
@@ -268,12 +270,14 @@ verdict on an `Approval` row and the review policy owns the later transitions: a
 the merge in Autonomous mode.
 A failure before review returns the task to `Ready` with `RetryBackoffSeconds` until
 `Attempts >= MaxAttempts`, then blocks with a mapped `TaskStopReason` (`HumanBlocked` for
-configuration failures). The lifecycle owns the terminal agent state: it sets `Idle` for a retry or
-a completed review and `Error` for a block, clears `CurrentTask`, stamps `StateChangedAt` and adds
-the persisted run cost exactly once. Lease recovery applies the same `Idle`/`Error` state to an
-orphan run it reclaims, unless that agent still has another active run. The task's worktree and
-branch are retained after the run, success or failure, until the review policy merges and prunes
-them (human approve in Human mode, autonomous approve in Autonomous mode); a retry keeps them.
+configuration failures). The lifecycle owns the terminal agent state: every finished run, including
+a blocked one, leaves the agent `Idle`, clears `CurrentTask`, stamps `StateChangedAt` and adds the
+persisted run cost exactly once. The blocked task, not the agent, carries the reason. Lease recovery
+applies the same `Idle` state to an orphan run it reclaims, unless that agent still has another
+active run. A startup and per-tick reconciliation repairs any stale `Error` with no active run. The
+task's worktree and branch are retained after the run, success or failure, until the review policy
+merges and prunes them (human approve in Human mode, autonomous approve in Autonomous mode); a retry
+keeps them.
 
 ## 9. OpenCode integration
 
@@ -361,7 +365,7 @@ WHERE "Id" = (
 RETURNING *;
 ```
 
-`DapperTaskQueue.TryClaimAsync` runs that statement in a transaction and returns a `TaskClaim` with the task, its incremented attempt and the lease. Priority 1 is the highest; equal priorities go to the oldest `CreatedAt`, and `Id` is the final deterministic tie-break. The project id is part of the query so the claim can use `ix_tasks_claim`, whose leading column is `ProjectId`.
+`DapperTaskQueue.TryClaimAsync` runs that statement in a transaction and returns a `TaskClaim` with the task, its incremented attempt and the lease. Priority 1 is the highest; equal priorities go to the oldest `CreatedAt`, and `Id` is the final deterministic tie-break. The project id is part of the query so the claim can use `ix_tasks_claim`, whose leading column is `ProjectId`. The shipped claim, `CountReadyAsync` and `GetNextReadyAtAsync` also carry the archived-project guard `AND EXISTS (SELECT 1 FROM "Projects" AS p WHERE p."Id" = @projectId AND p."ArchivedAt" IS NULL)`, so an archived project hands out no work even when its loop row still says `Running`.
 
 Dependencies and work scope are part of the claim predicate, not a post-claim filter:
 
@@ -378,7 +382,7 @@ After the claim every mutation is guarded by `"LeaseOwner" = @owner AND "Attempt
 
 A superseded owner or an older claim of the same task matches no row and changes nothing; the methods return `false`. `ReleaseAsync` and `RequeueAsync` block with `TaskStopReason.MaxAttempts` when the claim already used the last attempt, because a `Ready` row at the attempt limit could never be claimed again. `CountReadyAsync` counts only `Ready` rows whose `AvailableAt` has passed and whose attempts are not exhausted.
 
-`RecoverExpiredAsync` takes the expired leases in one transaction with `FOR UPDATE SKIP LOCKED`, only for tasks that are still `Running` and have `LeaseOwner IS NOT NULL` and `LeaseUntil < now`. For each recovered task it marks the orphan non-terminal run `Failed` with `FailureReason = 'LeaseExpired'`, records a `run.failed` event in the same transaction, expires that run's pending approvals (`Status = 'Expired'`, `DecidedAt = now`), then requeues the task with `RecoveryBackoff` (30 seconds) or blocks it with `TaskStopReason.MaxAttempts` when `Attempts >= MaxAttempts`. The task's latest-run agent is reset to `Idle` (retry) or `Error` (block) with `CurrentTask = null` and `StateChangedAt = now`, even when the latest run was already terminal (`Failed`, `TimedOut`, `Cancelled` or `Succeeded`) before recovery; the reset is skipped when the agent still has another active run. The latest `Succeeded` run wins over expiry: the task moves to `Review`, its lease is cleared, the latest agent becomes `Idle`, and it is never requeued. Rows without a lease, such as the demo seed's `Running` tasks, are never touched. Recovery does not add a recovered run's cost to `AgentInstance.CostToday`; the run row and the project budget keep the cost, but the display cache is not updated on this crash path (a documented gap).
+`RecoverExpiredAsync` takes the expired leases in one transaction with `FOR UPDATE SKIP LOCKED`, only for tasks that are still `Running` and have `LeaseOwner IS NOT NULL` and `LeaseUntil < now`. For each recovered task it marks the orphan non-terminal run `Failed` with `FailureReason = 'LeaseExpired'`, records a `run.failed` event in the same transaction, expires that run's pending approvals (`Status = 'Expired'`, `DecidedAt = now`), then requeues the task with `RecoveryBackoff` (30 seconds) or blocks it with `TaskStopReason.MaxAttempts` when `Attempts >= MaxAttempts`. The task's latest-run agent is reset to `Idle` regardless of whether the task is requeued or blocked, with `CurrentTask = null` and `StateChangedAt = now`, even when the latest run was already terminal (`Failed`, `TimedOut`, `Cancelled` or `Succeeded`) before recovery; the reset is skipped when the agent still has another active run. The latest `Succeeded` run wins over expiry: the task moves to `Review`, its lease is cleared, the latest agent becomes `Idle`, and it is never requeued. Rows without a lease, such as the demo seed's `Running` tasks, are never touched. Recovery does not add a recovered run's cost to `AgentInstance.CostToday`; the run row and the project budget keep the cost, but the display cache is not updated on this crash path (a documented gap).
 
 The M2 schema adds the lease columns and the queue indexes:
 
@@ -396,6 +400,8 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 
 `Down` reverses only the schema. It does not undo the repair (attempt renumbering, reconciled `Attempts`, superseded statuses/summaries or expired approvals), and the dropped columns lose their values; take a backup before downgrading a real installation.
 
+The M4 project lifecycle adds `Projects.ArchivedAt` (nullable `timestamp with time zone`, `null` = active) and the partial index `ix_projects_archived_at` (`WHERE "ArchivedAt" IS NULL`). It adds no other lifecycle columns and no audit table: an archived project is a normal row with a non-null timestamp, and a permanent delete removes the row. `Agents` is the table name; `AgentInstance` is the EF Core entity mapped to it.
+
 ## 11. UI
 
 ### Design system (UI polish)
@@ -410,6 +416,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - Two tabs: **Active** (everything not Done/Cancelled; Review and Blocked first) and **Done** (newest first), each with its count in the tab label. Only the selected tab's rows render, with its own empty state; switching tabs keeps the selected task, its run evidence and any expanded goal. Each compact row shows title, role, priority, agent, a status pill, the newest run/verify/review badges and the Goal/From goal feature link. A goal is one top-level row; its steps are hidden until the chevron expands them, so a multi-step feature does not flood the board with child rows. The old four-column Kanban duplicated the same cards and spent a column on each state.
 - Order: ascending priority (1 is highest), then `CreatedAt`; `StartedAt` does not affect the order, so a released or recovered task returns to its queue position.
 - Priority editing: every non-terminal active row, expanded goal step and the selected task in the detail sidebar hosts a compact `P#` chip that opens P1–P5 and ↑/↓ Move controls. `ITaskService.UpdatePriorityAsync` validates 1–5, scopes the lookup to the project and rejects Done/Cancelled with a typed result; it writes `TaskItems.Priority` through EF Core and needs no schema migration. Move up/down is a ±1 priority change clamped at 1/5: it jumps the whole equal-priority band and cannot cross a status group, and equal priorities keep the oldest task first. Done/Cancelled rows render a read-only badge, including an incomplete goal whose own status is already terminal while unfinished children keep it on the Active tab as Delegated; the UI and the service agree on that edge. A successful change re-reads the snapshot, reorders the row, keeps the selected task and shows a short status message that only claims a re-read after it succeeded; a rejected write re-reads the authoritative row and shows the typed error.
+- **Needs attention.** When any task is `Blocked`, a compact panel above the tabs lists every blocked task (child steps included) with its persisted stop-reason label and code, the stop detail and a **Retry** button. The panel is independent of the selected tab, so a stopped queue is visible while a human browses Done work. Retry is one conditional `Blocked -> Ready` transition that clears the lease and stop columns, resets `Attempts` to 0 for a fresh budget, sets `AvailableAt = now`, emits `task.retried` on the latest run with the previous stop reason and wakes the supervisor. A human retry is also a decision to continue: if the project loop was stopped by the repeated-failure gate, the retry starts it again as the human (which resets the gate's run marker and clears the stop reason). A budget, deadline or deliberate human stop is never overridden, and a failed loop start is logged without undoing the retry. An unblocked task, a missing task or a task another writer already moved is reported instead of retried. `TaskRowView` also shows the stop-reason chip and detail on the blocked row itself.
 - Card: title, role, priority, agent avatar, elapsed time, and the newest persisted run of that task: run id, status, attempt, verify result (`verified`, `verify failed`, `no verify`), exit code, commit (short), branch, cost, ended time and the failure reason. A task without a run says `No run yet`; the card never invents evidence.
 - **New request** opens a chat-style modal with one message composer and up to five image/file attachments (5 MB each, 10 MB total). Images and files can be attached with the picker or pasted into the composer with `Ctrl+V`; a text-only paste stays ordinary text. The message is stored as an `Orchestrator` goal and Aria receives it directly; no role, priority or acceptance fields are required. Attachments are written under `<repo>/.atrium/intake/<goalId>` (on the project worker when one is assigned) and listed as relative paths in the goal description. Aria decides how to split the request into one or more child tasks.
 - Click a card: select the task (and its agent when one is persisted) in the detail panel.
@@ -439,7 +446,7 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 
 ### Runs (M2.15 read-only history, M3 review actions)
 
-- Read-only history at `/runs`: every persisted run newest first, with status, task, agent, attempt, started/ended, duration, cost, failure reason and the reviewer verdict/human decision badge. An empty database shows an empty state; no demo rows are invented.
+- Read-only history at `/runs`: every persisted run newest first, with status, task, agent, attempt, started/ended, duration, cost, failure reason and the reviewer verdict/human decision badge. `/runs?project={id}` applies the same read-only list to one project and renders the `runs-project-filter` chip with `All runs`; that filtered address is the archived card's primary link and stays readable after archive. An empty database shows an empty state; no demo rows are invented.
 - Detail at `/runs/{id:guid}`: task description and acceptance criteria, project, agent, attempt, session id, prompt, summary, diff stat, commit, worktree/branch, verify command/exit/stdout/stderr/duration, failure/feedback, reviewer verdict with findings and its verify/diff snapshot, the human decision with merge/prune evidence and the persisted `RunEvents` timeline ordered by `(CreatedAt, Id)`. Missing values render as `—`; an unknown run id uses the NotFound page.
 - Review panel: reviewer verdict, summary, findings (`file:line`, severity, message), reviewer feedback, reviewer/session/commit and error code when the reviewer failed; the screenshot gallery with titles and captions; the decision with actor/time, merged commit/default branch, worktree pruned and branch deleted states, and a visible prune error. Approve/Reject controls appear only while the task is `Review`, the run is `Succeeded`, the reviewer approved it and no decision exists; rejected/failed reviews explain the automatic retry instead. The panel re-reads after every action and never shows an optimistic success.
 - The board Review column and card show the reviewer verdict and decision badge with the finding count; the office sidebar shows the same persisted review state. Selecting a card opens the review panel in the run-detail sidebar.
@@ -451,6 +458,63 @@ The M2 migration is upgrade-safe for legacy data. Before creating the unique ind
 - Agents and roles are compact collapsible cards; opening a card reveals the fields, and `+ Add agent` is a visible expander. Roles are global; the per-project override is the agent's model.
 - Themes: the dark operations floor is the default; the header toggle switches the chrome to the documented light palette. The office canvas keeps its own light floor in both themes.
 - Start/Pause/Stop the loop per project is available on the board from M2.12a.
+
+### Project lifecycle (M4+)
+
+A project is **active** while `Projects.ArchivedAt IS NULL` and **archived** when it is set. A
+permanent delete removes the row; there is no persisted `Deleting` state. Archive, restore and
+delete are human-only owner actions on the LAN/VPN control surface; agents, the supervisor and API
+clients cannot invoke them. The backend lives in `ProjectLifecycleService`; its read-only preview
+helpers (`GetArtifactCountsAsync`, `PreviewDeleteAsync`), the `/projects` card menu, the
+`/settings/{projectId}` Danger zone, their dialogs and the project-filtered `/runs` view are
+specified in `docs/PROJECT_LIFECYCLE.md` and are not implemented yet.
+
+- **Archive** refuses the last active project (`LastActiveProject`: at least one project must stay
+  active). Otherwise it stops a Running or Paused loop as a human (`StoppedByHuman`, actor
+  `human`) and sets `ArchivedAt`. It keeps tasks, runs, agents, approvals, evidence, intake files,
+  worktrees and branches as read-only history and hides the project from the switcher and
+  board/office default. It is reversible through `Restore project`; restore clears `ArchivedAt`
+  and leaves the loop stopped until a human presses Start. A run already in flight finishes and
+  stays in the history; archive does not need to be idle because it removes nothing.
+- **Delete** is permanent. It requires typing the exact project name and lists the rows, worktrees,
+  local `atrium/<taskId>` branches, `.atrium/evidence/<runId>` and `.atrium/intake/<taskId>` that
+  will be removed. A live run, live lease or active OpenCode session refuses the default delete
+  before any change. The dialog reads a read-only `PreviewDeleteAsync` preview that lists every
+  current blocker with recovery copy; the delete re-checks under its row lock and returns the
+  first remaining refusal, which replaces the preview list. When the target is the last
+  active project, a required replacement picker chooses another existing project, which must be
+  archived and is restored in the same transaction. There is no "leave the atrium empty" choice:
+  a sole active project cannot be deleted until another project exists. A sole archived project
+  may be deleted without a replacement.
+- A delete is not one vague "delete everything" call. The service validates the actor, exact name
+  and replacement, stops the loop, validates every recorded path, locks the project and its task
+  rows, re-checks active work under the lock, fails only pending worker commands that name this
+  project, removes the rows child-first (`Approvals`, `RunEvents`, `Runs`, `TaskItems`, `Agents`,
+  `ProjectLoops`, `Projects`), restores the chosen replacement and commits. Only then does it
+  remove the recorded worktrees, `atrium/` branches, evidence and intake folders. A cleanup
+  failure after the row commit is reported with the failed paths; the project rows are already
+  gone and the checkout is untouched.
+- The repository checkout at `Project.RepoPath`, its `.git` directory and files AgentAtrium did not
+  create are **never** deleted. Delete removes only recorded project artifacts after path
+  containment checks; no `rm -rf` of the repository, `git clean` or `git reset` is allowed.
+- Archive exclusion is enforced in the data path, not only in the UI: the queue claim,
+  `CountReadyAsync` and `GetNextReadyAtAsync` carry
+  `EXISTS (SELECT 1 FROM "Projects" … WHERE "ArchivedAt" IS NULL)`, and
+  `SupervisorProjectSelector`, `DashboardService` and `ProjectDirectory` filter archived rows.
+  The delete locks the project's `TaskItems` rows with `FOR UPDATE` and re-checks active runs,
+  leases and sessions under that lock, so a claim that commits after the preflight is caught
+  before any row is removed. The full ordering and its failure cases are in
+  `docs/PROJECT_LIFECYCLE.md` §5.5.
+- Archived projects appear only under the `/projects` Archived filter and read-only routes; they
+  are excluded from the switcher, the board/office default and supervisor selection. Their run
+  history stays readable at `/runs?project={projectId}`, and `/runs` remains the all-project
+  history.
+- The explicit human actor is enforced by the service (the constant `human`) and is observable on
+  the loop row (`UpdatedBy = human`, `StopReason = StoppedByHuman`) and in the structured log. The
+  shipped schema has no separate audit table; a permanent delete leaves no project row.
+
+Exact confirmation copy, blocker copy, the file/branch policy table, keyboard/ARIA rules and the
+`data-testid` contract are in `docs/PROJECT_LIFECYCLE.md`.
 
 ## 12. Safety and budgets
 
