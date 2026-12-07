@@ -546,38 +546,40 @@ public sealed class SupervisorLoop(
     {
         var workerId = options.Value.WorkerId;
 
-        // The project and daily gates ran before the claim. The per-task cap is evaluated here,
-        // against the task's persisted terminal-run spend, before any run row or OpenCode session
-        // exists. Reaching it blocks the task instead of starting work that could only overspend.
-        var taskBudget = await EvaluateClaimedTaskBudgetAsync(claim, cancellationToken);
-        if (taskBudget.Exhausted)
+        // The dashboard shows the task while it executes; the durable run and task rows remain the
+        // source of truth after the tick. Registration happened under the claim gate; this call
+        // only mirrors it in the in-memory pool state. Every exit - including the claim-time budget
+        // block below - must run the finally so the task never leaks an in-flight slot.
+        try
         {
-            logger.LogWarning(
-                "Supervisor {WorkerId} claimed task {TaskId} ({Title}) but its budget is exhausted; blocking it instead of starting a run: {Detail}",
+            // The project and daily gates ran before the claim. The per-task cap is evaluated here,
+            // against the task's persisted terminal-run spend, before any run row or OpenCode
+            // session exists. Reaching it blocks the task instead of starting work that could only
+            // overspend.
+            var taskBudget = await EvaluateClaimedTaskBudgetAsync(claim, cancellationToken);
+            if (taskBudget.Exhausted)
+            {
+                logger.LogWarning(
+                    "Supervisor {WorkerId} claimed task {TaskId} ({Title}) but its budget is exhausted; blocking it instead of starting a run: {Detail}",
+                    workerId,
+                    work.TaskId,
+                    work.Title,
+                    taskBudget.Detail);
+
+                var budgetOutcome = RunOutcome.NotStarted(
+                    RunFailureReason.BudgetExhausted,
+                    taskBudget.Detail);
+                var blocked = await lifecycle.ApplyAsync(budgetOutcome, claim, cancellationToken);
+                return LoopOutcome.RanTask(work, budgetOutcome, blocked);
+            }
+
+            logger.LogInformation(
+                "Supervisor {WorkerId} claimed task {TaskId} ({Title}), attempt {Attempt}; starting the run pipeline.",
                 workerId,
                 work.TaskId,
                 work.Title,
-                taskBudget.Detail);
+                claim.Attempt);
 
-            var budgetOutcome = RunOutcome.NotStarted(
-                RunFailureReason.BudgetExhausted,
-                taskBudget.Detail);
-            var blocked = await lifecycle.ApplyAsync(budgetOutcome, claim, cancellationToken);
-            return LoopOutcome.RanTask(work, budgetOutcome, blocked);
-        }
-
-        logger.LogInformation(
-            "Supervisor {WorkerId} claimed task {TaskId} ({Title}), attempt {Attempt}; starting the run pipeline.",
-            workerId,
-            work.TaskId,
-            work.Title,
-            claim.Attempt);
-
-        // The dashboard shows the task while it executes; the durable run and task rows remain the
-        // source of truth after the tick. Registration happened under the claim gate; this call
-        // only mirrors it in the in-memory pool state.
-        try
-        {
             var runOutcome = await executor.ExecuteAsync(claim, cancellationToken);
             var lifecycleResult = await lifecycle.ApplyAsync(runOutcome, claim, cancellationToken);
 

@@ -622,12 +622,28 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
             attempts: 2);
         await AddRunAsync(graph, RunStatus.Succeeded, 2.00m, Now.AddMinutes(-20), attempt: 1);
 
+        TaskItem secondTask;
         await using (var db = Database.CreateDbContext())
         {
             var task = await db.TaskItems.SingleAsync(row => row.Id == graph.Task.Id);
             task.BudgetUsd = 2.00m;
             task.LeaseOwner = WorkerId;
             task.LeaseUntil = Now.AddMinutes(10);
+
+            // A second task in the same project proves that the budget-blocked claim released the
+            // in-memory pool slot and that the next tick can still claim and execute work.
+            secondTask = new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                Title = "Second task",
+                Status = WorkItemStatus.Running,
+                Attempts = 1,
+                AgentAttempts = 1,
+                LeaseOwner = WorkerId,
+                LeaseUntil = Now.AddMinutes(10),
+                AvailableAt = Now
+            };
+            db.TaskItems.Add(secondTask);
             await db.SaveChangesAsync();
 
             graph.Task.BudgetUsd = 2.00m;
@@ -642,9 +658,26 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         };
         var executor = new RecordingRunExecutor();
         var time = new ManualTimeProvider(Now);
-        var lifecycle = CreateRealLifecycle(time);
 
-        var outcome = await CreateLoop(source, time, executor, lifecycle).ExecuteOnceAsync();
+        // The first tick needs the real lifecycle to persist the block; the second task only needs a
+        // scripted result, so the double dispatches by task id.
+        var realLifecycle = CreateRealLifecycle(time);
+        var lifecycle = new RecordingRunLifecycle
+        {
+            Handler = (runOutcome, taskClaim, token) =>
+                taskClaim.TaskId == graph.Task.Id
+                    ? realLifecycle.ApplyAsync(runOutcome, taskClaim, token)
+                    : Task.FromResult(new RunLifecycleResult
+                    {
+                        Action = RunLifecycleAction.ReviewPending,
+                        FromStatus = WorkItemStatus.Running,
+                        ToStatus = WorkItemStatus.Review
+                    })
+        };
+        var state = new SupervisorState(time);
+        var supervisorLoop = CreateLoop(source, time, executor, lifecycle, state);
+
+        var outcome = await supervisorLoop.ExecuteOnceAsync();
 
         Assert.Empty(executor.Claims);
         Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
@@ -654,18 +687,44 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(RunLifecycleAction.Blocked, outcome.LifecycleResult!.Action);
         Assert.Equal(TaskStopReason.BudgetExhausted, outcome.LifecycleResult.StopReason);
 
-        await using var verify = Database.CreateDbContext();
-        var blocked = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == graph.Task.Id);
-        Assert.Equal(WorkItemStatus.Blocked, blocked.Status);
-        Assert.Equal(TaskStopReason.BudgetExhausted, blocked.StopReason);
-        Assert.Contains("$2.00", blocked.StopDetail, StringComparison.Ordinal);
-        Assert.Contains("task budget", blocked.StopDetail, StringComparison.Ordinal);
-        Assert.Null(blocked.LeaseOwner);
-        Assert.False(await verify.Runs.AnyAsync(row => row.Attempt == 2 && row.TaskId == graph.Task.Id));
+        // Regression: the early claim-time budget return used to skip Coordinator.Complete, leaking
+        // an in-flight slot forever. The block must leave the pool and state idle, and the next
+        // tick must still be able to claim and execute a different task.
+        Assert.Equal(0, supervisorLoop.Coordinator.ActiveCount);
+        Assert.False(supervisorLoop.Coordinator.HasInFlight);
+        var idle = state.Snapshot();
+        Assert.Equal(0, idle.ActiveCount);
+        Assert.Equal("idle", idle.Status);
 
-        var loop = await verify.ProjectLoops.SingleAsync();
-        Assert.Equal(LoopStatus.Running, loop.Status);
-        Assert.Null(loop.StopReason);
+        await using (var verify = Database.CreateDbContext())
+        {
+            var blocked = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == graph.Task.Id);
+            Assert.Equal(WorkItemStatus.Blocked, blocked.Status);
+            Assert.Equal(TaskStopReason.BudgetExhausted, blocked.StopReason);
+            Assert.Contains("$2.00", blocked.StopDetail, StringComparison.Ordinal);
+            Assert.Contains("task budget", blocked.StopDetail, StringComparison.Ordinal);
+            Assert.Null(blocked.LeaseOwner);
+            Assert.False(await verify.Runs.AnyAsync(row => row.Attempt == 2 && row.TaskId == graph.Task.Id));
+
+            var loop = await verify.ProjectLoops.SingleAsync();
+            Assert.Equal(LoopStatus.Running, loop.Status);
+            Assert.Null(loop.StopReason);
+        }
+
+        source.Next = new WorkItem(
+            secondTask.Id,
+            graph.Project.Id,
+            secondTask.Title,
+            TestClaim.For(secondTask, attempt: 1));
+        var secondOutcome = await supervisorLoop.ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.RanTask, secondOutcome.Kind);
+        Assert.Equal(RunLifecycleAction.ReviewPending, secondOutcome.LifecycleResult!.Action);
+        var executed = Assert.Single(executor.Claims);
+        Assert.Equal(secondTask.Id, executed.TaskId);
+        Assert.Equal(0, supervisorLoop.Coordinator.ActiveCount);
+        Assert.False(supervisorLoop.Coordinator.HasInFlight);
+        Assert.Equal(0, state.Snapshot().ActiveCount);
     }
 
     [Fact]
