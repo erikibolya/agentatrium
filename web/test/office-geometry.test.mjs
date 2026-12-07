@@ -3,150 +3,214 @@ import assert from "node:assert/strict";
 import {
   DESIGN_HEIGHT,
   DESIGN_WIDTH,
-  MEETING_ROOM,
-  RING_ORDER,
-  SELECTION_RING,
-  STATE_RINGS,
-  approvalCounterText,
-  approvalHitArea,
-  approvalHitRect,
-  approvalRect,
-  approvalY,
+  DESK_HIT_HEIGHT,
+  DESK_ROW_STEP,
   blendOver,
-  bubbleHitRectAt,
-  bubbleRectAt,
-  centeredCamera,
   characterRectAt,
-  chipRectAt,
-  deskFieldBottom,
-  deskHitRectAt,
+  deskHitAreaAt,
   deskLayout,
-  deskSeatAt,
-  deskSeats,
+  deskPosition,
   effectiveFontSize,
   fillStyle,
   fitScale,
   hitTest,
-  intersects,
-  officeHitAreas,
-  oneShotProgress,
   plaqueRectAt,
-  pointInRect,
-  ringFor,
-  screenToWorld,
-  waitingPulseAlpha,
-  worldHeight
+  selectionRectAt
 } from "../test-dist/office-geometry.mjs";
+import { idleSpot } from "../test-dist/office-idle.mjs";
 
-const DESKS = [
-  { id: "aria", seat: 0 },
-  { id: "milo", seat: 1 },
-  { id: "nova", seat: 2 },
-  { id: "iris", seat: 3 },
-  { id: "sol", seat: 4 },
-  { id: "lina", seat: 5 }
-];
+// The eight desks the verification scene draws: the six seeded agents plus Theo and Vera, the
+// two extra desks used for the Done/Offline/Idle verification states. These are the constants and
+// functions that web/src/office-pixel.ts imports, not a parallel copy.
+const ROSTER = ["aria", "milo", "nova", "iris", "sol", "lina", "theo", "vera"];
+
+function deskAt(count, seat) {
+  return deskPosition(deskLayout(count), seat);
+}
+
+function hitsFor(count = ROSTER.length) {
+  return ROSTER.slice(0, count).map((id, seat) => {
+    const position = deskAt(count, seat);
+    return deskHitAreaAt(id, position.x, position.y);
+  });
+}
 
 function hitId(hits, x, y) {
   return hitTest(hits, x, y)?.id ?? null;
 }
 
-function hitsFor(desks = DESKS, selectedId = null) {
-  return officeHitAreas(desks, selectedId);
+function overlaps(left, right) {
+  return (
+    left.x < right.x + right.width &&
+    right.x < left.x + left.width &&
+    left.y < right.y + right.height &&
+    right.y < left.y + left.height
+  );
 }
 
-test("six desk slots match the documented 1440 x 810 contract", () => {
-  const layout = deskLayout(6);
+test("the shipped canvas and desk grid are the 1440x810 scene the app draws", () => {
   assert.equal(DESIGN_WIDTH, 1440);
   assert.equal(DESIGN_HEIGHT, 810);
+
+  const layout = deskLayout(ROSTER.length);
   assert.equal(layout.columns, 4);
   assert.equal(layout.rows, 2);
-  assert.equal(layout.x, 52.5);
-  assert.equal(layout.totalWidth, 1335);
+  assert.deepEqual(deskAt(ROSTER.length, 0), { x: 53, y: 430 });
+  assert.deepEqual(deskAt(ROSTER.length, 3), { x: 1088, y: 430 });
+  assert.deepEqual(deskAt(ROSTER.length, 4), { x: 53, y: 630 });
+  assert.deepEqual(deskAt(ROSTER.length, 7), { x: 1088, y: 630 });
 
-  const seats = deskSeats(6);
-  assert.deepEqual(
-    seats.map((seat) => [seat.x, seat.y]),
-    [
-      [52.5, 430],
-      [397.5, 430],
-      [742.5, 430],
-      [1087.5, 430],
-      [52.5, 540],
-      [397.5, 540]
-    ]
-  );
-  assert.deepEqual(seats.map((seat) => seat.row), [0, 0, 0, 0, 1, 1]);
-  assert.deepEqual(seats.map((seat) => seat.column), [0, 1, 2, 3, 0, 1]);
+  // A 200 px row step keeps the second row below the first row's shadow at y + 120.
+  assert.equal(DESK_ROW_STEP, 200);
+  assert.equal(DESK_HIT_HEIGHT, DESK_ROW_STEP);
 });
 
-test("one desk per agent for zero, one, six and twelve agents", () => {
-  for (const count of [0, 1, 6, 12]) {
-    assert.equal(deskSeats(count).length, count);
+test("desk hit regions never overlap for any roster the floor fits", () => {
+  for (let count = 1; count <= 8; count += 1) {
+    const hits = hitsFor(count);
+    for (let left = 0; left < hits.length; left += 1) {
+      for (let right = left + 1; right < hits.length; right += 1) {
+        assert.equal(
+          overlaps(hits[left], hits[right]),
+          false,
+          `roster ${count}: ${hits[left].id} ${JSON.stringify(hits[left])} overlaps ${
+            hits[right].id
+          } ${JSON.stringify(hits[right])}`
+        );
+      }
+    }
   }
-
-  assert.equal(deskLayout(0).columns, 0);
-  assert.equal(deskSeatAt(0, 1).x, (DESIGN_WIDTH - 300) / 2);
-  assert.equal(deskLayout(6).rows, 2);
-  assert.equal(deskLayout(12).rows, 3);
 });
 
-test("hit targets resolve plaque, then character, then desk", () => {
+test("a plaque, character, desk or chip click resolves to its own agent", () => {
   const hits = hitsFor();
 
-  // (200, 512) is inside D1's plaque, D5's character and D1's desk cell: the plaque wins.
-  assert.equal(hitId(hits, 200, 512), "aria");
-  // Above the plaque band, D5's character wins over D1's desk cell.
-  assert.equal(hitId(hits, 200, 485), "sol");
-  // On D1's desk surface, clear of D5's character.
-  assert.equal(hitId(hits, 320, 520), "aria");
+  for (let seat = 0; seat < ROSTER.length; seat += 1) {
+    const position = deskAt(ROSTER.length, seat);
+    const id = ROSTER[seat];
+    const plaque = plaqueRectAt(position.x, position.y);
+    const character = characterRectAt(position.x, position.y);
 
-  const ariaPlaque = plaqueRectAt(52.5, 430);
-  assert.equal(
-    hitId(hits, ariaPlaque.x + ariaPlaque.width / 2, ariaPlaque.y + ariaPlaque.height / 2),
-    "aria"
-  );
+    assert.equal(
+      hitAt(hits, plaque.x + plaque.width / 2, plaque.y + plaque.height / 2),
+      id,
+      `${id}'s plaque`
+    );
+    assert.equal(
+      hitAt(hits, character.x + character.width / 2, character.y + character.height / 2),
+      id,
+      `${id}'s character`
+    );
+    assert.equal(hitAt(hits, position.x + 150, position.y + 32), id, `${id}'s desk top`);
+    assert.equal(hitAt(hits, position.x + 248, position.y + 82), id, `${id}'s state chip`);
+  }
 });
 
-test("chip and character targets resolve to their own desk", () => {
+test("the ring and plaque stay inside the desk hit region", () => {
+  for (let seat = 0; seat < ROSTER.length; seat += 1) {
+    const position = deskAt(ROSTER.length, seat);
+    const hit = hitsFor()[seat];
+    const plaque = plaqueRectAt(position.x, position.y);
+    const selection = selectionRectAt(position.x, position.y);
+
+    assert.ok(plaque.x >= hit.x && plaque.y >= hit.y, "plaque starts inside the hit");
+    assert.ok(
+      plaque.x + plaque.width <= hit.x + hit.width &&
+        plaque.y + plaque.height <= hit.y + hit.height,
+      "plaque ends inside the hit"
+    );
+    assert.ok(selection.x >= hit.x && selection.y >= hit.y, "ring starts inside the hit");
+    assert.ok(
+      selection.x + selection.width <= hit.x + hit.width &&
+        selection.y + selection.height <= hit.y + hit.height,
+      "ring ends inside the hit"
+    );
+  }
+});
+
+test("second-row characters and rings clear the first-row plaques", () => {
+  // Eight desks fill columns 0-3 in both rows.
+  for (let column = 0; column < 4; column += 1) {
+    const top = deskAt(ROSTER.length, column);
+    const bottom = deskAt(ROSTER.length, 4 + column);
+    const plaque = plaqueRectAt(top.x, top.y);
+    const character = characterRectAt(bottom.x, bottom.y);
+    const selection = selectionRectAt(bottom.x, bottom.y);
+
+    assert.ok(
+      character.y >= plaque.y + plaque.height,
+      `row-2 character ${character.y} must start below plaque bottom ${plaque.y + plaque.height}`
+    );
+    assert.ok(
+      selection.y >= plaque.y + plaque.height,
+      `row-2 ring ${selection.y} must start below plaque bottom ${plaque.y + plaque.height}`
+    );
+    assert.ok(
+      character.y >= top.y + 120,
+      "row-2 character must start below the first row's pod shadow"
+    );
+  }
+});
+
+test("a first-row plaque click can never resolve to the second row", () => {
   const hits = hitsFor();
-  const chip = chipRectAt(52.5, 430);
-  const character = characterRectAt(52.5, 430);
+  const aria = deskAt(ROSTER.length, 0);
+  const plaque = plaqueRectAt(aria.x, aria.y);
 
-  assert.equal(hitId(hits, chip.x + chip.width / 2, chip.y + chip.height / 2), "aria");
-  assert.equal(hitId(hits, character.x + character.width / 2, character.y + character.height / 2), "aria");
+  assert.equal(hitAt(hits, plaque.x + 20, plaque.y + 6), "aria");
+  assert.equal(hitAt(hits, plaque.x + plaque.width - 4, plaque.y + plaque.height - 2), "aria");
 });
 
-test("selected bubbles resolve to the agent and never cover the approval desk", () => {
-  const selected = hitsFor(DESKS, "aria");
-  const ariaBubble = bubbleRectAt(52.5, 430, true);
-  assert.equal(hitId(selected, ariaBubble.x + 20, ariaBubble.y + 20), "aria");
+test("every desk fits inside the 1440x810 canvas", () => {
+  const hits = hitsFor();
 
-  const secondRow = hitsFor(DESKS, "sol");
-  const solBubble = bubbleRectAt(52.5, 540, true);
-  assert.equal(hitId(secondRow, solBubble.x + 20, solBubble.y + 20), "sol");
-
-  const eight = Array.from({ length: 8 }, (_, index) => ({ id: `agent-${index}`, seat: index }));
-  const eightApproval = approvalHitRect(8);
-  const riskyBubble = bubbleRectAt(1087.5, 540, true);
-  assert.ok(intersects(riskyBubble, eightApproval), "the simulated column-3 bubble must overlap");
-
-  const suppressed = hitsFor(eight, "agent-7");
-  assert.equal(
-    hitId(suppressed, eightApproval.x + eightApproval.width / 2, eightApproval.y + eightApproval.height / 2),
-    "approval",
-    "the approval desk wins when the bubble would cover it"
-  );
-  assert.ok(
-    suppressed.every((hit) => !(hit.id === "agent-7" && hit.kind === "bubble")),
-    "the risky bubble hit must be suppressed"
-  );
+  for (const hit of hits) {
+    assert.ok(hit.x >= 0 && hit.x + hit.width <= DESIGN_WIDTH, `${hit.id} x bounds`);
+    assert.ok(hit.y >= 0 && hit.y + hit.height <= DESIGN_HEIGHT, `${hit.id} y bounds`);
+  }
 });
 
-test("desk, bubble and approval hits do not overlap", () => {
-  const hits = hitsFor(DESKS, "aria");
-  const deskRects = hits.filter((hit) => hit.kind === "desk");
-  const approval = hits.find((hit) => hit.kind === "approval");
+test("a table-tennis player never stands on a seated row-0 character", () => {
+  const plan = {
+    seed: "table-tennis-fixture",
+    epochMilliseconds: 0,
+    slotSeconds: 12,
+    partnerAgentId: "partner",
+    slots: [{ id: "tableTennis", label: "Table tennis" }]
+  };
+  // "left" sorts before the partner and takes the left end; "right" sorts after it.
+  const left = idleSpot(plan, "left", 0);
+  const right = idleSpot(plan, "right", 0);
+
+  assert.ok(left && right, "both players have a spot");
+  assert.notDeepEqual([left.x, left.y], [right.x, right.y], "players take opposite ends");
+
+  for (let seat = 0; seat < 4; seat += 1) {
+    const position = deskAt(8, seat);
+    const character = characterRectAt(position.x, position.y);
+    for (const player of [left, right]) {
+      const playerRect = {
+        x: player.x - 32,
+        y: player.y - 96,
+        width: 64,
+        height: 96
+      };
+      assert.equal(
+        overlaps(playerRect, character),
+        false,
+        `player at ${player.x},${player.y} covers desk ${seat}'s character`
+      );
+    }
+  }
+});
+
+test("the 1024, 1200, 1280 and 1440 layouts keep canvas type at 12 px or more", () => {
+  const layouts = [
+    [1024, 480],
+    [1200, 502],
+    [1280, 720],
+    [1440, 810]
+  ];
 
   for (let left = 0; left < deskRects.length; left += 1) {
     for (let right = left + 1; right < deskRects.length; right += 1) {
