@@ -242,15 +242,22 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             Assert.DoesNotContain("flex-wrap", classes);
 
             // The header is the first row of the fixed-height column on every view: the column
-            // opens before the header and the header closes before any body row starts.
+            // opens before the header and every page body starts after it.
             var columnStart = html.IndexOf("flex h-screen flex-col", StringComparison.Ordinal);
             var headerStart = html.IndexOf("data-testid=\"app-header\"", StringComparison.Ordinal);
             Assert.True(columnStart >= 0 && headerStart > columnStart,
                 "The header must open the fixed-height page column.");
-            Assert.Contains("class=\"flex flex-1 overflow-hidden\"", html);
-            Assert.True(
-                headerStart < html.IndexOf("class=\"flex flex-1 overflow-hidden\"", StringComparison.Ordinal),
-                "The header must render before the page body row.");
+
+            var bodyStart = html.IndexOf("<main", StringComparison.Ordinal);
+            Assert.True(bodyStart > headerStart, "The header must render before the page body.");
+        }
+
+        // Home wraps the body in a flex row; Runs and run detail keep the body in <main>.
+        foreach (var html in new[] { board, office })
+        {
+            var headerStart = html.IndexOf("data-testid=\"app-header\"", StringComparison.Ordinal);
+            var rowStart = html.IndexOf("class=\"flex flex-1 overflow-hidden\"", StringComparison.Ordinal);
+            Assert.True(rowStart > headerStart, "The header must render before the page body row.");
         }
 
         // The shared left panel is the first child of the body row on both Board and Office, so

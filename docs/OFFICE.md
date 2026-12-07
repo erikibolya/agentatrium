@@ -38,8 +38,9 @@ implemented floor; the one-desk-per-agent invariant in
 - `Components/Office/OfficeFloor.cs` — deterministic floor model: one desk per agent, desk grid
   row/column, state pose and the seeded idle plan.
 - `Components/Office/DeskView.razor` — the live desk close-up for one persisted agent.
-- `Components/Pages/OfficePreview.razor` — `/office-preview`, the same `PixelOfficeView` and the
-  same read contract: first-failure screen, empty database screen, paused last-good snapshot.
+- `Components/Pages/OfficePreview.razor` — `/office-preview`, the same `PixelOfficeView`, the same
+  `AppHeader` with a `Preview` badge, the same shared left project panel and the same read
+  contract: first-failure screen, empty database screen, paused last-good snapshot.
 - `Components/Pages/OfficePage.razor` — `/office`, the shared navigation entry point. It renders
   `Home` with `InitialView="office"`; there is still one board/office implementation.
 - `Components/Layout/AppNavigation.razor` — Board / Office / Runs on every page. It always renders
