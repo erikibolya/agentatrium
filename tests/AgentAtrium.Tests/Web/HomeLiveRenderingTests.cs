@@ -247,6 +247,142 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_OpenCodeCard_WithAWorkerSession_ShowsTheWorkerAndAConnectedStream()
+    {
+        var session = new OpenCodeLiveSession(
+            "ses_worker_board",
+            "Fix the live stream",
+            @"D:\dev\AgentAtrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: false,
+            IsReasoning: false,
+            LastEventAt: Now,
+            Connected: true,
+            CostUsd: 0.2m,
+            InputTokens: 800,
+            OutputTokens: 40,
+            Tools: [new OpenCodeLiveTool("bash", "running", "call_bash", Now)],
+            EventCount: 5);
+
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Persisted board task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Plan the loop")],
+            latestRun: null) with
+        {
+            OpenCode = new OpenCodeHealth(
+                true,
+                "1.4.2",
+                "Worker 'erik-pc' OpenCode is connected with 1 active session(s)."),
+            SessionCount = 1,
+            LiveSessions = [session],
+            OpenCodeStreamConnected = true,
+            OpenCodeWorkerId = Guid.Parse("77777777-7777-4777-8777-777777777777"),
+            OpenCodeWorkerName = "erik-pc"
+        };
+
+        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"opencode-worker\"", html);
+        Assert.Contains("data-worker=\"erik-pc\"", html);
+        Assert.Contains("worker erik-pc", rendered);
+        Assert.Contains("data-testid=\"opencode-session\"", html);
+        Assert.Contains("data-session-id=\"ses_worker_board\"", html);
+        Assert.Contains("Fix the live stream", rendered);
+        Assert.Contains("bash · running", rendered);
+        Assert.Contains("stream live", rendered);
+        Assert.DoesNotContain("stream offline", rendered);
+    }
+
+    [Fact]
+    public async Task Home_OpenCodeCard_WhenTheWorkerReadIsStale_ShowsLastSeenInsteadOfReadingAsFreshlyLive()
+    {
+        var fetchedAt = Now.AddSeconds(-9);
+        var session = new OpenCodeLiveSession(
+            "ses_worker_stale",
+            "Fix the live stream",
+            @"D:\dev\AgentAtrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: false,
+            IsReasoning: false,
+            LastEventAt: fetchedAt,
+            Connected: true,
+            CostUsd: 0.2m,
+            InputTokens: 800,
+            OutputTokens: 40,
+            Tools: [new OpenCodeLiveTool("bash", "running", "call_bash", fetchedAt)],
+            EventCount: 5);
+
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Persisted board task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Plan the loop")],
+            latestRun: null) with
+        {
+            OpenCode = new OpenCodeHealth(
+                true,
+                "1.4.2",
+                "Worker 'erik-pc' OpenCode is connected with 1 active session(s)."),
+            SessionCount = 1,
+            LiveSessions = [session],
+            OpenCodeStreamConnected = true,
+            OpenCodeWorkerId = Guid.Parse("77777777-7777-4777-8777-777777777777"),
+            OpenCodeWorkerName = "erik-pc",
+            OpenCodeWorkerFetchedAt = fetchedAt,
+            OpenCodeWorkerStale = true
+        };
+
+        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"opencode-last-seen\"", html);
+        Assert.Contains($"data-last-seen=\"{fetchedAt:O}\"", rendered);
+        Assert.Contains("last seen", rendered);
+        Assert.Contains("refreshing", rendered);
+        Assert.Contains("Fix the live stream", rendered);
+        Assert.Contains("stream live", rendered);
+        Assert.DoesNotContain("stream offline", rendered);
+    }
+
+    [Fact]
+    public async Task Home_OpenCodeCard_WhenTheWorkerIsUnreachable_ReflectsTheWorkerNotTheApp()
+    {
+        var snapshot = BuildSnapshot(
+            "Live project",
+            "Persisted board task",
+            [Agent(AriaId, "Aria", AgentState.Working, "Plan the loop")],
+            latestRun: null) with
+        {
+            OpenCode = new OpenCodeHealth(
+                false,
+                null,
+                "Worker 'erik-pc' OpenCode is unreachable: the worker did not answer."),
+            SessionCount = 0,
+            LiveSessions = [],
+            OpenCodeStreamConnected = false,
+            OpenCodeWorkerId = Guid.Parse("77777777-7777-4777-8777-777777777777"),
+            OpenCodeWorkerName = "erik-pc"
+        };
+
+        var html = await RenderHtmlAsync(new SequenceDashboardService(snapshot), new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"opencode-worker\"", html);
+        Assert.Contains("worker erik-pc", rendered);
+        Assert.Contains("data-testid=\"opencode-offline\"", html);
+        Assert.Contains("Offline", rendered);
+        Assert.Contains("unreachable", rendered);
+        Assert.DoesNotContain("OpenCode API reachable", rendered);
+        Assert.DoesNotContain("data-testid=\"opencode-session\"", html);
+        Assert.DoesNotContain("stream live", rendered);
+    }
+
+    [Fact]
     public async Task Home_ProjectSwitcher_ListsEveryProjectAndLoadsTheSelectedBoard()
     {
         var projectA = Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
@@ -1718,6 +1854,68 @@ public sealed class HomeLiveRenderingTests
         Assert.Equal("live", payload.GetProperty("liveState").GetString());
         Assert.Equal(2, payload.GetProperty("agents").GetArrayLength());
         Assert.Single(host.Js.Module.CallsFor("init"));
+    }
+
+    [Fact]
+    public async Task Home_OfficeMode_ShowsTheActiveWorkerOpenCodeInTheSharedPanel()
+    {
+        var session = new OpenCodeLiveSession(
+            "ses_worker_office",
+            "Fix the live stream",
+            @"D:\dev\AgentAtrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: false,
+            IsReasoning: false,
+            LastEventAt: Now,
+            Connected: true,
+            CostUsd: 0.2m,
+            InputTokens: 800,
+            OutputTokens: 40,
+            Tools: [new OpenCodeLiveTool("bash", "running", "call_bash", Now)],
+            EventCount: 5);
+        var snapshot = BuildSnapshot(
+            "Office project",
+            "Office task",
+            [
+                Agent(AriaId, "Aria", AgentState.Working, "Plan the office"),
+                Agent(NovaId, "Nova", AgentState.Idle, "Nova idle task")
+            ],
+            latestRun: null) with
+        {
+            OpenCode = new OpenCodeHealth(
+                true,
+                "1.4.2",
+                "Worker 'erik-pc' OpenCode is connected with 1 active session(s)."),
+            SessionCount = 1,
+            LiveSessions = [session],
+            OpenCodeStreamConnected = true,
+            OpenCodeWorkerId = Guid.Parse("77777777-7777-4777-8777-777777777777"),
+            OpenCodeWorkerName = "erik-pc"
+        };
+        var dashboard = new SequenceDashboardService(snapshot);
+
+        await using var host = await HomeHost.StartAsync(dashboard, new FakeRunQueryService(), TimeSpan.Zero);
+        await host.InvokeAsync(host.Page.ShowOfficeAsync);
+        await BoundedWait.UntilAsync(
+            () => host.Js.Module.CallsFor("init").Count > 0,
+            "the office canvas init");
+
+        var officeHtml = host.Html;
+        var rendered = WebUtility.HtmlDecode(officeHtml);
+
+        Assert.Contains("data-testid=\"office\"", officeHtml);
+        Assert.Contains("data-testid=\"project-panel\"", officeHtml);
+        Assert.Contains("data-testid=\"opencode-worker\"", officeHtml);
+        Assert.Contains("data-worker=\"erik-pc\"", officeHtml);
+        Assert.Contains("worker erik-pc", rendered);
+        Assert.Contains("data-testid=\"opencode-session\"", officeHtml);
+        Assert.Contains("data-session-id=\"ses_worker_office\"", officeHtml);
+        Assert.Contains("Fix the live stream", rendered);
+        Assert.Contains("bash · running", rendered);
+        Assert.Contains("stream live", rendered);
+        Assert.DoesNotContain("stream offline", rendered);
     }
 
     [Fact]
