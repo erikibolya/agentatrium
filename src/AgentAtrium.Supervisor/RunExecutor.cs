@@ -1604,6 +1604,7 @@ public sealed class RunExecutor(
             created = await openCode.CreateSessionAsync(
                 handle.Path,
                 $"{agentDisplayName} · {task.Title}",
+                OpenCodeSessionKind.Run,
                 cancellationToken);
         }
         catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))

@@ -202,7 +202,11 @@ public sealed class ReviewGate(
         OpenCodeCreatedSession created;
         try
         {
-            created = await openCode.CreateSessionAsync(handle.Path, title, cancellationToken);
+            created = await openCode.CreateSessionAsync(
+                handle.Path,
+                title,
+                OpenCodeSessionKind.Review,
+                cancellationToken);
         }
         catch (OpenCodeException ex) when (IsInfrastructureFailure(ex))
         {

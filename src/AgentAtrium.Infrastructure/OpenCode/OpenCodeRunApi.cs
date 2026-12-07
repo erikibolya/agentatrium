@@ -33,8 +33,10 @@ public sealed class OpenCodeRunApi(HttpClient http, ILogger<OpenCodeRunApi> logg
     public async Task<OpenCodeCreatedSession> CreateSessionAsync(
         string directory,
         string title,
+        OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
         CancellationToken cancellationToken = default)
     {
+        _ = sessionKind;
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
 

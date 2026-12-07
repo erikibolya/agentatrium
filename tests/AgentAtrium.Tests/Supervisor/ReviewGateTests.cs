@@ -16,9 +16,11 @@ using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Fixtures;
 using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
+using AgentAtrium.Worker.Core;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using WorkerPathMapper = AgentAtrium.Supervisor.WorkerPathMapper;
 
 namespace AgentAtrium.Tests.Supervisor;
 
@@ -882,6 +884,118 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     [Fact]
+    public async Task ActiveRunAndReviewerSession_BothGetSessionsWhenTheOnlyRunLaneIsBusy()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        await DeleteReviewApprovalAsync(scenario.Run.Id);
+
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.ReplySelector = prompt =>
+            prompt?.Contains("You are the Reviewer", StringComparison.Ordinal) == true
+                ? ApproveJson
+                : "Fake builder completed the task.";
+
+        // A real worker with one roster agent: one run lane and the reserved reviewer lane.
+        var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
+        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System);
+        var created = await registry.CreateAsync("review-starvation-" + Guid.NewGuid().ToString("N")[..8]);
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token!,
+            new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = await db.Runs.SingleAsync(row => row.Id == scenario.Run.Id);
+            run.WorkerId = created.Worker!.Id;
+            await db.SaveChangesAsync();
+        }
+
+        var config = new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = created.Token!,
+            RepoRoot = repo.Path,
+            OpenCodeUrl = server.BaseAddress.ToString(),
+            HeartbeatSeconds = 5,
+            OpenCodeConcurrency = 1
+        };
+        var runGate = new RunSessionGate();
+        using var dispatcher = new WorkerCommandDispatcher(config);
+        var runtimeOptions = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 1,
+            OpenCodeReviewConcurrency = 1
+        };
+
+        await using var runtime = new WorkerRuntime(
+            _ => new DatabaseWorkerApiClient(registry, commands, created.Token!, created.Worker.Id),
+            _ => new RunGatedExecutor(dispatcher, runGate),
+            runtimeOptions);
+        await runtime.StartAsync(config, runtimeOptions);
+
+        Assert.Equal(1, runtime.OpenCodeLaneWidth);
+        Assert.Equal(1, runtime.OpenCodeReviewLaneWidth);
+
+        var router = new WorkerOpenCodeRouter(
+            Database.CreateFactory(),
+            commands,
+            new TestHttpClientFactory(server.BaseAddress),
+            NullLogger<OpenCodeRunApi>.Instance,
+            Options.Create(new SupervisorOptions { OpenCodeCommandTimeoutSeconds = 30 }));
+
+        // One active run creates its session, then holds the only run-lane consumer with its wait
+        // for the whole reviewer pass.
+        var activeRun = await router.CreateSessionAsync(
+            scenario.Run.WorktreePath,
+            "Active builder run",
+            OpenCodeSessionKind.Run).WaitAsync(TimeSpan.FromSeconds(10));
+        var activeWait = router.WaitAsync(
+            activeRun.Id,
+            DateTimeOffset.UtcNow.AddMinutes(5));
+        await runGate.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(activeWait.IsCompleted);
+
+        var gate = CreatePolicyGate(router, scenario, reviewTimeoutSeconds: 10);
+        var startedAt = DateTimeOffset.UtcNow;
+        var result = await gate.ReviewAsync(
+            RunOutcome.FromRun(scenario.Run),
+            scenario.Task.Id).WaitAsync(TimeSpan.FromSeconds(40));
+        var elapsed = DateTimeOffset.UtcNow - startedAt;
+
+        // Active run and reviewer both have sessions: the reviewer created one, prompted, waited
+        // and finished well inside the timeout while the run lane was still held by the active
+        // run's wait.
+        Assert.Equal(ReviewGateOutcome.Approved, result.Outcome);
+        Assert.True(elapsed < TimeSpan.FromSeconds(10), $"The review took {elapsed}.");
+        Assert.False(activeWait.IsCompleted);
+        Assert.Contains(
+            server.Sessions,
+            session => session.Title == "Active builder run");
+        Assert.Contains(
+            server.Sessions,
+            session => session.Title.StartsWith("Review: ", StringComparison.Ordinal));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var approval = await db.Approvals.AsNoTracking().SingleAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.ReviewKind);
+            Assert.Equal(ApprovalStatus.Approved, approval.Status);
+        }
+
+        runGate.Release();
+        await activeWait.WaitAsync(TimeSpan.FromSeconds(10));
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
     public async Task DefaultOptions_UseTheReviewGateInsteadOfAutoComplete()
     {
         var options = new SupervisorOptions();
@@ -940,11 +1054,12 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
         public Task<OpenCodeCreatedSession> CreateSessionAsync(
             string directory,
             string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
             CancellationToken cancellationToken = default) =>
             Interlocked.Increment(ref _failures) == 1
                 ? throw new OpenCodeUnavailableException(
                     "The worker did not finish 'opencode.createSession' in 120 seconds.")
-                : inner.CreateSessionAsync(directory, title, cancellationToken);
+                : inner.CreateSessionAsync(directory, title, sessionKind, cancellationToken);
 
         public Task SetAgentAsync(
             string sessionId,
@@ -1028,8 +1143,9 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
         public Task<OpenCodeCreatedSession> CreateSessionAsync(
             string directory,
             string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
             CancellationToken cancellationToken = default) =>
-            inner.CreateSessionAsync(directory, title, cancellationToken);
+            inner.CreateSessionAsync(directory, title, sessionKind, cancellationToken);
 
         public Task SetAgentAsync(
             string sessionId,
@@ -1089,8 +1205,9 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
         public Task<OpenCodeCreatedSession> CreateSessionAsync(
             string directory,
             string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
             CancellationToken cancellationToken = default) =>
-            inner.CreateSessionAsync(directory, title, cancellationToken);
+            inner.CreateSessionAsync(directory, title, sessionKind, cancellationToken);
 
         public Task SetAgentAsync(
             string sessionId,
@@ -1424,6 +1541,91 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     /// <summary>
+    /// Drives the real worker runtime from the persisted worker command queue, so the review-gate
+    /// test exercises the router, leases and lanes instead of an in-memory fake.
+    /// </summary>
+    private sealed class DatabaseWorkerApiClient(
+        WorkerRegistryService registry,
+        WorkerCommandService commands,
+        string token,
+        Guid workerId) : IWorkerApiClient
+    {
+        public async Task<WorkerHeartbeatResponse> HeartbeatAsync(
+            WorkerHeartbeatRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            var response = await registry.HeartbeatAsync(token, request, cancellationToken)
+                ?? throw new InvalidOperationException("The test worker token was rejected.");
+            await commands.ExtendLeasesAsync(workerId, cancellationToken);
+            return response;
+        }
+
+        public async Task<WorkerView> GetMeAsync(CancellationToken cancellationToken = default) =>
+            await registry.GetAsync(workerId, cancellationToken)
+                ?? throw new InvalidOperationException("The test worker disappeared.");
+
+        public Task<WorkerCommandView?> NextCommandAsync(
+            CancellationToken cancellationToken = default) =>
+            commands.NextAsync(workerId, cancellationToken);
+
+        public async Task CompleteCommandAsync(
+            Guid commandId,
+            WorkerCommandResultRequest result,
+            CancellationToken cancellationToken = default) =>
+            await commands.CompleteAsync(workerId, commandId, result, cancellationToken);
+
+        public void Dispose()
+        {
+        }
+    }
+
+    /// <summary>Holds the active run's wait until the reviewer test releases it.</summary>
+    private sealed class RunSessionGate
+    {
+        private readonly TaskCompletionSource _release =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Started { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Release() => _release.TrySetResult();
+
+        public Task WaitAsync(CancellationToken cancellationToken = default) =>
+            _release.Task.WaitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Holds the first builder wait (a run command) and forwards every other command, including all
+    /// reviewer commands.
+    /// </summary>
+    private sealed class RunGatedExecutor(
+        IWorkerCommandExecutor inner,
+        RunSessionGate gate) : IWorkerCommandExecutor, IDisposable
+    {
+        public async Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default)
+        {
+            if (kind == WorkerCommandKinds.OpenCodeWait &&
+                !WorkerCommandLanes.IsReviewerPayload(payloadJson))
+            {
+                gate.Started.TrySetResult();
+                await gate.WaitAsync(cancellationToken);
+            }
+
+            return await inner.ExecuteAsync(kind, payloadJson, cancellationToken);
+        }
+
+        public void Dispose() => (inner as IDisposable)?.Dispose();
+    }
+
+    private sealed class TestHttpClientFactory(Uri baseAddress) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new() { BaseAddress = baseAddress };
+    }
+
+    /// <summary>
     /// Decorator that writes a file into the reviewer's worktree when the reviewer prompt is sent.
     /// The real gate must notice the dirty checkout and reject the verdict.
     /// </summary>
@@ -1432,8 +1634,9 @@ public sealed class ReviewGateTests(PostgresFixture fixture) : DatabaseTestBase(
         public Task<OpenCodeCreatedSession> CreateSessionAsync(
             string directory,
             string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
             CancellationToken cancellationToken = default) =>
-            inner.CreateSessionAsync(directory, title, cancellationToken);
+            inner.CreateSessionAsync(directory, title, sessionKind, cancellationToken);
 
         public Task SetAgentAsync(
             string sessionId,

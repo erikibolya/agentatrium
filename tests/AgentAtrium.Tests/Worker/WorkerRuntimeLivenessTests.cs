@@ -199,6 +199,77 @@ public sealed class WorkerRuntimeLivenessTests
     }
 
     [Fact]
+    public async Task ReviewerCommand_GetsASlotWhileEveryRunLaneSlotIsBusy()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new ReviewerAwareExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 1,
+            OpenCodeReviewConcurrency = 1
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The active run occupies the only run slot. A reviewer create-session must still get a
+        // consumer from the reserved lane, otherwise it would sit behind the run until its
+        // 660-second server deadline.
+        var run = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/work","title":"Active run"}""");
+        await executor.RunStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var review = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/work","title":"Review: active run","reviewer":true}""");
+
+        var reviewResult = await api.WaitForResultAsync(review.Id).WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(reviewResult.Success);
+        Assert.False(api.IsCompleted(run.Id));
+        Assert.True(executor.ReviewStarted.Task.IsCompleted);
+
+        executor.ReleaseRun();
+        var runResult = await api.WaitForResultAsync(run.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(runResult.Success);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public void WorkerCommandLanes_ReserveReviewerCommandsForTheirOwnLane()
+    {
+        Assert.Equal(
+            WorkerCommandLane.OpenCode,
+            WorkerCommandLanes.Resolve(
+                WorkerCommandKinds.OpenCodeCreateSession,
+                """{"title":"run"}"""));
+        Assert.Equal(
+            WorkerCommandLane.OpenCodeReview,
+            WorkerCommandLanes.Resolve(
+                WorkerCommandKinds.OpenCodeWait,
+                """{"sessionId":"ses_review","reviewer":true}"""));
+        Assert.Equal(
+            WorkerCommandLane.OpenCode,
+            WorkerCommandLanes.Resolve(
+                WorkerCommandKinds.OpenCodeWait,
+                """{"sessionId":"ses_run","reviewer":false}"""));
+        Assert.False(WorkerCommandLanes.IsReviewerPayload("not json"));
+    }
+
+    [Fact]
     public async Task StartOptions_ReplaceTheConstructorLaneWidthForTheSavedConfig()
     {
         using var directory = new TemporaryDirectory();
@@ -504,6 +575,40 @@ public sealed class WorkerRuntimeLivenessTests
             }
 
             return """{"id":"ses_blocking","directory":"/work","title":"blocking"}""";
+        }
+    }
+
+    /// <summary>
+    /// Blocks the active run's create-session while immediately completing a reviewer command, so a
+    /// test can prove the reviewer path does not share the run lane's only consumer.
+    /// </summary>
+    private sealed class ReviewerAwareExecutor : IWorkerCommandExecutor
+    {
+        private readonly TaskCompletionSource _releaseRun =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource RunStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource ReviewStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void ReleaseRun() => _releaseRun.TrySetResult();
+
+        public async Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default)
+        {
+            if (WorkerCommandLanes.IsReviewerPayload(payloadJson))
+            {
+                ReviewStarted.TrySetResult();
+                return """{"id":"ses_review","directory":"/work","title":"Review: active run"}""";
+            }
+
+            RunStarted.TrySetResult();
+            await _releaseRun.Task.WaitAsync(cancellationToken);
+            return """{"id":"ses_run","directory":"/work","title":"Active run"}""";
         }
     }
 

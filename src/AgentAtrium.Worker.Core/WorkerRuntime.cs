@@ -333,7 +333,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
                     continue;
                 }
 
-                var family = WorkerCommandLanes.Resolve(command.Kind);
+                var family = WorkerCommandLanes.Resolve(command.Kind, command.PayloadJson);
                 var lane = lanes.First(candidate => candidate.Lane == family);
                 try
                 {
@@ -749,7 +749,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
             ApplyRosterCapacity(response.AgentCapacity);
             SetStatus(new WorkerRuntimeStatus(
                 WorkerRuntimeState.Online,
-                $"Connected as {response.Name} · {OpenCodeLaneWidth} OpenCode lanes.",
+                $"Connected as {response.Name} · {OpenCodeLaneWidth} OpenCode lanes + {OpenCodeReviewLaneWidth} reviewer.",
                 response.WorkerId,
                 response.Name,
                 repositories,
@@ -791,6 +791,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
         var definitions = new (WorkerCommandLane Lane, int Concurrency)[]
         {
             (WorkerCommandLane.OpenCode, options.OpenCodeConcurrency),
+            (WorkerCommandLane.OpenCodeReview, options.OpenCodeReviewConcurrency),
             (WorkerCommandLane.Git, options.GitConcurrency),
             (WorkerCommandLane.CommandRun, options.CommandRunConcurrency),
             (WorkerCommandLane.FileWrite, options.FileWriteConcurrency)
@@ -823,13 +824,23 @@ public sealed class WorkerRuntime : IAsyncDisposable
         return lanes;
     }
 
-    /// <summary>The number of consumers currently running on the OpenCode lane.</summary>
+    /// <summary>The number of consumers currently running on the OpenCode run lane.</summary>
     public int OpenCodeLaneWidth
     {
         get
         {
             var lanes = _lanes;
             return lanes?.FirstOrDefault(lane => lane.Lane == WorkerCommandLane.OpenCode)?.Consumers ?? 0;
+        }
+    }
+
+    /// <summary>The reserved reviewer/QA consumers. They never run builder commands.</summary>
+    public int OpenCodeReviewLaneWidth
+    {
+        get
+        {
+            var lanes = _lanes;
+            return lanes?.FirstOrDefault(lane => lane.Lane == WorkerCommandLane.OpenCodeReview)?.Consumers ?? 0;
         }
     }
 

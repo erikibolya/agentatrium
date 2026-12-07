@@ -37,6 +37,13 @@ public sealed class WorkerCommandRuntimeOptions
     /// </summary>
     public int OpenCodeConcurrency { get; init; } = 8;
 
+    /// <summary>
+    /// The reserved OpenCode lane for reviewer/QA sessions. It is separate from the run lane, so a
+    /// completed run's review always gets a session even when every run slot is busy. One reviewer
+    /// is enough for the review gate; extra reviews queue behind each other, never behind runs.
+    /// </summary>
+    public int OpenCodeReviewConcurrency { get; init; } = 1;
+
     public int GitConcurrency { get; init; } = 1;
 
     public int CommandRunConcurrency { get; init; } = 1;

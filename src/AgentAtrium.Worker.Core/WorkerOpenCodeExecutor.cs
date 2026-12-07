@@ -54,6 +54,9 @@ public sealed class WorkerOpenCodeExecutor : IWorkerCommandExecutor, IDisposable
                 var session = await _api.CreateSessionAsync(
                     _paths.Map(payload.Directory),
                     payload.Title,
+                    payload.Reviewer
+                        ? OpenCodeSessionKind.Review
+                        : OpenCodeSessionKind.Run,
                     cancellationToken);
                 return JsonSerializer.Serialize(session, JsonOptions);
             }
@@ -113,7 +116,7 @@ public sealed class WorkerOpenCodeExecutor : IWorkerCommandExecutor, IDisposable
 
     public void Dispose() => _http.Dispose();
 
-    private sealed record CreateSessionPayload(string Directory, string Title);
+    private sealed record CreateSessionPayload(string Directory, string Title, bool Reviewer = false);
     private sealed record SetAgentPayload(string SessionId, string Agent, OpenCodeModelRef? Model);
     private sealed record PromptPayload(string SessionId, string Text);
     private sealed record WaitPayload(string SessionId, DateTimeOffset Deadline);

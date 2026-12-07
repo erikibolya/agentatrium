@@ -60,6 +60,11 @@ bounded lane:
   widens to the server's roster total on every heartbeat, up to 64. A role with several agents can
   therefore run several sessions at once without raising a local setting. Session calls for one
   agent remain ordered by the supervisor; separate agents do not queue behind each other.
+- `opencode.*` reviewer commands — one reserved slot (`OpenCodeReviewConcurrency`). The server
+  marks every command of a review session with `reviewer: true` (create-session carries the
+  explicit `OpenCodeSessionKind.Review`, later calls inherit it from the returned session id), so
+  the reviewer lane never accepts builder work. A completed run's review therefore gets an
+  OpenCode slot even when every run lane is busy and cannot hit its create-session deadline.
 - `git.*` — one serial slot; a hung git operation cannot hold the OpenCode or verify lane.
 - `command.run` — one slot for verify/setup; a long build only occupies this lane.
 - `files.write` — one slot for intake attachments.

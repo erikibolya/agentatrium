@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentAtrium.Core.Workers;
 
 namespace AgentAtrium.Worker.Core;
@@ -18,6 +19,13 @@ public interface IWorkerCommandExecutor
 public enum WorkerCommandLane
 {
     OpenCode,
+
+    /// <summary>
+    /// A reserved lane for reviewer/QA sessions. Run commands can never occupy it, so a reviewer
+    /// create-session cannot starve behind an active run and hit its command deadline.
+    /// </summary>
+    OpenCodeReview,
+
     Git,
     CommandRun,
     FileWrite
@@ -26,13 +34,18 @@ public enum WorkerCommandLane
 /// <summary>Maps every command kind to the lane that executes it.</summary>
 public static class WorkerCommandLanes
 {
-    public static WorkerCommandLane Resolve(string kind)
+    /// <summary>The payload flag the server sets on every command of a reviewer session.</summary>
+    public const string ReviewerPayloadFlag = "reviewer";
+
+    public static WorkerCommandLane Resolve(string kind, string? payloadJson = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
 
         if (kind.StartsWith("opencode.", StringComparison.Ordinal))
         {
-            return WorkerCommandLane.OpenCode;
+            return IsReviewerPayload(payloadJson)
+                ? WorkerCommandLane.OpenCodeReview
+                : WorkerCommandLane.OpenCode;
         }
 
         return kind switch
@@ -43,6 +56,27 @@ public static class WorkerCommandLanes
             WorkerCommandKinds.FileCaptureEvidence => WorkerCommandLane.FileWrite,
             _ => WorkerCommandLane.Git
         };
+    }
+
+    /// <summary>True when the server marked the command as belonging to a reviewer session.</summary>
+    public static bool IsReviewerPayload(string? payloadJson)
+    {
+        if (string.IsNullOrWhiteSpace(payloadJson))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(payloadJson);
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                   document.RootElement.TryGetProperty(ReviewerPayloadFlag, out var flag) &&
+                   flag.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 }
 
@@ -66,7 +100,8 @@ public sealed class WorkerCommandDispatcher : IWorkerCommandExecutor, IDisposabl
         string kind,
         string payloadJson,
         CancellationToken cancellationToken = default) =>
-        WorkerCommandLanes.Resolve(kind) == WorkerCommandLane.OpenCode
+        WorkerCommandLanes.Resolve(kind) is WorkerCommandLane.OpenCode
+            or WorkerCommandLane.OpenCodeReview
             ? _openCode.ExecuteAsync(kind, payloadJson, cancellationToken)
             : _git.ExecuteAsync(kind, payloadJson, cancellationToken);
 

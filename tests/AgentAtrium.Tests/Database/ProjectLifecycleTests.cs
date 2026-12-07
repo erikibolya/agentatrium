@@ -1025,6 +1025,7 @@ public sealed class ProjectLifecycleTests(PostgresFixture fixture) : DatabaseTes
         public Task<OpenCodeCreatedSession> CreateSessionAsync(
             string directory,
             string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
