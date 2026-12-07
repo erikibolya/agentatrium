@@ -192,6 +192,42 @@ internal sealed class EmptyProjectDirectory : AgentAtrium.Web.Services.IProjectD
         Task.FromResult<IReadOnlyList<AgentAtrium.Web.Services.ProjectOption>>([]);
 }
 
+/// <summary>
+/// A lifecycle service for pages that render their dialogs but do not exercise a lifecycle
+/// action. Every method is a typed refusal, so an accidental click can never touch the database.
+/// </summary>
+internal sealed class UnavailableLifecycleService : AgentAtrium.Web.Services.IProjectLifecycleService
+{
+    private const string Message = "The lifecycle service is not exercised by this rendering test.";
+
+    public Task<AgentAtrium.Web.Models.ProjectArchiveResult> ArchiveAsync(
+        Guid projectId,
+        string actor,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Models.ProjectArchiveResult.Failure(
+            AgentAtrium.Web.Models.ProjectLifecycleError.Conflict,
+            Message));
+
+    public Task<AgentAtrium.Web.Models.ProjectRestoreResult> RestoreAsync(
+        Guid projectId,
+        string actor,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Models.ProjectRestoreResult.Failure(
+            AgentAtrium.Web.Models.ProjectLifecycleError.Conflict,
+            Message));
+
+    public Task<AgentAtrium.Web.Models.ProjectDeleteResult> DeleteAsync(
+        Guid projectId,
+        string actor,
+        string confirmation,
+        Guid? replacementProjectId = null,
+        AgentAtrium.Web.Models.ProjectCleanupOptions? cleanupOptions = null,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Models.ProjectDeleteResult.Failure(
+            AgentAtrium.Web.Models.ProjectLifecycleError.Conflict,
+            Message));
+}
+
 /// <summary>A task service that never touches Postgres; rendering tests that only read the board.</summary>
 internal sealed class StubTaskService : AgentAtrium.Web.Services.ITaskService
 {
@@ -238,4 +274,16 @@ internal sealed class StubTaskIntakeService : AgentAtrium.Web.Services.ITaskInta
         CancellationToken cancellationToken = default) =>
         Task.FromResult(AgentAtrium.Web.Services.IntakeResult.Failed(
             "The intake service is not exercised by this rendering test."));
+}
+
+/// <summary>A retry service that never touches the queue; rendering tests that never click Retry.</summary>
+internal sealed class StubTaskRetryService : AgentAtrium.Web.Services.ITaskRetryService
+{
+    public Task<AgentAtrium.Web.Services.TaskRetryResult> RetryBlockedAsync(
+        Guid taskId,
+        string actor = AgentAtrium.Web.Services.TaskRetryActors.Human,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Services.TaskRetryResult.Failed(
+            taskId,
+            "The retry service is not exercised by this rendering test."));
 }

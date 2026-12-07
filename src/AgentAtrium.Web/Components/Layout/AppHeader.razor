@@ -14,10 +14,15 @@
     </a>
 
     <div class="min-w-0 flex-1 overflow-x-auto md:flex-none md:px-2">
-        <AppNavigation Current="@Current" OnBoard="OnBoard" OnOffice="OnOffice" />
+        <AppNavigation Current="@Current" ProjectId="ProjectId" OnBoard="OnBoard" OnOffice="OnOffice" />
     </div>
 
     <div class="flex shrink-0 items-center gap-2 sm:gap-3">
+        @if (!string.IsNullOrWhiteSpace(Badge))
+        {
+            <span data-testid="app-header-badge"
+                  class="hidden rounded-full border border-[#334155] bg-[#172033] px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-[#94a3b8] sm:inline">@Badge</span>
+        }
         <ProjectSwitcher ProjectId="ProjectId" OnSelect="OnSelectProject" />
         <a href="https://github.com/erikibolya/agentatrium" target="_blank" rel="noreferrer"
            data-testid="app-github"
@@ -32,6 +37,9 @@
 
     /// <summary>The project reflected by the shared switcher; null keeps the view unfiltered.</summary>
     [Parameter] public Guid? ProjectId { get; set; }
+
+    /// <summary>Optional status badge next to the project switcher (for example <c>Preview</c>).</summary>
+    [Parameter] public string? Badge { get; set; }
 
     /// <summary>Home switches Board in place so the live circuit and selection survive.</summary>
     [Parameter] public EventCallback OnBoard { get; set; }

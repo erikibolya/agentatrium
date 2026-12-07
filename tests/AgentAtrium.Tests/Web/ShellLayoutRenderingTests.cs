@@ -1,4 +1,5 @@
 ﻿#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+using System.Globalization;
 using System.Net;
 using System.Text.RegularExpressions;
 using AgentAtrium.Core.Domain;
@@ -103,14 +104,17 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
             "data-testid=\"app-header\"",
             "header");
         var runs = ExtractElement(
-            await RenderPageAsync(typeof(RunHistory), directory, new Dictionary<string, object?>()),
+            await RenderPageAsync(
+                typeof(RunHistory),
+                directory,
+                new Dictionary<string, object?> { ["Project"] = graph.Project.Id }),
             "data-testid=\"app-header\"",
             "header");
         var detail = ExtractElement(
             await RenderPageAsync(
                 typeof(RunDetailPage),
                 directory,
-                new Dictionary<string, object?> { ["Id"] = runId }),
+                new Dictionary<string, object?> { ["Id"] = runId, ["Project"] = graph.Project.Id }),
             "data-testid=\"app-header\"",
             "header");
 
@@ -138,13 +142,104 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
 
             var navMarkup = header[nav..header.IndexOf("</nav>", nav, StringComparison.Ordinal)];
             Assert.Single(Regex.Matches(navMarkup, "aria-current=\"page\""));
-            Assert.Contains("href=\"/\"", navMarkup);
-            Assert.Contains("href=\"/office\"", navMarkup);
-            Assert.Contains("href=\"/runs\"", navMarkup);
+            // Every category link carries the same selected project, so switching category keeps
+            // the project control on the same selection.
+            Assert.Contains($"href=\"/?project={graph.Project.Id}\"", navMarkup);
+            Assert.Contains($"href=\"/office?project={graph.Project.Id}\"", navMarkup);
+            Assert.Contains($"href=\"/runs?project={graph.Project.Id}\"", navMarkup);
             Assert.Contains("data-testid=\"nav-board\"", navMarkup);
             Assert.Contains("data-testid=\"nav-office\"", navMarkup);
             Assert.Contains("data-testid=\"nav-runs\"", navMarkup);
         }
+    }
+
+    [Fact]
+    public async Task HeaderAndPanel_HaveFixedStylesheetGeometry()
+    {
+        var graph = await SeedGraphAsync();
+        var runId = await SeedRunAsync(graph);
+        var directory = new TwoProjectDirectory(graph.Project.Id, graph.Project.Name, Guid.NewGuid());
+
+        var board = await RenderPageAsync(typeof(Home), directory, new Dictionary<string, object?>());
+        var office = await RenderPageAsync(
+            typeof(Home),
+            directory,
+            new Dictionary<string, object?> { ["InitialView"] = "office" });
+        var runs = await RenderPageAsync(
+            typeof(RunHistory),
+            directory,
+            new Dictionary<string, object?> { ["Project"] = graph.Project.Id });
+        var detail = await RenderPageAsync(
+            typeof(RunDetailPage),
+            directory,
+            new Dictionary<string, object?> { ["Id"] = runId, ["Project"] = graph.Project.Id });
+
+        // The numbers come from the generated stylesheet that ships with the app, not from an
+        // assumption about a class name: h-16 resolves through the Tailwind spacing scale
+        // (--spacing .25rem at a 16 px root font) to exactly 64 px, and w-[320px] to 320 px.
+        var css = ReadRepoFile("src/AgentAtrium.Web/wwwroot/app.css");
+        Assert.Equal(64, ResolveSpacingUtilityPx(css, "h-16", "height"));
+        Assert.Equal(0, ResolveZeroUtilityPx(css, "top-0", "top"));
+        Assert.Equal(320, ResolvePixelWidth(css, "w-[320px]"));
+
+        foreach (var html in new[] { board, office, runs, detail })
+        {
+            var header = ExtractElement(html, "data-testid=\"app-header\"", "header");
+            var classes = ClassTokens(header);
+            Assert.Contains("sticky", classes);
+            Assert.Contains("top-0", classes);
+            Assert.Contains("h-16", classes);
+            Assert.Contains("shrink-0", classes);
+            Assert.DoesNotContain("flex-wrap", classes);
+        }
+
+        // The header is the very first row of a fixed-height column, so its resolved rect is
+        // 1440 x 64 at (0, 0) at a 1440 px viewport and the left panel starts directly below it.
+        var boardPanel = ExtractElement(board, "data-testid=\"project-panel\"", "aside");
+        var officePanel = ExtractElement(office, "data-testid=\"project-panel\"", "aside");
+        foreach (var panel in new[] { boardPanel, officePanel })
+        {
+            var classes = ClassTokens(panel);
+            Assert.Contains("w-[320px]", classes);
+            Assert.Contains("shrink-0", classes);
+            Assert.Contains("h-full", classes);
+            Assert.Contains("flex-col", classes);
+        }
+
+        Assert.Equal(NormalizePanel(boardPanel), NormalizePanel(officePanel));
+    }
+
+    [Fact]
+    public async Task NavigationCarriesTheSelectedProjectAcrossBoardOfficeAndRuns()
+    {
+        var graph = await SeedGraphAsync();
+        var directory = new TwoProjectDirectory(graph.Project.Id, graph.Project.Name, Guid.NewGuid());
+        var projectId = graph.Project.Id;
+
+        var board = await RenderPageAsync(typeof(Home), directory, new Dictionary<string, object?>());
+        var office = await RenderPageAsync(
+            typeof(Home),
+            directory,
+            new Dictionary<string, object?> { ["InitialView"] = "office" });
+        var runs = await RenderPageAsync(
+            typeof(RunHistory),
+            directory,
+            new Dictionary<string, object?> { ["Project"] = projectId });
+
+        // Board -> Runs and Office -> Runs keep the project in the link, so the run list opens
+        // filtered instead of falling back to the default project.
+        Assert.Contains($"href=\"/runs?project={projectId}\"", ExtractElement(board, "data-testid=\"app-nav\"", "nav"));
+        Assert.Contains($"href=\"/runs?project={projectId}\"", ExtractElement(office, "data-testid=\"app-nav\"", "nav"));
+
+        // Runs -> Board and Runs -> Office carry it back.
+        var runsNav = ExtractElement(runs, "data-testid=\"app-nav\"", "nav");
+        Assert.Contains($"href=\"/?project={projectId}\"", runsNav);
+        Assert.Contains($"href=\"/office?project={projectId}\"", runsNav);
+
+        // The switcher selection is the same project on all three, so the control does not jump.
+        Assert.Contains($"<option value=\"{projectId}\" selected", ExtractElement(board, "data-testid=\"project-switcher\"", "select"));
+        Assert.Contains($"<option value=\"{projectId}\" selected", ExtractElement(office, "data-testid=\"project-switcher\"", "select"));
+        Assert.Contains($"<option value=\"{projectId}\" selected", ExtractElement(runs, "data-testid=\"project-switcher\"", "select"));
     }
 
     [Fact]
@@ -255,6 +350,68 @@ public sealed class ShellLayoutRenderingTests(PostgresFixture fixture) : Databas
     /// </summary>
     private static string NormalizePanel(string panel) =>
         Regex.Replace(panel, @"\d{1,2}:\d{2}:\d{2}", "HH:MM:SS");
+
+    /// <summary>The class tokens on the first class attribute of a rendered element.</summary>
+    private static HashSet<string> ClassTokens(string element)
+    {
+        var match = Regex.Match(element, "class=\"([^\"]*)\"");
+        Assert.True(match.Success, "The rendered element has no class attribute.");
+        return match.Groups[1].Value
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .ToHashSet(StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Resolves a Tailwind spacing utility (<c>h-16</c>) from the generated stylesheet to pixels.
+    /// The rule is <c>height:calc(var(--spacing) * N)</c>; <c>--spacing</c> is 0.25rem and the
+    /// document root font is 16 px, so <c>h-16</c> is exactly 64 px.
+    /// </summary>
+    private static int ResolveSpacingUtilityPx(string css, string utility, string property)
+    {
+        var rule = Regex.Match(
+            css,
+            $"\\.{Regex.Escape(utility)}\\{{{Regex.Escape(property)}:calc\\(var\\(--spacing\\)\\s*\\*\\s*(\\d+)\\)\\}}");
+        Assert.True(rule.Success, $"The generated stylesheet has no {utility} {property} rule.");
+
+        var spacing = Regex.Match(css, "--spacing:([0-9.]+)rem");
+        Assert.True(spacing.Success, "The generated stylesheet has no --spacing token.");
+
+        var factor = double.Parse(rule.Groups[1].Value, CultureInfo.InvariantCulture);
+        var rem = double.Parse(spacing.Groups[1].Value, CultureInfo.InvariantCulture);
+        return (int)Math.Round(factor * rem * 16);
+    }
+
+    /// <summary>Resolves a zero utility such as <c>top-0</c> from the generated stylesheet.</summary>
+    private static int ResolveZeroUtilityPx(string css, string utility, string property)
+    {
+        var rule = Regex.Match(css, $"\\.{Regex.Escape(utility)}\\{{{Regex.Escape(property)}:0\\}}");
+        Assert.True(rule.Success, $"The generated stylesheet has no {utility} {property} rule.");
+        return 0;
+    }
+
+    /// <summary>Resolves an arbitrary-value width utility such as <c>w-[320px]</c>.</summary>
+    private static int ResolvePixelWidth(string css, string utility)
+    {
+        var rule = Regex.Match(css, $"\\.{Regex.Escape(utility)}\\{{width:(\\d+)px\\}}");
+        Assert.True(rule.Success, $"The generated stylesheet has no {utility} width rule.");
+        return int.Parse(rule.Groups[1].Value, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Reads a file from the repository root, locating it from the test binary directory.</summary>
+    private static string ReadRepoFile(string relativePath)
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null &&
+               !File.Exists(Path.Combine(directory.FullName, "AgentAtrium.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        Assert.NotNull(directory);
+        var path = Path.Combine(directory!.FullName, relativePath.Replace('/', Path.DirectorySeparatorChar));
+        Assert.True(File.Exists(path), $"Expected repository file {relativePath} at {path}.");
+        return File.ReadAllText(path);
+    }
 
     /// <summary>Returns the outer markup of the first element with <paramref name="marker"/>.</summary>
     private static string ExtractElement(string html, string marker, string tagName)

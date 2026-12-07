@@ -308,6 +308,35 @@ public sealed class PixelOfficeViewRenderingTests
     }
 
     [Fact]
+    public async Task BackToBoard_InvokesThePageCallback()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+        var services = new ServiceCollection();
+        OfficeTestSupport.AddLoopServices(services);
+        services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
+        services.AddRazorComponents();
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var called = false;
+        var view = await renderer.RenderAsync<PixelOfficeView>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Snapshot"] = snapshot,
+                ["SnapshotAt"] = OfficeTestSupport.Now,
+                ["LiveState"] = "live",
+                ["OnBackToBoard"] = EventCallback.Factory.Create(this, () => called = true)
+            }));
+
+        // The shared header owns the visible navigation; the office keeps its host callback and
+        // renders no duplicate back-to-board control in the canvas toolbar.
+        Assert.DoesNotContain("data-office-action=\"back-to-board\"", renderer.GetHtml(view.ComponentId));
+        await renderer.Dispatcher.InvokeAsync(() => view.Component.BackToBoardAsync());
+        Assert.True(called);
+    }
+
+    [Fact]
     public async Task DisconnectedUpdate_MarksTheCanvasOfflineAndStopsFurtherInterop()
     {
         var snapshot = OfficeTestSupport.CreateSnapshot();
@@ -672,7 +701,7 @@ public sealed class PixelOfficeViewRenderingTests
 
         Assert.Contains("data-testid=\"office-meeting-decoration\"", host.Html);
         Assert.Contains("data-testid=\"office-room-legend\"", host.Html);
-        Assert.Contains("Meeting room · decoration", host.Html);
+        Assert.Contains("Rooms are decoration. Coordination happens in tasks and review.", host.Html);
     }
 
     [Fact]

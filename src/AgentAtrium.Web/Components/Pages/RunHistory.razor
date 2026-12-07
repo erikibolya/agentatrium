@@ -1,10 +1,11 @@
 @page "/runs"
 @inject RunQueryService RunQuery
+@inject NavigationManager Navigation
 
 <PageTitle>AgentAtrium — Run history</PageTitle>
 
 <div class="flex h-screen flex-col overflow-hidden bg-[#0b1120]">
-    <AppHeader Current="runs" ProjectId="Project" />
+    <AppHeader Current="runs" ProjectId="_projectId" />
 
     <main class="mx-auto w-full max-w-[1500px] flex-1 overflow-y-auto px-4 py-6 scrollbar-thin lg:px-6">
         <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5 lg:p-6">
@@ -26,6 +27,27 @@
                 </div>
             </div>
         </section>
+
+        @if (_project is { } projectFilter)
+        {
+            <section data-testid="runs-project-filter"
+                     data-project-id="@projectFilter.Id"
+                     aria-label="@($"Run history for {projectFilter.Name}")"
+                     class="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-[#334155] bg-[#111827]/80 px-4 py-3">
+                <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#64748b]">Project</span>
+                <span class="text-[13px] font-medium text-white">@projectFilter.Name</span>
+                @if (projectFilter.ArchivedAt is { } archivedAt)
+                {
+                    <span data-testid="runs-project-archived-badge"
+                          data-archived-at="@archivedAt.ToUniversalTime().ToString("O")"
+                          class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-[#fde68a]">
+                        Archived
+                    </span>
+                    <span class="text-[11px] text-[#94a3b8]">@($"Archived {archivedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")}")</span>
+                }
+                <a href="/runs" class="ml-auto rounded-lg border border-[#334155] px-2.5 py-1 text-[11px] text-[#94a3b8] transition hover:border-[#475569] hover:text-white">All runs</a>
+            </section>
+        }
 
         @if (_runs is null)
         {
@@ -115,13 +137,53 @@
     public Guid? Project { get; set; }
 
     private IReadOnlyList<RunListItem>? _runs;
+    private RunHistoryProject? _project;
+    private Guid? _projectId;
 
     protected override async Task OnParametersSetAsync()
     {
-        _runs = await RunQuery.ListAsync(projectId: Project);
+        var projectId = Project ?? ReadProjectFilterFromQuery();
+        _projectId = projectId;
+
+        _project = projectId is { } selected
+            ? await RunQuery.GetProjectAsync(selected)
+            : null;
+
+        _runs = await RunQuery.ListAsync(projectId);
     }
 
-    private string RunUrl(Guid runId) => Project is { } project
+    /// <summary>
+    /// Reads <c>?project=</c> from the current URL. The page is also rendered by the static test
+    /// renderer, so the query is parsed explicitly instead of relying on an endpoint-only
+    /// cascading supplier.
+    /// </summary>
+    private Guid? ReadProjectFilterFromQuery()
+    {
+        var query = new Uri(Navigation.Uri).Query;
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return null;
+        }
+
+        foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var separator = pair.IndexOf('=');
+            var key = separator < 0 ? pair : pair[..separator];
+            if (!string.Equals(Uri.UnescapeDataString(key), "project", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var value = separator < 0 ? string.Empty : pair[(separator + 1)..];
+            return Guid.TryParse(Uri.UnescapeDataString(value), out var projectId)
+                ? projectId
+                : null;
+        }
+
+        return null;
+    }
+
+    private string RunUrl(Guid runId) => _projectId is { } project
         ? $"/runs/{runId}?project={project}"
         : $"/runs/{runId}";
 }

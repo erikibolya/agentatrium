@@ -227,6 +227,31 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task GetSnapshot_ProjectsTheBlockedStopReasonAndDetailOnTheTaskCard()
+    {
+        var graph = await SeedGraphAsync();
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+            task.Status = WorkItemStatus.Blocked;
+            task.StopReason = TaskStopReason.MaxAttempts;
+            task.StopDetail = "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.";
+            await db.SaveChangesAsync();
+        }
+
+        var snapshot = await CreateService().GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        var card = Assert.Single(snapshot.Tasks);
+        Assert.Equal(WorkItemStatus.Blocked, card.Status);
+        Assert.Equal(TaskStopReason.MaxAttempts, card.StopReason);
+        Assert.Equal(
+            "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.",
+            card.StopDetail);
+    }
+
+    [Fact]
     public async Task GetSnapshot_WithoutAProject_ReturnsNullInsteadOfAnInventedBoard()
     {
         var snapshot = await CreateService().GetSnapshotAsync();

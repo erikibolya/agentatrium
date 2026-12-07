@@ -59,6 +59,38 @@
             </div>
         </section>
 
+        <section data-testid="project-panel-rings" class="mt-7" aria-labelledby="project-panel-rings-heading">
+            <div class="flex items-center justify-between gap-2">
+                <p id="project-panel-rings-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Status rings</p>
+                <span class="font-mono text-[9px] uppercase tracking-[0.08em] text-[#64748b]">Ring · chip · glyph</span>
+            </div>
+            <p class="mt-2 text-[11px] leading-4 text-[#94a3b8]">
+                The chip label is the state; the ring is a glance aid. The lime ring means selected.
+            </p>
+            <ul class="mt-3 space-y-1.5">
+                @foreach (var ring in OfficeDisplay.RingLegends)
+                {
+                    <li data-ring-state="@ring.State"
+                        data-ring-glyph="@ring.Glyph"
+                        class="flex items-center gap-2 rounded-lg border border-[#243044] bg-[#172033] px-2.5 py-1.5">
+                        <span class="h-3.5 w-3.5 shrink-0 rounded-md border-2"
+                              style="border-color:@ring.Color"
+                              aria-hidden="true"></span>
+                        <span class="w-16 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[#e2e8f0]">@ring.Label</span>
+                        <span class="grid h-4 w-4 shrink-0 place-items-center rounded border border-[#334155] bg-[#0b1120] font-mono text-[9px] text-[#cbd5e1]" aria-hidden="true">@ring.Glyph</span>
+                        <span class="min-w-0 truncate font-mono text-[9px] text-[#94a3b8]" title="@ring.Description">@ring.Description</span>
+                    </li>
+                }
+                <li data-ring-state="selection"
+                    class="flex items-center gap-2 rounded-lg border border-lime-300/30 bg-lime-300/[0.06] px-2.5 py-1.5">
+                    <span class="h-3.5 w-3.5 shrink-0 rounded-md border-2 border-[#b8f36b]" aria-hidden="true"></span>
+                    <span class="w-16 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-lime-200">Selected</span>
+                    <span class="grid h-4 w-4 shrink-0 place-items-center rounded border border-[#334155] bg-[#0b1120] font-mono text-[9px] text-[#cbd5e1]" aria-hidden="true">*</span>
+                    <span class="min-w-0 truncate font-mono text-[9px] text-[#94a3b8]" title="@OfficeDisplay.SelectionRingDescription">Lime desk + character ring and marker</span>
+                </li>
+            </ul>
+        </section>
+
         <section data-testid="project-panel-supervisor" class="mt-7" aria-labelledby="project-panel-supervisor-heading">
             <p id="project-panel-supervisor-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Supervisor</p>
             <LoopPanel ProjectId="ProjectId" />

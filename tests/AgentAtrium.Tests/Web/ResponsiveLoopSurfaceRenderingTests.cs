@@ -337,6 +337,7 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
         services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
         services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
         services.AddSingleton<AgentAtrium.Web.Services.ITaskService>(new StubTaskService());
+        services.AddSingleton<AgentAtrium.Web.Services.ITaskRetryService>(new StubTaskRetryService());
         services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
     }
 

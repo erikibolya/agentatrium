@@ -1,14 +1,18 @@
 @page "/projects"
 @using AgentAtrium.Core.Domain
 @using AgentAtrium.Core.Workers
+@using AgentAtrium.Web.Components.Projects
+@using AgentAtrium.Web.Models
 @inject IProjectDirectory Directory
 @inject IProjectService ProjectWriter
 @inject WorkerRegistryService Workers
 @inject NavigationManager Navigation
+@inject IJSRuntime JS
 
 <PageTitle>AgentAtrium — Projects</PageTitle>
 
-<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased">
+<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased" data-testid="projects-page">
+    <div inert="@(_dialogOpen ? "true" : null)">
     <header class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 backdrop-blur lg:px-6">
         <a href="/" class="flex items-center gap-3">
             <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
@@ -20,7 +24,10 @@
         <div class="order-3 w-full md:order-none md:w-auto">
             <AppNavigation Current="projects" />
         </div>
-        <a href="/" class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Back to board</a>
+        <div class="flex items-center gap-2">
+            <ProjectSwitcher ProjectId="@(_activeProjects.FirstOrDefault()?.Id)" RefreshToken="@_directoryVersion" />
+            <a href="/" class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Back to board</a>
+        </div>
     </header>
 
     <main class="mx-auto max-w-5xl p-4 lg:p-6">
@@ -31,6 +38,16 @@
                 Every project owns a repository, a worker assignment, an agent roster and its own review policy.
                 Open a project on the board, or create a new one below.
             </p>
+            <nav class="mt-4 flex flex-wrap items-center gap-2" aria-label="Project lifecycle filter">
+                <a href="/projects"
+                   data-testid="projects-filter-active"
+                   aria-current="@(ShowArchived ? null : "page")"
+                   class="@FilterClass(!ShowArchived)">Active</a>
+                <a href="/projects?filter=archived"
+                   data-testid="projects-filter-archived"
+                   aria-current="@(ShowArchived ? "page" : null)"
+                   class="@FilterClass(ShowArchived)">Archived</a>
+            </nav>
         </section>
 
         @if (_error is not null)
@@ -39,24 +56,154 @@
         }
         @if (_message is not null)
         {
-            <p data-testid="projects-message" role="status" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_message</p>
+            <p data-testid="project-lifecycle-status-message" role="status" aria-live="polite" class="mt-4 rounded-xl border border-[#34d399]/25 bg-[#34d399]/[0.08] px-3 py-2 text-[12px] text-[#a7f3d0]">@_message</p>
         }
 
         <div class="mt-4 grid gap-3 md:grid-cols-2" data-testid="projects-list">
-            @foreach (var project in _projects)
+            @if (VisibleProjects.Count == 0)
             {
-                <article data-testid="project-card" class="flex flex-col rounded-2xl border border-[#334155] bg-[#172033] p-4">
+                <p data-testid="@(ShowArchived ? "project-empty-archived" : "project-empty-active")"
+                   class="rounded-2xl border border-dashed border-[#334155] bg-[#111827]/60 px-4 py-6 text-center text-[12px] text-[#94a3b8] md:col-span-2">
+                    @(ShowArchived
+                        ? "No archived projects. Archived projects keep their tasks, runs and workspace artifacts and can be restored."
+                        : "No active projects. Create one below, or restore an archived project from the Archived filter.")
+                </p>
+            }
+            @foreach (var project in VisibleProjects)
+            {
+                <article data-testid="project-card"
+                         data-project-id="@project.Id"
+                         data-state="@(project.IsArchived ? "archived" : "active")"
+                         class="flex flex-col rounded-2xl border border-[#334155] bg-[#172033] p-4">
                     <div class="flex items-start justify-between gap-3">
                         <div class="min-w-0">
-                            <h2 class="truncate text-[16px] font-semibold text-white">@project.Name</h2>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h2 class="truncate text-[16px] font-semibold text-white">@project.Name</h2>
+                                @if (project.IsArchived)
+                                {
+                                    <span data-testid="project-card-archived-badge"
+                                          data-archived-at="@project.ArchivedAt?.ToUniversalTime().ToString("O")"
+                                          class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-[#fde68a]">
+                                        Archived
+                                    </span>
+                                }
+                                else
+                                {
+                                    <span data-testid="project-card-active-badge"
+                                          class="rounded-full border border-[#34d399]/30 bg-[#34d399]/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-[#a7f3d0]">
+                                        Active
+                                    </span>
+                                }
+                            </div>
                             <p class="mt-1 font-mono text-[11px] text-[#64748b]">@project.Id</p>
+                            @if (project.IsArchived)
+                            {
+                                <p class="mt-1 text-[10px] text-[#94a3b8]">@($"Archived {project.ArchivedAt?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")}")</p>
+                            }
                         </div>
-                        <a href="/?project=@project.Id" class="rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70">Open</a>
+                        <div class="relative shrink-0">
+                            <button type="button"
+                                    id="@MenuTriggerId(project)"
+                                    data-testid="project-card-menu"
+                                    aria-label="@($"Project actions for {project.Name}")"
+                                    aria-haspopup="menu"
+                                    aria-expanded="@(IsMenuOpen(project) ? "true" : "false")"
+                                    class="cursor-pointer rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] font-semibold text-[#cbd5e1] transition hover:border-[#38bdf8]/50 hover:text-white"
+                                    @onclick="() => ToggleMenuAsync(project)"
+                                    @onkeydown="args => HandleMenuTriggerKeyDownAsync(project, args)">Project actions</button>
+                            @if (IsMenuOpen(project))
+                            {
+                                <div id="@MenuListId(project)"
+                                     role="menu"
+                                     aria-labelledby="@MenuTriggerId(project)"
+                                     class="absolute right-0 z-20 mt-1 w-64 rounded-xl border border-[#334155] bg-[#0b1120] p-1 shadow-xl shadow-black/50"
+                                     @onkeydown="args => HandleMenuKeyDownAsync(project, args)">
+                                    @if (!project.IsArchived)
+                                    {
+                                        <button type="button"
+                                                id="@MenuItemId(project, 0)"
+                                                role="menuitem"
+                                                tabindex="@MenuItemTabIndex(project, 0)"
+                                                data-testid="project-card-archive"
+                                                aria-label="@($"Archive project {project.Name}")"
+                                                aria-disabled="@(IsLastActive(project) ? "true" : null)"
+                                                aria-describedby="@(IsLastActive(project) ? LastActiveReasonId(project) : null)"
+                                                class="@MenuItemClass"
+                                                @onclick="() => OpenArchive(project)">Archive project</button>
+                                        @if (IsLastActive(project))
+                                        {
+                                            <p id="@LastActiveReasonId(project)" data-testid="project-archive-last-active" class="px-3 pb-2 text-[10px] leading-4 text-[#fca5a5]">
+                                                This is the only active project. At least one project must stay active, so archive is unavailable. Delete it with a replacement instead.
+                                            </p>
+                                        }
+                                        <button type="button"
+                                                id="@MenuItemId(project, 1)"
+                                                role="menuitem"
+                                                tabindex="@MenuItemTabIndex(project, 1)"
+                                                data-testid="project-card-delete"
+                                                aria-label="@($"Delete project {project.Name} permanently")"
+                                                class="@DangerMenuItemClass"
+                                                @onclick="() => OpenDelete(project)">Delete project permanently</button>
+                                    }
+                                    else
+                                    {
+                                        <button type="button"
+                                                id="@MenuItemId(project, 0)"
+                                                role="menuitem"
+                                                tabindex="@MenuItemTabIndex(project, 0)"
+                                                data-testid="project-card-restore"
+                                                aria-label="@($"Restore project {project.Name}")"
+                                                class="@MenuItemClass"
+                                                @onclick="() => OpenRestore(project)">Restore project</button>
+                                        <button type="button"
+                                                id="@MenuItemId(project, 1)"
+                                                role="menuitem"
+                                                tabindex="@MenuItemTabIndex(project, 1)"
+                                                data-testid="project-card-delete"
+                                                aria-label="@($"Delete project {project.Name} permanently")"
+                                                class="@DangerMenuItemClass"
+                                                @onclick="() => OpenDelete(project)">Delete project permanently</button>
+                                    }
+                                </div>
+                            }
+                        </div>
                     </div>
+
+                    <dl class="mt-4 grid grid-cols-2 gap-2 text-[11px] text-[#94a3b8]">
+                        <div>
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Branch</dt>
+                            <dd class="truncate text-[#cbd5e1]">@project.DefaultBranch</dd>
+                        </div>
+                        <div>
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Budget</dt>
+                            <dd class="text-[#cbd5e1]">@project.BudgetUsd.ToString("0.00") USD</dd>
+                        </div>
+                        <div class="col-span-2">
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Repository</dt>
+                            <dd class="truncate font-mono text-[10px] text-[#cbd5e1]">@project.RepoPath</dd>
+                        </div>
+                        <div>
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Tasks</dt>
+                            <dd class="text-[#cbd5e1]">@(project.Counts?.Tasks ?? 0)</dd>
+                        </div>
+                        <div>
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Runs</dt>
+                            <dd class="text-[#cbd5e1]">@(project.Counts?.Runs ?? 0)</dd>
+                        </div>
+                    </dl>
+
                     <div class="mt-4 flex items-center gap-2">
-                        <a href="/settings/@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Settings</a>
-                        <a href="/office?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Office</a>
-                        <a href="/runs?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Runs</a>
+                        @if (project.IsArchived)
+                        {
+                            <a href="/settings/@project.Id" class="rounded-lg border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#fde68a] transition hover:border-[#fbbf24]/60">Read-only overview</a>
+                        }
+                        else
+                        {
+                            <a href="/?project=@project.Id" class="rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70">Open</a>
+                            <a href="/settings/@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Settings</a>
+                            <a href="/office?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Office</a>
+                        }
+                        <a data-testid="project-card-runs" href="/runs?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">@(project.IsArchived ? "View run history" : "Runs")</a>
                     </div>
                 </article>
             }
@@ -121,37 +268,109 @@
             </form>
         </details>
     </main>
+    </div>
+
+    <ProjectLifecycleDialog @ref="_dialog"
+                            Open="@_dialogOpen"
+                            Action="@_dialogAction"
+                            Project="@(_dialogProject ?? new ProjectOption(Guid.Empty, string.Empty))"
+                            ReplacementOptions="@_replacementOptions"
+                            RequiresReplacement="@_requiresReplacement"
+                            ReturnFocusId="@_returnFocusId"
+                            OnClose="CloseDialog"
+                            OnRefused="RefreshAfterRefusal"
+                            OnCompleted="CompleteDialogAsync" />
 </div>
 
 @code {
     private const string LabelClass = "mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]";
     private const string InputClass = "w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60";
     private const string ButtonClass = "rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/70 disabled:cursor-not-allowed disabled:opacity-40";
+    private const string MenuItemClass = "block w-full rounded-lg px-3 py-2 text-left text-[11px] font-semibold text-[#e2e8f0] transition hover:bg-[#172033]";
+    private const string DangerMenuItemClass = "block w-full rounded-lg px-3 py-2 text-left text-[11px] font-semibold text-[#fca5a5] transition hover:bg-[#f87171]/10";
 
-    private IReadOnlyList<ProjectOption> _projects = [];
+    private static string FilterClass(bool selected) => selected
+        ? "rounded-xl border border-[#38bdf8]/50 bg-[#38bdf8]/10 px-3 py-1.5 text-[11px] font-semibold text-[#7dd3fc]"
+        : "rounded-xl border border-[#334155] px-3 py-1.5 text-[11px] text-[#94a3b8] transition hover:border-[#475569] hover:text-white";
+
+    private IReadOnlyList<ProjectOption> _activeProjects = [];
+    private IReadOnlyList<ProjectOption> _archivedProjects = [];
+    private IReadOnlyList<ProjectOption> _allProjects = [];
+    private IReadOnlyList<ProjectOption> _replacementOptions = [];
     private IReadOnlyList<WorkerView> _workers = [];
     private ProjectCreateInput _input = new();
+    private ProjectOption? _dialogProject;
+    private ProjectLifecycleDialogAction _dialogAction;
+    private ProjectLifecycleDialog? _dialog;
+    private bool _dialogOpen;
+    private bool _requiresReplacement;
+    private string? _returnFocusId;
     private string? _error;
     private string? _message;
     private bool _busy;
+    private int _directoryVersion;
+    private Guid? _openMenuId;
+    private int _menuFocusIndex;
+    private IJSObjectReference? _jsModule;
+
+    /// <summary>The lifecycle dialog instance, exposed so tests drive the real confirmation path.</summary>
+    public ProjectLifecycleDialog? Dialog => _dialog;
+
+    /// <summary>The card menu that is currently open, exposed for keyboard tests.</summary>
+    public Guid? OpenMenuId => _openMenuId;
+
+    /// <summary>The roving menu focus index, exposed for keyboard tests.</summary>
+    public int MenuFocusIndex => _menuFocusIndex;
+
+    /// <summary>Read from the URL so /projects?filter=archived is linkable and survives a refresh.</summary>
+    [SupplyParameterFromQuery(Name = "filter")]
+    public string? Filter { get; set; }
+
+    /// <summary>True when the Archived filter is selected.</summary>
+    public bool ShowArchived => string.Equals(Filter, "archived", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The cards for the current filter.</summary>
+    public IReadOnlyList<ProjectOption> VisibleProjects => ShowArchived ? _archivedProjects : _activeProjects;
+
+    /// <summary>The active project cards, exposed for tests.</summary>
+    public IReadOnlyList<ProjectOption> ActiveProjects => _activeProjects;
+
+    /// <summary>The archived project cards, exposed for tests.</summary>
+    public IReadOnlyList<ProjectOption> ArchivedProjects => _archivedProjects;
 
     /// <summary>Test seam; the form binds the same object.</summary>
     public ProjectCreateInput Input => _input;
 
-    protected override async Task OnInitializedAsync() => await LoadAsync();
+    protected override async Task OnParametersSetAsync() => await LoadAsync();
 
     public async Task LoadAsync()
     {
         try
         {
-            _projects = await Directory.ListAsync();
-            _workers = await Workers.GetAllAsync();
+            // The cards need the recorded inventory for the delete and archive dialogs. The
+            // global switcher still reads the lightweight ListAsync, so opening a page does not
+            // load runs or touch the filesystem.
+            var all = await Directory.ListWithCountsAsync();
+            _activeProjects = all.Where(project => !project.IsArchived).ToArray();
+            _archivedProjects = all.Where(project => project.IsArchived).ToArray();
+            _allProjects = all;
+            _error = null;
         }
         catch (Exception)
         {
             _error = "Projects could not be read from the database.";
         }
     }
+
+    /// <summary>Refresh the active and archived lists after an action.</summary>
+    public async Task RefreshAsync()
+    {
+        await LoadAsync();
+        _directoryVersion++;
+    }
+
+    /// <summary>Test seam: re-render after a method was called outside a Blazor event handler.</summary>
+    public Task RefreshUiAsync() => InvokeAsync(StateHasChanged);
 
     /// <summary>Creates the project and opens its board; the roster is persisted with it.</summary>
     public async Task CreateAsync()
@@ -184,6 +403,191 @@
         finally
         {
             _busy = false;
+        }
+    }
+
+    /// <summary>Open the archive confirmation for one active project.</summary>
+    public void OpenArchive(ProjectOption project)
+    {
+        // The last active project cannot be archived; the reason is rendered inline and the
+        // service re-checks the rule under its lock.
+        if (IsLastActive(project))
+        {
+            return;
+        }
+
+        OpenDialog(project, ProjectLifecycleDialogAction.Archive);
+    }
+
+    /// <summary>Open the delete confirmation for one project.</summary>
+    public void OpenDelete(ProjectOption project) => OpenDialog(project, ProjectLifecycleDialogAction.Delete);
+
+    /// <summary>Open the restore confirmation for one archived project.</summary>
+    public void OpenRestore(ProjectOption project) => OpenDialog(project, ProjectLifecycleDialogAction.Restore);
+
+    private void OpenDialog(ProjectOption project, ProjectLifecycleDialogAction action)
+    {
+        _dialogProject = project;
+        _dialogAction = action;
+        _requiresReplacement = action == ProjectLifecycleDialogAction.Delete &&
+                               !project.IsArchived &&
+                               !_activeProjects.Any(other => other.Id != project.Id);
+        _replacementOptions = _allProjects
+            .Where(other => other.Id != project.Id)
+            .ToArray();
+        _returnFocusId = MenuTriggerId(project);
+        _openMenuId = null;
+        _dialogOpen = true;
+        _message = null;
+        _error = null;
+    }
+
+    /// <summary>
+    /// Re-read the directory while a refused dialog is still open. The service can stop the loop
+    /// before it refuses, so the cards behind the dialog must not stay stale.
+    /// </summary>
+    private async Task RefreshAfterRefusal()
+    {
+        await LoadAsync();
+        _directoryVersion++;
+    }
+
+    /// <summary>Close the dialog and re-read the directory so no stale card survives.</summary>
+    private async Task CloseDialog()
+    {
+        _dialogOpen = false;
+        await RefreshAsync();
+    }
+
+    private string MenuTriggerId(ProjectOption project) => $"project-card-menu-{project.Id}";
+
+    private string MenuListId(ProjectOption project) => $"project-card-menu-list-{project.Id}";
+
+    private string MenuItemId(ProjectOption project, int index) => $"project-card-menu-item-{project.Id}-{index}";
+
+    private string LastActiveReasonId(ProjectOption project) => $"project-archive-last-active-{project.Id}";
+
+    private bool IsLastActive(ProjectOption project) =>
+        !project.IsArchived && _activeProjects.Count(active => active.Id != project.Id) == 0;
+
+    private bool IsMenuOpen(ProjectOption project) => _openMenuId == project.Id;
+
+    private int MenuItemCount(ProjectOption project) => 2;
+
+    private string MenuItemTabIndex(ProjectOption project, int index) =>
+        IsMenuOpen(project) && _menuFocusIndex == index ? "0" : "-1";
+
+    /// <summary>Toggle the overflow menu, opening it on the first item.</summary>
+    public async Task ToggleMenuAsync(ProjectOption project)
+    {
+        if (IsMenuOpen(project))
+        {
+            await CloseMenuAsync(project, focusTrigger: false);
+            return;
+        }
+
+        await OpenMenuAsync(project, 0);
+    }
+
+    /// <summary>Open one card's menu and move roving focus to the requested item.</summary>
+    public async Task OpenMenuAsync(ProjectOption project, int index)
+    {
+        _openMenuId = project.Id;
+        _menuFocusIndex = Math.Clamp(index, 0, MenuItemCount(project) - 1);
+        await InvokeAsync(StateHasChanged);
+        await FocusByIdAsync(MenuItemId(project, _menuFocusIndex));
+    }
+
+    /// <summary>Close the menu and optionally return focus to its trigger.</summary>
+    public async Task CloseMenuAsync(ProjectOption project, bool focusTrigger)
+    {
+        _openMenuId = null;
+        await InvokeAsync(StateHasChanged);
+
+        if (focusTrigger)
+        {
+            await FocusByIdAsync(MenuTriggerId(project));
+        }
+    }
+
+    /// <summary>Enter/Space click the trigger; arrows open the menu at the first/last item.</summary>
+    public async Task HandleMenuTriggerKeyDownAsync(ProjectOption project, KeyboardEventArgs args)
+    {
+        switch (args.Key)
+        {
+            case "ArrowDown":
+                await OpenMenuAsync(project, 0);
+                break;
+            case "ArrowUp":
+                await OpenMenuAsync(project, MenuItemCount(project) - 1);
+                break;
+            case "Escape":
+                await CloseMenuAsync(project, focusTrigger: true);
+                break;
+        }
+    }
+
+    /// <summary>Roving menu focus: arrows wrap, Home/End jump, Escape closes, Tab leaves.</summary>
+    public async Task HandleMenuKeyDownAsync(ProjectOption project, KeyboardEventArgs args)
+    {
+        var last = MenuItemCount(project) - 1;
+
+        switch (args.Key)
+        {
+            case "ArrowDown":
+                await MoveMenuFocusAsync(project, _menuFocusIndex >= last ? 0 : _menuFocusIndex + 1);
+                break;
+            case "ArrowUp":
+                await MoveMenuFocusAsync(project, _menuFocusIndex <= 0 ? last : _menuFocusIndex - 1);
+                break;
+            case "Home":
+                await MoveMenuFocusAsync(project, 0);
+                break;
+            case "End":
+                await MoveMenuFocusAsync(project, last);
+                break;
+            case "Escape":
+                await CloseMenuAsync(project, focusTrigger: true);
+                break;
+            case "Tab":
+                await CloseMenuAsync(project, focusTrigger: false);
+                break;
+        }
+    }
+
+    private async Task MoveMenuFocusAsync(ProjectOption project, int index)
+    {
+        _menuFocusIndex = Math.Clamp(index, 0, MenuItemCount(project) - 1);
+        await InvokeAsync(StateHasChanged);
+        await FocusByIdAsync(MenuItemId(project, _menuFocusIndex));
+    }
+
+    private async Task FocusByIdAsync(string id)
+    {
+        try
+        {
+            _jsModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "/js/project-lifecycle.js");
+            await _jsModule.InvokeVoidAsync("focusById", id);
+        }
+        catch (Exception ex) when (ex is JSDisconnectedException or InvalidOperationException or NotSupportedException or JSException)
+        {
+            // A disconnected circuit or a test host without JS must not break the menu.
+        }
+    }
+
+    /// <summary>Apply the outcome of a confirmed dialog after the dialog has called the service.</summary>
+    public async Task CompleteDialogAsync(ProjectLifecycleDialogOutcome outcome)
+    {
+        _message = outcome.Message;
+        _dialogOpen = false;
+        await RefreshAsync();
+
+        if (outcome.Action == ProjectLifecycleDialogAction.Delete)
+        {
+            var target = outcome.ReplacementProjectId is { } replacement && replacement != Guid.Empty
+                ? $"/?project={replacement}"
+                : "/projects";
+            Navigation.NavigateTo(target);
         }
     }
 }
