@@ -90,6 +90,25 @@ The pool width is the persisted roster, not a setting:
   running project has a due review and no reviewer pipeline is already running. The reviewer
   pipeline is not a builder slot: the worker counts builder pipelines separately, so a finished
   builder is refilled even while a review session is in flight.
+- **Cross-project fairness.** Each builder pipeline is bound to one project. The worker allocates
+  the free slots with `SupervisorFairShare` before starting a pipeline: every eligible running
+  project receives `capacity / projectCount` slots and the first `capacity % projectCount`
+  projects (oldest first) receive one extra. A project may therefore never take every slot while
+  another eligible project waits. With more projects than slots the oldest projects receive the
+  slots first; a lone project receives the whole capacity. A project that returns `NoWork` or
+  `Idle` (paused/stopped) is excluded for the rest of the pass and its share is released to the
+  remaining projects; a `RanTask` completion clears the exclusions because it may release a
+  dependency or the next same-scope task. The policy is a pure function of the ordered project ids
+  and the capacity, so it is deterministic and covered by `SupervisorFairShareTests`.
+- A capacity change (a hire raises the roster total) is re-read while the pool is busy on
+  `SupervisorWorker.CapacityRefreshInterval` (1 s). The next scheduling decision allocates the new
+  slot to the waiting project; runs already in flight are not cancelled or restarted. Pausing or
+  stopping a project likewise removes it from the next allocation without touching its in-flight
+  run.
+- The status surfaces the share plan: `SupervisorSnapshot.ProjectLoads` (and the loop API's
+  `Worker.ProjectShares`) lists each eligible project's slots and active pipelines, and
+  `SupervisorSnapshot.WaitingProjects` names the projects that hold a share but have not received a
+  pipeline yet.
 - The queue enforces the stricter per-role and per-agent limit atomically. A role with N agents can
   run N tasks of that role concurrently, each claimed task reserves one idle agent
   (`TaskItems.ClaimedAgentId`), and an agent never holds two active runs (queue predicate plus
@@ -98,13 +117,15 @@ The pool width is the persisted roster, not a setting:
   then reserves the reviewer slot when a review is due; only when no review was found does it
   consult the work source. A full builder pool never prevents a due review from starting, and a
   busy reviewer never prevents a builder claim.
-- A freed builder slot is refilled only after a pipeline that returned `RanTask`. `NoWork`, `Idle`
-  and `Stopped` results wait for the next poll, signal or in-flight completion, so an empty queue
-  cannot spin the worker. `SupervisorWorker.MaxTicksPerWake` (32) is a floor; the wake budget is
-  `max(32, capacity + 1)` so a larger roster is not silently capped.
-- A `QueueEmpty` stop ends the pass without cancelling pipelines already in flight. A human
-  Pause/Stop stops new claim attempts (a freed slot may still run a tick that observes the stop
-  and returns `Idle`); it does not abort the pipelines already running (see §4.3).
+- A freed builder slot is re-allocated after a completion. `NoWork`, `Idle` and `Stopped` results
+  exclude that project for the rest of the pass and release its share; the next eligible project
+  receives the slot. The started-pipeline budget still waits for the next poll once it is
+  exhausted, so an empty queue cannot spin the worker. `SupervisorWorker.MaxTicksPerWake` (32) is a
+  floor; the wake budget is `max(32, capacity + 1)` so a larger roster is not silently capped.
+- A `QueueEmpty` stop only stops the project that wrote it; the pass keeps the other projects
+  running. A human Pause/Stop stops new claim attempts for that project (a freed slot may still run
+  a tick that observes the stop and returns `Idle`) and releases its share; it does not abort the
+  pipelines already running (see §4.3).
 - `SupervisorState` projects `IsAlive`, `WorkerId`, `Status`, `LastTick`, `ActiveTaskIds`,
   `ActiveTaskId`, `ActiveCount`, `Capacity`, `LastRecoveryAt`, `LastRecoveredCount` and
   `LastRecoveryError`; the board/office read it through `SupervisorEvents.Changed`. The reviewer
@@ -112,7 +133,8 @@ The pool width is the persisted roster, not a setting:
   `ActiveCount`.
 
 Source: `src/AgentAtrium.Supervisor/SupervisorWorker.cs`, `SupervisorRunCoordinator.cs`,
-`SupervisorCapacity.cs`, `src/AgentAtrium.Infrastructure/Data/Queue/DapperTaskQueue.cs`,
+`SupervisorFairShare.cs`, `SupervisorCapacity.cs`,
+`src/AgentAtrium.Infrastructure/Data/Queue/DapperTaskQueue.cs`,
 `src/AgentAtrium.Supervisor/DependencyInjection.cs`.
 
 ## 2. State machines

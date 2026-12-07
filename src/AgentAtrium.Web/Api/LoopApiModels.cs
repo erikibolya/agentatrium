@@ -54,7 +54,14 @@ public sealed record LoopStatusResponse(
             status.Worker.ActiveTaskId,
             status.Worker.ActiveTasks,
             status.Worker.ActiveCount,
-            status.Worker.Capacity));
+            status.Worker.Capacity,
+            status.Worker.Loads
+                .Select(load => new LoopProjectShareResponse(
+                    load.ProjectId,
+                    load.Slots,
+                    load.Active,
+                    load.Waiting))
+                .ToArray()));
 }
 
 public sealed record LoopActiveTaskResponse(
@@ -74,7 +81,18 @@ public sealed record LoopWorkerResponse(
     Guid? ActiveTaskId,
     IReadOnlyList<Guid> ActiveTaskIds,
     int ActiveCount,
-    int Capacity);
+    int Capacity,
+    IReadOnlyList<LoopProjectShareResponse> ProjectShares);
+
+/// <summary>
+/// The builder-slot share one project holds in the current scheduling decision. A project with
+/// fewer active pipelines than slots is waiting for the next free slot.
+/// </summary>
+public sealed record LoopProjectShareResponse(
+    Guid ProjectId,
+    int Slots,
+    int Active,
+    bool Waiting);
 
 public sealed record LoopErrorResponse(string Error, string? Message);
 

@@ -1,0 +1,68 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Api;
+using AgentAtrium.Web.Models;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// The loop status exposes the builder-share plan so a human can see which project holds a slot and
+/// which project is waiting for one, instead of only an aggregate active count.
+/// </summary>
+public sealed class LoopWorkerShareResponseTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+    private static readonly Guid ProjectId = Guid.Parse("00000000-0000-0000-0000-000000000001");
+    private static readonly Guid WaitingId = Guid.Parse("00000000-0000-0000-0000-000000000002");
+
+    [Fact]
+    public void From_ProjectsThePerProjectShareAndWaitingFlag()
+    {
+        var snapshot = new SupervisorSnapshot(
+            true,
+            "worker-1",
+            "running",
+            Now,
+            null,
+            ActiveTaskIds: [],
+            Capacity: 2,
+            ProjectLoads:
+            [
+                new SupervisorProjectShare(ProjectId, Slots: 1, Active: 1),
+                new SupervisorProjectShare(WaitingId, Slots: 1, Active: 0)
+            ]);
+
+        var view = new LoopStatusView(
+            ProjectId,
+            "alpha",
+            ReviewMode.Human,
+            LoopStatus.Running,
+            null,
+            null,
+            Now,
+            null,
+            Now,
+            ProjectLoopActors.Human,
+            Now,
+            ReadyCount: 0,
+            ActiveRunCount: 0,
+            ActiveTask: null,
+            ProjectCapacity: 1,
+            RoleCapacities: [],
+            Worker: snapshot);
+
+        var response = LoopStatusResponse.From(view);
+
+        Assert.Equal(2, response.Worker.ProjectShares.Count);
+
+        var active = response.Worker.ProjectShares.Single(share => share.ProjectId == ProjectId);
+        Assert.Equal(1, active.Slots);
+        Assert.Equal(1, active.Active);
+        Assert.False(active.Waiting);
+
+        var waiting = response.Worker.ProjectShares.Single(share => share.ProjectId == WaitingId);
+        Assert.Equal(1, waiting.Slots);
+        Assert.Equal(0, waiting.Active);
+        Assert.True(waiting.Waiting);
+    }
+}
