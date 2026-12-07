@@ -18,6 +18,11 @@ public interface IWorkerCommandExecutor
 public enum WorkerCommandLane
 {
     OpenCode,
+    /// <summary>
+    /// Live state reads. They run in their own lane so a run's long <c>opencode.wait</c> cannot
+    /// starve the board's live probe until the session becomes idle.
+    /// </summary>
+    OpenCodeLive,
     Git,
     CommandRun,
     FileWrite
@@ -29,6 +34,11 @@ public static class WorkerCommandLanes
     public static WorkerCommandLane Resolve(string kind)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+
+        if (kind == WorkerCommandKinds.OpenCodeLive)
+        {
+            return WorkerCommandLane.OpenCodeLive;
+        }
 
         if (kind.StartsWith("opencode.", StringComparison.Ordinal))
         {
@@ -66,7 +76,7 @@ public sealed class WorkerCommandDispatcher : IWorkerCommandExecutor, IDisposabl
         string kind,
         string payloadJson,
         CancellationToken cancellationToken = default) =>
-        WorkerCommandLanes.Resolve(kind) == WorkerCommandLane.OpenCode
+        WorkerCommandLanes.Resolve(kind) is WorkerCommandLane.OpenCode or WorkerCommandLane.OpenCodeLive
             ? _openCode.ExecuteAsync(kind, payloadJson, cancellationToken)
             : _git.ExecuteAsync(kind, payloadJson, cancellationToken);
 

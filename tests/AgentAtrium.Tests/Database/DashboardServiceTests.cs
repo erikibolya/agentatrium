@@ -486,10 +486,16 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
             ParentTaskId = parentId
         };
 
-    private DashboardService CreateService(IDbContextFactory<AtriumDbContext>? factory = null) => new(
+    private DashboardService CreateService(
+        IDbContextFactory<AtriumDbContext>? factory = null,
+        IOpenCodeClient? client = null,
+        IOpenCodeLiveState? liveState = null,
+        IWorkerOpenCodeLiveService? workerLive = null) => new(
         factory ?? Database.CreateFactory(),
-        new OfflineOpenCodeClient(),
-        new SupervisorState(TimeProvider.System));
+        client ?? new OfflineOpenCodeClient(),
+        new SupervisorState(TimeProvider.System),
+        liveState,
+        workerLive);
 
     [Fact]
     public async Task GetSnapshot_DerivesSessionCountFromTheLiveProjectionWithTheApiCountAsFallback()
@@ -535,6 +541,400 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Empty(fallbackSnapshot.LiveSessions!);
     }
 
+    [Fact]
+    public async Task GetSnapshot_WithAnActiveWorkerRun_UsesTheWorkerLiveSessionsAndNeverTheAppOpenCode()
+    {
+        var (_, worker, _) = await SeedActiveRunAsync("erik-pc");
+        var at = DateTimeOffset.UtcNow;
+        var workerSession = new OpenCodeLiveSession(
+            "ses_worker",
+            "Fix the stream",
+            @"D:\dev\AgentAtrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: false,
+            IsReasoning: false,
+            LastEventAt: at,
+            Connected: false,
+            CostUsd: 0.12m,
+            InputTokens: 800,
+            OutputTokens: 90,
+            Tools: [new OpenCodeLiveTool("bash", "running", "call_bash", at)],
+            EventCount: 3);
+        var workerLive = new FixedWorkerLiveService(requests =>
+        [
+            new WorkerLiveResult(
+                requests[0].WorkerId,
+                requests[0].WorkerName,
+                new WorkerOpenCodeLive(
+                    true,
+                    "1.4.2",
+                    "OpenCode API reachable",
+                    [workerSession],
+                    at),
+                Reachable: true)
+        ]);
+
+        // The app's own server is reachable and even has an active session. It must not appear.
+        var local = new CountingOpenCodeClient(4);
+        var localLive = new OpenCodeLiveState();
+        localLive.Apply(
+            new OpenCodeLiveEvent(
+                OpenCodeLiveSignal.SessionCreated,
+                SessionId: "ses_app",
+                Title: "App container session"),
+            at);
+
+        var snapshot = await CreateService(
+                Database.CreateFactory(),
+                local,
+                liveState: localLive,
+                workerLive: workerLive)
+            .GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        Assert.True(snapshot.OpenCode.IsOnline);
+        Assert.Equal(worker.Id, snapshot.OpenCodeWorkerId);
+        Assert.Equal("erik-pc", snapshot.OpenCodeWorkerName);
+        Assert.Contains("erik-pc", snapshot.OpenCode.Message);
+        Assert.True(snapshot.OpenCodeStreamConnected);
+        Assert.Equal(1, snapshot.SessionCount);
+        var session = Assert.Single(snapshot.LiveSessions!);
+        Assert.Equal("ses_worker", session.SessionId);
+        Assert.True(session.Connected);
+        Assert.Equal("bash", session.CurrentTool);
+        Assert.Equal(at, snapshot.OpenCodeWorkerFetchedAt);
+        Assert.False(snapshot.OpenCodeWorkerStale);
+        Assert.DoesNotContain(snapshot.LiveSessions!, candidate => candidate.SessionId == "ses_app");
+        Assert.Equal(0, local.HealthCalls);
+        Assert.Equal(0, local.SessionCalls);
+    }
+
+    [Fact]
+    public async Task GetSnapshot_WhenTheWorkerReadIsStale_MarksTheCardAndKeepsTheLastSeenTime()
+    {
+        await SeedActiveRunAsync("erik-pc");
+        var fetchedAt = DateTimeOffset.UtcNow.AddSeconds(-9);
+        var session = new OpenCodeLiveSession(
+            "ses_stale",
+            "Still running",
+            @"D:\dev\AgentAtrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: false,
+            IsReasoning: false,
+            LastEventAt: fetchedAt,
+            Connected: false,
+            CostUsd: 0.1m,
+            InputTokens: 10,
+            OutputTokens: 5,
+            Tools: [new OpenCodeLiveTool("bash", "running", "call_bash", fetchedAt)],
+            EventCount: 2);
+        var workerLive = new FixedWorkerLiveService(requests =>
+        [
+            new WorkerLiveResult(
+                requests[0].WorkerId,
+                requests[0].WorkerName,
+                new WorkerOpenCodeLive(true, "1.4.2", "OpenCode API reachable", [session], fetchedAt),
+                Reachable: true,
+                Stale: true)
+        ]);
+
+        var snapshot = await CreateService(
+                Database.CreateFactory(),
+                new CountingOpenCodeClient(0),
+                workerLive: workerLive)
+            .GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        Assert.True(snapshot.OpenCodeStreamConnected);
+        Assert.True(snapshot.OpenCodeWorkerStale);
+        Assert.Equal(fetchedAt, snapshot.OpenCodeWorkerFetchedAt);
+        Assert.Equal("ses_stale", Assert.Single(snapshot.LiveSessions!).SessionId);
+    }
+
+    [Fact]
+    public async Task GetSnapshot_WithTwoActiveWorkers_ShowsTheStaleWorkersOwnLastSeenTime()
+    {
+        var (staleWorker, freshWorker) = await SeedTwoActiveWorkerRunsAsync("erik-pc", "atlas-2");
+        var staleFetchedAt = DateTimeOffset.UtcNow.AddSeconds(-5);
+        var freshFetchedAt = DateTimeOffset.UtcNow.AddSeconds(-8);
+
+        // The stale read is newer than the fresh read on the clock: its bridge call answered late.
+        // Picking the minimum across workers would pair the fresh worker's timestamp with the
+        // stale flag; the card must show the read it is actually refreshing.
+        var workerLive = new FixedWorkerLiveService(requests =>
+        [
+            new WorkerLiveResult(
+                staleWorker.Id,
+                staleWorker.Name,
+                new WorkerOpenCodeLive(
+                    true,
+                    "1.4.2",
+                    "OpenCode API reachable",
+                    [WorkerSession("ses_stale_worker", staleFetchedAt)],
+                    staleFetchedAt),
+                Reachable: true,
+                Stale: true),
+            new WorkerLiveResult(
+                freshWorker.Id,
+                freshWorker.Name,
+                new WorkerOpenCodeLive(
+                    true,
+                    "1.4.2",
+                    "OpenCode API reachable",
+                    [WorkerSession("ses_fresh_worker", freshFetchedAt)],
+                    freshFetchedAt),
+                Reachable: true)
+        ]);
+
+        var snapshot = await CreateService(
+                Database.CreateFactory(),
+                new CountingOpenCodeClient(0),
+                workerLive: workerLive)
+            .GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        Assert.True(snapshot.OpenCodeWorkerStale);
+        Assert.Equal(staleFetchedAt, snapshot.OpenCodeWorkerFetchedAt);
+        Assert.Equal("erik-pc, atlas-2", snapshot.OpenCodeWorkerName);
+        Assert.Null(snapshot.OpenCodeWorkerId);
+        Assert.Equal(2, snapshot.SessionCount);
+        Assert.Equal(
+            ["ses_stale_worker", "ses_fresh_worker"],
+            snapshot.LiveSessions!.Select(session => session.SessionId).ToArray());
+        Assert.All(snapshot.LiveSessions!, session => Assert.True(session.Connected));
+    }
+
+    private static OpenCodeLiveSession WorkerSession(string sessionId, DateTimeOffset at) =>
+        new(
+            sessionId,
+            "Fix the live stream",
+            @"D:\dev\AgentAtrium",
+            "running",
+            "bash",
+            "running",
+            WaitingForApproval: false,
+            IsReasoning: false,
+            LastEventAt: at,
+            Connected: false,
+            CostUsd: 0.1m,
+            InputTokens: 10,
+            OutputTokens: 5,
+            Tools: [new OpenCodeLiveTool("bash", "running", "call_bash", at)],
+            EventCount: 2);
+
+    [Fact]
+    public async Task GetSnapshot_WithAnActiveWorkerRunAndNoWorkerSession_IsAnHonestEmptyState()
+    {
+        await SeedActiveRunAsync("erik-pc");
+        var at = DateTimeOffset.UtcNow;
+        var workerLive = new FixedWorkerLiveService(requests =>
+        [
+            new WorkerLiveResult(
+                requests[0].WorkerId,
+                requests[0].WorkerName,
+                new WorkerOpenCodeLive(true, "1.4.2", "OpenCode API reachable", [], at),
+                Reachable: true)
+        ]);
+
+        var snapshot = await CreateService(
+                Database.CreateFactory(),
+                new CountingOpenCodeClient(5),
+                workerLive: workerLive)
+            .GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        Assert.True(snapshot.OpenCode.IsOnline);
+        Assert.True(snapshot.OpenCodeStreamConnected);
+        Assert.Equal(0, snapshot.SessionCount);
+        Assert.Empty(snapshot.LiveSessions!);
+        Assert.Contains("no session is active", snapshot.OpenCode.Message);
+    }
+
+    [Fact]
+    public async Task GetSnapshot_WhenTheWorkerIsUnreachable_DoesNotFallBackToTheAppOpenCodeServer()
+    {
+        var (_, worker, _) = await SeedActiveRunAsync("erik-pc");
+        var at = DateTimeOffset.UtcNow;
+        var workerLive = new FixedWorkerLiveService(requests =>
+        [
+            new WorkerLiveResult(
+                requests[0].WorkerId,
+                requests[0].WorkerName,
+                WorkerOpenCodeLive.Offline(
+                    "Worker 'erik-pc' OpenCode is unreachable: the worker did not answer.",
+                    at),
+                Reachable: false)
+        ]);
+
+        var local = new CountingOpenCodeClient(4);
+        var localLive = new OpenCodeLiveState();
+        localLive.Apply(
+            new OpenCodeLiveEvent(
+                OpenCodeLiveSignal.SessionCreated,
+                SessionId: "ses_app",
+                Title: "App container session"),
+            at);
+
+        var snapshot = await CreateService(
+                Database.CreateFactory(),
+                local,
+                liveState: localLive,
+                workerLive: workerLive)
+            .GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        Assert.Equal(worker.Id, snapshot.OpenCodeWorkerId);
+        Assert.Equal("erik-pc", snapshot.OpenCodeWorkerName);
+        Assert.False(snapshot.OpenCode.IsOnline);
+        Assert.False(snapshot.OpenCodeStreamConnected);
+        Assert.Equal(0, snapshot.SessionCount);
+        Assert.Empty(snapshot.LiveSessions!);
+        Assert.Contains("unreachable", snapshot.OpenCode.Message);
+        Assert.Equal(0, local.HealthCalls);
+        Assert.Equal(0, local.SessionCalls);
+    }
+
+    [Fact]
+    public async Task GetSnapshot_WithAnActiveLocalRun_KeepsTheAppOpenCodeAsTheSource()
+    {
+        await SeedActiveLocalRunAsync();
+
+        var local = new CountingOpenCodeClient(2);
+        var snapshot = await CreateService(
+                Database.CreateFactory(),
+                local,
+                workerLive: new UnusedWorkerLiveService())
+            .GetSnapshotAsync();
+
+        Assert.NotNull(snapshot);
+        Assert.Null(snapshot.OpenCodeWorkerName);
+        Assert.Equal(2, snapshot.SessionCount);
+        Assert.True(local.HealthCalls > 0);
+        Assert.True(local.SessionCalls > 0);
+    }
+
+    private async Task<(TaskGraph Graph, WorkerNode Worker, Run Run)> SeedActiveRunAsync(string workerName)
+    {
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+
+        var worker = new WorkerNode
+        {
+            Name = workerName,
+            TokenHash = Convert.ToHexString(Guid.NewGuid().ToByteArray()),
+            LastSeenAt = DateTimeOffset.UtcNow
+        };
+        db.Workers.Add(worker);
+
+        var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+        task.Status = WorkItemStatus.Running;
+
+        var run = new Run
+        {
+            TaskId = task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Running,
+            Attempt = 1,
+            WorkerId = worker.Id,
+            OpenCodeSessionId = "ses_worker",
+            StartedAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+        };
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+
+        return (graph, worker, run);
+    }
+
+    private async Task<(WorkerNode Stale, WorkerNode Fresh)> SeedTwoActiveWorkerRunsAsync(
+        string firstName,
+        string secondName)
+    {
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        var now = DateTimeOffset.UtcNow;
+
+        var first = new WorkerNode
+        {
+            Name = firstName,
+            TokenHash = Convert.ToHexString(Guid.NewGuid().ToByteArray()),
+            LastSeenAt = now
+        };
+        var second = new WorkerNode
+        {
+            Name = secondName,
+            TokenHash = Convert.ToHexString(Guid.NewGuid().ToByteArray()),
+            LastSeenAt = now
+        };
+        db.Workers.AddRange(first, second);
+
+        var firstTask = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+        firstTask.Status = WorkItemStatus.Running;
+
+        var secondTask = new TaskItem
+        {
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            Title = "second worker task",
+            Description = "test",
+            AcceptanceCriteria = "test",
+            Status = WorkItemStatus.Running,
+            Priority = 3,
+            CreatedAt = now,
+            AvailableAt = now.AddMinutes(-1)
+        };
+        db.TaskItems.Add(secondTask);
+
+        db.Runs.AddRange(
+            new Run
+            {
+                TaskId = firstTask.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Running,
+                Attempt = 1,
+                WorkerId = first.Id,
+                OpenCodeSessionId = "ses_stale_worker",
+                StartedAt = now.AddMinutes(-1)
+            },
+            new Run
+            {
+                TaskId = secondTask.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Running,
+                Attempt = 1,
+                WorkerId = second.Id,
+                OpenCodeSessionId = "ses_fresh_worker",
+                StartedAt = now.AddMinutes(-1)
+            });
+
+        await db.SaveChangesAsync();
+        return (first, second);
+    }
+
+    private async Task SeedActiveLocalRunAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+
+        var task = await db.TaskItems.SingleAsync(candidate => candidate.Id == graph.Task.Id);
+        task.Status = WorkItemStatus.Running;
+
+        db.Runs.Add(new Run
+        {
+            TaskId = task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Running,
+            Attempt = 1,
+            WorkerId = null,
+            OpenCodeSessionId = "ses_local",
+            StartedAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+        });
+        await db.SaveChangesAsync();
+    }
+
     private async Task<TaskGraph> SeedGraphAsync()
     {
         await using var db = Database.CreateDbContext();
@@ -574,6 +974,53 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
             int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
             CancellationToken cancellationToken = default) =>
             Task.FromException<OpenCodeSessionTranscript>(new OpenCodeSessionNotFoundException(sessionId));
+    }
+
+    private sealed class CountingOpenCodeClient(int sessionCount) : IOpenCodeClient
+    {
+        public int HealthCalls { get; private set; }
+        public int SessionCalls { get; private set; }
+
+        public Task<OpenCodeHealth> GetHealthAsync(CancellationToken cancellationToken = default)
+        {
+            HealthCalls++;
+            return Task.FromResult(new OpenCodeHealth(true, "1.4.2", "OpenCode API reachable"));
+        }
+
+        public Task<IReadOnlyList<OpenCodeSessionInfo>> GetActiveSessionsAsync(
+            CancellationToken cancellationToken = default)
+        {
+            SessionCalls++;
+            return Task.FromResult<IReadOnlyList<OpenCodeSessionInfo>>(
+                Enumerable.Range(1, sessionCount)
+                    .Select(index => new OpenCodeSessionInfo($"ses_local_{index}", null, null, "running"))
+                    .ToArray());
+        }
+
+        public Task<OpenCodeSessionTranscript> GetSessionTranscriptAsync(
+            string sessionId,
+            int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
+            CancellationToken cancellationToken = default) =>
+            Task.FromException<OpenCodeSessionTranscript>(new OpenCodeSessionNotFoundException(sessionId));
+    }
+
+    private sealed class FixedWorkerLiveService(
+        Func<IReadOnlyList<WorkerLiveRequest>, IReadOnlyList<WorkerLiveResult>> factory)
+        : IWorkerOpenCodeLiveService
+    {
+        public Task<IReadOnlyList<WorkerLiveResult>> GetAsync(
+            IReadOnlyList<WorkerLiveRequest> workers,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(factory(workers));
+    }
+
+    private sealed class UnusedWorkerLiveService : IWorkerOpenCodeLiveService
+    {
+        public Task<IReadOnlyList<WorkerLiveResult>> GetAsync(
+            IReadOnlyList<WorkerLiveRequest> workers,
+            CancellationToken cancellationToken = default) =>
+            throw new Xunit.Sdk.XunitException(
+                "The worker live service must not be queried without an active worker run.");
     }
 
     private sealed class ThrowingDbContextFactory(Exception exception) : IDbContextFactory<AtriumDbContext>

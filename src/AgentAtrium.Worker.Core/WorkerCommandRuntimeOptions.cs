@@ -34,6 +34,12 @@ public sealed class WorkerCommandRuntimeOptions
     // out, so the completed work stayed in Review forever.
     public int OpenCodeConcurrency { get; init; } = 3;
 
+    /// <summary>
+    /// Live state reads run beside the run's OpenCode commands. Keeping this lane separate is what
+    /// lets the board see a session while <c>opencode.wait</c> is still blocking the OpenCode lane.
+    /// </summary>
+    public int OpenCodeLiveConcurrency { get; init; } = 1;
+
     public int GitConcurrency { get; init; } = 1;
 
     public int CommandRunConcurrency { get; init; } = 1;

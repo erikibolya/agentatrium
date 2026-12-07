@@ -760,6 +760,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
         var definitions = new (WorkerCommandLane Lane, int Concurrency)[]
         {
             (WorkerCommandLane.OpenCode, options.OpenCodeConcurrency),
+            (WorkerCommandLane.OpenCodeLive, options.OpenCodeLiveConcurrency),
             (WorkerCommandLane.Git, options.GitConcurrency),
             (WorkerCommandLane.CommandRun, options.CommandRunConcurrency),
             (WorkerCommandLane.FileWrite, options.FileWriteConcurrency)
