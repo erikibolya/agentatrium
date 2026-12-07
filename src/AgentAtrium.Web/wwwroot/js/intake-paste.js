@@ -6,19 +6,28 @@
 const listeners = new Map();
 
 /**
- * Listen for paste events on the composer and forward clipboard files to .NET as base64.
- * @param {string} elementId the composer element id
+ * Listen for paste events while the intake dialog is open and forward clipboard files to .NET as
+ * base64. The listener lives on the document, not on the composer, because a paste only reaches
+ * the composer when focus is already inside it; opening the modal leaves focus on the button.
+ * @param {string} elementId the composer element id, used as the dialog anchor
  * @param {DotNetObjectReference} dotNetRef the component reference
  */
 export function init(elementId, dotNetRef) {
   destroy();
 
-  const target = document.getElementById(elementId);
-  if (!target) {
+  const composer = document.getElementById(elementId);
+  if (!composer) {
     return;
   }
 
   const handler = (event) => {
+    // The listener is registered only while the dialog is open. If the composer was detached
+    // without a destroy() (for example the circuit re-rendered the page), do not take over a
+    // paste that no longer belongs to the intake.
+    if (composer.isConnected === false) {
+      return;
+    }
+
     const clipboard = event.clipboardData;
     if (!clipboard) {
       return;
@@ -30,20 +39,24 @@ export function init(elementId, dotNetRef) {
       return;
     }
 
+    // A file paste anywhere in the open dialog belongs to the composer, even when focus is still
+    // on the control that opened the modal or the dialog body.
     event.preventDefault();
     void sendFiles(files, dotNetRef).catch(() => {
       // The circuit may have closed between the paste and the interop call.
     });
   };
 
-  target.addEventListener('paste', handler);
-  listeners.set(elementId, { target, handler });
+  // Capture phase: the dialog sees the paste before the focused control can stop it, and the
+  // listener is removed again on destroy (modal close / component dispose).
+  document.addEventListener('paste', handler, true);
+  listeners.set(elementId, { target: document, handler, capture: true });
 }
 
 /** Remove every paste listener registered by this module. */
 export function destroy() {
-  for (const { target, handler } of listeners.values()) {
-    target.removeEventListener('paste', handler);
+  for (const { target, handler, capture } of listeners.values()) {
+    target.removeEventListener('paste', handler, capture);
   }
 
   listeners.clear();
