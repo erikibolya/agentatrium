@@ -116,6 +116,20 @@
                           class="ml-auto font-mono text-[10px] uppercase tracking-[0.1em] @OpenCodeStreamTone">@OpenCodeStreamLabel</span>
                 </div>
                 <p class="mt-2 text-[13px] leading-5 text-[#94a3b8]">@Snapshot.OpenCode.Message</p>
+                @if (Snapshot.OpenCodeWorkerName is { } workerName)
+                {
+                    <p data-testid="opencode-worker"
+                       data-worker="@workerName"
+                       class="mt-1 truncate font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]"
+                       title="The active run's OpenCode is read from this worker">worker @workerName</p>
+                }
+                @if (Snapshot.OpenCodeWorkerStale && Snapshot.OpenCodeWorkerFetchedAt is { } lastSeen)
+                {
+                    <p data-testid="opencode-last-seen"
+                       data-last-seen="@lastSeen.ToString("O")"
+                       class="mt-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#fbbf24]"
+                       title="The worker has not answered a fresh live read yet">last seen @FormatTime(lastSeen) · refreshing</p>
+                }
                 <p class="mt-1 text-[11px] uppercase tracking-[0.14em] text-[#64748b]">@Snapshot.SessionCount active session(s)</p>
 
                 @if (LiveSessions.Count == 0)
@@ -211,16 +225,24 @@
             : "offline";
 
     private string OpenCodeStreamTone => Snapshot.OpenCodeStreamConnected
-        ? "text-[#a3e635]"
+        ? Snapshot.OpenCodeWorkerStale
+            ? "text-[#fbbf24]"
+            : "text-[#a3e635]"
         : Snapshot.OpenCode.IsOnline
             ? "text-[#fbbf24]"
             : "text-[#94a3b8]";
 
-    private string OpenCodeEmptyText => Snapshot.OpenCode.IsOnline
-        ? Snapshot.OpenCodeStreamConnected
-            ? "The stream is connected; no session is active."
-            : "The stream is offline. No live session is known right now."
-        : "OpenCode is offline. The board shows the last known state only when one exists.";
+    private string OpenCodeEmptyText => Snapshot.OpenCodeWorkerName is { } worker
+        ? Snapshot.OpenCode.IsOnline
+            ? Snapshot.OpenCodeStreamConnected
+                ? $"Worker '{worker}' OpenCode is connected; no session is active."
+                : $"Worker '{worker}' OpenCode is reachable but its live stream is offline. No live session is known right now."
+            : $"Worker '{worker}' OpenCode is offline. No live session is known right now."
+        : Snapshot.OpenCode.IsOnline
+            ? Snapshot.OpenCodeStreamConnected
+                ? "The stream is connected; no session is active."
+                : "The stream is offline. No live session is known right now."
+            : "OpenCode is offline. The board shows the last known state only when one exists.";
 
     private string AgentRowClass(AgentCard agent) =>
         $"flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition {(SelectedAgentId == agent.Id ? "border-[#38bdf8]/40 bg-[#38bdf8]/10" : "border-transparent hover:border-[#334155] hover:bg-[#172033]")}";

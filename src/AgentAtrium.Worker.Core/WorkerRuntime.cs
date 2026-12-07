@@ -792,6 +792,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
         {
             (WorkerCommandLane.OpenCode, options.OpenCodeConcurrency),
             (WorkerCommandLane.OpenCodeReview, options.OpenCodeReviewConcurrency),
+            (WorkerCommandLane.OpenCodeLive, options.OpenCodeLiveConcurrency),
             (WorkerCommandLane.Git, options.GitConcurrency),
             (WorkerCommandLane.CommandRun, options.CommandRunConcurrency),
             (WorkerCommandLane.FileWrite, options.FileWriteConcurrency)

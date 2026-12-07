@@ -49,7 +49,11 @@ else
                    ProjectId="Snapshot.ProjectId"
                    OnSelectProject="SelectProjectByIdAsync"
                    OnBoard="ShowBoardAsync"
-                   OnOffice="ShowOfficeAsync" />
+                   OnOffice="ShowOfficeAsync">
+            <Actions>
+                <AutonomyDevelopmentDialog Projects="Snapshot.Projects" ProjectId="Snapshot.ProjectId" />
+            </Actions>
+        </AppHeader>
 
         @if (_refreshError is not null)
         {
@@ -63,6 +67,10 @@ else
                 }
             </div>
         }
+
+        @* The banner reads the persisted autonomy session through AutonomySessionService. It renders
+           nothing when the project has no session, so the board never invents one. *@
+        <AutonomySessionBanner ProjectId="Snapshot.ProjectId" RefreshToken="_autonomyRefreshToken" />
 
         <div class="flex flex-1 overflow-hidden">
             @if (_view != "desk")
@@ -609,6 +617,13 @@ else
     private string? _initialError;
     private bool _loadInProgress;
     private long _loadVersion;
+
+    /// <summary>
+    /// Bumped once per board read and passed to the autonomy banner. The renderer skips
+    /// <c>SetParametersAsync</c> for a retained child whose immutable parameters are unchanged,
+    /// so this token is what makes the banner re-read the persisted session on every live refresh.
+    /// </summary>
+    private int _autonomyRefreshToken;
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
     private bool _showNewTask;
@@ -815,6 +830,7 @@ else
 
         _loadInProgress = true;
         var version = ++_loadVersion;
+        _autonomyRefreshToken++;
         var cancellationToken = _loopCts?.Token ?? CancellationToken.None;
 
         try

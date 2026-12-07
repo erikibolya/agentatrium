@@ -262,6 +262,21 @@ public static class AutonomyScheduleCalculator
     }
 
     /// <summary>
+    /// Resolves a wall-clock value entered in an IANA timezone to an instant. The same DST policy
+    /// as the occurrence resolver applies: a nonexistent value moves forward by the gap, an
+    /// ambiguous value takes the earlier instant.
+    /// </summary>
+    public static DateTimeOffset ResolveLocal(DateTime local, string timeZoneId)
+    {
+        if (string.IsNullOrWhiteSpace(timeZoneId))
+        {
+            throw new ArgumentException("A timezone id is required.", nameof(timeZoneId));
+        }
+
+        return ResolveLocal(local, FindTimeZone(timeZoneId));
+    }
+
+    /// <summary>
     /// Resolves a local wall-clock value in a timezone. A nonexistent value moves forward by the
     /// daylight-saving gap; an ambiguous value takes the earliest matching instant.
     /// </summary>
@@ -308,20 +323,35 @@ public static class AutonomyScheduleCalculator
 
         try
         {
-            return TimeZoneInfo.FindSystemTimeZoneById(schedule.TimeZoneId);
+            return FindTimeZone(schedule.TimeZoneId);
+        }
+        catch (ArgumentException exception)
+        {
+            // The occurrence resolver reports every schedule-level validation failure against the
+            // schedule argument. The standalone ResolveLocal(local, timeZoneId) overload keeps the
+            // timezone id as its argument name for callers that only pass the id.
+            throw new ArgumentException(exception.Message, nameof(schedule), exception);
+        }
+    }
+
+    private static TimeZoneInfo FindTimeZone(string timeZoneId)
+    {
+        try
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
         }
         catch (TimeZoneNotFoundException exception)
         {
             throw new ArgumentException(
-                $"Unknown timezone '{schedule.TimeZoneId}'.",
-                nameof(schedule),
+                $"Unknown timezone '{timeZoneId}'.",
+                nameof(timeZoneId),
                 exception);
         }
         catch (InvalidTimeZoneException exception)
         {
             throw new ArgumentException(
-                $"Invalid timezone '{schedule.TimeZoneId}'.",
-                nameof(schedule),
+                $"Invalid timezone '{timeZoneId}'.",
+                nameof(timeZoneId),
                 exception);
         }
     }

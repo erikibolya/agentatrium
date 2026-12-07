@@ -50,6 +50,27 @@ The worker-owned slice adds:
 - `Run.WorktreePath` stores the worker-local path. The server never opens it as a filesystem path; prompts are rendered with that path, and the worker maps it (or uses it as-is when there is no mapping).
 - The project switcher on `/` reads `?project=<id>` and lists every persisted project, so a second project (for example `D:\dev\AgentAtrium`) can be selected without editing the database.
 
+### Worker-owned live OpenCode projection
+
+The board and office OpenCode card read the worker that owns the active run, never the app
+container's server:
+
+- `WorkerOpenCodeLiveService` sends the read-only `opencode.live` command to each worker with an
+  active run. The worker runs `OpenCodeLiveProbe` against its own loopback OpenCode and returns
+  health, active sessions, titles, directories, current tools, reasoning/waiting state and the
+  fetch time in the board's existing live shape.
+- The app caches a completed read briefly and serves a stale read immediately while the next
+  bridge read runs in the background. A stale read carries `last seen <time> · refreshing` on the
+  card, so it cannot read as a freshly live session; after the stale window the card reports that
+  the worker has not answered yet. An unreachable worker is never replaced by the app's local
+  OpenCode.
+- Completed `opencode.live` rows are pruned after five minutes (checked at most once a minute per
+  worker). The live read is recurring telemetry, unlike a run's git/OpenCode commands, so it must
+  not grow `WorkerCommands` for as long as a board is open.
+- **Deployment order:** update the Windows worker to the build that understands `opencode.live`
+  before relying on the worker card. An older worker reports the command kind as unknown; the card
+  then honestly shows that worker as unreachable and does not fall back to the app container.
+
 ### Command lanes, deadlines and liveness
 
 The worker never waits for a command to finish inside the poll loop. The loop claims the next

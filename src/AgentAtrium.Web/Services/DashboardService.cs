@@ -17,7 +17,8 @@ public sealed class DashboardService(
     IDbContextFactory<AtriumDbContext> factory,
     IOpenCodeClient openCode,
     SupervisorState supervisor,
-    IOpenCodeLiveState? liveState = null) : IDashboardService
+    IOpenCodeLiveState? liveState = null,
+    IWorkerOpenCodeLiveService? workerLive = null) : IDashboardService
 {
     public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
         GetSnapshotAsync(null, cancellationToken);
@@ -26,6 +27,21 @@ public sealed class DashboardService(
         Guid? projectId,
         CancellationToken cancellationToken = default)
     {
+        // Resolve the board and its active worker runs first. A worker run's live state comes
+        // from that worker; the app container's idle OpenCode server must never answer for it.
+        var (snapshot, activeWorkers) = await LoadFromDatabaseAsync(projectId, cancellationToken);
+
+        if (snapshot is null)
+        {
+            return null;
+        }
+
+        if (activeWorkers.Count > 0)
+        {
+            return await ComposeWorkerSnapshotAsync(snapshot, activeWorkers, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         var health = await openCode.GetHealthAsync(cancellationToken);
         var sessions = health.IsOnline
             ? await openCode.GetActiveSessionsAsync(cancellationToken)
@@ -33,27 +49,145 @@ public sealed class DashboardService(
         var live = liveState?.Snapshot();
         var liveSessions = live?.Sessions ?? [];
 
-        // No catch here on purpose. A failing or cancelled read is a failed read; the page owns
-        // the last-good-snapshot policy and the honest paused indicator.
-        var snapshot = await LoadFromDatabaseAsync(projectId, cancellationToken);
-
-        return snapshot is null
-            ? null
-            : snapshot with
-            {
-                OpenCode = health,
-                // The live projection is the primary count; the API count is only a fallback for
-                // the window before the first event or when the projection is empty.
-                SessionCount = liveSessions.Count > 0 ? liveSessions.Count : sessions.Count,
-                LiveSessions = liveSessions,
-                OpenCodeStreamConnected = live?.IsConnected ?? false,
-                Supervisor = supervisor.Snapshot()
-            };
+        // No worker owns an active run, so the server-local OpenCode is the honest source.
+        return snapshot with
+        {
+            OpenCode = health,
+            // The live projection is the primary count; the API count is only a fallback for
+            // the window before the first event or when the projection is empty.
+            SessionCount = liveSessions.Count > 0 ? liveSessions.Count : sessions.Count,
+            LiveSessions = liveSessions,
+            OpenCodeStreamConnected = live?.IsConnected ?? false,
+            OpenCodeWorkerId = null,
+            OpenCodeWorkerName = null,
+            OpenCodeWorkerFetchedAt = null,
+            OpenCodeWorkerStale = false,
+            Supervisor = supervisor.Snapshot()
+        };
     }
 
-    private async Task<DashboardSnapshot?> LoadFromDatabaseAsync(
-        Guid? projectId,
+    /// <summary>
+    /// Builds the OpenCode section from the workers that own the project's active runs. A worker
+    /// that does not answer is reported as unreachable; its slot is never filled with the app's
+    /// own OpenCode state.
+    /// </summary>
+    private async Task<DashboardSnapshot> ComposeWorkerSnapshotAsync(
+        DashboardSnapshot snapshot,
+        IReadOnlyList<ActiveWorker> activeWorkers,
         CancellationToken cancellationToken)
+    {
+        IReadOnlyList<WorkerLiveResult> results;
+        if (workerLive is null)
+        {
+            var at = DateTimeOffset.UtcNow;
+            results = activeWorkers
+                .Select(worker => new WorkerLiveResult(
+                    worker.Id,
+                    worker.Name,
+                    WorkerOpenCodeLive.Offline(
+                        $"Worker '{worker.Name}' OpenCode is not configured for live reads.",
+                        at),
+                    Reachable: false))
+                .ToArray();
+        }
+        else
+        {
+            var requests = activeWorkers
+                .Select(worker => new WorkerLiveRequest(worker.Id, worker.Name))
+                .ToArray();
+            results = await workerLive.GetAsync(requests, cancellationToken).ConfigureAwait(false);
+        }
+
+        var sessions = new List<OpenCodeLiveSession>();
+        foreach (var result in results)
+        {
+            var connected = result.Reachable && result.Live.IsOnline;
+            foreach (var session in result.Live.Sessions ?? [])
+            {
+                sessions.Add(session with { Connected = connected });
+            }
+        }
+
+        var online = results
+            .Where(result => result.Reachable && result.Live.IsOnline)
+            .ToArray();
+        var version = online
+            .Select(result => result.Live.Version)
+            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+        var names = results
+            .Select(result => result.WorkerName)
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        // "Last seen" and "stale" must describe the same read. With more than one worker the
+        // minimum across all reads can belong to a fresh worker while another worker is the one
+        // whose refresh is still running, so the card would pair a fresh timestamp with the stale
+        // flag. When a read is stale, show the oldest stale read (the weakest link in the merged
+        // session list); otherwise the oldest read is the honest freshness of the projection.
+        var staleReads = results
+            .Where(result => result.Reachable && result.Stale)
+            .ToArray();
+        var lastSeen = staleReads.Length > 0
+            ? staleReads.Min(result => result.Live.FetchedAt)
+            : results.Count == 0
+                ? (DateTimeOffset?)null
+                : results.Min(result => result.Live.FetchedAt);
+
+        return snapshot with
+        {
+            OpenCode = new OpenCodeHealth(
+                online.Length > 0,
+                version,
+                DescribeWorkers(results)),
+            SessionCount = sessions.Count,
+            LiveSessions = sessions,
+            OpenCodeStreamConnected = results.Count > 0 && online.Length == results.Count,
+            OpenCodeWorkerId = results.Count == 1 ? results[0].WorkerId : null,
+            OpenCodeWorkerName = names.Length == 0 ? null : string.Join(", ", names),
+            OpenCodeWorkerFetchedAt = lastSeen,
+            OpenCodeWorkerStale = staleReads.Length > 0,
+            Supervisor = supervisor.Snapshot()
+        };
+    }
+
+    private static string DescribeWorkers(IReadOnlyList<WorkerLiveResult> results)
+    {
+        var allLive = results.Count > 0 &&
+                      results.All(result => result.Reachable && result.Live.IsOnline);
+        if (allLive)
+        {
+            if (results.Count == 1)
+            {
+                var only = results[0];
+                var sessionCount = only.Live.Sessions?.Count ?? 0;
+                return sessionCount == 0
+                    ? $"Worker '{only.WorkerName}' OpenCode is connected; no session is active."
+                    : $"Worker '{only.WorkerName}' OpenCode is connected with " +
+                      $"{sessionCount} active session(s).";
+            }
+
+            return "Workers " +
+                   string.Join(", ", results.Select(result => $"'{result.WorkerName}'")) +
+                   " OpenCode are connected.";
+        }
+
+        return string.Join(
+            " ",
+            results.Select(result => !string.IsNullOrWhiteSpace(result.Live.Message)
+                ? result.Live.Message
+                : result.Reachable
+                    ? $"Worker '{result.WorkerName}' OpenCode is offline."
+                    : $"Worker '{result.WorkerName}' did not answer the live probe."));
+    }
+
+    private static bool IsActiveRun(RunStatus status) =>
+        status is RunStatus.Starting or RunStatus.Running or RunStatus.WaitingForApproval;
+
+    private async Task<(DashboardSnapshot? Snapshot, IReadOnlyList<ActiveWorker> Workers)>
+        LoadFromDatabaseAsync(
+            Guid? projectId,
+            CancellationToken cancellationToken)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
@@ -73,7 +207,7 @@ public sealed class DashboardService(
 
         if (project is null)
         {
-            return null;
+            return (null, []);
         }
 
         var projects = await db.Projects
@@ -129,6 +263,8 @@ public sealed class DashboardService(
                         r.Agent.DisplayName,
                         r.Agent.Initials,
                         r.Agent.Color,
+                        r.WorkerId,
+                        r.Worker != null ? r.Worker.Name : null,
                         r.Approvals
                             .Where(a => a.Kind == ReviewSchema.ReviewKind)
                             .OrderByDescending(a => a.CreatedAt)
@@ -227,7 +363,19 @@ public sealed class DashboardService(
                 t.StopReason,
                 t.StopDetail)));
 
-        return new DashboardSnapshot(
+        var activeWorkers = tasks
+            .Where(t => t.LatestRun is { } run &&
+                        run.WorkerId is not null &&
+                        IsActiveRun(run.Status))
+            .GroupBy(t => t.LatestRun!.WorkerId!.Value)
+            .Select(group => new ActiveWorker(
+                group.Key,
+                group.Select(t => t.LatestRun!.WorkerName)
+                    .FirstOrDefault(name => !string.IsNullOrWhiteSpace(name))
+                    ?? "worker"))
+            .ToArray();
+
+        return (new DashboardSnapshot(
             project.Id,
             project.Name,
             project.RepoPath,
@@ -237,7 +385,8 @@ public sealed class DashboardService(
             new OpenCodeHealth(false, null, "OpenCode has not been queried yet."),
             0,
             supervisor.Snapshot(),
-            projects);
+            projects),
+            activeWorkers);
     }
 
     /// <summary>
@@ -258,8 +407,13 @@ public sealed class DashboardService(
         string AgentName,
         string AgentInitials,
         string AgentColor,
+        Guid? WorkerId = null,
+        string? WorkerName = null,
         ApprovalRow? Review = null,
         ApprovalRow? Decision = null);
+
+    /// <summary>One worker that owns an active run in the project.</summary>
+    private sealed record ActiveWorker(Guid Id, string Name);
 
     /// <summary>Only the columns the read model needs from an approval payload.</summary>
     private sealed record ApprovalRow(Guid Id, string PayloadJson, DateTimeOffset CreatedAt);

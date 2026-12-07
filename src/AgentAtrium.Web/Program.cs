@@ -28,6 +28,8 @@ builder.Services.AddScoped<IRunQueryService>(services => services.GetRequiredSer
 builder.Services.AddScoped<DeskTranscriptService>();
 builder.Services.AddScoped<IDeskTranscriptService>(services => services.GetRequiredService<DeskTranscriptService>());
 builder.Services.AddScoped<LoopControlService>();
+builder.Services.AddScoped<AutonomySessionService>();
+builder.Services.AddScoped<IAutonomySessionService>(services => services.GetRequiredService<AutonomySessionService>());
 builder.Services.AddScoped<ReviewService>();
 builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
@@ -38,6 +40,8 @@ builder.Services.AddScoped<ITaskIntakeService, TaskIntakeService>();
 builder.Services.AddScoped<IProjectService, ProjectService>();
 builder.Services.AddScoped<WorkerRegistryService>();
 builder.Services.AddSingleton<WorkerCommandService>();
+builder.Services.AddSingleton<IWorkerCommandBridge>(services => services.GetRequiredService<WorkerCommandService>());
+builder.Services.AddSingleton<IWorkerOpenCodeLiveService, WorkerOpenCodeLiveService>();
 builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>();
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
@@ -89,6 +93,10 @@ app.MapReviewApi();
 
 // Screenshot evidence is read-only and follows the same local/LAN boundary.
 app.MapReviewEvidenceApi();
+
+// Autonomy reports are generated and regenerated on the same local/LAN control surface. Public
+// exposure waits for the M5 auth boundary.
+app.MapAutonomyReportApi();
 
 // Worker registration and heartbeat. Tokens are per worker; the registry UI is local/LAN only
 // until the M5 auth boundary.

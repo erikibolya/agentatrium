@@ -1,6 +1,8 @@
 # AgentAtrium — scheduled autonomy
 
-Status: design, decided 2026-12-06. No product code is implemented by this document.
+Status: design and partial implementation, decided 2026-12-06. The domain, the scheduled-session
+runner and the durable report are implemented; §11 is the contract of the implemented report and
+§15 lists the remaining slices. This document remains normative for the parts that are still design.
 
 This document is the contract for **scheduled autonomous sessions**: a bounded, timezone-aware
 window in which a project's normal supervisor loop may run work, report what happened, and propose
@@ -210,9 +212,9 @@ third consecutive skipped occurrence (§7.6) and records a decision.
 | `LoopStatusAtEnd` | varchar(20) | no | Observed at finalization. |
 | `ReportSchema` | varchar(40) | no | `autonomy-report/v1` when a report exists. |
 | `ReportVersion` | int | no | Starts at 1; stored with the report. |
-| `ReportJson` | jsonb | no | Immutable report. Null only while non-terminal or after a report failure. |
+| `ReportJson` | jsonb | no | Design column. The implemented report lives in versioned `AutonomyReports` rows; see §11. |
 | `ReportGeneratedAt` | timestamptz | no | UTC. |
-| `ReportError` | varchar(1000) | no | Set if report generation failed; the session still becomes terminal. |
+| `ReportError` | varchar(1000) | no | Design column. Report failures are logged and retried; the implemented report is a versioned row (§11). |
 | `CreatedAt` | timestamptz | yes | UTC. |
 
 Session-state invariants:
@@ -221,7 +223,7 @@ Session-state invariants:
 - `EndsAtUtc` is derived from the occurrence, not from a late `StartedAt`, so a late start shortens
   the window instead of overlapping the next occurrence.
 - `EndsAtUtc - StartedAt <= Autonomy:MaxSessionMinutes` (default 480).
-- A terminal session has `EndedAt`, a non-null `StopReason`, and a report (or `ReportError`).
+- A terminal session has `EndedAt`, a non-null `StopReason`, and a report version or a recorded failure.
 - `SpendUsd + ProposalSpendUsd <= BudgetCapUsd + overshoot`; overshoot is bounded by one in-flight
   run's cost and is reported (§7.6).
 - Only one non-terminal session per project (partial unique index, §4.8).
@@ -262,14 +264,13 @@ rejecting, is `409 proposal_already_decided`. A proposal is never promoted by a 
 
 ### 4.5 `AutonomyReport`
 
-`AutonomyReport` is an immutable value object built by the pure `AutonomyReportBuilder` from
-persisted rows (session, schedule, runs, tasks, proposals, decisions). It is serialized as
-`autonomy-report/v1` into `AutonomySessions.ReportJson`. There is no mutable report row and no
-second source of truth. One session has one report; `reportId` is the session id.
+`AutonomyReport` is the durable `autonomy-report/v1` payload built from persisted rows
+(session, schedule, runs, tasks, proposals, reviewers and evidence). Each generated report is an
+immutable row in `AutonomyReports` with a per-session `Version`, a `ContentHash` and a `Trigger`
+(`window_end` or `on_demand`); a session can own several versions and the newest one is read.
 
 The report is deterministic: the same persisted rows and the same schema version produce the same
-bytes, apart from `generatedAt` (which is the session's `FinalizedAt`). Optional narrative text from
-the proposal pass is capped at 2 KB and is omitted when the pass did not run. The full contract is
+hash, apart from `generatedAt`, which is stored but excluded from the hash. The full contract is
 §11.
 
 ### 4.6 `AutonomyDecision`
@@ -411,7 +412,7 @@ a typed no-op, never an overwrite.
 | `Running` | `Finalizing` | End time reached, work drained, budget cap, repeated failure, human Stop, supervisor pause/stop, review-mode change, policy violation. | `EndsAtUtc` reached; `ProjectLoop.ActiveAutonomySessionId` cleared; no new claims. |
 | `Running` | `Stopped` | A stop path that does not need a finalization grace (for example an immediate policy violation). | `StopReason`, `EndedAt`, report. |
 | `Running` | `Failed` | Internal error, lease loss. | `StopReason`, `EndedAt`, report/`ReportError`. |
-| `Finalizing` | `Completed` | Proposal pass finished (or was skipped) and report written. | `StopReason`, `EndedAt`, `ReportJson`, `FinalizedAt`, decision `session.reported`. |
+| `Finalizing` | `Completed` | Proposal pass finished (or was skipped) and report written. | `StopReason`, `EndedAt`, report version, decision `session.reported`. |
 | `Finalizing` | `Stopped` | Human Stop, budget/project stop or supervisor stop arrives during finalization. | `StopReason`, report is still written best-effort. |
 | `Finalizing` | `Failed` | Report generation and finalization both fail. | `StopReason=InternalError`, `ReportError`, `EndedAt`. |
 
@@ -737,10 +738,10 @@ When the session window ends (or a stop path fires), the session enters `Finaliz
 4. Run the proposal pass when D-2 allows and the budget remains.
 5. Build and persist the report. `Finalizing` → `Completed`/`Stopped`/`Failed`.
 
-The report is written even for `Stopped`, `Skipped`, `Cancelled` and `Expired` (a minimal report
-with the reason and no work). If report generation throws, `ReportError` is set, the session still
-becomes terminal, and the API serves `500 report_failed` with a link to the session, not a fake
-report.
+The report is written even for `Stopped`, `Skipped`, `Cancelled` and `Expired` as a report
+version generated from the persisted rows, with explicit `missing` markers where no data exists.
+If generation fails, no partial row is written and the API reports the failure instead of serving a
+fake report; the window-end sweep retries. The session still becomes terminal.
 
 ### 7.6 Supervisor-side session gate
 
@@ -936,7 +937,7 @@ supervisor caller cannot call a decision endpoint.
 | `GET` | `/api/autonomy/sessions?projectId=&scheduleId=&limit=` | Occurrence history, newest first. |
 | `GET` | `/api/autonomy/sessions/{id}` | Session state, stop reason, budget, links, report availability. |
 | `POST` | `/api/autonomy/sessions/{id}/stop` | Human Stop. `Scheduled` → `Cancelled`; `Starting`/`Running`/`Finalizing` → `Stopped`. Idempotent. |
-| `GET` | `/api/autonomy/sessions/{id}/report` | `autonomy-report/v1` JSON. `404` if no session; `409 report_not_ready` while non-terminal; `500 report_failed` if generation failed. |
+| `GET` | `/api/autonomy/sessions/{id}/report` | Persisted `autonomy-report/v1` JSON, or an idempotent window-end generation. `404` if no session; `409 report_not_ready` before the window ends with no on-demand report; `409 report_invalid` for an unusable stored payload. |
 | `POST` | `/api/autonomy/sessions/{id}/reviewed` | Human acknowledges a terminal report; records `report.reviewed`; no state change; idempotent. |
 | `GET` | `/api/autonomy/sessions/{id}/proposals` | Proposals for a session, ordered by `Ordinal`. |
 | `POST` | `/api/autonomy/proposals/{id}/approve` | Human approval; creates one `TaskItem`; returns the task link and the decision. |
@@ -1074,10 +1075,11 @@ Content-Type: application/json
 | `409` | `session_not_running` | Stop on a terminal session. |
 | `409` | `proposal_not_pending` | Approve/reject on a decided proposal. |
 | `409` | `proposal_already_decided` | Opposite decision. |
-| `409` | `report_not_ready` | Report requested on a non-terminal session. |
+| `409` | `report_not_ready` | Report requested before the window ends and no on-demand report exists. |
+| `409` | `report_invalid` | The stored report payload is not a valid `autonomy-report/v1` payload for its session. |
 | `409` | `session_not_terminal` | Report acknowledgment requested before the session is terminal. |
 | `409` | `schedule_not_editable` | Terminal schedule. |
-| `500` | `report_failed` | Report generation failed; the session is terminal and the error is visible. |
+| `409` | `conflict` | Another writer repeatedly won the report version race. |
 
 An invalid request changes nothing. Every successful mutation re-reads the persisted row and returns
 it; the API never returns an optimistic value.
@@ -1195,388 +1197,189 @@ public sealed record AutonomyStatus(
 
 ## 11. `autonomy-report/v1`
 
-### 11.1 Contract
+`autonomy-report/v1` is the durable handoff of one autonomy session. It is generated from persisted
+session, task, run, reviewer and evidence rows only and stored in the `AutonomyReports` table. The
+implementation lives in `src/AgentAtrium.Core/Autonomy/AutonomyReportModels.cs`,
+`src/AgentAtrium.Infrastructure/Autonomy/AutonomyReportService.cs` and the report endpoints.
 
-`autonomy-report/v1` is a JSON object. It is immutable once written and is served by
-`GET /api/autonomy/sessions/{id}/report`. The normative contract is this section: the field table,
-the example and the schema rules. Unknown fields must be ignored by clients. Additive fields are
-allowed within v1; removing, renaming or changing the type of a field requires `autonomy-report/v2`
-and a new column/version, never an in-place rewrite.
+### 11.1 Report lifecycle
 
-Top-level fields (all are always present; `null` means “not available”, never a missing key):
+- **End of window.** The window is `StartedAt ?? ScheduledFor` to `EndedAt ?? EndsAt ??` the next
+  resolved schedule occurrence. When the window ends, generation is idempotent: a repeated
+  generation with the same inputs returns the existing version and hash.
+- **Automatic sweep.** `AutonomyReportWindowService` runs at startup and then every 30 seconds,
+  finds sessions whose `EndedAt` or durable `EndsAt` has passed and that have no `window_end`
+  version yet, and calls `GenerateAtWindowEndAsync`. An earlier on-demand version does not suppress
+  the window-end report: a `window_end` version is appended even when the content is unchanged, so
+  the report records that the window closed and captures any state change since the on-demand
+  snapshot. Once a `window_end` version exists the sweep leaves the session alone; changes after
+  that are only captured by an explicit regeneration. The autonomy runner must call the same
+  method as soon as it ends a session; the sweep is the safety net so a session nobody reads is
+  still reported.
+- **On demand.** `POST /api/autonomy/sessions/{id}/report/regenerate` creates a report before the
+  window ends. An explicit regeneration always appends a new version; unchanged inputs keep the
+  same content hash.
+- The generated time is stored in the payload but excluded from the content hash. The hash covers
+  everything else in the payload, so the same inputs always produce the same hash.
+- One `AutonomyReports` row is written per version. `(SessionId, Version)` is unique, so a racing
+  writer can never overwrite an existing version. The service retries with the next version and
+  reports a conflict only after repeated races.
+- A stored row is returned only when its payload is a valid `autonomy-report/v1` payload for that
+  row's session. A legacy row carrying the migration's `{}` default is rejected with
+  `report_invalid` instead of being shown as an empty report; regenerate it to write a valid
+  version.
 
-| Field | Type | Required | Notes |
-|---|---|---|---|
-| `schema` | string const `autonomy-report/v1` | yes | Version marker. |
-| `reportId` | uuid string | yes | Equal to the session id. |
-| `reportVersion` | integer | yes | Starts at 1; a regenerated report never overwrites a successful one. |
-| `generatedAt` | RFC 3339 UTC string | yes | Session `FinalizedAt`; ends with `Z`. |
-| `schedule` | object | yes | `id`, `name`, `cadence`, `timeZoneId`, `timeZoneDisplayName`, `occurrenceAtUtc`, `occurrenceAtLocal`, `dstAdjustment`, `requestedLocalTime`, `effectiveLocalTime`. |
-| `session` | object | yes | `id`, `state`, `stopReason`, `stopDetail`, `startedAt`, `endedAt`, `durationSeconds`, `startedLateSeconds`, `loopStartedBySession`. `durationSeconds` is the active window (`StartedAt` to `min(EndsAtUtc, terminal time)`), not the finalization latency. |
-| `supervisor` | object | yes | `loopStatusAtStart`, `loopStatusAtEnd`, `loopStopReasonAtEnd`, `activeSessionIdAtEnd` (always `null` in a completed report). |
-| `budget` | object | yes | `capUsd`, `spendUsd`, `proposalSpendUsd`, `totalSpendUsd`, `projectLimitUsd`, `dailyLimitUsd`, `projectSpendUsd`, `dailySpendUsd`, `stoppedAtCap`, `overshootUsd`. Money is a decimal string. |
-| `humanQueue` | object | yes | `emptyAtProposalTime`, `depthAtProposalTime`, `ready`, `running`, `review`, `blocked`, `backlog`, `depthAtReportTime`. |
-| `work` | object | yes | Counters and arrays; see §11.2. |
-| `proposals` | object | yes | `allowed`, `suppressionReason`, `suppressionDetail`, `maxProposals`, `generated`, `droppedByMax`, `droppedByOpenCap`, `passCostUsd`, `items[]`; see §11.3. |
-| `decisionsRequired` | array | yes | Zero or more `{ kind, targetId, title, url }`; `kind` is `proposal.approve` or `review.decide`. |
-| `decisions` | array | yes | Recorded human/supervisor decisions relevant to the session; see §11.4. |
-| `warnings` | array | yes | `{ code, message }`; stable codes, human-readable message, no secrets. |
-| `links` | object | yes | `board`, `schedule`, `session`, `report` (relative app paths). |
-| `metrics` | object | yes | `wallClockSeconds`, `runsStarted`, `runsSucceeded`, `runsFailed`, `runsTimedOut`, `tokens`, `costUsd`. |
+### 11.2 API response
 
-Validation contract:
-
-- Every key in the table above is required. A missing key is a producer bug, not an empty value.
-- `schema` is the literal `autonomy-report/v1`; `reportId` is a UUID string equal to the session id;
-  `reportVersion` is an integer `>= 1`.
-- Every timestamp is RFC 3339 UTC ending in `Z`; every local occurrence is ISO 8601 with an offset.
-- Every money value matches `^-?[0-9]+\.[0-9]{2,4}$` and is a JSON string. Counters are
-  non-negative integers unless explicitly marked nullable.
-- Enums are closed sets listed in this document. A new enum value is additive within v1 only when
-  clients ignore unknown values; a removed or renamed value requires v2.
-- Unknown fields are ignored by clients. A producer may add an optional field within v1; it may
-  never remove, rename or change the type of an existing field in place.
-- Arrays contain the object shapes in §11.2–§11.4. Empty arrays are `[]`, never `null`.
-- A4 checks in a JSON Schema generated from the DTO and asserts the complete example below against
-  it, so the doc and the serializer cannot drift.
-
-Warning codes in v1 (the message is human-readable; the code is stable):
-`autonomy_review_mode_blocked`, `human_queue_not_empty`, `proposal_pass_failed`,
-`max_open_proposals`, `budget_exhausted`, `report_truncated`, `run_outlived_session`,
-`review_mode_changed`, `policy_violation`, `missing_orchestrator`, `host_shutdown`.
-
-### 11.2 `work`
+`GET /api/autonomy/sessions/{id}/report` returns the persisted row metadata and the payload:
 
 ```json
 {
-  "runsStarted": 3,
-  "runsSucceeded": 2,
-  "runsFailed": 1,
-  "runsTimedOut": 0,
-  "tasksCompleted": 2,
-  "tasksBlocked": 1,
-  "tasksInReview": 0,
-  "byOrigin": {
-    "human": { "runsStarted": 2, "runsSucceeded": 2, "runsFailed": 0, "costUsd": "0.94" },
-    "autonomy": { "runsStarted": 1, "runsSucceeded": 0, "runsFailed": 1, "costUsd": "0.48" }
-  },
-  "completed": [
-    {
-      "taskId": "0193a4c1-1a2b-7c3d-8e4f-5a6b7c8d9e00",
-      "title": "Fix flaky queue test",
-      "origin": "human",
-      "status": "Done",
-      "runId": "0193a4d2-2b3c-7d4e-9f50-6a7b8c9d0e11",
-      "runStatus": "Succeeded",
-      "attempt": 1,
-      "commitSha": "9f2c1ab",
-      "branch": "atrium/0193a4c1",
-      "verifyExitCode": 0,
-      "costUsd": "0.47",
-      "startedAt": "2026-12-06T23:31:00Z",
-      "endedAt": "2026-12-06T23:52:00Z"
-    }
-  ],
-  "blocked": [],
-  "inReview": [
-    {
-      "taskId": "0193a4c3-3c4d-7e5f-8a61-7b8c9d0e1f22",
-      "title": "Stabilise the retry backoff assertion",
-      "origin": "autonomy",
-      "runId": "0193a4d4-4d5e-7f60-9b72-8c9d0e1f2a33",
-      "reviewVerdict": "approve",
-      "reviewUrl": "/runs/0193a4d4-4d5e-7f60-9b72-8c9d0e1f2a33"
-    }
-  ],
-  "inFlightAtReport": []
-}
-```
-
-Work item fields: `taskId`, `title`, `origin` (`human`/`autonomy`), `status`, `runId`, `runStatus`,
-`attempt`, `commitSha` (short), `branch`, `verifyExitCode`, `costUsd`, `startedAt`, `endedAt`.
-`inReview` additionally carries `reviewVerdict` (nullable while the reviewer has not run) and
-`reviewUrl`. `inFlightAtReport` carries `runId`, `taskId`, `runStatus`, `startedAt`,
-`estimatedRemainingUsd` (nullable) and a warning.
-
-A work item is a **run started inside the session window**. A task is grouped by that run, so a task
-whose run started before the window is not session work even if it completes during the window.
-`tasksCompleted`, `tasksBlocked` and `tasksInReview` are the lengths of the three arrays, and the
-`byOrigin.costUsd` values sum to `budget.spendUsd` for terminal runs. This keeps the counters and
-the arrays derived from one query.
-
-### 11.3 `proposals`
-
-```json
-{
-  "allowed": true,
-  "suppressionReason": null,
-  "suppressionDetail": null,
-  "maxProposals": 3,
-  "generated": 2,
-  "droppedByMax": 0,
-  "droppedByOpenCap": 0,
-  "passCostUsd": "0.08",
-  "items": [
-    {
-      "id": "0193a5e2-1f5d-7b3e-8a1c-4d2f6e9b0c11",
-      "ordinal": 1,
-      "title": "Fix flaky queue test",
-      "description": "Stabilise the retry backoff assertion.",
-      "acceptanceCriteria": "The test passes 20 consecutive runs on CI.",
-      "rationale": "The last three sessions logged the same flaky failure.",
-      "priority": 2,
-      "role": "Programmer",
-      "estimatedBudgetUsd": "1.00",
-      "state": "Proposed",
-      "taskId": null,
-      "createdAt": "2026-12-07T01:00:00Z"
-    }
-  ]
-}
-```
-
-`suppressionReason` is `null` or one of `human_queue_not_empty`, `max_proposals`,
-`max_open_proposals`, `budget_exhausted`, `proposal_pass_failed`, `no_orchestrator`. `allowed`
-is false exactly when the pass did not run for a policy/limit reason; `items` is then `[]`.
-`max_proposals` is used when `MaxProposals` is zero (the pass is disabled); when the pass runs and
-returns more than the cap, `allowed` stays true, `items` is capped and `droppedByMax` counts the
-extras. `max_open_proposals` means the project cap left no room for a new proposal.
-
-### 11.4 `decisions`
-
-```json
-{
-  "decisionId": "0193a5f2-5a6b-7c8d-9e0f-1a2b3c4d5e66",
-  "kind": "proposal.approved",
-  "actor": "human",
-  "at": "2026-12-07T08:12:44Z",
-  "targetId": "0193a5e2-1f5d-7b3e-8a1c-4d2f6e9b0c11",
-  "feedback": "Keep the existing test names.",
-  "taskId": "0193a5f1-3d2c-7e4f-9a6b-8c0d2e4f6a88"
-}
-```
-
-`decisions` is the projection of `AutonomyDecision` rows only. A review decision is an `Approvals`
-row with a `review.decision` payload; it is projected into `work.inReview` and the embedded review
-panel, not duplicated in this array. `decisionsRequired` is the list of actions the report is asking
-a human to take; `decisions` is what was already decided.
-
-### 11.5 Stability, ordering and size
-
-- All timestamps are RFC 3339 UTC with `Z`; local occurrence strings are ISO 8601 with offset.
-- Money fields are decimal strings (`"0.00"`), never JSON numbers; clients parse with a decimal
-  type, not a float.
-- Arrays are sorted deterministically: `work.completed` by `endedAt` then id; `work.blocked` by
-  `endedAt` then id; `work.inReview` by `reviewVerdict` (`approve` first) then task id;
-  `proposals.items` by `ordinal`; `decisions` by `at` then id; `warnings` by code then message.
-- Counters are computed from the same query as the arrays, so `runsStarted` equals the number of
-  work items plus in-flight runs.
-- The report is capped at 256 KB. If it would exceed the cap: keep all counters and scalars, cap
-  `work.completed`/`blocked`/`inReview` at 50 each, `proposals.items` at 20, `decisionsRequired` at
-  20, `decisions` at 50 and `warnings` at 20; set `warnings` entries with code `report_truncated`
-  and the dropped counts. Never truncate a JSON object mid-field.
-- No secrets, tokens, absolute host paths, prompts or raw chain-of-thought. Worktree paths are
-  omitted; branches and short commits are included.
-- The report is derived from persisted rows only. It never calls OpenCode at read time.
-- A `null` field means “not applicable/unknown”. An empty array means “none”. A string is never used
-  for a numeric field.
-
-### 11.6 Complete example
-
-```json
-{
-  "schema": "autonomy-report/v1",
-  "reportId": "0193a5e0-9b7a-7c2d-8f41-1a6e3d5c7b22",
-  "reportVersion": 1,
-  "generatedAt": "2026-12-07T02:05:12Z",
-  "schedule": {
-    "id": "0193a5d1-4e6f-7a2b-8c3d-5e7f9a1b2c44",
-    "name": "Weeknight maintenance",
-    "cadence": "Weekly",
-    "timeZoneId": "Europe/Prague",
-    "timeZoneDisplayName": "(UTC+01:00) Prague",
-    "occurrenceAtUtc": "2026-12-07T00:30:00Z",
-    "occurrenceAtLocal": "2026-12-07T01:30:00+01:00",
-    "dstAdjustment": "None",
-    "requestedLocalTime": "01:30",
-    "effectiveLocalTime": "01:30"
-  },
-  "session": {
-    "id": "0193a5e0-9b7a-7c2d-8f41-1a6e3d5c7b22",
-    "state": "Completed",
-    "stopReason": "EndTimeReached",
-    "stopDetail": "Session window ended at 2026-12-07T01:30:00Z.",
-    "startedAt": "2026-12-07T00:30:04Z",
-    "endedAt": "2026-12-07T02:05:12Z",
-    "durationSeconds": 3596,
-    "startedLateSeconds": 4,
-    "loopStartedBySession": true
-  },
-  "supervisor": {
-    "loopStatusAtStart": "Stopped",
-    "loopStatusAtEnd": "Stopped",
-    "loopStopReasonAtEnd": "AutonomyEnded",
-    "activeSessionIdAtEnd": null
-  },
-  "budget": {
-    "capUsd": "5.00",
-    "spendUsd": "1.42",
-    "proposalSpendUsd": "0.08",
-    "totalSpendUsd": "1.50",
-    "projectLimitUsd": "25.00",
-    "dailyLimitUsd": "10.00",
-    "projectSpendUsd": "6.20",
-    "dailySpendUsd": "2.10",
-    "stoppedAtCap": false,
-    "overshootUsd": "0.00"
-  },
-  "humanQueue": {
-    "emptyAtProposalTime": true,
-    "depthAtProposalTime": 0,
-    "ready": 0,
-    "running": 0,
-    "review": 0,
-    "blocked": 0,
-    "backlog": 0,
-    "depthAtReportTime": 0
-  },
-  "work": {
-    "runsStarted": 3,
-    "runsSucceeded": 2,
-    "runsFailed": 1,
-    "runsTimedOut": 0,
-    "tasksCompleted": 2,
-    "tasksBlocked": 1,
-    "tasksInReview": 0,
-    "byOrigin": {
-      "human": { "runsStarted": 2, "runsSucceeded": 2, "runsFailed": 0, "costUsd": "0.94" },
-      "autonomy": { "runsStarted": 1, "runsSucceeded": 0, "runsFailed": 1, "costUsd": "0.48" }
+  "id": "9f0c…",
+  "sessionId": "8b2e…",
+  "version": 1,
+  "contentHash": "sha256 lowercase hex",
+  "trigger": "window_end",
+  "report": {
+    "schema": "autonomy-report/v1",
+    "sessionId": "8b2e…",
+    "window": {
+      "start": "2026-12-05T11:00:00.0000000+00:00",
+      "end": "2026-12-06T12:00:00.0000000+00:00"
     },
-    "completed": [
+    "schedule": {
+      "scheduleId": "aa31…",
+      "name": "nightly",
+      "recurrence": "daily",
+      "cadence": "daily",
+      "timeZone": "Europe/Prague",
+      "startAt": "2026-12-05T11:00:00.0000000+00:00",
+      "endAt": "missing",
+      "occurrenceKey": "autonomy:aa31…:6390…",
+      "scheduledFor": "2026-12-05T11:00:00.0000000+00:00"
+    },
+    "proposalCount": 1,
+    "completedTasks": [
       {
-        "taskId": "0193a4c1-1a2b-7c3d-8e4f-5a6b7c8d9e00",
-        "title": "Fix flaky queue test",
-        "origin": "human",
-        "status": "Done",
-        "runId": "0193a4d2-2b3c-7d4e-9f50-6a7b8c9d0e11",
-        "runStatus": "Succeeded",
-        "attempt": 1,
-        "commitSha": "9f2c1ab",
-        "branch": "atrium/0193a4c1",
-        "verifyExitCode": 0,
-        "costUsd": "0.47",
-        "startedAt": "2026-12-07T00:31:00Z",
-        "endedAt": "2026-12-07T00:52:00Z"
-      },
-      {
-        "taskId": "0193a4c2-2b3c-7d4e-8f50-6a7b8c9d0e22",
-        "title": "Regenerate the API client",
-        "origin": "human",
-        "status": "Done",
-        "runId": "0193a4d3-3c4d-7e5f-9a61-7b8c9d0e1f33",
-        "runStatus": "Succeeded",
-        "attempt": 1,
-        "commitSha": "b71e0d4",
-        "branch": "atrium/0193a4c2",
-        "verifyExitCode": 0,
-        "costUsd": "0.47",
-        "startedAt": "2026-12-07T00:53:00Z",
-        "endedAt": "2026-12-07T01:09:00Z"
+        "taskId": "…",
+        "runId": "…",
+        "title": "Add the invoice parser",
+        "status": "done",
+        "branch": "atrium/completed",
+        "commit": "0123456…",
+        "verifyCommand": "dotnet test AgentAtrium.slnx",
+        "verifyExitCode": "0",
+        "verifyDurationMs": "1500",
+        "stopReason": "missing",
+        "stopDetail": "missing",
+        "review": {
+          "verdict": "approve",
+          "summary": "The parser matches the ledger.",
+          "findings": [
+            {
+              "taskId": "…",
+              "runId": "…",
+              "file": "src/Invoice.cs",
+              "line": "42",
+              "severity": "nit",
+              "message": "Use the shared money formatter."
+            }
+          ]
+        }
       }
     ],
-    "blocked": [
+    "blockedTasks": [],
+    "review": {
+      "verdict": "approve",
+      "summary": "The parser matches the ledger.",
+      "findings": [
+        {
+          "taskId": "…",
+          "runId": "…",
+          "file": "src/Invoice.cs",
+          "line": "42",
+          "severity": "nit",
+          "message": "Use the shared money formatter."
+        }
+      ]
+    },
+    "evidence": {
+      "status": "present",
+      "manifest": [
+        {
+          "taskId": "…",
+          "runId": "…",
+          "file": "01-invoice-parser.png",
+          "title": "Invoice parser",
+          "caption": "Parsed totals are shown after confirmation.",
+          "path": "/evidence/…/01-invoice-parser.png"
+        }
+      ],
+      "screenshotPaths": ["/evidence/…/01-invoice-parser.png"]
+    },
+    "tests": [
       {
-        "taskId": "0193a4c5-5e6f-7a71-8b83-9c0d1e2f3a44",
-        "title": "Update the change log",
-        "origin": "autonomy",
-        "status": "Blocked",
-        "runId": "0193a4d6-6f70-7b82-9c94-0d1e2f3a4b55",
-        "runStatus": "Failed",
-        "attempt": 3,
-        "commitSha": null,
-        "branch": "atrium/0193a4c5",
-        "verifyExitCode": 1,
-        "costUsd": "0.48",
-        "startedAt": "2026-12-07T01:10:00Z",
-        "endedAt": "2026-12-07T01:24:00Z"
+        "taskId": "…",
+        "runId": "…",
+        "command": "dotnet test AgentAtrium.slnx",
+        "exitCode": "0",
+        "durationMs": "1500",
+        "status": "passed"
       }
     ],
-    "inReview": [],
-    "inFlightAtReport": []
-  },
-  "proposals": {
-    "allowed": true,
-    "suppressionReason": null,
-    "suppressionDetail": null,
-    "maxProposals": 3,
-    "generated": 2,
-    "droppedByMax": 0,
-    "droppedByOpenCap": 0,
-    "passCostUsd": "0.08",
-    "items": [
-      {
-        "id": "0193a5e2-1f5d-7b3e-8a1c-4d2f6e9b0c11",
-        "ordinal": 1,
-        "title": "Fix flaky queue test",
-        "description": "Stabilise the retry backoff assertion.",
-        "acceptanceCriteria": "The test passes 20 consecutive runs on CI.",
-        "rationale": "The last three sessions logged the same flaky failure.",
-        "priority": 2,
-        "role": "Programmer",
-        "estimatedBudgetUsd": "1.00",
-        "state": "Proposed",
-        "taskId": null,
-        "createdAt": "2026-12-07T02:00:00Z"
-      },
-      {
-        "id": "0193a5e3-2a6b-7c4d-9e0f-3b5c7d9e1f22",
-        "ordinal": 2,
-        "title": "Add a retry budget metric",
-        "description": "Expose the retry count and backoff spend on the run page.",
-        "acceptanceCriteria": "The run page shows the retry count and backoff spend from persisted rows.",
-        "rationale": "Retry spend is currently only visible in the run log.",
-        "priority": 3,
-        "role": "Programmer",
-        "estimatedBudgetUsd": "1.50",
-        "state": "Proposed",
-        "taskId": null,
-        "createdAt": "2026-12-07T02:00:00Z"
-      }
-    ]
-  },
-  "decisionsRequired": [
-    {
-      "kind": "proposal.approve",
-      "targetId": "0193a5e2-1f5d-7b3e-8a1c-4d2f6e9b0c11",
-      "title": "Fix flaky queue test",
-      "url": "/autonomy/sessions/0193a5e0-9b7a-7c2d-8f41-1a6e3d5c7b22"
-    },
-    {
-      "kind": "proposal.approve",
-      "targetId": "0193a5e3-2a6b-7c4d-9e0f-3b5c7d9e1f22",
-      "title": "Add a retry budget metric",
-      "url": "/autonomy/sessions/0193a5e0-9b7a-7c2d-8f41-1a6e3d5c7b22"
-    }
-  ],
-  "decisions": [],
-  "warnings": [],
-  "links": {
-    "board": "/",
-    "schedule": "/autonomy/0193a5d1-4e6f-7a2b-8c3d-5e7f9a1b2c44",
-    "session": "/autonomy/sessions/0193a5e0-9b7a-7c2d-8f41-1a6e3d5c7b22",
-    "report": "/api/autonomy/sessions/0193a5e0-9b7a-7c2d-8f41-1a6e3d5c7b22/report"
-  },
-  "metrics": {
-    "wallClockSeconds": 3596,
-    "runsStarted": 3,
-    "runsSucceeded": 2,
-    "runsFailed": 1,
-    "runsTimedOut": 0,
-    "tokens": 48210,
-    "costUsd": "1.50"
+    "risk": "low",
+    "recommendedDecision": "approve",
+    "generatedAt": "2026-12-06T12:00:00.0000000+00:00"
   }
 }
 ```
+
+### 11.3 Field contract
+
+| Field | Source |
+|---|---|
+| `window.start` / `window.end` | Session `StartedAt`/`ScheduledFor`, then `EndedAt`, the durable `EndsAt` or the next schedule occurrence |
+| `schedule` | The session's schedule and occurrence. For a manual session the schedule id, name, recurrence, cadence, timezone, start and end are `missing`; `occurrenceKey` and `scheduledFor` always come from the session |
+| `proposalCount` | Number of persisted proposals for the session |
+| `completedTasks` | Tasks with status `Done`, ordered by creation time and id |
+| `blockedTasks` | Tasks with status `Blocked`, ordered the same way |
+| task `runId` | The latest run (attempt, start, id) of that task |
+| task `branch` / `commit` / `verify…` | That run's persisted columns |
+| task `review` | The latest `review/v1` approval of that run |
+| report `review` | Worst verdict across task reviews (`error` > `reject` > `approve`) |
+| `evidence` | Screenshots in the server evidence store for the completed/blocked runs |
+| `tests` | One entry per completed/blocked run with a recorded verify command |
+| `risk` | Derived: `high` for a blocked task or rejected/errored review, `medium` for missing branch/commit/verify/reviewer/evidence data, `low` when complete, `unknown` when there are no completed or blocked tasks |
+| `recommendedDecision` | `approve` for low, `review` for medium, `reject` for high, `hold` for unknown |
+
+### 11.4 Missing data
+
+A value that was not recorded is always the literal string `missing`. This applies to task run
+fields, reviewer verdicts and summaries, schedule fields, window bounds, evidence paths and test
+results. The report never fills a gap with a guessed branch, commit, exit code, reviewer verdict or
+screenshot. Empty collections are explicit empty arrays, and `evidence.status` is `present` only
+when at least one screenshot was read.
+
+### 11.5 HTTP surface
+
+Both routes are on the existing local/LAN control surface; they have no authentication and must not
+be published publicly before the M5 auth boundary.
+
+| Route | Result |
+|---|---|
+| `GET /api/autonomy/sessions/{id}/report` | Persisted report (200), or generates idempotently when the window has ended (200) |
+| `POST /api/autonomy/sessions/{id}/report/regenerate` | New on-demand version (200) |
+| Unknown session | 404 `session_not_found` |
+| Window not ended and no on-demand report | 409 `report_not_ready` |
+| Stored row is not a valid v1 payload for its session | 409 `report_invalid` |
+| Repeated version race | 409 `conflict` |
+
+### 11.6 Build and test
+
+The report service, the end-of-window sweep and the HTTP surface are covered by
+`AutonomyReportServiceTests` and `AutonomyReportApiTests`; the schema columns, the unique version
+index and the pre-existing-row renumbering are covered by `AutonomySchemaTests`. See
+`docs/TESTING.md` for the feature-to-test rows.
 
 ## 12. Safety rules
 
@@ -1622,8 +1425,8 @@ These are invariants, not guidelines. Each has an enforcement point and a negati
 | Proposal approval race | Two approves / approve+reject | Unique task link and state CAS; same approve returns the same task; opposite decision is `409`. | One proposal, one task, one decision. |
 | Proposal pass malformed or timed out | Parser/limit | Warning `proposal_pass_failed`; no proposals; session still completes. | Report warning, cost recorded. |
 | Max open proposals reached | Count before insert | Drop extras, count `droppedByOpenCap`, report. | Report. |
-| Report generation fails | Builder exception | `ReportError` set; session terminal; API `500 report_failed`; no fake report. | Session row + error. |
-| Report too large | Size cap | Truncate arrays as §11.5; counters and scalars kept; `report_truncated` warning. | Report. |
+| Report generation fails | Store or evidence read throws | The request reports the failure; no partial row is written and no fake report is served. | Logs; no report row. |
+| Stored report does not match its session | Payload validation | `409 report_invalid`; an explicit regeneration writes the next valid version. | Report row + API error. |
 | Schedule deleted/cancelled with an active session | API/state guard | `409 schedule_busy` unless `stop=true`; stopping the session first is explicit. | Decision. |
 | Migration on existing data | Migration | Nullable columns and new tables only; no rewrite; existing tasks/runs unaffected. | `AutonomySchemaMigrationTests`. |
 
@@ -1645,7 +1448,7 @@ later, optional fourth layer; the existing suite does not require a browser for 
 | **R-08** | Human review mode required with the exact blocking message; autonomy-linked runs never auto-merge | `AutonomyPolicyTests` + `ReviewPolicyGateTests` — D-4 message constant; Autonomous mode refuses create/enable/run; autonomy-linked run blocks | `AutonomySchedulerTests` — 409 on enable; occurrence `Skipped`; mode flip mid-session stops; `ReviewDecisionServiceTests` — autonomy-linked run in Autonomous mode is blocked, not merged | `AutonomyPageRenderingTests` — exact message in list/form/detail/report; Save disabled; `role="alert"`; no request sent |
 | **R-09** | Proposals only when the human queue is empty | `AutonomyProposalGateTests` — matrix of `Ready` (including backoff), `Running`, `Review`, `Blocked`, `Backlog`, autonomy-origin, mixed | `AutonomySessionPipelineTests` — human work → no proposal pass, `human_queue_not_empty`; empty → proposals; snapshot counts recorded | `AutonomySessionReportTests` — suppressed state with counts, no Approve buttons; “Proposals suppressed…” text |
 | **R-10** | Proposal creation, cap, approve/reject, task links (`AutonomySessionId`, `AutonomyProposalId`, `AutonomyScope`) | `AutonomyProposalParserTests` — 0/1/max/over-max, duplicate titles, invalid role/priority/length, malformed output; `AutonomyProposalServiceTests` — approve edits, reject feedback, idempotency, conflict | `AutonomyProposalStoreTests` — task + proposal state + decision in one transaction; unique task link; `TaskItem` links persisted; task claimable through the real queue; delegated children inherit the links | `AutonomySessionReportTests` — proposal card, approve dialog, error, link to the created task; board shows the new task |
-| **R-11** | `autonomy-report/v1` schema, determinism, ordering, size | `AutonomyReportBuilderTests` — schema const, every required field, null vs empty, deterministic bytes, money strings, UTC timestamps, sort order, truncation, `ReportError` path | `AutonomyReportStoreTests` — persist/reload identical, immutable, one report per session, report after `Stopped`/`Skipped`, no overwrite | `AutonomySessionReportTests` — every section renders; JSON download has `schema`; missing report shows “no report yet” |
+| **R-11** | `autonomy-report/v1` schema, determinism, ordering | `AutonomyReportServiceTests.SeededSession_ProducesTheExactSchemaAndPersistsIt` / `ContentHash_IgnoresGeneratedTimeAndChangesWithInputs` | `AutonomyReportServiceTests.WindowEndGeneration_IsIdempotentAndRegenerationCreatesNewVersions` / `OnDemandVersion_DoesNotSuppressTheWindowEndVersion` / `SessionWithOnlyTheDurableWindowEnd_IsReportedAtWindowEnd` — persisted versions, stable hash, ordering | `AutonomyReportApiTests` — persisted payload with 200/404/409 and regeneration |
 | **R-12** | API contract and typed errors | `AutonomyApiContractTests` — DTO validation, error mapping, actor rules, idempotency keys | `AutonomyApiTests` — CRUD, preview, enable/pause/resume/cancel, sessions, stop, report, proposals, 400/404/409, human-only, no auth (local/LAN) | `AutonomyPageRenderingTests` — handlers call the API; a failed save shows the exact error and re-reads the row |
 | **R-13** | UI surfaces, accessibility, no optimistic state, responsive layout | `AutonomyUiStateTests` — loading/double-click/no optimistic state; focus and aria helpers | `AutonomyPageTests` — navigation entry, empty state, schedule form, occurrence table, report, decision history, blocking banner | `AutonomyUiFlowTests` — create → preview → enable → stop → approve/reject through the renderer; rendered text/classes at 1024/1280/1440 |
 | **R-14** | Budgets: session cap, project/daily gates, zero, negative, decimal, overshoot, proposal spend in the hard stops | `AutonomyBudgetCalculatorTests` — min cap, equality, zero, negative, decimal, proposal cost, overshoot, missing limits | `AutonomySupervisorBudgetTests` — cap stops claims; project/daily gates include `ProposalSpendUsd`; spend from terminal runs; no cost double-count | `AutonomyScheduleFormTests` + `AutonomySessionReportTests` — cap validation and rendered spend/cap; `BudgetCap` reason |

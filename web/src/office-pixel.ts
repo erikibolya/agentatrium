@@ -2,7 +2,11 @@ import { Application, Assets, Container, Graphics, Rectangle, Sprite, Text, Text
 import {
   DESIGN_HEIGHT,
   DESIGN_WIDTH,
+  DESK_COLUMNS,
+  DESK_GAP,
   DESK_HEIGHT,
+  DESK_ROW_STEP,
+  DESK_TOP,
   DESK_WIDTH,
   SELECTION_RING,
   approvalCounterText,
@@ -11,7 +15,6 @@ import {
   bubbleRectAt,
   characterRectAt,
   chipRectAt,
-  deskLayout,
   deskSeatAt,
   fitScale,
   hitTest as geometryHitTest,
@@ -840,6 +843,31 @@ function idleClock(current: Session, plan: IdlePlan): number {
   return current.reduceMotion
     ? plan.epochMilliseconds + plan.slotSeconds * 500
     : Date.now();
+}
+
+function deskLayout(count: number): DeskLayout {
+  if (count <= 0) {
+    return { x: 0, y: 0, columns: 0, rows: 0 };
+  }
+
+  const columns = Math.min(DESK_COLUMNS, count);
+  const rows = Math.ceil(count / columns);
+  const totalWidth = columns * DESK_WIDTH + (columns - 1) * DESK_GAP;
+  return {
+    x: (DESIGN_WIDTH - totalWidth) / 2,
+    y: DESK_TOP,
+    columns,
+    rows
+  };
+}
+
+function deskPosition(layout: DeskLayout, seat: number): { x: number; y: number } {
+  const row = Math.floor(seat / layout.columns);
+  const column = seat % layout.columns;
+  return {
+    x: layout.x + column * (DESK_WIDTH + DESK_GAP),
+    y: layout.y + row * DESK_ROW_STEP
+  };
 }
 
 function desksOf(state: OfficeState): OfficeDesk[] {
