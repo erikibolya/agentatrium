@@ -27,8 +27,10 @@ Companion decision: `docs/MEETING.md`.
 ### 0.1 Superseded pose text — the one pose contract
 
 Two documents still describe the old poses. So the implementer has a single pose source, the lines
-below are superseded by section 3 and updated in the same change. No other sentence in those files
-changes, and nothing else in them is re-opened.
+below are superseded by section 3. **This documentation pass changes only this file; the
+implementation pass updates the two source documents in the same change as the code.** Until then
+`docs/OFFICE.md` and `docs/OFFICE_V2_SPEC.md` still read the old text below. No other sentence in
+those files changes, and nothing else in them is re-opened.
 
 | File | Current text (verbatim fragment) | Replaced by |
 |---|---|---|
@@ -158,7 +160,7 @@ not used.
 
 | Element | Source | Placement and scale | Animates |
 |---|---|---|---|
-| Corridor door | `door_office` → `door.png` (32 × 48 at 1×, drawn 2×) | `(1176, 16)`; 64 × 96 in the top wall, between the sign and the clock. | No |
+| Corridor door | `door_office` → `door.png` (32 × 48 at 1×, drawn 2×) | `(1176, 16)`; 64 × 96 in the top wall, between the third window (`960…1056`) and the clock (`1300…1356`). | No |
 
 The floor is open plan: the room thresholds stay floor zoning lines, and no free-standing door is
 placed on them. The pack `door_office` sprite is used once, in the only real wall. Doors are
@@ -191,8 +193,12 @@ table is used by idle life only and never represents a task.
 ### 2.8 Machines
 
 The still sprite and its animation strip share the same frame size, so a strip replaces the still
-at the same top-left with no jump. Frame 0 of every strip is pixel-identical to its still sprite
-(section 4.2), so an untriggered machine and a reduced-motion machine look the same.
+at the same top-left with no jump. An untriggered machine and a reduced-motion machine draw the
+still sprite. Frame 0 is pixel-identical (decoded RGBA) to the still for `monitor_typing`,
+`monitor_dual_work` and `server_rack_blink`; `coffee_machine_brew`, `water_cooler_bubbles` and
+`copier_print` differ from their still in 5, 12 and 11 pixels, which are the first steam, bubble,
+paper and slot-indicator pixels (section 4.2). Starting or stopping those three adds only that local
+motion, never a size or placement change.
 
 | Element | Pack sprite → runtime file | Placement | Size drawn | Animates |
 |---|---|---|---|---|
@@ -217,8 +223,8 @@ section 2.12 for the checks):
 One kit per desk, placed relative to the desk origin `(x, y)`. The desk is 96 × 64 at 2×, so the
 kit is deliberately small: the monitor occupies the back band (`y + 2…34`) and the rest sits in
 the front band (`y + 34…66`), where the plaque card (`y + 64…100`) covers the bottom few pixels of
-the keyboard and mug. Draw order per desk: character → desk → monitor → keyboard → mouse pad →
-papers → mug → plaque → chip → selection ring.
+the keyboard and mug. Draw order per desk: pod shadow strip → chair at `(x + 134, y − 22)` →
+character → desk → monitor → keyboard → mouse pad → papers → mug → plaque → chip → selection ring.
 
 | Prop | Pack sprite → runtime file | Placement | Scale | Size | Animates |
 |---|---|---|---|---|---|
@@ -272,7 +278,8 @@ into floor space that is already empty:
   every idle activity footprint (section 3.4);
 - the server rack (`1000, 152`) stands on the recreation back wall right of the table-tennis table
   and left of the plant, above every table-tennis footprint (which starts at `y = 324`);
-- the desk monitor and four small props sit inside the existing 96 × 64 desk.
+- the desk monitor and four small props sit within the existing 96 × 64 desk's pod, with the
+  documented 4 px keyboard and 2 px mug spill covered by the plaque.
 
 The two new machines are placed from the idle envelope, not by eye. The character is a 64 × 96
 sprite anchored at its feet and the activity tag is a 92 × 14 strip above its head; a coffee
@@ -288,11 +295,15 @@ inside that envelope for most seeds. The chosen rects and their clearances:
 
 Invariants for the implementer:
 
-1. No new still sprite overlaps another still sprite's footprint (touching edges are allowed). The
-   declared depth overlaps are only: the desk over the seated character's lower body, an idle
-   character (and its tag) in front of the machine it uses, and the plaque card over the bottom
-   pixels of the desk's keyboard and mug. A character may never sit inside a machine it is not
-   using, and no tag may cover a plaque, a chip or another desk's row.
+1. Apart from the declared depth overlaps, no new still sprite overlaps another still sprite's
+   footprint (touching edges are allowed). The declared depth overlaps are: the chair under the desk
+   and behind the seated character; the desk over the seated character's lower body and over the
+   chair's lower half; the monitor, keyboard, mouse pad, papers and mug over the desk top; an idle
+   character (and its tag) in front of the machine or furniture it uses; and the plaque card over
+   the bottom pixels of the keyboard and mug. The committed furniture overlaps in section 6.4 are
+   carried over unchanged; this pass adds none. A new element may never sit inside an idle
+   character's footprint; the committed idle/furniture overlaps are exactly the allowlist in section
+   6.4 and this pass changes none of them. No tag may cover a plaque, a chip or another desk's row.
 2. Every prop stays inside its own 300 px pod and never enters a neighbouring pod, a plaque's name,
    role or chip. Within the pod, the desk sprite's front edge is at `y + 64`; the keyboard's bottom
    4 px and the mug's bottom 2 px fall below it and are covered by the plaque card (chrome). That
@@ -452,10 +463,13 @@ them.
 | `waterCooler` | `WATER COOLER` | 11 `water-cooler` | `(470, 372)` | Cup in hand; the cooler bubbles while the agent is present |
 | `windowGaze` | `WINDOW` | 12 `window-gaze` | `(150, 300)` | Stands at the left window; static |
 
-Travel uses columns 13 `walk-a` and 14 `walk-b`, alternating per slot progress, for the first 12 %
-of the slot. The activity tag sits above the character; the desk keeps the plaque, the state chip
-and the dimmed monitor, and the lanyard badge travels with the character. The persisted label is
-always `Idle`; the activity tag is decorative and `aria-hidden`.
+Travel uses columns 13 `walk-a` and 14 `walk-b` for the first 12 % of the slot. The frame is
+selected by the slot index parity (`current.index % 2`), not by progress, so one slot walks on one
+frame for the whole 12 % walk-in; the committed behaviour is kept unchanged. The activity tag sits
+above the character at `(feet.x − 46, feet.y − 118)`; under reduced motion the character does not
+travel and the tag uses the desk-adjacent rect in section 4.3. The desk keeps the plaque, the state
+chip and the dimmed monitor, and the lanyard badge travels with the character. The persisted label
+is always `Idle`; the activity tag is decorative and `aria-hidden`.
 
 The spot in the table is the feet base. The existing stable jitter and the `flip` bit (hashed from
 `seed|agentId|face`) are kept unchanged; this contract does not re-derive, narrow or remove them.
@@ -467,7 +481,7 @@ not jittered at all — `idleSpot()` returns the seat directly.
 With a 64 × 96 sprite anchored at its feet `(0.5, 1)`, a jittered character's footprint is
 `[feet.x − 32, feet.x + 32] × [feet.y − 96, feet.y]`, and its activity tag (92 × 14 chrome, drawn
 above the head) is `[feet.x − 46, feet.x + 46] × [feet.y − 118, feet.y − 104]`. The unions over all
-seeds are the placement envelope every static element must respect:
+seeds are the placement envelope every static element this pass adds must respect:
 
 | Slot | Base feet | Jittered feet x | Sprite union | Tag union |
 |---|---|---|---|---|
@@ -479,11 +493,13 @@ seeds are the placement envelope every static element must respect:
 | `waterCooler` | `(470, 372)` | 454…550 | `422…582 × 264…384` | `408…596 × 242…280` |
 | `windowGaze` | `(150, 300)` | 134…230 | `102…262 × 192…312` | `88…276 × 170…208` |
 
-Every static element this pass adds is outside those unions, with the single allowed exception of
-the machine an activity uses: the coffee character stands in front of `coffee_machine`, the water
-character in front of `water_cooler`, and the fridge character in front of `fridge_office`. No
-character may overlap the copier, the server rack, a door, a desk or a plaque. Section 2.12 carries
-the numbers and section 6.4 makes them a test.
+Every static element this pass adds is outside those unions; there is no exception. The existing
+machine an activity uses is committed furniture and deliberately overlaps its own activity
+footprint: the coffee character stands in front of `coffee_machine`, the water character in front of
+`water_cooler`, and the fridge character in front of `fridge_office`. The other committed furniture
+overlaps are listed in section 6.4 and are carried over unchanged. No character may overlap the
+copier, the server rack, a door, a desk or a plaque. Section 2.12 carries the numbers and section
+6.4 makes the new-element fence a test.
 
 ### 3.5 Rules
 
@@ -523,8 +539,9 @@ frame    = floor(max(0, elapsedSeconds) * fps) mod sheet.frameCount
 - Loop phase is the canvas session's elapsed seconds: it starts at 0 when the session is created and
   keeps running across scene rebuilds, so a selection or snapshot update does not restart a strip
   mid-step. One-shot phases use elapsed since `StateChangedAt` (section 3.5).
-- `prefers-reduced-motion: reduce` is always frame 0; the scene listens for a change of the media
-  query and updates without a rebuild.
+- `prefers-reduced-motion: reduce` installs no strip and keeps the still sprite; section 4.2 explains
+  why frame 0 is not the resting image for three of the six strips. The scene listens for a change
+  of the media query and updates without a rebuild.
 - The ticker pauses while `document.visibilityState === "hidden"` and resumes with one immediate
   frame; no animation runs in a background tab.
 - No animation starts, stops or changes speed because of a click, hover or camera move.
@@ -538,6 +555,26 @@ native 6 fps (`animations` in `metadata/assets.json`) and all six run at **6 fps
 `frames` and `fps` per strip, and the asset test asserts `frames × frameWidth == png width` and
 `4 ≤ fps ≤ 8` (section 6.4).
 
+A strip is installed only while its trigger is active. Untriggered and reduced-motion draw the
+still sprite, never a strip frame. Frame 0 is pixel-identical (decoded RGBA) to the still for
+`monitor_typing`, `monitor_dual_work` and `server_rack_blink`; it is not identical for the three
+strips whose first animation step already contains the moving element. The exact per-pixel
+differences are:
+
+| Strip | Frame 0 vs still: differing RGBA pixels | Differing-pixel bbox `(x0, y0, x1, y1)`, half-open | What the difference is |
+|---|---|---|---|
+| `monitor_typing` | 0 | — | — |
+| `monitor_dual_work` | 0 | — | — |
+| `coffee_machine_brew` | 5 | `(4, 21, 11, 23)` | first steam/drip pixels above the cup; the still has none |
+| `water_cooler_bubbles` | 12 | `(6, 15, 11, 23)` | first bubble cluster in the bottle |
+| `copier_print` | 11 | `(5, 15, 24, 20)` | first sheet at the output slot and the slot's right indicator |
+| `server_rack_blink` | 0 | — | — |
+
+The comparison is over decoded RGBA pixel tuples. Do **not** use
+`ImageChops.difference(...).getbbox()` without `alpha_only=False`: the alpha masks match in all six
+pairs, so the default alpha-only bbox is `None` even where RGB differs. That is why the first
+attempt's "all six identical" claim was false. Section 5.1 makes the exact counts a build gate.
+
 | Id | Pack sheet → runtime file | Frame | Frames | FPS | Trigger (persisted state or visible idle activity) |
 |---|---|---|---|---|---|
 | `monitor-typing` | `animations/monitor_typing.png` → `monitor-typing.png` | 32 × 16 | 4 | 6 | That desk's persisted state is `Working` and its seeded monitor is single |
@@ -548,33 +585,35 @@ native 6 fps (`animations` in `metadata/assets.json`) and all six run at **6 fps
 | `server-blink` | `animations/server_rack_blink.png` → `server-blink.png` | 32 × 48 | 4 | 6 | At least one agent is in persisted `Working` or `Thinking`; otherwise the still rack |
 
 **Storyboard, frame by frame.** Each strip replaces its still at the same top-left and the same
-footprint, so the trigger never moves a sprite. Frame 0 of every sheet is pixel-identical to the
-still sprite (verified by diffing `sprites/<still>.png` against frame 0 of each `animations/*.png`;
-`bbox = None` for all six). That is what makes "stop" and "reduced motion" honest: they show the
-same pixels as the untriggered machine.
+footprint, so the trigger never moves a sprite. Because frame 0 already contains the first moving
+pixels in three strips, "stop" and "reduced motion" draw the still sprite, not frame 0: that is the
+resting image, and it is what the untriggered machine shows. The documented 5/12/11-pixel deltas
+above are the first steam, bubble, paper and slot-indicator pixels, not a size or placement change.
 
-- `monitor-typing` (32 × 16, 4 frames) — one screen holding a three-line text block. The three line
-  widths in native px are f0 5/7/4, f1 7/4/6, f2 4/6/8, f3 6/8/5, and f0 also has one lone pixel at
-  the right. The block re-flows one line per step; nothing scrolls smoothly and no glyph is a real
-  word. Not a cursor blink, and the text is abstract — never real output.
-- `monitor-dual-work` (48 × 16, 4 frames) — the same re-flowing three-line block on the left screen,
-  plus a full-height document panel on the right screen whose highlight band moves one cell per
-  frame while the panel body stays fixed. Both lit screens keep their 28 × 20 px rect
-  (section 3.2), so a tint or status bar never bleeds onto the bezel.
+- `monitor-typing` (32 × 16, 4 frames) — one screen holding an abstract text block: teal, pink and
+  amber runs change row and length one step per frame (two runs in f0 and f1, three in f2 and f3),
+  so the block reflows rather than scrolls. No glyph is a real word; this is not a cursor blink and
+  never shows real output. Frame 0 is the still.
+- `monitor-dual-work` (48 × 16, 4 frames) — the left screen repeats the same re-flowing text block;
+  the right screen holds a three-bar mini chart (native columns 27–34) whose bar heights and colours
+  change one step per frame. Both lit screens keep their 28 × 20 px rect (section 3.2), so a tint or
+  status bar never bleeds onto the bezel. Frame 0 is the still.
 - `coffee-brew` (16 × 32, 4 frames) — the machine body, panel and cup are identical in all four
-  frames; only the four native rows under the spout change, where a single steam pixel moves
-  between the spout and the cup (f0 is the settled frame with no steam). No scrolling column, no
-  glow.
-- `water-bubbles` (16 × 48, 4 frames) — the bottle, the taps and the base are identical; the bubble
-  pixels inside the bottle (native rows 14–23) and in the cup well (rows 30–35) move one step per
-  frame. No water level changes, so the machine never "empties".
-- `copier-print` (32 × 48, 4 frames) — the cabinet, the display and the tray are identical; a sheet
-  of paper steps out of the output slot: f0 no sheet, f1 a short sheet at the slot's left, f2 the
-  sheet extends across the slot, f3 the sheet is settled at the slot's right. The sheet never leaves
-  the 32 px frame and never covers the display.
+  frames; a five-pixel steam/drip cluster between the spout and the cup moves across the four
+  positions inside the native bbox `(3, 20, 12, 23)`. The still has no steam, which is the 5-pixel
+  frame-0 difference. No scrolling column, no glow.
+- `water-bubbles` (16 × 48, 4 frames) — the bottle outline, the taps and the cabinet are identical;
+  three bubble clusters in the bottle (native rows 13–22) step down one position per frame, and
+  frames 1 and 3 add one cup-well pixel at `(5, 33)`. No water level changes, so the machine never
+  "empties".
+- `copier-print` (32 × 48, 4 frames) — the cabinet body and the display are identical; a sheet steps
+  out of the output slot from native `x = 5…8` at rows 18–19 to `x = 17…20`, and from frame 1 a
+  settled stack appears at rows 26–27. The sheet never leaves the 32 px frame and never covers the
+  display.
 - `server-blink` (32 × 48, 4 frames) — the rack body, the doors and the vents are identical; the LED
   pairs beside the six unit rows change pattern each frame (a lit run in one bay moves to another
-  bay). No fan motion, no glow, no colour outside the sprite.
+  bay) inside the native bbox `(9, 11, 14, 38)`. No fan motion, no glow, no colour outside the
+  sprite. Frame 0 is the still.
 
 Trigger semantics:
 
@@ -593,13 +632,18 @@ Trigger semantics:
 
 `prefers-reduced-motion: reduce`:
 
-- every strip shows frame 0, which is pixel-identical to the still sprite (verified, section 4.2), so
-  a reduced-motion machine is indistinguishable from an untriggered one;
+- no strip is installed: each untriggered or reduced-motion machine draws its still sprite, so a
+  reduced-motion machine is indistinguishable from an untriggered one. Frame 0 is identical to the
+  still for `monitor_typing`, `monitor_dual_work` and `server_rack_blink`, and differs by the
+  documented 5/12/11 pixels for coffee, water and copier (section 4.2), which is why the still is
+  drawn instead of frame 0;
 - `Working` shows `working-a` only, no typing alternation;
 - the `Thinking` dots and the `WaitingForApproval` pulse are static;
 - `Done` and `Error` show their settled frame, no entry one-shot;
-- `Idle` agents stay at their desk in `idle-seated`, and the activity is shown by the floor tag
-  next to the plaque only — no travel, no walk frames;
+- `Idle` agents stay at their desk in `idle-seated`. The activity tag keeps its 92 × 14 paper strip
+  (2 px trim top, 7 px label) but moves to the desk-adjacent rect `(x + 8, y + 50)`, i.e.
+  `x + 8…x + 100 × y + 50…y + 64`, immediately above the plaque card and left of the desk; the
+  label is centred at `(x + 54, y + 57)`. There is no travel and there are no walk frames;
 - the selection ring is solid;
 - the clock, the plaque and the chip keep their persisted values.
 
@@ -615,15 +659,17 @@ meeting or an agent state, and the sidebar/mirror never show an activity as a st
 
 ### 4.5 Tests for the storyboard
 
-- `animationFrame` steps at exactly the sheet fps, wraps, freezes at frame 0 for reduced motion and
-  clamps an invalid fps into 4–8.
+- `animationFrame` steps at exactly the sheet fps, wraps, returns 0 when reduced motion is set and
+  clamps an invalid fps into 4–8; under reduced motion the scene keeps the still sprite instead of
+  installing the strip.
 - Each strip's manifest record matches its PNG width (`frames × frameWidth`), its fps is an integer
-  in 4–8, and frame 0 of each strip is pixel-identical to its still sprite (the importer asserts
-  this and fails the build otherwise).
+  in 4–8, and the importer asserts the exact frame-0-vs-still pixel counts from section 4.2:
+  0/0/5/12/11/0 for typing, dual, coffee, water, copier and server.
 - Monitor strips run only on `Working`; coffee/water only with a visible matching activity;
   copier only with `WaitingForApproval`; server only with `Working`/`Thinking`.
 - A state change turns a running strip back into the still sprite in the same render.
-- Reduced motion selects frame 0 for all six and leaves idle agents at the desk.
+- Reduced motion keeps the still sprite for all six and leaves idle agents at the desk with the
+  desk-adjacent activity tag.
 
 ## 5. Asset pipeline, provenance and manifest
 
@@ -648,8 +694,13 @@ Requirements:
    same manifest records, adds `offline` and `error` to the `characterCell` pose list, and adds an
    `animations` array with `frameWidth`, `frameHeight`, `frames` and `fps` for the six strips. For
    each strip it asserts `frames × frameWidth` equals the sheet width, `fps` is an integer in 4–8,
-   and frame 0 is pixel-identical to the still sprite (`ImageChops.difference(...).getbbox() is
-   None`); a mismatch aborts the run instead of writing a manifest.
+   and the exact count of decoded RGBA pixels that differ between frame 0 and the committed still
+   (`src/AgentAtrium.Web/wwwroot/office/<still>.png`, the 1× pack sprite): **0** for
+   `monitor_typing`, `monitor_dual_work` and `server_rack_blink`; **5** for `coffee_machine_brew`;
+   **12** for `water_cooler_bubbles`; **11** for `copier_print`. The check is a per-pixel
+   tuple/byte comparison, not `ImageChops.difference(...).getbbox()` (the alpha masks match, so its
+   default alpha-only bbox is `None` for all six). A mismatch aborts the run instead of writing a
+   manifest.
 2. `web/tools/generate-office-assets.py` gains `--characters-only`, the two new pose branches and
    the 17-pose list. With the flag it writes only `characters.png` — no manifest, no other sprite.
    Without the flag it keeps its current full legacy v1 behaviour; that run is not used for the v2
@@ -732,8 +783,9 @@ code, the seeder or the snapshot to produce a screenshot.
 6. **Animation is stepped.** Two captures 250 ms apart at the 2× step differ in the monitor contents
    (no interpolation, no 60 fps shimmer); the coffee/water machines move only while an idle
    character is visibly there.
-7. **Reduced motion.** With the media emulation set to `reduce`, all six strips freeze on frame 0,
-   idle agents stay at their desks and the ring is solid; the chip and plaque still read.
+7. **Reduced motion.** With the media emulation set to `reduce`, no strip runs: each machine draws
+   its still sprite, idle agents stay at their desks with the desk-adjacent activity tag, and the
+   ring is solid; the chip and plaque still read.
 8. **Honesty.** No invented task, run, meeting, greeting, count or activity text anywhere on the
    canvas; the meeting room still says `MEETING · DECORATION` and has no agent.
 
@@ -746,12 +798,39 @@ The remake is not done until these exist and pass:
   columns × 3 rows; each strip is `frameWidth × frames` wide; every fps is 4–8.
 - `web/test/office-animation.test.mjs` — the stepped clock at 4–8 fps, wrap, reduced motion and
   invalid-fps clamping.
-- `web/test/office-geometry.test.mjs` (extended) — the **envelope fence**: for every static rect in
-  the scene (furniture, machines, door, windows, clock) and each of the six idle footprints in
-  section 3.4, the test asserts no intersection, with the documented exceptions (the activity's own
-  machine). It also asserts the two new placements literally: the copier is `484…548 × 144…240` and
-  the server rack `1000…1064 × 152…248`. The old `(690, 300)` copier must fail this test, so the
-  regression cannot come back.
+- `web/test/office-geometry.test.mjs` (extended) — the **new-element envelope fence**. It builds the
+  seven idle character/tag unions from section 3.4 and asserts that each static rect **this pass
+  adds** is disjoint from all of them: the door `1176…1240 × 16…112`, the copier
+  `484…548 × 144…240`, the server rack `1000…1064 × 152…248`, and each desk's prop union
+  `x + 102…x + 198 × y + 2…y + 68` (monitor, keyboard, mouse pad, papers and mug; the plaque covers
+  the bottom 4 px of the keyboard and 2 px of the mug). There are no exceptions: none of these new
+  rects is a machine an activity uses. It also asserts the two new placements literally: the copier
+  is `484…548 × 144…240` and the server rack `1000…1064 × 152…248`. The old `(690, 300)` copier
+  (`690…754 × 300…396`) intersects the coffee character (`572…732 × 264…384`) and must fail this
+  test, so the regression cannot come back.
+
+Existing committed furniture is deliberately outside that zero-intersection set. The six activity
+spots sit on or at it, so a fence that requires every static rect to clear every idle footprint
+fails on the committed scene and must not be written. These are the committed overlaps, in design
+px; this pass changes none of them:
+
+| Existing element | Rect | Idle footprints whose union it overlaps |
+|---|---|---|
+| Bookshelf | `40…104 × 140…236` | windowGaze char, windowGaze tag |
+| Sofa | `180…308 × 280…344` | lounge char, lounge tag, windowGaze char |
+| Coffee table | `235…299 × 356…420` | lounge char |
+| Lounge plant | `350…414 × 250…346` | lounge char, lounge tag, waterCooler tag |
+| Vending machine | `416…480 × 150…246` | waterCooler tag |
+| Water cooler | `456…488 × 258…354` | waterCooler char, waterCooler tag |
+| Counter | `492…588 × 268…332` | coffee char, coffee tag, waterCooler char, waterCooler tag |
+| Coffee machine | `690…722 × 216…280` | coffee char, coffee tag |
+| Fridge | `760…824 × 152…248` | fridge tag |
+| Table-tennis table | `880…1008 × 250…346` | fridge char, fridge tag, tableTennis left char, tableTennis left tag, tableTennis right tag |
+| Recreation plant | `1080…1144 × 290…386` | tableTennis right tag |
+
+If the geometry test also checks the committed scene, it must assert exactly this allowlist, not
+zero intersections; the required gate is the new-element fence above.
+
 - `web/test/office-state.test.mjs` (or the C# pose-map tests) — the seven distinct columns, the two
   new poses, the unknown-state fallback and the six activity columns.
 - `OfficeAssetManifestTests` — pack credit, version, every composed file, characters 544 × 144.
@@ -767,8 +846,9 @@ The remake is not done until these exist and pass:
 - [ ] The chibi sheet is the chosen character system and the seven states use seven distinct
       columns, with `offline` and `error` added.
 - [ ] Every environment row in section 2 exists on the floor with the named source and placement.
-- [ ] The six strips exist with the documented sheet, frame count, 4–8 fps and trigger, and freeze
-      on frame 0 under reduced motion.
+- [ ] The six strips exist with the documented sheet, frame count, 4–8 fps and trigger, and reduced
+      motion keeps the still sprite (the documented 0/5/12/11 frame-0 deltas are not presented as
+      identical).
 - [ ] The Fit 1440 × 810 screenshot and the 2× detail crop are captured from the running app and
       pass the section 6.3 checklist.
 - [ ] The manifest, `docs/OFFICE_ASSETS.md`, the character sheet and the asset tests agree.
