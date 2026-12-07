@@ -474,6 +474,37 @@ public sealed class SupervisorLoop(
     }
 
     /// <summary>
+    /// Evaluates the claimed task's own hard cap against its persisted terminal-run spend. The
+    /// task snapshot in the claim is not enough: a concurrent attempt may already have written
+    /// cost, so the spend and the limit are re-read inside the supervisor's context.
+    /// </summary>
+    private async Task<LoopBudgetDecision> EvaluateClaimedTaskBudgetAsync(
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var limit = await db.TaskItems
+            .AsNoTracking()
+            .Where(task => task.Id == claim.TaskId)
+            .Select(task => task.BudgetUsd)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        if (limit is null)
+        {
+            return LoopBudgetDecision.None;
+        }
+
+        var spent = await db.Runs
+            .AsNoTracking()
+            .Where(run => run.TaskId == claim.TaskId
+                && TerminalRunStatuses.Contains(run.Status))
+            .SumAsync(run => run.CostUsd, cancellationToken);
+
+        return LoopBudgetCalculator.EvaluateTask(spent, limit);
+    }
+
+    /// <summary>
     /// Persists one stop decision with the supervisor actor. A conditional-update loss means a
     /// human changed the row first; their state wins and the tick returns
     /// <see cref="LoopOutcome.Idle"/> instead of overwriting it.
@@ -514,6 +545,27 @@ public sealed class SupervisorLoop(
         CancellationToken cancellationToken)
     {
         var workerId = options.Value.WorkerId;
+
+        // The project and daily gates ran before the claim. The per-task cap is evaluated here,
+        // against the task's persisted terminal-run spend, before any run row or OpenCode session
+        // exists. Reaching it blocks the task instead of starting work that could only overspend.
+        var taskBudget = await EvaluateClaimedTaskBudgetAsync(claim, cancellationToken);
+        if (taskBudget.Exhausted)
+        {
+            logger.LogWarning(
+                "Supervisor {WorkerId} claimed task {TaskId} ({Title}) but its budget is exhausted; blocking it instead of starting a run: {Detail}",
+                workerId,
+                work.TaskId,
+                work.Title,
+                taskBudget.Detail);
+
+            var budgetOutcome = RunOutcome.NotStarted(
+                RunFailureReason.BudgetExhausted,
+                taskBudget.Detail);
+            var blocked = await lifecycle.ApplyAsync(budgetOutcome, claim, cancellationToken);
+            return LoopOutcome.RanTask(work, budgetOutcome, blocked);
+        }
+
         logger.LogInformation(
             "Supervisor {WorkerId} claimed task {TaskId} ({Title}), attempt {Attempt}; starting the run pipeline.",
             workerId,
@@ -528,6 +580,19 @@ public sealed class SupervisorLoop(
         {
             var runOutcome = await executor.ExecuteAsync(claim, cancellationToken);
             var lifecycleResult = await lifecycle.ApplyAsync(runOutcome, claim, cancellationToken);
+
+            // A budget stop is terminal for the loop as well: the partial cost is now persisted,
+            // and the next tick would only re-derive the same exhausted gate. Persist the stop with
+            // the calculator detail (which names the spend and limit) deterministically here.
+            if (lifecycleResult.Action == RunLifecycleAction.Blocked &&
+                lifecycleResult.StopReason == TaskStopReason.BudgetExhausted)
+            {
+                await StopAsync(
+                    claim.ProjectId,
+                    new StopDecision(LoopStopReason.BudgetExhausted, lifecycleResult.Detail),
+                    time.GetUtcNow(),
+                    cancellationToken);
+            }
 
             // The temporary auto-complete policy is the only path that skips the reviewer. In the
             // normal gate the lifecycle leaves the task in Review and the reviewer runs here, in

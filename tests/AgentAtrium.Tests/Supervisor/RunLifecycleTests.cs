@@ -680,6 +680,79 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
+    public async Task Apply_MidRunBudgetExhausted_BlocksWithoutRetryingAndKeepsThePartialCost()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistFailedRunAsync(
+            graph,
+            claim,
+            RunStatus.Failed,
+            RunFailureReason.BudgetExhausted,
+            cost: 1.25m,
+            feedback: "The task budget of $1.25 is exhausted: $1.25 spent by terminal runs.");
+        var lifecycle = CreateLifecycle();
+
+        var result = await lifecycle.ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.Blocked, result.Action);
+        Assert.Equal(TaskStopReason.BudgetExhausted, result.StopReason);
+        Assert.Equal(WorkItemStatus.Blocked, result.ToStatus);
+        Assert.True(result.AgentUpdated);
+        Assert.Equal(1.25m, result.CostAddedUsd);
+        Assert.Contains("not retried because a retry would keep spending", result.Detail, StringComparison.Ordinal);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.BudgetExhausted, task.StopReason);
+        Assert.Contains("$1.25", task.StopDetail, StringComparison.Ordinal);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Error, agent.State);
+        Assert.Null(agent.CurrentTask);
+        Assert.Equal(SeedCost + 1.25m, agent.CostToday);
+
+        var transition = Assert.Single(await ReadEventsAsync(run.Id), row => row.Type == RunLifecycle.TransitionedEventType);
+        using var payload = JsonDocument.Parse(transition.PayloadJson);
+        Assert.Equal("Running", payload.RootElement.GetProperty("from").GetString());
+        Assert.Equal("Blocked", payload.RootElement.GetProperty("to").GetString());
+        Assert.Equal("BudgetExhausted", payload.RootElement.GetProperty("stopReason").GetString());
+        Assert.Equal("BudgetExhausted", payload.RootElement.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task Apply_RunLessBudgetExhausted_BlocksTheClaimedTaskWithoutARunOrRetry()
+    {
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var lifecycle = CreateLifecycle();
+        var outcome = RunOutcome.NotStarted(
+            RunFailureReason.BudgetExhausted,
+            "The task budget of $2.00 is exhausted: $2.00 spent by terminal runs.");
+
+        var result = await lifecycle.ApplyAsync(outcome, claim);
+
+        Assert.Equal(RunLifecycleAction.Blocked, result.Action);
+        Assert.Equal(TaskStopReason.BudgetExhausted, result.StopReason);
+        Assert.Null(result.RunId);
+        Assert.False(result.AgentUpdated);
+        Assert.Equal(0m, result.CostAddedUsd);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.BudgetExhausted, task.StopReason);
+        Assert.Contains("The task budget of $2.00 is exhausted", task.StopDetail, StringComparison.Ordinal);
+        Assert.Null(task.LeaseOwner);
+        Assert.Null(task.LeaseUntil);
+
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.Runs.AnyAsync(row => row.TaskId == graph.Task.Id));
+    }
+
+
+    [Fact]
     public async Task Apply_FailureAtMaxAttempts_BlocksWithTheMappedReasonAndSetsAgentError()
     {
         var graph = await SeedGraphAsync(maxAttempts: 1);

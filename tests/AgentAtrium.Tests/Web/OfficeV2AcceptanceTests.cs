@@ -467,6 +467,7 @@ public sealed class OfficeV2LiveDeskAcceptanceTests
             Guid projectId,
             string message,
             IReadOnlyList<IntakeAttachment> attachments,
+            decimal? budgetUsd = null,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(IntakeResult.Created(Guid.NewGuid()));
     }

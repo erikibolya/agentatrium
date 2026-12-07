@@ -1632,6 +1632,172 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Equal(RunStatus.Succeeded, stored.Run.Status);
     }
 
+    [Theory]
+    [InlineData("task")]
+    [InlineData("project")]
+    [InlineData("daily")]
+    public async Task Execute_RunCrossingABudget_InterruptsOnceAndFailsWithThePartialCost(string scope)
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Hang);
+        var seeded = await SeedAsync(
+            repo,
+            claimed: false,
+            task: task =>
+            {
+                if (scope == "task")
+                {
+                    task.BudgetUsd = 0m;
+                }
+            },
+            configureProject: project =>
+            {
+                switch (scope)
+                {
+                    case "project":
+                        project.BudgetUsd = 0m;
+                        break;
+                    case "daily":
+                        project.BudgetUsd = 100m;
+                        project.DailyBudgetUsd = 0m;
+                        break;
+                    default:
+                        project.BudgetUsd = 100m;
+                        break;
+                }
+            });
+
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var claim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(claim);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue,
+            settings: Settings(leaseSeconds: 1));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim!, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.BudgetExhausted, outcome.FailureReason);
+        Assert.Contains("budget", outcome.Feedback, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("$0.01", outcome.Feedback, StringComparison.Ordinal);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(RunStatus.Failed, stored.Run.Status);
+        Assert.Equal(RunFailureReason.BudgetExhausted.ToString(), stored.Run.FailureReason);
+        Assert.Equal(0.01m, stored.Run.CostUsd);
+        Assert.Contains("run.failed", stored.Events);
+        Assert.Contains("session.interrupt", stored.Events);
+        Assert.Equal(1, InterruptRequests(server));
+
+        var expectedBudget = scope switch
+        {
+            "task" => "task budget",
+            "project" => "project budget",
+            _ => "daily budget"
+        };
+        Assert.Contains(expectedBudget, stored.Run.Feedback, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Execute_ThroughTheSupervisorLoop_MidRunBudgetStopPersistsRunTaskAgentAndLoop()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Hang);
+        var seeded = await SeedAsync(
+            repo,
+            claimed: false,
+            task: task => task.BudgetUsd = 0.01m,
+            configureProject: project => project.BudgetUsd = 100m);
+
+        var now = DateTimeOffset.UtcNow;
+        await using (var db = Database.CreateDbContext())
+        {
+            db.ProjectLoops.Add(new ProjectLoop
+            {
+                ProjectId = seeded.Project.Id,
+                Status = LoopStatus.Running,
+                StartedAt = now.AddHours(-1),
+                DeadlineAt = now.AddHours(1),
+                UpdatedAt = now.AddMinutes(-1),
+                UpdatedBy = ProjectLoopActors.Human
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var factory = Database.CreateFactory();
+        var settings = Settings(leaseSeconds: 1);
+        var queue = new DapperTaskQueue(factory);
+        var claim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            settings.WorkerId,
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(claim);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue,
+            settings: settings);
+        var lifecycle = CreateLifecycle();
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(seeded.Task.Id, seeded.Project.Id, seeded.Task.Title, claim)
+        };
+        var state = new SupervisorState(TimeProvider.System);
+        var loop = new SupervisorLoop(
+            factory,
+            new ProjectLoopStore(factory, TimeProvider.System),
+            queue,
+            source,
+            executor,
+            lifecycle,
+            new NoOpReviewGate(),
+            state,
+            Options.Create(settings),
+            TimeProvider.System,
+            NullLogger<SupervisorLoop>.Instance);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await loop.ExecuteOnceAsync(seeded.Project.Id, timeout.Token);
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Equal(RunFailureReason.BudgetExhausted, outcome.RunOutcome!.FailureReason);
+        Assert.Equal(RunLifecycleAction.Blocked, outcome.LifecycleResult!.Action);
+        Assert.Equal(TaskStopReason.BudgetExhausted, outcome.LifecycleResult.StopReason);
+
+        await using var verify = Database.CreateDbContext();
+        var run = await verify.Runs.AsNoTracking().SingleAsync(row => row.Id == outcome.RunOutcome.RunId);
+        Assert.Equal(RunStatus.Failed, run.Status);
+        Assert.Equal(RunFailureReason.BudgetExhausted.ToString(), run.FailureReason);
+        Assert.Equal(0.01m, run.CostUsd);
+
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.BudgetExhausted, task.StopReason);
+        Assert.Contains("$0.01", task.StopDetail, StringComparison.Ordinal);
+        Assert.Null(task.LeaseOwner);
+
+        var agent = await verify.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+        Assert.Equal(AgentState.Error, agent.State);
+        Assert.Equal(0.01m, agent.CostToday);
+
+        var projectLoop = await verify.ProjectLoops.AsNoTracking().SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, projectLoop.Status);
+        Assert.Equal(LoopStopReason.BudgetExhausted, projectLoop.StopReason);
+        Assert.Contains("$0.01", projectLoop.StopDetail, StringComparison.Ordinal);
+        Assert.Contains("task budget", projectLoop.StopDetail, StringComparison.Ordinal);
+        Assert.Equal(1, InterruptRequests(server));
+    }
+
     private async Task<SeededRun> SeedAsync(
         ToyRepoFixture repo,
         int attempt = 1,

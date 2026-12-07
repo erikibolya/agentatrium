@@ -114,6 +114,33 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task BudgetPanel_RendersProjectAndDailySpendAgainstTheirLimits()
+    {
+        const string detail = "The project budget of $10.00 is exhausted: $10.00 spent by terminal runs.";
+        var graph = await SeedLoopAsync(
+            LoopStatus.Stopped,
+            LoopStopReason.BudgetExhausted,
+            detail,
+            budgetUsd: 10m,
+            dailyBudgetUsd: 2m,
+            terminalRunCost: 10m);
+
+        await using var host = await LoopPanelHost.StartAsync(
+            Database,
+            graph.Project.Id,
+            time: new ManualTimeProvider(Now));
+
+        Assert.Contains("data-testid=\"loop-budget\"", host.Html);
+        Assert.Contains("data-testid=\"loop-budget-project\"", host.Html);
+        Assert.Contains("data-exhausted=\"true\"", host.Html);
+        Assert.Contains("$10.00 / $10.00", host.Html);
+        Assert.Contains("data-testid=\"loop-budget-daily\"", host.Html);
+        Assert.Contains("$10.00 / $2.00", host.Html);
+        Assert.Contains(">Budget exhausted<", host.Html);
+        Assert.Contains(detail, host.Html);
+    }
+
+    [Fact]
     public async Task RunningLoop_RendersPauseAndStopWithQueueActiveTaskAndLiveWorker()
     {
         var graph = await SeedLoopAsync(
@@ -364,10 +391,37 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         LoopStopReason? reason = null,
         string? detail = null,
         int readyTasks = 0,
-        string? activeTaskTitle = null)
+        string? activeTaskTitle = null,
+        decimal? budgetUsd = null,
+        decimal? dailyBudgetUsd = null,
+        decimal? terminalRunCost = null)
     {
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
+
+        if (budgetUsd is { } budget)
+        {
+            graph.Project.BudgetUsd = budget;
+        }
+
+        if (dailyBudgetUsd is { } daily)
+        {
+            graph.Project.DailyBudgetUsd = daily;
+        }
+
+        if (terminalRunCost is { } cost)
+        {
+            db.Runs.Add(new Run
+            {
+                TaskId = graph.Task.Id,
+                AgentInstanceId = graph.Agent.Id,
+                Status = RunStatus.Succeeded,
+                Attempt = 1,
+                StartedAt = Now.AddMinutes(-5),
+                EndedAt = Now.AddMinutes(-4),
+                CostUsd = cost
+            });
+        }
 
         var seedTask = await db.TaskItems.SingleAsync(task => task.Id == graph.Task.Id);
         seedTask.Status = WorkItemStatus.Done;

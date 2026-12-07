@@ -174,6 +174,14 @@ public sealed class TaskItem
     public TaskStopReason? StopReason { get; set; }
     public string? StopDetail { get; set; }
 
+    /// <summary>
+    /// Optional hard budget in USD for this task. Null disables the per-task cap; zero allows no
+    /// spend and blocks the task immediately. A negative value is rejected at creation and treated
+    /// as an invalid, exhausted budget if it reaches evaluation. Spend is the persisted cost of the
+    /// task's terminal runs, and a run that crosses the cap mid-flight is interrupted.
+    /// </summary>
+    public decimal? BudgetUsd { get; set; }
+
     /// <summary>The goal task that delegated this task, when it came from an orchestrator plan.</summary>
     public Guid? ParentTaskId { get; set; }
     public TaskItem? ParentTask { get; set; }

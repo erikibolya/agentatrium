@@ -2117,16 +2117,19 @@ public sealed class HomeLiveRenderingTests
         public Guid? LastProjectId { get; private set; }
         public string? LastMessage { get; private set; }
         public IReadOnlyList<IntakeAttachment> LastAttachments { get; private set; } = [];
+        public decimal? LastBudgetUsd { get; private set; }
 
         public Task<IntakeResult> CreateAsync(
             Guid projectId,
             string message,
             IReadOnlyList<IntakeAttachment> attachments,
+            decimal? budgetUsd = null,
             CancellationToken cancellationToken = default)
         {
             LastProjectId = projectId;
             LastMessage = message;
             LastAttachments = attachments;
+            LastBudgetUsd = budgetUsd;
             return Task.FromResult(IntakeResult.Created(Guid.NewGuid()));
         }
     }
