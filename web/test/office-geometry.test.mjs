@@ -29,10 +29,12 @@ import {
   hitTest,
   intersects,
   officeHitAreas,
+  oneShotProgress,
   plaqueRectAt,
   pointInRect,
   ringFor,
   screenToWorld,
+  waitingPulseAlpha,
   worldHeight
 } from "../test-dist/office-geometry.mjs";
 
@@ -344,6 +346,29 @@ test("the Error and Done rings keep their documented shape and one-shot motion",
       assert.equal(ring.checkMs, 0);
     }
   }
+});
+
+test("the ring renderer's entry and pulse helpers follow the documented motion", () => {
+  // Error: one 300 ms flash, then the steady double line.
+  assert.equal(oneShotProgress(300, 0), 0);
+  assert.ok(Math.abs(oneShotProgress(300, 150) - 0.5) < 1e-9);
+  assert.equal(oneShotProgress(300, 300), 1);
+  assert.equal(oneShotProgress(300, 900), 1, "progress never runs past the entry");
+  assert.equal(oneShotProgress(0, 0), 1, "reduced motion / no duration stays steady");
+
+  // Done: one 400 ms check draw.
+  assert.equal(oneShotProgress(400, 0), 0);
+  assert.ok(Math.abs(oneShotProgress(400, 200) - 0.5) < 1e-9);
+  assert.equal(oneShotProgress(400, 400), 1);
+
+  // Waiting: the 2 s breathing loop stays inside 0.55 .. 0.95.
+  for (const seconds of [0, 0.5, 1, 1.5, 2, 3.25, 10]) {
+    const alpha = waitingPulseAlpha(seconds, STATE_RINGS.WaitingForApproval.pulseSeconds);
+    assert.ok(alpha >= 0.55 - 1e-9 && alpha <= 0.95 + 1e-9, `alpha ${alpha} at ${seconds}s`);
+  }
+
+  assert.equal(oneShotProgress(STATE_RINGS.Error.flashMs, 0), 0);
+  assert.equal(oneShotProgress(STATE_RINGS.Done.checkMs, 9999), 1);
 });
 
 test("selection keeps the lime ring and unknown states fall back to Offline", () => {

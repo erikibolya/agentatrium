@@ -182,7 +182,8 @@ refresh reaches the scene without a new snapshot.
 - `web/test/office-geometry.test.mjs` — the six slot rectangles, the plaque/character/desk hit
   order, the 12-agent approval-desk growth and disjoint hits at 1024/1440, the non-clickable
   meeting room and empty seats, the bubble suppression, the seven ring contracts including the
-  Error flash and Done check, and the documented retirement of the 12 px canvas type floor.
+  Error flash and Done check, the shared one-shot/pulse helpers the renderer actually calls, and
+  the documented retirement of the 12 px canvas type floor.
 - `HomeDeskNavigationTests`, `DeskTranscriptServiceTests`, `DeskTranscriptClientTests` and
   `DeskViewRenderingTests` — the live desk navigation, persisted session read, transcript
   projection, honest offline/error/no-run/no-session states and bounded polling.

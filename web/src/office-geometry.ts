@@ -439,6 +439,25 @@ export const SELECTION_RING: SelectionRing = {
   marker: { x: 140, y: -76, width: 20, height: 4 }
 };
 
+/**
+ * One-shot entry progress for the Error flash and the Done check. 0 at entry, 1 when the motion
+ * has finished (and immediately 1 for "no duration"/reduced motion). The renderer uses this so the
+ * documented 300 ms flash and 400 ms check are the same contract the tests pin.
+ */
+export function oneShotProgress(durationMs: number, elapsedMs: number): number {
+  if (durationMs <= 0) {
+    return 1;
+  }
+
+  return Math.max(0, Math.min(1, elapsedMs / durationMs));
+}
+
+/** The WaitingForApproval ring's breathing alpha: 0.55 at rest, 0.95 at the peak. */
+export function waitingPulseAlpha(seconds: number, periodSeconds: number): number {
+  const period = periodSeconds > 0 ? periodSeconds : 2;
+  return 0.55 + (Math.sin((seconds / period) * Math.PI * 2 - Math.PI / 2) + 1) * 0.2;
+}
+
 /** PixiJS 8 fill style. fill(color, alpha) silently ignores the alpha argument. */
 export function fillStyle(color: string, alpha = 1): { color: string; alpha: number } {
   return { color, alpha };

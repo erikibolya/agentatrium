@@ -17,8 +17,10 @@ import {
   hitTest as geometryHitTest,
   intersects,
   officeHitAreas,
+  oneShotProgress,
   plaqueRectAt,
   ringFor,
+  waitingPulseAlpha,
   worldHeight as worldHeightFor,
   type HitArea
 } from "./office-geometry";
@@ -870,7 +872,7 @@ function drawStateRing(
   // resting alpha and never walks.
   if (ring.pulse === "waiting" && !current.reducedMotion) {
     current.animations.push((seconds) => {
-      outline.alpha = 0.55 + (Math.sin((seconds / (ring.pulseSeconds || 2)) * Math.PI * 2 - Math.PI / 2) + 1) * 0.2;
+      outline.alpha = waitingPulseAlpha(seconds, ring.pulseSeconds);
     });
   }
 
@@ -880,7 +882,7 @@ function drawStateRing(
       outline.alpha = ring.outerAlpha;
     } else {
       current.animations.push((seconds) => {
-        const progress = Math.min(1, Math.max(0, (seconds - startedAt) * 1000 / ring.flashMs));
+        const progress = oneShotProgress(ring.flashMs, (seconds - startedAt) * 1000);
         outline.alpha = 1 - (1 - ring.outerAlpha) * progress;
       });
     }
@@ -902,7 +904,7 @@ function drawStateRing(
 
     if (!current.reducedMotion) {
       current.animations.push((seconds) => {
-        check.alpha = Math.min(1, Math.max(0, (seconds - startedAt) * 1000 / ring.checkMs));
+        check.alpha = oneShotProgress(ring.checkMs, (seconds - startedAt) * 1000);
       });
     }
   }
