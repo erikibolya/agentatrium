@@ -446,7 +446,7 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | An on-demand report is created before the window end and the read model returns it | `AutonomyReportServiceTests.OnDemandReport_IsCreatedBeforeTheWindowEndAndGetThenReadsIt` | ✅ |
 | Missing reviewer, verify and evidence data appears as explicit missing markers | `AutonomyReportServiceTests.MissingEvidenceAndReviewer_UseExplicitMissingMarkers` | ✅ |
 | The content hash ignores generated time and changes with report inputs | `AutonomyReportServiceTests.ContentHash_IgnoresGeneratedTimeAndChangesWithInputs` | ✅ |
-| The autonomy report HTTP surface returns persisted data with 404, 409 and regenerate status codes | `AutonomyApiTests.GetAndRegenerate_ReturnThePersistedReportWithVersions` / `BeforeWindowEnd_GetIsConflictAndRegenerateCreatesTheOnDemandReport` / `InvalidStoredPayload_ReturnsConflictAndRegenerateCreatesAValidVersion` / `UnknownSession_ReturnsNotFoundForReadAndRegenerate` | ✅ |
+| The autonomy report HTTP surface returns persisted data with 404, 409 and regenerate status codes | `AutonomyReportApiTests.GetAndRegenerate_ReturnThePersistedReportWithVersions` / `BeforeWindowEnd_GetIsConflictAndRegenerateCreatesTheOnDemandReport` / `InvalidStoredPayload_ReturnsConflictAndRegenerateCreatesAValidVersion` / `UnknownSession_ReturnsNotFoundForReadAndRegenerate` | ✅ |
 | Run lifecycle allows valid transitions | `RunStateMachineTests.CanTransition_AllowsExpectedTransitions` | ✅ |
 | Run lifecycle rejects invalid transitions | `RunStateMachineTests.CanTransition_RejectsInvalidTransitions` | ✅ |
 | Invalid run transition throws | `RunStateMachineTests.Transition_ThrowsForInvalidTransition` | ✅ |

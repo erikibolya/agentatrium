@@ -31,7 +31,7 @@ public sealed record AutonomyReportErrorResponse(string Error, string Message);
 /// </summary>
 public static class AutonomyReportApi
 {
-    public static IEndpointRouteBuilder MapAutonomyApi(this IEndpointRouteBuilder app)
+    public static IEndpointRouteBuilder MapAutonomyReportApi(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/autonomy/sessions/{sessionId:guid}/report");
 

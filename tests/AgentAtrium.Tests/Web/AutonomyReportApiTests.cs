@@ -25,7 +25,7 @@ namespace AgentAtrium.Tests.Web;
 /// without an on-demand report is 409 rather than a fabricated empty report.
 /// </summary>
 [Collection(DatabaseCollection.Name)]
-public sealed class AutonomyApiTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+public sealed class AutonomyReportApiTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 6, 12, 0, 0, TimeSpan.Zero);
 
@@ -228,7 +228,7 @@ public sealed class AutonomyApiTests(PostgresFixture fixture) : DatabaseTestBase
             builder.Services.AddScoped<IAutonomyReportService, AutonomyReportService>();
 
             var app = builder.Build();
-            app.MapAutonomyApi();
+            app.MapAutonomyReportApi();
             await app.StartAsync();
 
             var address = app.Services

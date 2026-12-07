@@ -86,7 +86,7 @@ app.MapReviewEvidenceApi();
 
 // Autonomy reports are generated and regenerated on the same local/LAN control surface. Public
 // exposure waits for the M5 auth boundary.
-app.MapAutonomyApi();
+app.MapAutonomyReportApi();
 
 // Worker registration and heartbeat. Tokens are per worker; the registry UI is local/LAN only
 // until the M5 auth boundary.
