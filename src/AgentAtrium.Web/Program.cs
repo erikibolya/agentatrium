@@ -17,12 +17,20 @@ using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
+
+// A Blazor circuit keeps its AuthenticationState for its whole lifetime, so the HTTP cookie
+// handler alone cannot revoke an already-open tab. Replace the default provider with one that
+// revalidates the security stamp periodically and immediately when an auth endpoint rotates it.
+builder.Services.AddSingleton<AtriumCircuitAuthSignal>();
+builder.Services.AddScoped<AuthenticationStateProvider, AtriumRevalidatingAuthenticationStateProvider>();
+
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddAuthorization(options =>
 {

@@ -48,8 +48,10 @@ runner dies before the cleanup step, run `atrium-maintenance.sh abort` manually.
 | `POST /api/maintenance/resume` | Marks the deploy successful and resumes the loops this drain paused. |
 | `POST /api/maintenance/abort` | Cancels the deploy, resumes the paused loops and records any work that was still live. |
 
-All four are local/LAN endpoints until the application authentication boundary exists. Do not
-publish them to the internet.
+All four require the deployment key in the `X-Atrium-Maintenance-Key` header; with no
+`Maintenance:ApiKey` configured, every request is `401`. They are machine endpoints, not human
+pages, and are outside the cookie gate. Configure the key and do not publish them to the internet
+without it.
 
 ### What counts as live work
 

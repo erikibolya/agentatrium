@@ -1229,7 +1229,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Review merge safety | A merge timeout/cancellation or a move of the source branch after the tip check | Non-cancellable merge/abort, clean checkout and no `MERGE_HEAD`; the verified commit SHA is merged; typed timeout/merge failure keeps the task in Review |
 | Review prune retry | A prune failed after a successful merge | Decision payload shows `worktreePruned=false`/`pruneError`; Retry prune (panel) or repeated approve retries with `CancellationToken.None`, emits `review.pruned` and keeps one decision row |
 | Review UI interaction | Approve/Reject/failed merge/pending/prune failure on the panel | Click-equivalent handlers persist the rows, a fresh render shows the decision/no controls, a failed merge shows the typed error and keeps the controls, pending hides them, prune failure shows Retry prune; the history Review column badge renders |
-| Review HTTP | GET/POST review endpoints | Persisted review/decision response, 404 unknown run, 409 invalid/stale/conflict/merge, 400 invalid decision, no auth (local/LAN only) |
+| Review HTTP | GET/POST review endpoints | Persisted review/decision response, 404 unknown run, 409 invalid/stale/conflict/merge, 400 invalid decision, cookie boundary (anonymous request redirects on a page and returns 401 on `/api`) |
 | Review UI | Board Review card, run detail and history, shared left project panel | Reviewer verdict, summary, findings (`file:line`, severity), verify/commit, human decision and merge/prune evidence; Approve/Reject/feedback controls only when decidable; no optimistic success and no invented state |
 | Verify command runner | Supervisor verify step | Runner returns exit code, streams, timeout and truncation; the executor runs the command line in the run worktree and persists the result |
 | Worktree isolation | Supervisor creates and retains a run worktree | `atrium/<task>` at `{WorktreeRoot}/<task>` from `origin/<default>` or the local default; the default `.atrium` root stays self-ignoring, so the main checkout remains clean; `CreateAsync` refuses an unrelated branch/path with git stderr; `EnsureWithResultAsync` finds registered worktrees (including an old root), prunes stale registrations, never adopts the main checkout or a foreign repository, adopts a checkout, recreates a kept branch or creates a new one and reports which happened; a linked project path compares common dirs; the worktree is retained after success for the reviewer and the human decision; the approve path prunes it only after a successful merge |
@@ -1259,19 +1259,24 @@ Every new control, command or endpoint adds a row here and a test that exercises
 ## 4. Authentication and session foundation
 
 The real HTTP host is exercised with `Microsoft.AspNetCore.Mvc.Testing` in
-`AuthWebTests`. The test factory (`AtriumWebFactory`) keeps the migration/seed and bootstrap hosted
-services, points the host at the collection database and removes the supervisor, OpenCode and
-autonomy workers. The tests do not call component methods directly: they GET the rendered page,
-extract the real `__RequestVerificationToken` field, POST the form and use the cookie container.
+`AuthWebTests` and `CircuitAuthTests`. The test factory (`AtriumWebFactory`) keeps the
+migration/seed and bootstrap hosted services, points the host at the collection database and removes
+the supervisor, OpenCode and autonomy workers. The HTTP tests do not call component methods
+directly: they GET the rendered page, extract the real `__RequestVerificationToken` field, POST the
+form and use the cookie container. `CircuitAuthTests` also resolves the real scoped
+`AuthenticationStateProvider` to prove that a rotated stamp revokes the circuit's cached state, not
+only the cookie.
 
 | Feature | Test | Status |
 |---|---|---|
 | Anonymous pages redirect and anonymous APIs return 401 | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` | ✅ |
 | Registration renders, posts the real form and stores a user with a password hash | `AuthWebTests.Register_ThroughTheRealForm_HashesPasswordCreatesUserAndLogoutClearsTheCookie` | ✅ |
-| Duplicate email is non-enumerating and weak passwords create no account | `AuthWebTests.DuplicateEmailAndWeakPassword_AreRejectedWithoutCreatingAnAccount` | ✅ |
+| Duplicate email uses the generic validation path and weak passwords create no account | `AuthWebTests.DuplicateEmailAndWeakPassword_AreRejectedWithoutCreatingAnAccount` | ✅ |
 | Remember-me sets a persistent cookie; safe local return URLs only | `AuthWebTests.Login_HonoursRememberMeAndOnlyRedirectsToLocalReturnUrls` | ✅ |
 | Auth forms reject a request without an antiforgery token | `AuthWebTests.AuthForms_RequireAForgeryToken` | ✅ |
 | Password change rotates the stamp and signs out every other browser | `AuthWebTests.PasswordChange_SignsOutEveryOtherSessionAndRotatesTheStamp` | ✅ |
+| A rotated stamp terminates an already-open circuit's cached authentication state | `CircuitAuthTests.RotatedSecurityStamp_TerminatesAnOpenCircuitState` | ✅ |
+| The real sign-out-everywhere form terminates a live circuit and the HTTP cookie together | `CircuitAuthTests.SignOutEverywhereEndpoint_TerminatesTheLiveCircuitAndKeepsHttpRevocation` | ✅ |
 | Registration hashes the password and starts as `User` | `AccountManagerTests.Register_HashesPasswordAndCreatesANormalUser` | ✅ |
 | Duplicate normalized email and weak passwords are rejected | `AccountManagerTests.Register_RejectsDuplicateNormalizedEmailAndWeakPasswords` | ✅ |
 | Five failures persist a lockout and block the correct password | `AccountManagerTests.Authenticate_LocksTheAccountAfterRepeatedFailures` | ✅ |

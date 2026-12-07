@@ -753,8 +753,9 @@ The close-up is a projection of the same read, not a second dashboard:
   equivalent, no remote iframes. Links, if any, are http(s) and open with `rel="noreferrer"`.
 - Images are local, content-addressed and served with `nosniff`; no CDN, no third-party
   thumbnailer, no external URL that could leak a private run.
-- The view follows the existing auth boundary: local/LAN only until M5. An operator must not
-  expose the close-up publicly before then.
+- The view follows the first-party cookie boundary in `docs/AUTH.md`: an anonymous page request is
+  redirected to `/login` and an anonymous API call returns `401`. An operator must not expose the
+  close-up publicly without the configured HTTPS cookie policy and the documented sign-in.
 
 ### 7.10 Tests for the live desk
 

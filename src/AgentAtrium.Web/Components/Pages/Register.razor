@@ -102,13 +102,12 @@
 
     private string? Feedback => Error switch
     {
-        "duplicate" => "We couldn't create an account with those details. Try signing in or resetting your password.",
         "weak" => "That password is not strong enough. " + AtriumPasswordPolicy.Description,
         "email" => "Enter a valid email address.",
         "name" => "Enter a display name of up to 120 characters.",
         "mismatch" => "The two passwords do not match.",
         "antiforgery" => "The registration form expired. Try again.",
-        "validation" => "Check the form and try again.",
+        "validation" => "We couldn't create an account with those details. Check the form and try again.",
         _ => null
     };
 }

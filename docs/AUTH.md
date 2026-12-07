@@ -48,9 +48,15 @@ The registration page and the account page show this text. The server validates 
 
 Emails are trimmed and must be a plain address (no `Display Name <address>` form). The original
 casing is kept for display; `NormalizedEmail` is the lower-invariant value used for lookup and the
-unique index. A duplicate registration returns a generic "we couldn't create an account with those
-details" answer, not an account-existence confirmation. The unique index is the final guard against
-a registration race.
+unique index. A duplicate registration returns the same generic validation answer as any other
+rejected form ("we couldn't create an account with those details"), not a distinct duplicate code or
+an account-existence confirmation. The unique index is the final guard against a registration race.
+
+Open registration cannot be made perfectly non-enumerating without email verification: the
+submitted address either creates an account or it does not, and that is visible to the caller. The
+server does not add a second signal on top of that inherent one — login, lockout and the response
+text/code never confirm whether an address exists. Deployments that need strict address privacy
+must add email-verified registration as a later feature rather than relying on the open form.
 
 ### Lockout and rate limiting
 
@@ -76,6 +82,26 @@ rate limiter returns `429` and never bypasses the account lockout.
 The security stamp is rotated by a password change and by "sign out everywhere". That invalidates
 every existing cookie on its next request, including the browser that performed the change. The
 current browser is signed out explicitly and sent back to `/login` with a clear message.
+
+### Blazor circuit revocation
+
+A cookie is not the only copy of the session: an interactive Blazor Server circuit caches its
+`AuthenticationState` for the lifetime of the tab. The HTTP cookie handler alone would let an
+already-open circuit keep its old claims after a password change or "sign out everywhere".
+
+`AtriumRevalidatingAuthenticationStateProvider` (registered as the scoped
+`AuthenticationStateProvider`) closes that gap in two ways:
+
+- it derives from `RevalidatingServerAuthenticationStateProvider` and re-checks the account,
+  security stamp and role every 2 minutes;
+- the password-change and sign-out-everywhere endpoints publish the account id through
+  `AtriumCircuitAuthSignal`, so every live circuit for that account revalidates immediately.
+
+When the check fails the circuit is switched to an anonymous principal. `AuthorizeRouteView`
+unmounts the protected page and `RedirectToLogin` performs a full navigation, so the stale circuit
+cannot keep invoking `LoopControlService`, `ReviewDecisionService` or any other application service.
+The periodic check is the safety net for a stamp change that did not come through an auth endpoint
+(for example the recovery/bootstrapping service).
 
 Expired or rejected cookies redirect to `/login?returnUrl=…&expired=1`; the page shows
 "Your session expired. Sign in again."
@@ -187,6 +213,9 @@ The auth acceptance tests are in:
 
 - `tests/AgentAtrium.Tests/Web/AuthWebTests.cs` — real forms, cookies, redirects, 401, duplicate
   email, weak password, remember-me, safe return URL, antiforgery and password-change logout.
+- `tests/AgentAtrium.Tests/Web/CircuitAuthTests.cs` — an open circuit is terminated when the
+  security stamp rotates, both through the provider directly and through the real
+  `/auth/sign-out-everywhere` form.
 - `tests/AgentAtrium.Tests/Database/AccountManagerTests.cs` — hash, duplicate, lockout, password
   change stamp and security-stamp rotation.
 - `tests/AgentAtrium.Tests/Database/AdminBootstrapTests.cs` — first admin, one-time bootstrap,

@@ -3,6 +3,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Security;
 using AgentAtrium.Infrastructure.Security;
 using AgentAtrium.Web.Infrastructure;
+using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -108,10 +109,11 @@ public static class AuthApi
 
         if (result.Status == RegistrationStatus.DuplicateEmail)
         {
-            // Non-enumerating: the page says the account could not be created, not that the
-            // address already exists.
+            // Non-enumerating: duplicates take the same generic path as any other rejected form.
+            // The page never confirms that the address already exists; docs/AUTH.md explains the
+            // residual, inherent signal of open registration (success vs. no account created).
             return Results.Redirect(WithReturnUrl(
-                RegisterPath + "?error=duplicate",
+                RegisterPath + "?error=validation",
                 form["returnUrl"].ToString()));
         }
 
@@ -135,6 +137,7 @@ public static class AuthApi
     private static async Task<IResult> ChangePasswordAsync(
         HttpContext context,
         AccountManager accounts,
+        AtriumCircuitAuthSignal circuits,
         IAntiforgery antiforgery)
     {
         if (!await ValidateAntiforgeryAsync(context, antiforgery))
@@ -163,8 +166,10 @@ public static class AuthApi
             return Results.Redirect("/account?error=" + code);
         }
 
-        // The stamp changed, so every cookie including this one is already invalid. Clear the
-        // browser cookie as well and send the operator back through sign-in.
+        // The stamp changed, so every cookie including this one is already invalid. Terminate any
+        // already-open circuit for this account as well, then clear the browser cookie and send
+        // the operator back through sign-in.
+        await circuits.NotifySecurityStampChangedAsync(accountId);
         await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
         return Results.Redirect(LoginPath + "?message=password-changed");
     }
@@ -172,6 +177,7 @@ public static class AuthApi
     private static async Task<IResult> SignOutEverywhereAsync(
         HttpContext context,
         AccountManager accounts,
+        AtriumCircuitAuthSignal circuits,
         IAntiforgery antiforgery)
     {
         if (!await ValidateAntiforgeryAsync(context, antiforgery))
@@ -185,6 +191,7 @@ public static class AuthApi
         }
 
         await accounts.RotateSecurityStampAsync(accountId, context.RequestAborted);
+        await circuits.NotifySecurityStampChangedAsync(accountId);
         await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
         return Results.Redirect(LoginPath + "?message=signed-out-everywhere");
     }

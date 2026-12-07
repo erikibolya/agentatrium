@@ -124,14 +124,16 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
             Password);
 
         Assert.Equal(HttpStatusCode.Redirect, duplicate.StatusCode);
-        Assert.StartsWith("/register?error=duplicate", duplicate.Headers.Location!.ToString());
+        Assert.StartsWith("/register?error=validation", duplicate.Headers.Location!.ToString());
 
         await using (var db = _fixture.CreateDbContext())
         {
             Assert.Equal(1, await db.Accounts.CountAsync());
         }
 
-        var duplicatePage = await _client.GetAsync("/register?error=duplicate");
+        // The duplicate takes the same generic validation path as any rejected form: the page
+        // never confirms that the address already exists.
+        var duplicatePage = await _client.GetAsync("/register?error=validation");
         var duplicateHtml = WebUtility.HtmlDecode(await duplicatePage.Content.ReadAsStringAsync());
         Assert.Contains("couldn't create an account", duplicateHtml, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("already exists", duplicateHtml, StringComparison.OrdinalIgnoreCase);
