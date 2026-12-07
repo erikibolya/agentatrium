@@ -1291,6 +1291,36 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
             NullLogger<RunLifecycle>.Instance);
     }
 
+    [Fact]
+    public async Task ExecuteOnce_WithAReviewInFlight_DoesNotBlockAQueueEmptyTickOrStartASecondReviewer()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Review,
+            availableAt: Now.AddMinutes(-1));
+        await AddRunsAsync(graph, RunStatus.Succeeded);
+
+        var reviewGate = new BlockingReviewGate();
+        var loop = CreateLoop(
+            new RecordingWorkSource(),
+            new ManualTimeProvider(Now),
+            reviewGate: reviewGate);
+
+        var first = loop.ExecuteOnceAsync();
+        await reviewGate.Started.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // The first tick is waiting on the reviewer outside the claim gate. A queue-empty tick must
+        // finish instead of blocking on the gate, and it must not start a duplicate reviewer.
+        var second = await loop.ExecuteOnceAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(LoopOutcomeKind.NoWork, second.Kind);
+        Assert.Equal(1, reviewGate.Calls);
+
+        reviewGate.Complete();
+        await first.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     private SupervisorLoop CreateLoop(
         IWorkSource source,
         TimeProvider time,

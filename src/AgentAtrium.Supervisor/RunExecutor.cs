@@ -1211,10 +1211,18 @@ public sealed class RunExecutor(
                         candidate => candidate.Agent.Id == reservedAgentId);
                     if (selected is null)
                     {
-                        return Resolution.Failed(
-                            RunOutcome.NotStarted(
-                                RunFailureReason.AgentMissing,
-                                $"The agent '{reservedAgentId}' reserved for this claim is no longer eligible for project '{claim.ProjectId}' and role '{role.Id}'."));
+                        // The reserved agent may have gone offline, been revoked, or lost its
+                        // model since the claim. Never fail a valid claim while another healthy
+                        // same-role agent can run it: fall back to the normal idle-first choice.
+                        logger.LogWarning(
+                            "The agent '{ReservedAgentId}' reserved for task {TaskId} is no longer eligible; falling back to another eligible same-role agent.",
+                            reservedAgentId,
+                            claim.TaskId);
+                        selected = eligible
+                            .OrderBy(candidate => candidate.ActiveRuns)
+                            .ThenBy(candidate => candidate.Agent.DeskIndex)
+                            .ThenBy(candidate => candidate.Agent.Id)
+                            .First();
                     }
                 }
                 else

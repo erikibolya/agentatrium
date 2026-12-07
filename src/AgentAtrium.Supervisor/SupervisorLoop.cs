@@ -283,48 +283,6 @@ public sealed class SupervisorLoop(
                     return LoopOutcome.WaitingForRole(roleDetail);
                 }
 
-                // A Review task is not an empty queue. Advance it when the reviewer verdict is
-                // missing, a reviewer reject/error still needs to return to the queue, or an
-                // approved run is eligible for autonomous merge. The gate is idempotent per run,
-                // so an existing approval is never reviewed twice; the policy decorator applies
-                // the project mode.
-                var recoverable = await FindReviewToAdvanceAsync(projectId, cancellationToken);
-                if (recoverable is not null)
-                {
-                    logger.LogInformation(
-                        "Advancing the review gate for run {RunId} task {TaskId}.",
-                        recoverable.Id,
-                        recoverable.TaskId);
-
-                    try
-                    {
-                        var result = await reviewGate.ReviewAsync(
-                            RunOutcome.FromRun(recoverable),
-                            recoverable.TaskId,
-                            cancellationToken);
-                        logger.LogInformation(
-                            "Advanced the review gate for run {RunId}: {Outcome} ({ErrorCode}).",
-                            recoverable.Id,
-                            result.Outcome,
-                            result.ErrorCode);
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        logger.LogError(
-                            ex,
-                            "The review advance for run {RunId} task {TaskId} failed; the next tick will retry.",
-                            recoverable.Id,
-                            recoverable.TaskId);
-                    }
-
-                    return LoopOutcome.WaitingForReview(
-                        "The review gate advanced the task; polling again.");
-                }
-
                 // The claim source saw nothing. A Ready row only held back by AvailableAt is still
                 // work: wait for the backoff instead of turning the retry into a queue-empty stop.
                 var nextReadyAt = await queue.GetNextReadyAtAsync(projectId, cancellationToken);
