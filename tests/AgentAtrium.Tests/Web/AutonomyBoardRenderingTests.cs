@@ -194,6 +194,35 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task StartAfterAnExternalSessionAppears_IsRefusedByTheServerWithoutASecondRow()
+    {
+        var graph = await SeedProjectAsync();
+        await using var host = await DialogHost.StartAsync(Database, graph.Project.Id, graph.Project.Name);
+        await host.ClickAsync("autonomy-open");
+        Assert.DoesNotContain("data-testid=\"autonomy-active-session-message\"", host.Html);
+
+        // The supervisor (or another tab) starts a session after this dialog read the project.
+        // The dialog's own board view is deliberately stale; the persisted guard must still stop
+        // a second schedule from being written.
+        await SeedSessionAsync(
+            graph.Project.Id,
+            AutonomySessionStatus.Running,
+            stopReason: null,
+            scheduledFor: Now.AddMinutes(-1),
+            endsAt: Now.AddMinutes(59));
+
+        host.Dialog.Component.Start = Now.UtcDateTime.AddMinutes(-1);
+        host.Dialog.Component.End = Now.UtcDateTime.AddMinutes(59);
+        host.Dialog.Component.TimeZoneId = "UTC";
+        await host.ClickAsync("autonomy-submit");
+
+        Assert.Contains("data-testid=\"autonomy-error-project\"", host.Html);
+        Assert.Contains(AutonomyMessages.ActiveSession, host.Html);
+        Assert.Equal(0, await CountSchedulesAsync());
+        Assert.Equal(1, await CountSessionsAsync());
+    }
+
+    [Fact]
     public async Task OneOffSchedule_SubmitsAndPersistsTheScheduleAndItsFirstSession()
     {
         var graph = await SeedProjectAsync();
@@ -433,6 +462,66 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-testid=\"autonomy-banner\"", host.Html);
         Assert.Contains("data-state=\"active\"", host.Html);
         Assert.Contains("data-testid=\"autonomy-banner-stop\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Banner_UsesTheLiveClockForRemainingTime_NotTheTimestampOfTheLastRead()
+    {
+        var projectId = Guid.NewGuid();
+        var sessionId = Guid.NewGuid();
+        var taskId = Guid.NewGuid();
+        var clock = new ManualTimeProvider(Now);
+
+        // This board is intentionally frozen at the first read's timestamp. Re-reading it must not
+        // resurrect the old instant: remaining time and the ending transition come from Clock.
+        var staleBoard = new AutonomyBoardView(
+            ProjectId: projectId,
+            ProjectName: "Live project",
+            ReviewMode: ReviewMode.Human,
+            LoopStatus: LoopStatus.Running,
+            CanStart: false,
+            BlockingMessage: null,
+            Session: new AutonomySessionCard(
+                Id: sessionId,
+                ProjectId: projectId,
+                ScheduleId: null,
+                Objective: "Keep the board honest.",
+                Status: AutonomySessionStatus.Running,
+                StopReason: null,
+                StopDetail: null,
+                Summary: null,
+                ScheduledFor: Now.AddMinutes(-10),
+                EndsAt: Now.AddMinutes(50),
+                StartedAt: Now.AddMinutes(-10),
+                EndedAt: null,
+                MaxProposals: 2,
+                ProposalCount: 1,
+                BudgetCapUsd: 25m,
+                SpendUsd: 0m,
+                CurrentTaskTitle: "Harden the login flow",
+                CurrentTaskId: taskId,
+                CurrentTaskStatus: WorkItemStatus.Running,
+                ReportCount: 0),
+            RecentSessions: [],
+            HumanQueueCount: 0,
+            Now: Now);
+
+        await using var host = await BannerHost.StartWithServiceAsync(
+            new FrozenBoardAutonomyService(staleBoard),
+            clock,
+            projectId);
+
+        Assert.Contains("data-state=\"active\"", host.Html);
+        Assert.Contains("data-remaining-minutes=\"50\"", host.Html);
+        Assert.Contains("Harden the login flow", host.Html);
+        Assert.Contains($"href=\"/autonomy/{sessionId}\"", host.Html);
+
+        clock.Advance(TimeSpan.FromMinutes(48));
+        await host.RefreshAsync();
+
+        Assert.Contains("data-state=\"ending\"", host.Html);
+        Assert.Contains("data-remaining-minutes=\"2\"", host.Html);
+        Assert.Contains(">2m<", host.Html);
     }
 
     [Fact]
@@ -936,6 +1025,28 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
             return new BannerHost(provider, renderer, parameters, banner);
         }
 
+        /// <summary>Starts the banner over a frozen read service so only the clock can move time.</summary>
+        public static async Task<BannerHost> StartWithServiceAsync(
+            IAutonomySessionService service,
+            ManualTimeProvider clock,
+            Guid projectId)
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton(service);
+            services.AddSingleton<TimeProvider>(clock);
+
+            var provider = services.BuildServiceProvider();
+            var renderer = new ComponentTestRenderer(provider);
+            var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["ProjectId"] = projectId
+            });
+
+            var banner = await renderer.RenderAsync<AutonomySessionBanner>(parameters);
+            return new BannerHost(provider, renderer, parameters, banner);
+        }
+
         /// <summary>
         /// Re-renders the banner with the same project id, which is what the live board's refresh
         /// does every few seconds. It must re-read the persisted session, not keep a cached row.
@@ -1127,6 +1238,35 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
             await _renderer.DisposeAsync();
             await _provider.DisposeAsync();
         }
+    }
+
+    private sealed class FrozenBoardAutonomyService(AutonomyBoardView board) : IAutonomySessionService
+    {
+        public event Action? Changed
+        {
+            add { }
+            remove { }
+        }
+
+        public Task<AutonomyBoardView?> GetBoardAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<AutonomyBoardView?>(projectId == board.ProjectId ? board : null);
+
+        public Task<AutonomyActionResult> StartAsync(
+            AutonomyStartInput input,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("The frozen read service cannot start a session.");
+
+        public Task<AutonomyActionResult> StopAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException("The frozen read service cannot stop a session.");
+
+        public Task<AutonomySessionDetail?> GetSessionAsync(
+            Guid sessionId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<AutonomySessionDetail?>(null);
     }
 
     private sealed class StaticDashboardService(DashboardSnapshot snapshot) : IDashboardService
