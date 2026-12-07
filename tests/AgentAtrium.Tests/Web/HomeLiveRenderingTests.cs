@@ -2391,6 +2391,7 @@ public sealed class HomeLiveRenderingTests
         services.AddSingleton(new ProjectLoopStore(factory, TimeProvider.System));
         services.AddSingleton<ITaskQueue>(new DapperTaskQueue(factory));
         services.AddSingleton<LoopControlService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IAutonomySessionService, StubAutonomySessionService>();
         services.AddSingleton<ITaskRetryService>(new NoopTaskRetryService());
         services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
         services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());

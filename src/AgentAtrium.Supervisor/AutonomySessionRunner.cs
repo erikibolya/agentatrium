@@ -289,6 +289,178 @@ public sealed class AutonomySessionRunner(
     }
 
     /// <summary>
+    /// Persists one one-off or recurring schedule and immediately resolves any due occurrence. The
+    /// same review-mode and supervisor gates as a manual start apply before any row is written; a
+    /// refusal is persisted as a typed skipped session and the project mode is never changed.
+    /// </summary>
+    public async Task<AutonomyControlResult> StartScheduleAsync(
+        Guid projectId,
+        StartAutonomyScheduleRequest request,
+        string actor,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+
+        var issues = AutonomyScheduleValidation.Validate(request);
+        if (issues.Count > 0)
+        {
+            return AutonomyControlResult.Failure(
+                AutonomyControlError.InvalidState,
+                issues[0].Message,
+                issues: issues);
+        }
+
+        var now = time.GetUtcNow();
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var project = await db.Projects
+            .AsNoTracking()
+            .Where(row => row.Id == projectId)
+            .Select(row => new { row.Id, row.Name, row.ReviewMode })
+            .SingleOrDefaultAsync(cancellationToken);
+
+        if (project is null)
+        {
+            return AutonomyControlResult.Failure(
+                AutonomyControlError.ProjectNotFound,
+                $"No project exists with id {projectId}.");
+        }
+
+        var manualRequest = new StartAutonomySessionRequest(
+            request.Objective,
+            request.DurationMinutes,
+            request.MaxProposals,
+            request.BudgetCapUsd);
+
+        if (project.ReviewMode != ReviewMode.Human)
+        {
+            var refused = await PersistRefusedSessionAsync(
+                projectId,
+                project.Name,
+                manualRequest,
+                AutonomyStopReason.ReviewModeAutonomous,
+                AutonomyPrompt.ReviewModeAutonomousMessage,
+                now,
+                cancellationToken);
+
+            return AutonomyControlResult.Failure(
+                AutonomyControlError.ReviewModeAutonomous,
+                AutonomyPrompt.ReviewModeAutonomousMessage,
+                await BuildStatusAsync(projectId, cancellationToken),
+                refused,
+                [new AutonomyValidationIssue("reviewMode", AutonomyPrompt.ReviewModeAutonomousMessage)]);
+        }
+
+        var loop = await loops.GetOrCreateAsync(projectId, cancellationToken);
+        if (loop.Status is LoopStatus.Paused or LoopStatus.Stopped)
+        {
+            var paused = loop.Status == LoopStatus.Paused;
+            var reason = paused
+                ? AutonomyStopReason.SupervisorPaused
+                : AutonomyStopReason.SupervisorStopped;
+            var message = paused
+                ? "The project loop is paused by a human; autonomy never resumes a paused loop."
+                : "The project loop is stopped; start the supervisor before starting autonomy.";
+
+            var refused = await PersistSessionAsync(
+                projectId,
+                objective: NormalizeObjective(request.Objective, project.Name),
+                durationMinutes: request.DurationMinutes,
+                maxProposals: request.MaxProposals,
+                budgetCapUsd: request.BudgetCapUsd,
+                status: AutonomySessionStatus.Skipped,
+                stopReason: reason,
+                error: message,
+                startedAt: now,
+                endedAt: now,
+                now,
+                cancellationToken);
+
+            events.NotifyChanged();
+            return AutonomyControlResult.Failure(
+                paused ? AutonomyControlError.SupervisorPaused : AutonomyControlError.SupervisorStopped,
+                message,
+                await BuildStatusAsync(projectId, cancellationToken),
+                refused,
+                [new AutonomyValidationIssue("project", message)]);
+        }
+
+        var schedule = new AutonomySchedule
+        {
+            Id = Guid.CreateVersion7(),
+            ProjectId = projectId,
+            Name = request.Name.Trim(),
+            Objective = NormalizeObjective(request.Objective, project.Name),
+            Recurrence = request.Recurrence,
+            TimeZoneId = request.TimeZoneId,
+            StartAt = request.StartAt.ToUniversalTime(),
+            EndAt = request.EndAt?.ToUniversalTime(),
+            IntervalMinutes = request.Recurrence == AutonomyRecurrence.Interval
+                ? request.IntervalMinutes
+                : null,
+            DaysOfWeek = request.Recurrence == AutonomyRecurrence.Weekly
+                ? request.DaysOfWeek
+                : AutonomyWeekday.None,
+            DurationMinutes = request.DurationMinutes,
+            MaxProposals = request.MaxProposals,
+            BudgetCapUsd = request.BudgetCapUsd,
+            Enabled = true,
+            CreatedAt = now
+        };
+
+        await using (var insert = await factory.CreateDbContextAsync(cancellationToken))
+        {
+            insert.AutonomySchedules.Add(schedule);
+            try
+            {
+                await insert.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException ex) when (IsUniqueViolation(ex, "IX_AutonomySchedules_ProjectId_Name"))
+            {
+                return AutonomyControlResult.Failure(
+                    AutonomyControlError.InvalidState,
+                    "A schedule with this name already exists for the project.",
+                    await BuildStatusAsync(projectId, cancellationToken),
+                    issues: [new AutonomyValidationIssue("name", "A schedule with this name already exists for the project.")]);
+            }
+        }
+
+        signal.Signal();
+        events.NotifyChanged();
+
+        // Resolve any occurrence that is due now; a future start simply waits for the worker.
+        await TickAsync(cancellationToken);
+
+        var status = await BuildStatusAsync(projectId, cancellationToken);
+        if (status is null)
+        {
+            return AutonomyControlResult.Failure(
+                AutonomyControlError.ProjectNotFound,
+                $"No project exists with id {projectId}.");
+        }
+
+        AutonomySessionView? session = null;
+        await using (var read = await factory.CreateDbContextAsync(cancellationToken))
+        {
+            var sessionId = await read.AutonomySessions
+                .AsNoTracking()
+                .Where(row => row.ScheduleId == schedule.Id)
+                .OrderByDescending(row => row.ScheduledFor)
+                .ThenByDescending(row => row.Id)
+                .Select(row => (Guid?)row.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (sessionId is { } id)
+            {
+                session = await ReadSessionViewAsync(id, cancellationToken);
+            }
+        }
+
+        return AutonomyControlResult.Success(status, session);
+    }
+
+    /// <summary>
     /// Stops the active session as a human. In-flight runs are not cancelled: they finish under the
     /// existing supervisor review semantics, and only the session envelope becomes terminal.
     /// </summary>
