@@ -23,6 +23,7 @@ import {
   deskLayout,
   deskSeatAt,
   deskSeats,
+  deskSlotRectAt,
   effectiveFontSize,
   fillStyle,
   fitScale,
@@ -404,4 +405,156 @@ test("the retired 12 px canvas type floor is documented for the 1440 floor", () 
   assert.equal(effectiveFontSize(10, 1), 10);
   assert.equal(effectiveFontSize(10, 0.6), 6);
   assert.ok(deskHitRectAt(52.5, 430).height >= 108);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Independent verification (docs/OFFICE_LAYOUT.md, delivered office). These tests are deliberately
+// redundant with the implementation-facing tests above: they state the documented absolute
+// rectangles and layer invariants directly, so a change in a shared helper cannot silently move the
+// contract.
+// ---------------------------------------------------------------------------------------------
+
+test("independent verification: six desks expose the documented absolute desk, plaque, chip, character, bubble and approval rectangles", () => {
+  const seats = deskSeats(6);
+  assert.deepEqual(
+    seats.map((seat) => [seat.x, seat.y]),
+    [
+      [52.5, 430],
+      [397.5, 430],
+      [742.5, 430],
+      [1087.5, 430],
+      [52.5, 540],
+      [397.5, 540]
+    ]
+  );
+
+  for (const seat of seats) {
+    assert.ok(!intersects(deskSlotRectAt(seat.x, seat.y), MEETING_ROOM), "no desk enters the meeting room");
+  }
+
+  // D1, docs/OFFICE_LAYOUT.md section 5.1.
+  assert.deepEqual(deskSlotRectAt(52.5, 430), { x: 52.5, y: 430, width: 300, height: 108 });
+  assert.deepEqual(deskHitRectAt(52.5, 430), { x: 44.5, y: 430, width: 316, height: 110 });
+  assert.deepEqual(plaqueRectAt(52.5, 430), { x: 60.5, y: 494, width: 188, height: 36 });
+  assert.deepEqual(chipRectAt(52.5, 430), { x: 256.5, y: 498, width: 88, height: 28 });
+  assert.deepEqual(characterRectAt(52.5, 430), { x: 166.5, y: 372, width: 72, height: 104 });
+
+  // The selected D1 bubble body is (37.5, 274, 330, 96); its hit adds the 12 px tail.
+  assert.deepEqual(bubbleRectAt(52.5, 430, true), { x: 37.5, y: 274, width: 330, height: 96 });
+  assert.deepEqual(bubbleHitRectAt(52.5, 430, true), { x: 37.5, y: 274, width: 330, height: 108 });
+
+  // D5 is the first second-row desk; its bubble sits below the row.
+  assert.deepEqual(bubbleRectAt(52.5, 540, true), { x: 37.5, y: 656, width: 330, height: 96 });
+  assert.deepEqual(bubbleHitRectAt(52.5, 540, true), { x: 37.5, y: 644, width: 330, height: 108 });
+
+  // Approval desk, docs/OFFICE_LAYOUT.md section 3.1.
+  assert.deepEqual(approvalRect(6), { x: 1080, y: 680, width: 300, height: 108 });
+  assert.deepEqual(approvalHitRect(6), { x: 1072, y: 672, width: 316, height: 124 });
+  assert.deepEqual(approvalRect(12), { x: 1080, y: 790, width: 300, height: 108 });
+  assert.deepEqual(approvalHitRect(12), { x: 1072, y: 782, width: 316, height: 124 });
+});
+
+test("independent verification: the approval desk stays at its documented slot for 0, 1 and 6 agents and moves only after a third row", () => {
+  for (const count of [0, 1, 6]) {
+    assert.deepEqual(approvalRect(count), { x: 1080, y: 680, width: 300, height: 108 });
+    assert.deepEqual(approvalHitRect(count), { x: 1072, y: 672, width: 316, height: 124 });
+  }
+
+  assert.equal(deskFieldBottom(12), 758);
+  assert.equal(approvalY(12), 790);
+  assert.deepEqual(approvalRect(12), { x: 1080, y: 790, width: 300, height: 108 });
+  assert.ok(approvalHitRect(6).x + approvalHitRect(6).width <= DESIGN_WIDTH);
+  assert.ok(!intersects(approvalRect(6), MEETING_ROOM), "the approval desk is outside the meeting room");
+});
+
+test("independent verification: same-layer desk, plaque, chip and character targets never overlap for 0, 1, 6 or 12 agents", () => {
+  for (const count of [0, 1, 6, 12]) {
+    const desks = Array.from({ length: count }, (_, index) => ({ id: `agent-${index}`, seat: index }));
+    const selected = count > 0 ? "agent-0" : null;
+    const hits = officeHitAreas(desks, selected);
+    const approval = hits.filter((hit) => hit.kind === "approval");
+
+    assert.equal(approval.length, 1, `exactly one approval target at ${count} agents`);
+
+    for (const kind of ["desk", "plaque", "chip", "character"]) {
+      const layer = hits.filter((hit) => hit.kind === kind);
+      for (let left = 0; left < layer.length; left += 1) {
+        for (let right = left + 1; right < layer.length; right += 1) {
+          assert.ok(
+            !intersects(layer[left], layer[right]),
+            `${kind} ${layer[left].id} overlaps ${layer[right].id} at ${count} agents`
+          );
+        }
+      }
+    }
+
+    for (const hit of hits) {
+      if (hit.kind === "approval") {
+        continue;
+      }
+
+      assert.ok(
+        !intersects(hit, approval[0]),
+        `${hit.kind} ${hit.id} overlaps the approval desk at ${count} agents`
+      );
+    }
+  }
+});
+
+test("independent verification: desk, plaque, bubble and approval hits resolve to the documented id, and the meeting room has no target", () => {
+  const hits = hitsFor(DESKS, "aria");
+  const approval = approvalHitRect(6);
+
+  // Plaque wins over a lower-row character and the upper-row desk cell.
+  assert.equal(hitId(hits, 200, 512), "aria");
+  // Above the plaque band, the lower-row character owns the point.
+  assert.equal(hitId(hits, 200, 485), "sol");
+  // On the upper-row desk surface, clear of the lower-row character.
+  assert.equal(hitId(hits, 320, 520), "aria");
+  // The selected D1 bubble owns its own hit area.
+  const ariaBubble = bubbleHitRectAt(52.5, 430, true);
+  assert.equal(hitId(hits, ariaBubble.x + 10, ariaBubble.y + 10), "aria");
+  // The approval counter resolves to the approval id, never to a desk behind it.
+  assert.equal(hitId(hits, approval.x + 10, approval.y + 10), "approval");
+
+  for (const [x, y] of [
+    [MEETING_ROOM.x + 20, MEETING_ROOM.y + 20],
+    [MEETING_ROOM.x + MEETING_ROOM.width - 20, MEETING_ROOM.y + 20],
+    [MEETING_ROOM.x + 20, MEETING_ROOM.y + MEETING_ROOM.height - 20],
+    [MEETING_ROOM.x + MEETING_ROOM.width - 20, MEETING_ROOM.y + MEETING_ROOM.height - 20]
+  ]) {
+    assert.equal(hitId(hits, x, y), null, `the meeting room must have no target at ${x},${y}`);
+  }
+
+  assert.equal(hits.filter((hit) => hit.id === "meeting" || hit.kind === "meeting").length, 0);
+  assert.equal(hits.filter((hit) => hit.kind === "approval").length, 1);
+  assert.equal(approvalHitArea(6).id, "approval");
+  assert.equal(approvalHitArea(6).kind, "approval");
+});
+
+test("independent verification: a selected column-3 bubble is suppressed instead of covering the grown approval desk", () => {
+  const twelve = Array.from({ length: 12 }, (_, index) => ({ id: `agent-${index}`, seat: index }));
+  const hits = officeHitAreas(twelve, "agent-11");
+
+  assert.equal(hits.filter((hit) => hit.kind === "bubble").length, 0);
+  assert.equal(
+    hitId(hits, approvalHitRect(12).x + 10, approvalHitRect(12).y + 10),
+    "approval"
+  );
+  assert.equal(hitId(hits, deskSeatAt(11, 12).x + 100, deskSeatAt(11, 12).y + 82), "agent-11");
+});
+
+test("independent verification: no meeting or approval state is invented by the geometry contract", () => {
+  assert.equal(Object.prototype.hasOwnProperty.call(STATE_RINGS, "Meeting"), false);
+  assert.equal(ringFor("Meeting"), STATE_RINGS.Offline);
+  assert.equal(Object.prototype.hasOwnProperty.call(STATE_RINGS, "Approval"), false);
+
+  for (const hit of officeHitAreas(DESKS, null)) {
+    assert.notEqual(hit.id, "meeting");
+    assert.notEqual(hit.kind, "meeting");
+  }
+
+  assert.equal(officeHitAreas(DESKS, null).filter((hit) => hit.kind === "approval").length, 1);
+  assert.equal(approvalHitArea(6).id, "approval");
+  assert.equal(approvalHitArea(6).kind, "approval");
 });
