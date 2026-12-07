@@ -46,7 +46,11 @@ public sealed record LoopStatusView(
     int ActiveRunCount,
     LoopActiveTask? ActiveTask,
     int MaxConcurrentRuns,
-    SupervisorSnapshot Worker);
+    SupervisorSnapshot Worker,
+    decimal ProjectBudgetUsd = 0m,
+    decimal? DailyBudgetUsd = null,
+    decimal ProjectSpentUsd = 0m,
+    decimal SpentTodayUsd = 0m);
 
 public sealed record LoopActiveTask(
     Guid TaskId,

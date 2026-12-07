@@ -3,7 +3,7 @@
 # Trigger Komodo's Global Auto Update procedure (or a stack deploy) after a
 # successful dev image push.
 #
-# GitHub Actions runs this after "Build and push" in .github/workflows/ci.yml.
+# GitHub Actions runs this after "Push image" in .github/workflows/ci.yml.
 # The request is signed exactly like a GitHub push webhook: HMAC-SHA256 of the
 # raw JSON body in X-Hub-Signature-256, keyed with the Komodo webhook secret.
 #
@@ -13,12 +13,40 @@
 # Optional:
 #   KOMODO_WEBHOOK_BODY          JSON payload; defaults to a dev push body
 #   KOMODO_AUTO_UPDATE_ENABLED   "false" disables the trigger without editing CI
+#   ATRIUM_MAINTENANCE_URL       base URL of the app's maintenance API (drain gate)
+#   ATRIUM_MAINTENANCE_TIMEOUT_SECONDS   drain wait budget, default 300
+#   ATRIUM_MAINTENANCE_DRAINED   "1" when the caller already drained before publishing the image
+#   ATRIUM_MAINTENANCE_ENABLED   "false" explicitly skips the drain (bootstrap only)
 #
-# Exit status is always 0 unless the signing self-test fails. A missing,
-# unreachable or rejecting Komodo only logs a warning: the publish job must
-# stay green and Komodo's 15-minute Global Auto Update schedule is the fallback.
+# The safety contract lives in CI: the drain runs BEFORE the image is pushed, so a denied drain
+# leaves the previous image in GHCR and the scheduled Global Auto Update has nothing new to pull.
+# This script never drains before it is allowed to send the webhook:
+#   - with ATRIUM_MAINTENANCE_DRAINED=1 the drain already completed (the CI ordering);
+#   - otherwise it performs the drain itself;
+#   - an unset URL while the gate is enabled is a hard error and no webhook is sent, even when
+#     the caller claims it already drained.
+#
+# If the webhook cannot be sent after a successful drain, the image is already in GHCR. The drain
+# deliberately stays paused instead of aborting: aborting would resume the loops and let the
+# scheduled Global Auto Update restart the app mid-run. The schedule (or a manual deploy) finishes
+# the deploy and the new process resumes the loops; see deploy/komodo/drain-before-deploy.md.
+#
+# Exit status is 0 for the best-effort post-publish path; only a missing drain gate is a hard
+# error (exit 1) so a workflow cannot silently deploy ungated.
 
 set -u
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+maintenance_script="$script_dir/atrium-maintenance.sh"
+drained=0
+response_file=""
+
+cleanup() {
+  if [ -n "$response_file" ]; then
+    rm -f "$response_file"
+  fi
+}
+trap cleanup EXIT
 
 signature_for() {
   local body="$1"
@@ -77,6 +105,39 @@ if [ -z "$secret" ]; then
   exit 0
 fi
 
+maintenance_url="${ATRIUM_MAINTENANCE_URL:-}"
+gate_enabled="${ATRIUM_MAINTENANCE_ENABLED:-true}"
+already_drained="${ATRIUM_MAINTENANCE_DRAINED:-0}"
+
+case "$gate_enabled" in
+  false|FALSE|0|no|off)
+    echo "::warning::ATRIUM_MAINTENANCE_ENABLED=$gate_enabled explicitly disables the drain gate; the deploy is UNGATED and a restart can lose a live agent turn. Use this only for the first drain-capable image (bootstrap); see deploy/komodo/drain-before-deploy.md."
+    ;;
+  *)
+    if [ -z "$maintenance_url" ]; then
+      echo "::error::ATRIUM_MAINTENANCE_URL is not set and the Atrium drain gate is enabled. Refusing to wake Komodo: the app would restart without draining active runs and reviewer sessions. Set the secret, or set ATRIUM_MAINTENANCE_ENABLED=false only for the one-time bootstrap deploy."
+      exit 1
+    fi
+
+    if [ "$already_drained" = "1" ]; then
+      # CI drains before the push; a second drain here would be redundant. The URL is still
+      # required so this path cannot become an ungated deploy just because the caller set the flag.
+      drained=1
+      echo "Atrium drain already completed before the image publish; not draining again."
+    else
+      echo "Draining active Atrium work before the Komodo deploy..."
+      if ! ATRIUM_MAINTENANCE_URL="$maintenance_url" \
+        ATRIUM_MAINTENANCE_TIMEOUT_SECONDS="${ATRIUM_MAINTENANCE_TIMEOUT_SECONDS:-300}" \
+        ATRIUM_MAINTENANCE_ACTOR="${ATRIUM_MAINTENANCE_ACTOR:-ci-deploy}" \
+        bash "$maintenance_script" drain; then
+        echo "::error::Atrium drain was not ready; the Komodo deploy was aborted instead of restarting mid-run."
+        exit 1
+      fi
+      drained=1
+    fi
+    ;;
+esac
+
 body="${KOMODO_WEBHOOK_BODY:-}"
 if [ -z "$body" ]; then
   # Komodo's GitHub listener reads the branch from "ref" and strips refs/heads/.
@@ -84,7 +145,6 @@ if [ -z "$body" ]; then
 fi
 
 response_file="$(mktemp)"
-trap 'rm -f "$response_file"' EXIT
 
 curl_exit=0
 http_status="$(curl \
@@ -102,17 +162,31 @@ http_status="$(curl \
 
 if [ "$curl_exit" -ne 0 ]; then
   echo "::warning::Komodo auto-update webhook could not be reached (curl exit $curl_exit). The 15-minute schedule remains the fallback."
+  if [ "$drained" -eq 1 ]; then
+    echo "::warning::The image is already published and the Atrium drain is STILL PAUSED so the scheduled deploy cannot restart mid-run. Do not start a new deploy until the new image is running and GET /api/maintenance/status reports Resumed. If no deploy will happen, run deploy/komodo/atrium-maintenance.sh abort."
+  fi
   exit 0
 fi
 
 case "$http_status" in
   2??)
     echo "Komodo auto-update webhook accepted (HTTP $http_status)."
+    if [ "$drained" -eq 1 ]; then
+      echo "Waiting for the new Atrium app to resume the loops paused for the deploy..."
+      if ! ATRIUM_MAINTENANCE_URL="$maintenance_url" \
+        ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS="${ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS:-180}" \
+        bash "$maintenance_script" wait-resumed; then
+        echo "::warning::The new Atrium process did not confirm the resume yet. Startup recovery should still resume the loops when it becomes healthy; check GET /api/maintenance/status. Do not start another deploy until it reports Resumed."
+      fi
+    fi
     ;;
   *)
     echo "::warning::Komodo auto-update webhook returned HTTP ${http_status:-unknown}. The 15-minute schedule remains the fallback."
     if [ -s "$response_file" ]; then
       echo "Komodo response: $(head -c 500 "$response_file")"
+    fi
+    if [ "$drained" -eq 1 ]; then
+      echo "::warning::The image is already published and the Atrium drain is STILL PAUSED so the scheduled deploy cannot restart mid-run. If the schedule is disabled and no deploy will happen, run deploy/komodo/atrium-maintenance.sh abort."
     fi
     ;;
 esac

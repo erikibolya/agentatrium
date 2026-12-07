@@ -35,7 +35,7 @@ function hitsFor(count = ROSTER.length) {
   });
 }
 
-function hitAt(hits, x, y) {
+function hitId(hits, x, y) {
   return hitTest(hits, x, y)?.id ?? null;
 }
 
@@ -212,14 +212,237 @@ test("the 1024, 1200, 1280 and 1440 layouts keep canvas type at 12 px or more", 
     [1440, 810]
   ];
 
-  for (const [width, height] of layouts) {
-    const scale = fitScale(width, height);
-    const effective = effectiveFontSize(26, scale);
-    assert.ok(
-      effective >= 12,
-      `${width}x${height} gives ${effective}px from a 26px design font at ${scale.toFixed(3)}`
+  for (let left = 0; left < deskRects.length; left += 1) {
+    for (let right = left + 1; right < deskRects.length; right += 1) {
+      assert.ok(
+        !intersects(deskRects[left], deskRects[right]),
+        `${deskRects[left].id} overlaps ${deskRects[right].id}`
+      );
+    }
+    assert.ok(!intersects(deskRects[left], approval), `${deskRects[left].id} overlaps approval`);
+  }
+
+  assert.ok(pointInRect(approvalRect(6), approval.x + 40, approval.y + 40));
+  assert.deepEqual(approvalRect(6), { x: 1080, y: 680, width: 300, height: 108 });
+  assert.deepEqual(approvalHitRect(6), { x: 1072, y: 672, width: 316, height: 124 });
+  assert.equal(approvalHitArea(6).id, "approval");
+});
+
+test("the 12-agent approval desk grows below the third row and never overlaps a desk", () => {
+  const twelve = Array.from({ length: 12 }, (_, index) => ({ id: `agent-${index}`, seat: index }));
+  const hits = officeHitAreas(twelve, null);
+
+  assert.equal(deskFieldBottom(12), 758);
+  assert.equal(approvalY(12), 790, "32 px below the third row");
+  assert.equal(worldHeight(12), 920, "the world grows instead of drawing over the desk field");
+  assert.deepEqual(approvalRect(12), { x: 1080, y: 790, width: 300, height: 108 });
+  assert.deepEqual(approvalHitRect(12), { x: 1072, y: 782, width: 316, height: 124 });
+
+  const approval = hits.find((hit) => hit.kind === "approval");
+  assert.equal(approval.y, 782);
+
+  for (const [index, id] of twelve.map((desk, seat) => [seat, desk.id])) {
+    const seat = deskSeatAt(index, twelve.length);
+    const plaque = plaqueRectAt(seat.x, seat.y);
+    const desk = deskHitRectAt(seat.x, seat.y);
+
+    assert.ok(!intersects(plaque, approval), `${id} plaque must clear the approval hit`);
+    assert.ok(!intersects(desk, approval), `${id} desk must clear the approval hit`);
+
+    assert.equal(
+      hitId(hits, plaque.x + plaque.width / 2, plaque.y + plaque.height / 2),
+      id,
+      `${id} plaque resolves to its agent`
+    );
+    assert.equal(
+      hitId(hits, seat.x + 260, seat.y + 20),
+      id,
+      `${id} desk cell resolves to its agent`
     );
   }
+
+  // Seat 11 is the old failure: its plaque sat under a fixed y 680 approval desk.
+  const seat11 = deskSeatAt(11, twelve.length);
+  assert.deepEqual([seat11.x, seat11.y], [1087.5, 650]);
+  assert.equal(hitId(hits, seat11.x + 100, seat11.y + 82), "agent-11");
+  assert.equal(hitId(hits, approval.x + approval.width / 2, approval.y + approval.height / 2), "approval");
+});
+
+test("the 12-agent floor keeps desk and approval hits disjoint at 1024 and 1440", () => {
+  const twelve = Array.from({ length: 12 }, (_, index) => ({ id: `agent-${index}`, seat: index }));
+  const hits = officeHitAreas(twelve, null);
+  const contentHeight = worldHeight(12);
+  const approval = approvalHitRect(12);
+
+  for (const [width, height] of [
+    [1024, 538],
+    [1440, 760]
+  ]) {
+    const camera = centeredCamera(width, height, 24, contentHeight);
+    assert.ok(fitScale(width, height, 24, contentHeight) > 0);
+
+    for (let index = 0; index < twelve.length; index += 1) {
+      const seat = deskSeatAt(index, twelve.length);
+      const plaque = plaqueRectAt(seat.x, seat.y);
+      const world = screenToWorld(
+        camera,
+        plaque.x * camera.scale + camera.x,
+        (plaque.y + plaque.height / 2) * camera.scale + camera.y
+      );
+      assert.equal(hitId(hits, world.x, world.y), `agent-${index}`, `agent-${index} plaque at ${width}`);
+    }
+
+    const screenX = (approval.x + approval.width / 2) * camera.scale + camera.x;
+    const screenY = (approval.y + approval.height / 2) * camera.scale + camera.y;
+    assert.ok(screenX >= 0 && screenX <= width && screenY >= 0 && screenY <= height);
+    const world = screenToWorld(camera, screenX, screenY);
+    assert.equal(hitId(hits, world.x, world.y), "approval");
+  }
+});
+
+test("the approval counter paints no numeral before the first read", () => {
+  assert.equal(approvalCounterText(false, 0), null);
+  assert.equal(approvalCounterText(false, 3), null);
+  assert.equal(approvalCounterText(true, 0), "0");
+  assert.equal(approvalCounterText(true, 3), "3");
+});
+
+test("the meeting room and empty seats have no hit target", () => {
+  const hits = hitsFor();
+
+  for (const [x, y] of [
+    [MEETING_ROOM.x + 20, MEETING_ROOM.y + 20],
+    [MEETING_ROOM.x + MEETING_ROOM.width - 20, MEETING_ROOM.y + MEETING_ROOM.height - 20],
+    [742.5 + 40, 540 + 40],
+    [1087.5 + 40, 540 + 40]
+  ]) {
+    assert.equal(hitId(hits, x, y), null);
+  }
+});
+
+test("clicks resolve correctly at 1024 and 1440 widths", () => {
+  const hits = hitsFor(DESKS, "aria");
+  const approval = approvalHitRect(6);
+  const points = [
+    ["aria", 200, 512],
+    ["sol", 200, 485],
+    ["aria", 320, 520],
+    ["aria", bubbleRectAt(52.5, 430, true).x + 20, bubbleRectAt(52.5, 430, true).y + 20],
+    ["approval", approval.x + approval.width / 2, approval.y + approval.height / 2]
+  ];
+
+  for (const [width, height] of [
+    [1024, 538],
+    [1440, 760]
+  ]) {
+    const camera = centeredCamera(width, height);
+    assert.ok(fitScale(width, height) > 0);
+
+    for (const [expected, x, y] of points) {
+      const screenX = x * camera.scale + camera.x;
+      const screenY = y * camera.scale + camera.y;
+      assert.ok(screenX >= 0 && screenX <= width, `${expected} x is inside ${width}`);
+      assert.ok(screenY >= 0 && screenY <= height, `${expected} y is inside ${height}`);
+
+      const world = screenToWorld(camera, screenX, screenY);
+      assert.equal(
+        hitId(hits, world.x, world.y),
+        expected,
+        `${expected} must resolve at ${width}x${height}`
+      );
+    }
+  }
+});
+
+test("every AgentState has a documented ring and chip glyph", () => {
+  assert.equal(RING_ORDER.length, 7);
+  const labels = new Set();
+  const glyphs = new Set();
+
+  for (const state of RING_ORDER) {
+    const ring = STATE_RINGS[state];
+    assert.equal(ring.state, state);
+    assert.match(ring.color, /^#[0-9a-f]{6}$/i);
+    assert.ok(ring.width >= 1);
+    assert.ok(ring.alpha > 0 && ring.alpha <= 1);
+    assert.ok(ring.label.length > 0);
+    assert.ok(ring.glyph.length > 0);
+    assert.equal(ring.outerWidth, ring.width);
+    assert.equal(ring.outerAlpha, ring.alpha);
+    assert.ok(ring.outerWidth >= 1);
+    labels.add(ring.label);
+    glyphs.add(ring.glyph);
+  }
+
+  assert.equal(labels.size, 7, "chip labels must differ for every state");
+  assert.equal(glyphs.size, 7, "glyphs must differ for every state");
+});
+
+test("the Error and Done rings keep their documented shape and one-shot motion", () => {
+  const error = STATE_RINGS.Error;
+  assert.equal(error.shape, "double");
+  assert.equal(error.outerWidth, 1);
+  assert.equal(error.outerAlpha, 0.5);
+  assert.equal(error.innerWidth, 2);
+  assert.equal(error.pulse, "error");
+  assert.equal(error.flashMs, 300);
+
+  const done = STATE_RINGS.Done;
+  assert.equal(done.shape, "solid");
+  assert.equal(done.pulse, "done");
+  assert.equal(done.checkMs, 400);
+
+  const waiting = STATE_RINGS.WaitingForApproval;
+  assert.equal(waiting.shape, "double");
+  assert.equal(waiting.outerWidth, 2);
+  assert.equal(waiting.innerWidth, 1);
+  assert.equal(waiting.pulse, "waiting");
+  assert.equal(waiting.pulseSeconds, 2);
+  assert.ok(waiting.outerAlpha >= 0.55 && waiting.outerAlpha <= 0.95);
+
+  const thinking = STATE_RINGS.Thinking;
+  assert.equal(thinking.shape, "solid");
+  assert.equal(thinking.dots, 3);
+
+  for (const ring of Object.values(STATE_RINGS)) {
+    if (ring.pulse === "none") {
+      assert.equal(ring.flashMs, 0);
+      assert.equal(ring.checkMs, 0);
+    }
+  }
+});
+
+test("the ring renderer's entry and pulse helpers follow the documented motion", () => {
+  // Error: one 300 ms flash, then the steady double line.
+  assert.equal(oneShotProgress(300, 0), 0);
+  assert.ok(Math.abs(oneShotProgress(300, 150) - 0.5) < 1e-9);
+  assert.equal(oneShotProgress(300, 300), 1);
+  assert.equal(oneShotProgress(300, 900), 1, "progress never runs past the entry");
+  assert.equal(oneShotProgress(0, 0), 1, "reduced motion / no duration stays steady");
+
+  // Done: one 400 ms check draw.
+  assert.equal(oneShotProgress(400, 0), 0);
+  assert.ok(Math.abs(oneShotProgress(400, 200) - 0.5) < 1e-9);
+  assert.equal(oneShotProgress(400, 400), 1);
+
+  // Waiting: the 2 s breathing loop stays inside 0.55 .. 0.95.
+  for (const seconds of [0, 0.5, 1, 1.5, 2, 3.25, 10]) {
+    const alpha = waitingPulseAlpha(seconds, STATE_RINGS.WaitingForApproval.pulseSeconds);
+    assert.ok(alpha >= 0.55 - 1e-9 && alpha <= 0.95 + 1e-9, `alpha ${alpha} at ${seconds}s`);
+  }
+
+  assert.equal(oneShotProgress(STATE_RINGS.Error.flashMs, 0), 0);
+  assert.equal(oneShotProgress(STATE_RINGS.Done.checkMs, 9999), 1);
+});
+
+test("selection keeps the lime ring and unknown states fall back to Offline", () => {
+  assert.equal(SELECTION_RING.color, "#b8f36b");
+  assert.equal(SELECTION_RING.deskWidth, 3);
+  assert.equal(SELECTION_RING.characterWidth, 2);
+  assert.ok(SELECTION_RING.pulseSeconds > 0);
+  assert.ok(SELECTION_RING.alphaHigh > SELECTION_RING.alphaLow);
+  assert.equal(ringFor("NotAState"), STATE_RINGS.Offline);
+  assert.equal(ringFor("Working"), STATE_RINGS.Working);
 });
 
 test("translucent fills are Pixi style objects and blend as pixels", () => {
@@ -232,4 +455,17 @@ test("translucent fills are Pixi style objects and blend as pixels", () => {
 
   const shadow = blendOver("#0f172a", 0.28, "#d9dde3");
   assert.notEqual(shadow, "#0f172a");
+});
+
+test("the retired 12 px canvas type floor is documented for the 1440 floor", () => {
+  // docs/OFFICE_LAYOUT.md 6.1: the floor is a spatial overview; the sr-only roster and sidebar
+  // carry the readable text. The v1 assertion used a 26 px design font that no longer exists, so
+  // a 12 px effective canvas floor cannot apply at the 1024 fit.
+  const compact = fitScale(1024, 538);
+  assert.ok(compact > 0.5 && compact < 0.7, `the stacked canvas fit is ${compact}`);
+  assert.ok(effectiveFontSize(10, compact) < 12, "the 10 px plaque type is below 12 px at Fit");
+  assert.ok(effectiveFontSize(10, fitScale(1440, 760)) < 12);
+  assert.equal(effectiveFontSize(10, 1), 10);
+  assert.equal(effectiveFontSize(10, 0.6), 6);
+  assert.ok(deskHitRectAt(52.5, 430).height >= 108);
 });

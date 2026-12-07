@@ -75,15 +75,16 @@ is used for identifiers, timestamps, badges and labels; sans is used for prose a
 - The shared utilities `.atrium-panel`, `.atrium-card`, `.atrium-label` and `.atrium-button` live in
   `web/src/app.css`; prefer them for new chrome. The board and office both use the same radius,
   border and text tokens.
-- Board sidebars are 320 px (project) and 400 px (detail) at their breakpoints. The office sidebar
-  is 360 px at `xl` and 380 px at `2xl`; it uses the same rounded card language as the board detail
-  panel. The panel is not squeezed into the 1024–1279 range.
-- The office stacks the sidebar under a 70 vh canvas below `xl` (sidebar 50 vh) instead of hiding
-  it. This keeps the canvas readable at 1024 and 1200 and the panel one scroll away.
+- Board and Office share one 320 px project/team/loop panel on the left; the board detail sidebar is
+  400 px on the right when a task is selected. The office has no right-hand project panel: the
+  canvas owns the rest of the main column at every width. Both panels use the same rounded card
+  language.
+- The shared header is one fixed 64 px row (`h-16`, `sticky top-0`): brand, navigation, project
+  switcher, GitHub and account block in that order on every page.
 
 ## Responsive loop controls
 
-The board's project sidebar is `hidden ... lg:flex`; below `lg` it is not rendered as a column, so
+The shared project panel is `hidden ... lg:flex`; below `lg` it is not rendered as a column, so
 the supervisor loop would otherwise be unreachable. `LoopPanelDrawer` adds a narrow-screen doorway
 for both Board and Office:
 
@@ -100,20 +101,26 @@ for both Board and Office:
   `data-loop-action` therefore reads `narrow-loop-concurrency`, `narrow-pause`, and so on while the
   desktop keeps the unprefixed values, so a page that still has the CSS-hidden desktop panel in the
   DOM never has a duplicate selector.
-- The desktop 320 px right-hand project panel and its loop card are unchanged at `lg` and above.
+- The desktop 320 px left project panel and its loop card are the same on Board and Office at `lg`
+  and above.
 
 ## Navigation
 
-`Components/Layout/AppNavigation.razor` renders **Board / Office / Runs** on every page:
+`Components/Layout/AppHeader.razor` is the one header for Board, Office, Runs and the run detail:
+brand, `AppNavigation`, project switcher, GitHub link and account block, fixed at 64 px. The
+`Components/Layout/AppNavigation.razor` anchors are identical on every page:
 
 - Board → `/`
 - Office → `/office` (renders `Home` with `InitialView="office"`)
 - Runs → `/runs`
 
-The active item uses a cyan tint and `aria-current="page"`. On the Home page, Board and Office are
-buttons that switch in place and replace the history entry (`history.replaceState`), so the URL
-still says `/` or `/office`; on the runs pages they are links, so Office stays available from
-`/runs` and `/runs/{id}`. The run header keeps its read-only / review-gate badge.
+The active item uses a cyan tint and `aria-current="page"`. On the Home page, Board and Office keep
+their real href but prevent the default navigation and switch in place, replacing the history entry
+(`history.replaceState`), so the URL still says `/` or `/office`; on the runs pages the same anchors
+navigate normally. Because the header markup and height do not change, switching category never
+moves the navigation or the project switcher. The project switcher filters `/runs` through the
+`?project=` query and keeps the same position everywhere. Run pages own their read-only /
+review-gate context in the page body, not in the header.
 
 ## Office canvas
 

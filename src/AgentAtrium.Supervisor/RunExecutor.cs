@@ -43,9 +43,11 @@ namespace AgentAtrium.Supervisor;
 /// removed here: it is retained as the review artifact until M3 prunes it after review/merge.
 /// </para>
 /// <para>
-/// Agent selection is deliberately simple in M2.10: the first <see cref="AgentInstance"/> of the
-/// task's project and role ordered by <see cref="AgentInstance.DeskIndex"/> (then id). Explicit
-/// task-to-agent assignment is a follow-up.
+/// Agent selection prefers an agent of the task's project and role that has no active run, ordered
+/// by <see cref="AgentInstance.DeskIndex"/> (then id); a busy agent is reused only when every
+/// eligible agent is busy. The choice and the run insert share one transaction guarded by a
+/// project/role advisory lock, so two claims that start together cannot both pick the same idle
+/// agent. Explicit task-to-agent assignment is a follow-up.
 /// </para>
 /// <para>
 /// All database access uses <see cref="IDbContextFactory{TContext}"/> and short-lived contexts.
@@ -74,6 +76,15 @@ public sealed class RunExecutor(
     private static readonly TimeSpan InterruptTimeout = TimeSpan.FromSeconds(5);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    /// <summary>Only terminal runs count for budgets, matching the supervisor's project gate.</summary>
+    private static readonly RunStatus[] TerminalRunStatuses =
+    [
+        RunStatus.Succeeded,
+        RunStatus.Failed,
+        RunStatus.TimedOut,
+        RunStatus.Cancelled
+    ];
+
     /// <summary>
     /// Runs one attempt for <paramref name="claim"/>. The returned outcome is a value; the run row
     /// is already terminal on every path that created one.
@@ -95,77 +106,7 @@ public sealed class RunExecutor(
         var role = resolution.Role!;
         var model = resolution.Model;
         var workerId = resolution.WorkerId;
-
-        Run? run;
-        try
-        {
-            run = await InsertRunAsync(claim, agent, workerId, cancellationToken);
-        }
-        catch (Exception ex) when (IsConstraintViolation(ex, "ux_runs_active_task"))
-        {
-            logger.LogWarning(
-                "Task {TaskId} already has an active run; attempt {Attempt} was not started.",
-                claim.TaskId,
-                claim.Attempt);
-
-            return RunOutcome.NotStarted(
-                RunFailureReason.ActiveRunExists,
-                "Another run is already active for this task.");
-        }
-        catch (Exception ex) when (IsConstraintViolation(ex, "ux_runs_task_attempt"))
-        {
-            // The queue gives a new attempt number, so a collision means the durable state is
-            // inconsistent (for example a hand-written claim). Starting would corrupt evidence.
-            logger.LogWarning(
-                ex,
-                "Task {TaskId} already has a run with attempt {Attempt}; the attempt was not started.",
-                claim.TaskId,
-                claim.Attempt);
-
-            return RunOutcome.NotStarted(
-                RunFailureReason.Unexpected,
-                $"Attempt {claim.Attempt} already has a run for this task.");
-        }
-        catch (PostgresException ex)
-        {
-            // A PostgreSQL data error is not an outage. Return a typed outcome rather than
-            // throwing through the supervisor loop.
-            logger.LogWarning(
-                ex,
-                "Run row for task {TaskId} attempt {Attempt} could not be inserted: {Message}",
-                claim.TaskId,
-                claim.Attempt,
-                ex.MessageText);
-
-            return RunOutcome.NotStarted(
-                RunFailureReason.Unexpected,
-                $"The run row could not be inserted: {ex.MessageText}");
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException postgres)
-        {
-            logger.LogWarning(
-                ex,
-                "Run row for task {TaskId} attempt {Attempt} could not be inserted: {Message}",
-                claim.TaskId,
-                claim.Attempt,
-                postgres.MessageText);
-
-            return RunOutcome.NotStarted(
-                RunFailureReason.Unexpected,
-                $"The run row could not be inserted: {postgres.MessageText}");
-        }
-
-        if (run is null)
-        {
-            logger.LogWarning(
-                "Task {TaskId} attempt {Attempt} no longer matches its live claim; the run was not inserted.",
-                claim.TaskId,
-                claim.Attempt);
-
-            return RunOutcome.NotStarted(
-                RunFailureReason.LeaseLost,
-                "The task claim is no longer current; the task is not Running under this owner/attempt with a live lease.");
-        }
+        var run = resolution.Run!;
 
         await EmitSafeAsync(
             run.Id,
@@ -388,7 +329,7 @@ public sealed class RunExecutor(
         // (or lease recovery for an orphaned run) remains the terminal-state writer.
         await MarkAgentWorkingAsync(run.Id, run.AgentInstanceId, claim.Task, CancellationToken.None);
 
-        var wait = await WaitForIdleAsync(execution, created.Id, handle, heartbeat, settings);
+        var wait = await WaitForIdleAsync(claim, execution, created.Id, handle, heartbeat, settings);
         if (wait is not null)
         {
             return wait;
@@ -801,7 +742,7 @@ public sealed class RunExecutor(
 
         await MarkAgentWorkingAsync(run.Id, run.AgentInstanceId, claim.Task, CancellationToken.None);
 
-        var wait = await WaitForIdleAsync(execution, created.Id, handle, heartbeat, settings);
+        var wait = await WaitForIdleAsync(claim, execution, created.Id, handle, heartbeat, settings);
         if (wait is not null)
         {
             return wait;
@@ -1114,21 +1055,6 @@ public sealed class RunExecutor(
                     $"Role '{roleId}' does not exist."));
         }
 
-        var agent = await db.Agents
-            .AsNoTracking()
-            .Where(row => row.ProjectId == claim.ProjectId && row.RoleId == roleId)
-            .OrderBy(row => row.DeskIndex)
-            .ThenBy(row => row.Id)
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (agent is null)
-        {
-            return Resolution.Failed(
-                RunOutcome.NotStarted(
-                    RunFailureReason.AgentMissing,
-                    $"No agent instance exists for project '{claim.ProjectId}' and role '{roleId}'."));
-        }
-
         if (string.IsNullOrWhiteSpace(role.AgentName))
         {
             return Resolution.Failed(
@@ -1145,43 +1071,237 @@ public sealed class RunExecutor(
                     "Project.VerifyCommand is not configured; execution requires a verify command before a run can start."));
         }
 
-        var configuredModel = string.IsNullOrWhiteSpace(agent.Model) ? role.Model : agent.Model;
-        if (!OpenCodeModelRefParser.TryParse(configuredModel, out var model, out var modelError))
-        {
-            return Resolution.Failed(
-                RunOutcome.NotStarted(
-                    RunFailureReason.PromptFailed,
-                    $"Agent.Model/Role.Model is not a valid model reference: {modelError}"));
-        }
+        return await AssignRunAsync(claim, project, role, cancellationToken);
+    }
 
-        var workerId = agent.WorkerId ?? project.DefaultWorkerId;
-        if (workerId is { } assignedWorkerId)
-        {
-            var worker = await db.Workers
-                .AsNoTracking()
-                .SingleOrDefaultAsync(row => row.Id == assignedWorkerId, cancellationToken);
-            if (worker is null || worker.RevokedAt is not null)
+    /// <summary>
+    /// Chooses an agent for the claimed task and inserts the run row in a single transaction.
+    /// </summary>
+    /// <remarks>
+    /// The choice prefers an eligible agent with no active run, ordered by desk index, and reuses a
+    /// busy agent only when every eligible agent is busy (least busy first). A transaction-scoped
+    /// advisory lock on the project/role pair serialises the choice: two claims that start at the
+    /// same moment cannot both observe the same idle agent before either run is inserted. The run
+    /// insert keeps the existing claim guard (Running, owner, attempt, live lease) and the
+    /// one-active-run-per-task index untouched.
+    /// </remarks>
+    private async Task<Resolution> AssignRunAsync(
+        TaskClaim claim,
+        Project project,
+        Role role,
+        CancellationToken cancellationToken)
+    {
+        // Production enables NpgsqlRetryingExecutionStrategy, so the user-initiated transaction
+        // runs through the context's execution strategy like every other executor transaction.
+        await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
+
+        return await strategy.ExecuteAsync(
+            async token =>
             {
-                return Resolution.Failed(
-                    RunOutcome.NotStarted(
-                        RunFailureReason.OpenCodeFailed,
-                        "The assigned worker does not exist or is revoked."));
-            }
+                await using var db = await factory.CreateDbContextAsync(token);
+                await using var transaction = await db.Database.BeginTransactionAsync(token);
 
-            if (worker.LastSeenAt is not { } seen ||
-                time.GetUtcNow() - seen > TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))
-            {
-                return Resolution.Failed(
-                    RunOutcome.NotStarted(
-                        RunFailureReason.OpenCodeFailed,
-                        $"The assigned worker '{worker.Name}' is offline."));
-            }
-        }
+                // The lock is held until commit/rollback. It covers the whole choose-and-insert
+                // window, so the next claim for this role sees the run inserted here as active.
+                var roleLock = $"run-agent:{claim.ProjectId:N}:{role.Id:N}";
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT pg_advisory_xact_lock(hashtextextended({roleLock}, 0))",
+                    token);
 
-        return new Resolution(project, role, agent, model, null, workerId);
+                var candidates = await db.Agents
+                    .AsNoTracking()
+                    .Where(row => row.ProjectId == claim.ProjectId && row.RoleId == role.Id)
+                    .Select(row => new AgentCandidate(
+                        row,
+                        db.Runs.Count(run =>
+                            run.AgentInstanceId == row.Id &&
+                            (run.Status == RunStatus.Starting ||
+                             run.Status == RunStatus.Running ||
+                             run.Status == RunStatus.WaitingForApproval))))
+                    .ToListAsync(token);
+
+                if (candidates.Count == 0)
+                {
+                    return Resolution.Failed(
+                        RunOutcome.NotStarted(
+                            RunFailureReason.AgentMissing,
+                            $"No agent instance exists for project '{claim.ProjectId}' and role '{role.Id}'."));
+                }
+
+                var workerIds = candidates
+                    .Select(candidate => candidate.Agent.WorkerId ?? project.DefaultWorkerId)
+                    .Where(id => id is not null)
+                    .Select(id => id!.Value)
+                    .Distinct()
+                    .ToList();
+
+                var workers = await db.Workers
+                    .AsNoTracking()
+                    .Where(worker => workerIds.Contains(worker.Id))
+                    .ToDictionaryAsync(worker => worker.Id, token);
+
+                var now = time.GetUtcNow();
+                var eligible = new List<EligibleAgent>(candidates.Count);
+                RunOutcome? firstFailure = null;
+
+                foreach (var candidate in candidates
+                             .OrderBy(row => row.Agent.DeskIndex)
+                             .ThenBy(row => row.Agent.Id))
+                {
+                    var configuredModel = string.IsNullOrWhiteSpace(candidate.Agent.Model)
+                        ? role.Model
+                        : candidate.Agent.Model;
+                    if (!OpenCodeModelRefParser.TryParse(
+                            configuredModel,
+                            out var candidateModel,
+                            out var modelError))
+                    {
+                        firstFailure ??= RunOutcome.NotStarted(
+                            RunFailureReason.PromptFailed,
+                            $"Agent.Model/Role.Model is not a valid model reference: {modelError}");
+                        continue;
+                    }
+
+                    var candidateWorkerId = candidate.Agent.WorkerId ?? project.DefaultWorkerId;
+                    if (candidateWorkerId is { } assignedWorkerId)
+                    {
+                        if (!workers.TryGetValue(assignedWorkerId, out var worker) ||
+                            worker.RevokedAt is not null)
+                        {
+                            firstFailure ??= RunOutcome.NotStarted(
+                                RunFailureReason.OpenCodeFailed,
+                                "The assigned worker does not exist or is revoked.");
+                            continue;
+                        }
+
+                        if (worker.LastSeenAt is not { } seen ||
+                            now - seen > TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))
+                        {
+                            firstFailure ??= RunOutcome.NotStarted(
+                                RunFailureReason.OpenCodeFailed,
+                                $"The assigned worker '{worker.Name}' is offline.");
+                            continue;
+                        }
+                    }
+
+                    eligible.Add(new EligibleAgent(
+                        candidate.Agent,
+                        candidate.ActiveRuns,
+                        candidateModel,
+                        candidateWorkerId));
+                }
+
+                if (eligible.Count == 0)
+                {
+                    return Resolution.Failed(
+                        firstFailure ?? RunOutcome.NotStarted(
+                            RunFailureReason.AgentMissing,
+                            $"No agent instance can execute project '{claim.ProjectId}' role '{role.Id}'."));
+                }
+
+                // An idle agent always wins. Only when every eligible agent is busy is one
+                // reused, and then the least busy (then lowest desk) agent is chosen.
+                var selected = eligible
+                    .OrderBy(candidate => candidate.ActiveRuns)
+                    .ThenBy(candidate => candidate.Agent.DeskIndex)
+                    .ThenBy(candidate => candidate.Agent.Id)
+                    .First();
+
+                Run? run;
+                try
+                {
+                    run = await InsertRunAsync(db, claim, selected.Agent, selected.WorkerId, token);
+                }
+                catch (Exception ex) when (IsConstraintViolation(ex, "ux_runs_active_task"))
+                {
+                    logger.LogWarning(
+                        "Task {TaskId} already has an active run; attempt {Attempt} was not started.",
+                        claim.TaskId,
+                        claim.Attempt);
+
+                    return Resolution.Failed(
+                        RunOutcome.NotStarted(
+                            RunFailureReason.ActiveRunExists,
+                            "Another run is already active for this task."));
+                }
+                catch (Exception ex) when (IsConstraintViolation(ex, "ux_runs_task_attempt"))
+                {
+                    // The queue gives a new attempt number, so a collision means the durable state
+                    // is inconsistent (for example a hand-written claim). Starting would corrupt
+                    // evidence.
+                    logger.LogWarning(
+                        ex,
+                        "Task {TaskId} already has a run with attempt {Attempt}; the attempt was not started.",
+                        claim.TaskId,
+                        claim.Attempt);
+
+                    return Resolution.Failed(
+                        RunOutcome.NotStarted(
+                            RunFailureReason.Unexpected,
+                            $"Attempt {claim.Attempt} already has a run for this task."));
+                }
+                catch (PostgresException ex)
+                {
+                    // A PostgreSQL data error is not an outage. Return a typed outcome rather than
+                    // throwing through the supervisor loop.
+                    logger.LogWarning(
+                        ex,
+                        "Run row for task {TaskId} attempt {Attempt} could not be inserted: {Message}",
+                        claim.TaskId,
+                        claim.Attempt,
+                        ex.MessageText);
+
+                    return Resolution.Failed(
+                        RunOutcome.NotStarted(
+                            RunFailureReason.Unexpected,
+                            $"The run row could not be inserted: {ex.MessageText}"));
+                }
+                catch (DbUpdateException ex) when (ex.InnerException is PostgresException postgres)
+                {
+                    logger.LogWarning(
+                        ex,
+                        "Run row for task {TaskId} attempt {Attempt} could not be inserted: {Message}",
+                        claim.TaskId,
+                        claim.Attempt,
+                        postgres.MessageText);
+
+                    return Resolution.Failed(
+                        RunOutcome.NotStarted(
+                            RunFailureReason.Unexpected,
+                            $"The run row could not be inserted: {postgres.MessageText}"));
+                }
+
+                if (run is null)
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    logger.LogWarning(
+                        "Task {TaskId} attempt {Attempt} no longer matches its live claim; the run was not inserted.",
+                        claim.TaskId,
+                        claim.Attempt);
+
+                    return Resolution.Failed(
+                        RunOutcome.NotStarted(
+                            RunFailureReason.LeaseLost,
+                            "The task claim is no longer current; the task is not Running under this owner/attempt with a live lease."));
+                }
+
+                await transaction.CommitAsync(CancellationToken.None);
+
+                return new Resolution(
+                    project,
+                    role,
+                    selected.Agent,
+                    selected.Model,
+                    null,
+                    selected.WorkerId,
+                    run);
+            },
+            cancellationToken);
     }
 
     private async Task<Run?> InsertRunAsync(
+        AtriumDbContext db,
         TaskClaim claim,
         AgentInstance agent,
         Guid? workerId,
@@ -1191,8 +1311,6 @@ public sealed class RunExecutor(
         var startedAt = time.GetUtcNow();
         var starting = RunStatus.Starting.ToString();
         var running = WorkItemStatus.Running.ToString();
-
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         // A claim is a snapshot. Insert only while the task is still Running at the exact
         // attempt/owner and with a live lease; a stale claim after Review/Ready must not create a
@@ -1536,6 +1654,7 @@ public sealed class RunExecutor(
     }
 
     private async Task<RunOutcome?> WaitForIdleAsync(
+        TaskClaim claim,
         ExecutionState execution,
         string sessionId,
         WorktreeHandle handle,
@@ -1547,18 +1666,82 @@ public sealed class RunExecutor(
         using var waitToken = CancellationTokenSource.CreateLinkedTokenSource(
             heartbeat.Token,
             waitTimeout.Token);
+        using var budgetAbort = CancellationTokenSource.CreateLinkedTokenSource(waitToken.Token);
 
         var timedOut = false;
         OpenCodeException? failure = null;
+        LoopBudgetDecision? budgetStop = null;
+
+        // The API deadline is a backstop beyond the executor-owned timeout. The executor
+        // interrupts explicitly when its token fires, which keeps "interrupt once" observable.
+        var waitTask = openCode.WaitAsync(
+            sessionId,
+            DateTimeOffset.UtcNow + timeout + TimeSpan.FromMinutes(5),
+            budgetAbort.Token);
+
+        // Live budget polling uses the lease heartbeat cadence: the same interval that proves the
+        // worker is alive is frequent enough to stop an overspending session without waiting for
+        // the run timeout. Time comes from TimeProvider so tests drive it deterministically.
+        var pollInterval = TimeSpan.FromTicks(
+            Math.Max(1, TimeSpan.FromSeconds(settings.LeaseSeconds).Ticks / 2));
+
+        while (!waitTask.IsCompleted)
+        {
+            Task completed;
+            try
+            {
+                completed = await Task.WhenAny(
+                    waitTask,
+                    Task.Delay(pollInterval, time, waitToken.Token));
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            if (completed == waitTask || waitToken.IsCancellationRequested)
+            {
+                break;
+            }
+
+            try
+            {
+                budgetStop = await PollLiveBudgetAsync(claim, execution, sessionId, heartbeat.Token);
+            }
+            catch (OperationCanceledException) when (heartbeat.Token.IsCancellationRequested)
+            {
+                break;
+            }
+
+            if (budgetStop is { Exhausted: true })
+            {
+                budgetAbort.Cancel();
+                break;
+            }
+        }
+
+        if (budgetStop is { Exhausted: true } exhausted)
+        {
+            // The session is still running and the accrued cost is already persisted by the poll.
+            // Cancelling the waiter and interrupting once is the whole stop sequence; FailAsync
+            // sees the recorded interrupt and never sends a second one.
+            try
+            {
+                await waitTask.ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is OpenCodeException or OperationCanceledException)
+            {
+                // The waiter was cancelled by this budget stop; its outcome is not a second failure.
+            }
+
+            await InterruptOnceAsync(execution);
+            await CollectPartialEvidenceAsync(execution.RunId, sessionId, handle);
+            return await FailAsync(execution, RunFailureReason.BudgetExhausted, exhausted.Detail);
+        }
 
         try
         {
-            // The API deadline is a backstop beyond the executor-owned timeout. The executor
-            // interrupts explicitly when its token fires, which keeps "interrupt once" observable.
-            await openCode.WaitAsync(
-                sessionId,
-                DateTimeOffset.UtcNow + timeout + TimeSpan.FromMinutes(5),
-                waitToken.Token);
+            await waitTask.ConfigureAwait(false);
         }
         catch (OpenCodeTimeoutException)
         {
@@ -1629,6 +1812,117 @@ public sealed class RunExecutor(
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Reads the live session stats, persists the accrued cost on the run row and evaluates the
+    /// task, project and daily budgets with that cost added to the terminal-run totals. A stats
+    /// read failure is best-effort: the real wait/evidence path will surface a broken lane, and a
+    /// poll must never turn a healthy run into a different failure.
+    /// </summary>
+    private async Task<LoopBudgetDecision?> PollLiveBudgetAsync(
+        TaskClaim claim,
+        ExecutionState execution,
+        string sessionId,
+        CancellationToken cancellationToken)
+    {
+        OpenCodeStats stats;
+        try
+        {
+            stats = await openCode.GetStatsAsync(sessionId, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OpenCodeException ex)
+        {
+            logger.LogDebug(
+                ex,
+                "The live budget poll for run {RunId} could not read OpenCode stats; the next poll will retry.",
+                execution.RunId);
+            return null;
+        }
+
+        await PersistLiveStatsAsync(execution.RunId, stats, cancellationToken);
+        return await EvaluateLiveBudgetAsync(claim, stats.Cost, cancellationToken);
+    }
+
+    /// <summary>Writes the live session cost and tokens so a budget stop keeps the partial spend.</summary>
+    private async Task PersistLiveStatsAsync(
+        Guid runId,
+        OpenCodeStats stats,
+        CancellationToken cancellationToken) =>
+        await UpdateRunAsync(
+            runId,
+            row =>
+            {
+                row.CostUsd = stats.Cost;
+                row.Tokens = stats.Tokens;
+                row.UsageJson = SerializeUsage(stats);
+            },
+            cancellationToken);
+
+    /// <summary>
+    /// The combined task/project/daily decision for a live run. The run itself is still active, so
+    /// it is excluded from every terminal-run sum and its live cost is added exactly once.
+    /// </summary>
+    private async Task<LoopBudgetDecision> EvaluateLiveBudgetAsync(
+        TaskClaim claim,
+        decimal liveCostUsd,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var project = await db.Projects
+            .AsNoTracking()
+            .Where(row => row.Id == claim.ProjectId)
+            .Select(row => new { row.BudgetUsd, row.DailyBudgetUsd })
+            .SingleOrDefaultAsync(cancellationToken);
+
+        if (project is null)
+        {
+            return LoopBudgetDecision.None;
+        }
+
+        var terminalRuns = db.Runs
+            .AsNoTracking()
+            .Where(run => run.Task.ProjectId == claim.ProjectId
+                && TerminalRunStatuses.Contains(run.Status));
+
+        var totalSpent = await terminalRuns.SumAsync(run => run.CostUsd, cancellationToken);
+
+        decimal spentToday = 0m;
+        if (project.DailyBudgetUsd is not null)
+        {
+            var now = time.GetUtcNow();
+            var dayStart = new DateTimeOffset(now.UtcDateTime.Date, TimeSpan.Zero);
+            var dayEnd = dayStart.AddDays(1);
+
+            spentToday = await terminalRuns
+                .Where(run => run.StartedAt >= dayStart && run.StartedAt < dayEnd)
+                .SumAsync(run => run.CostUsd, cancellationToken);
+        }
+
+        var taskSpent = await db.Runs
+            .AsNoTracking()
+            .Where(run => run.TaskId == claim.TaskId
+                && TerminalRunStatuses.Contains(run.Status))
+            .SumAsync(run => run.CostUsd, cancellationToken);
+
+        var taskBudget = await db.TaskItems
+            .AsNoTracking()
+            .Where(task => task.Id == claim.TaskId)
+            .Select(task => task.BudgetUsd)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return LoopBudgetCalculator.Evaluate(
+            totalSpent + liveCostUsd,
+            project.BudgetUsd,
+            spentToday + liveCostUsd,
+            project.DailyBudgetUsd,
+            taskSpent + liveCostUsd,
+            taskBudget);
     }
 
     private async Task<RunOutcome?> RunVerifyAsync(
@@ -2469,11 +2763,20 @@ public sealed class RunExecutor(
         AgentInstance? Agent,
         OpenCodeModelRef? Model,
         RunOutcome? Failure,
-        Guid? WorkerId = null)
+        Guid? WorkerId = null,
+        Run? Run = null)
     {
         public static Resolution Failed(RunOutcome failure) =>
             new(null, null, null, null, failure);
     }
+
+    private sealed record AgentCandidate(AgentInstance Agent, int ActiveRuns);
+
+    private sealed record EligibleAgent(
+        AgentInstance Agent,
+        int ActiveRuns,
+        OpenCodeModelRef? Model,
+        Guid? WorkerId);
 
     private sealed record WorktreeResult(WorktreeHandle? Handle, RunOutcome? Outcome);
 

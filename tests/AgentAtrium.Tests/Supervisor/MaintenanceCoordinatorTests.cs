@@ -1,0 +1,466 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Reviews;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Tests.Supervisor;
+
+/// <summary>
+/// The deployment drain contract: it pauses every running loop, blocks claims, waits for active
+/// runs and reviewer sessions, reports a timeout honestly, and is resumed by a new app process.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    private const string WorkerId = "maintenance-worker";
+
+    [Fact]
+    public async Task DrainWaitsForAnActiveRunAndAReviewerSessionAndBecomesReadyOnlyWhenBothAreGone()
+    {
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        var activeRunId = await AddRunAsync(graph, graph.Task.Id, RunStatus.Running);
+        var review = await AddReviewTaskAsync(graph.Project.Id);
+        var coordinator = CreateCoordinator(out var gate);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), started.State);
+        Assert.Equal(1, started.ActiveRunCount);
+        Assert.Equal(1, started.ReviewerSessionCount);
+        Assert.True(started.ClaimsBlocked);
+        Assert.True(gate.ClaimsBlocked);
+        Assert.Contains(activeRunId, started.ActiveRuns.Select(run => run.RunId));
+        Assert.Contains(review.TaskId, started.ReviewerSessions.Select(row => row.TaskId));
+        Assert.Equal(MaintenanceDrainState.Draining, await PersistedStateAsync());
+        Assert.Equal(LoopStopReason.PausedForDeploy, await PersistedLoopReasonAsync(graph.Project.Id));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var wait = coordinator.WaitForDrainAsync(started.DrainId!.Value, timeout.Token);
+
+        // Still active: the drain must not declare itself ready.
+        await Task.Delay(250, timeout.Token);
+        Assert.False(wait.IsCompleted);
+
+        await SetRunStatusAsync(activeRunId, RunStatus.Succeeded);
+        await Task.Delay(250, timeout.Token);
+        Assert.False(wait.IsCompleted);
+
+        // The reviewer session is the last live work; recording its verdict ends the gate.
+        await AddReviewVerdictAsync(review.RunId);
+        var ready = await wait.WaitAsync(TimeSpan.FromSeconds(10), timeout.Token);
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.ActiveRunCount);
+        Assert.Equal(0, ready.ReviewerSessionCount);
+        Assert.Empty(ready.RemainingWork);
+        Assert.Equal(MaintenanceDrainState.Ready, await PersistedStateAsync());
+        Assert.True(gate.ClaimsBlocked, "A ready drain must keep claims blocked until the deploy ends.");
+    }
+
+    [Fact]
+    public async Task TimeoutIsDeniedHonestlyAndAbortResumesThePausedLoop()
+    {
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        var runId = await AddRunAsync(graph, graph.Task.Id, RunStatus.Running);
+        var coordinator = CreateCoordinator(out var gate);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 1));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var status = await coordinator.WaitForDrainAsync(started.DrainId!.Value, timeout.Token)
+            .WaitAsync(TimeSpan.FromSeconds(10), timeout.Token);
+
+        Assert.Equal(nameof(MaintenanceDrainState.TimedOut), status.State);
+        Assert.Equal(1, status.ActiveRunCount);
+        Assert.Contains(status.RemainingWork, line => line.Contains(runId.ToString(), StringComparison.Ordinal));
+        Assert.Contains("timed out", status.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(graph.Project.Id));
+        Assert.Equal(LoopStopReason.PausedForDeploy, await PersistedLoopReasonAsync(graph.Project.Id));
+        Assert.True(gate.ClaimsBlocked, "A timeout is not a ready signal; claims stay blocked.");
+
+        var aborted = await coordinator.AbortAsync("ci-deploy", timeout.Token);
+
+        Assert.Equal(nameof(MaintenanceDrainState.Aborted), aborted.State);
+        Assert.Equal(1, aborted.ActiveRunCount); // the report stays honest about the live run
+        Assert.False(aborted.ClaimsBlocked);
+        Assert.False(gate.ClaimsBlocked);
+        Assert.Equal(LoopStatus.Running, await PersistedLoopStatusAsync(graph.Project.Id));
+        Assert.True(aborted.ResumedAt is not null);
+        Assert.Equal(MaintenanceDrainState.Aborted, await PersistedStateAsync());
+    }
+
+    [Fact]
+    public async Task DrainPausesWithoutClaimingAndResumeLetsTheLoopClaimAgain()
+    {
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Ready);
+        var coordinator = CreateCoordinator(out var gate);
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(
+                graph.Task.Id,
+                graph.Project.Id,
+                graph.Task.Title,
+                TestClaim.For(graph.Task))
+        };
+
+        var drain = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(TimeoutSeconds: 30));
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), drain.State);
+
+        var loop = CreateSupervisorLoop(gate, source);
+        var blocked = await loop.ExecuteOnceAsync(graph.Project.Id);
+        Assert.Equal(LoopOutcomeKind.Idle, blocked.Kind);
+        Assert.Equal(0, source.Calls);
+        Assert.Equal(0, await CountRunsAsync(graph.Project.Id));
+
+        var aborted = await coordinator.AbortAsync("test", CancellationToken.None);
+        Assert.Equal(nameof(MaintenanceDrainState.Aborted), aborted.State);
+
+        var ran = await loop.ExecuteOnceAsync(graph.Project.Id);
+        Assert.Equal(LoopOutcomeKind.RanTask, ran.Kind);
+        Assert.Equal(1, source.Calls);
+    }
+
+    [Fact]
+    public async Task ANewProcessResumesTheLoopsButDoesNotTouchAHumanPause()
+    {
+        var deployGraph = await SeedRunningProjectAsync(WorkItemStatus.Ready);
+        var humanGraph = await SeedRunningProjectAsync(WorkItemStatus.Backlog);
+        var first = CreateCoordinator(new MaintenanceGate(), "instance-before-restart", out var firstGate);
+
+        var started = await first.BeginDrainAsync(new MaintenanceDrainRequest(TimeoutSeconds: 30));
+        var ready = await first.WaitForDrainAsync(started.DrainId!.Value, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(deployGraph.Project.Id));
+        Assert.Equal(LoopStopReason.PausedForDeploy, await PersistedLoopReasonAsync(deployGraph.Project.Id));
+
+        // A human pause is independent of the deploy and must survive the restart.
+        await SetLoopPausedByHumanAsync(humanGraph.Project.Id);
+
+        // The new container has a different instance identity and a fresh (open) gate.
+        var secondGate = new MaintenanceGate();
+        var second = CreateCoordinator(secondGate, "instance-after-restart", out _);
+
+        var resumed = await second.RecoverAfterRestartAsync(CancellationToken.None);
+
+        Assert.Equal(nameof(MaintenanceDrainState.Resumed), resumed.State);
+        Assert.Equal("startup", resumed.ResumedBy);
+        Assert.False(secondGate.ClaimsBlocked);
+        Assert.Equal(LoopStatus.Running, await PersistedLoopStatusAsync(deployGraph.Project.Id));
+        Assert.Null(await PersistedLoopReasonAsync(deployGraph.Project.Id));
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(humanGraph.Project.Id));
+        Assert.Equal(LoopStopReason.PausedByHuman, await PersistedLoopReasonAsync(humanGraph.Project.Id));
+        Assert.True(firstGate.ClaimsBlocked, "The old process gate is not part of the new process report.");
+    }
+
+    [Fact]
+    public async Task DrainWaitsForAClaimedPipelineBeforeItsRunRowExists()
+    {
+        // The supervisor registers a claim before the executor inserts the Run row. The drain must
+        // see that in-memory claim instead of reporting Ready in the gap and letting the restart
+        // kill an agent turn that is about to start.
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        var pool = new SupervisorRunCoordinator(new SupervisorState(TimeProvider.System));
+        var coordinator = CreateCoordinator(
+            new MaintenanceGate(),
+            "maintenance-test-instance",
+            out _,
+            pool);
+
+        pool.Register(graph.Task.Id);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), started.State);
+        Assert.Equal(1, started.ActiveRunCount);
+        Assert.Contains(
+            started.RemainingWork,
+            line => line.Contains("pending claim", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(0, await CountRunsAsync(graph.Project.Id));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var wait = coordinator.WaitForDrainAsync(started.DrainId!.Value, timeout.Token);
+
+        await Task.Delay(250, timeout.Token);
+        Assert.False(wait.IsCompleted);
+
+        // The executor finishes (or the claim aborts) and unregisters; only then is the drain ready.
+        pool.Complete(graph.Task.Id);
+        var ready = await wait.WaitAsync(TimeSpan.FromSeconds(10), timeout.Token);
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.ActiveRunCount);
+        Assert.Empty(ready.RemainingWork);
+    }
+
+    [Fact]
+    public async Task ADrainActorLongerThanTheLoopRowLimitIsTruncatedInsteadOfFailing()
+    {
+        // ProjectLoopStore rejects actors longer than 32 characters. The drain must normalize to
+        // the same limit before it writes the loop row, otherwise a long CI label throws after the
+        // drain row exists and leaves claims blocked with a half-started drain.
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Ready);
+        var coordinator = CreateCoordinator(out _);
+
+        var drain = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: new string('a', 80),
+            TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), drain.State);
+        Assert.Equal(ProjectLoopStore.MaxActorLength, drain.Actor!.Length);
+        Assert.Equal(ProjectLoopStore.MaxActorLength, (await PersistedDrainActorAsync()).Length);
+        Assert.Equal(LoopStatus.Paused, await PersistedLoopStatusAsync(graph.Project.Id));
+        Assert.Equal(LoopStopReason.PausedForDeploy, await PersistedLoopReasonAsync(graph.Project.Id));
+    }
+
+    [Fact]
+    public async Task AFailedDrainWriteReopensTheClaimGateInsteadOfLeavingClaimsBlockedForever()
+    {
+        // If the durable write fails there is no drain row to report. The status endpoint would
+        // say Idle while every claim stayed blocked, and the CI cleanup treats Idle as "nothing to
+        // release". The gate this call closed must therefore be reopened before the exception.
+        var gate = new MaintenanceGate();
+        var coordinator = CreateCoordinator(
+            new ThrowingDbContextFactory(),
+            gate,
+            "maintenance-test-instance");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+                Actor: "ci-deploy",
+                TimeoutSeconds: 30)));
+
+        Assert.False(gate.ClaimsBlocked, "No drain row exists, so claims must not stay blocked.");
+    }
+
+    [Fact]
+    public async Task StatusWithoutAnyDrainReportsIdleAndTheLiveCounts()
+    {
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        await AddRunAsync(graph, graph.Task.Id, RunStatus.Running);
+        var coordinator = CreateCoordinator(out _);
+
+        var status = await coordinator.GetStatusAsync();
+
+        Assert.Equal("Idle", status.State);
+        Assert.Null(status.DrainId);
+        Assert.Equal(1, status.ActiveRunCount);
+        Assert.Equal(0, status.ReviewerSessionCount);
+        Assert.False(status.ClaimsBlocked);
+        Assert.NotEmpty(status.RemainingWork);
+    }
+
+    private SupervisorLoop CreateSupervisorLoop(MaintenanceGate gate, IWorkSource source)
+    {
+        var factory = Database.CreateFactory();
+        var time = TimeProvider.System;
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+
+        return new SupervisorLoop(
+            factory,
+            new ProjectLoopStore(factory, time),
+            new DapperTaskQueue(factory, time),
+            source,
+            new RecordingRunExecutor(),
+            new RecordingRunLifecycle(),
+            new NoOpReviewGate(),
+            new SupervisorState(time),
+            Options.Create(options),
+            time,
+            NullLogger<SupervisorLoop>.Instance,
+            coordinator: null,
+            maintenanceGate: gate);
+    }
+
+    private MaintenanceCoordinator CreateCoordinator(out MaintenanceGate gate) =>
+        CreateCoordinator(new MaintenanceGate(), "maintenance-test-instance", out gate);
+
+    private MaintenanceCoordinator CreateCoordinator(
+        MaintenanceGate gate,
+        string instanceId,
+        out MaintenanceGate returnedGate,
+        SupervisorRunCoordinator? runPool = null)
+    {
+        returnedGate = gate;
+        return CreateCoordinator(Database.CreateFactory(), gate, instanceId, runPool);
+    }
+
+    private static MaintenanceCoordinator CreateCoordinator(
+        IDbContextFactory<AtriumDbContext> factory,
+        MaintenanceGate gate,
+        string instanceId,
+        SupervisorRunCoordinator? runPool = null)
+    {
+        var time = TimeProvider.System;
+        return new MaintenanceCoordinator(
+            factory,
+            new ProjectLoopStore(factory, time),
+            new MaintenanceDrainStore(factory, time),
+            gate,
+            new SupervisorSignal(time),
+            new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+            new AtriumInstance(time, instanceId),
+            Options.Create(new MaintenanceOptions
+            {
+                DrainTimeoutSeconds = 30,
+                MaxDrainTimeoutSeconds = 60,
+                PollMilliseconds = 25
+            }),
+            time,
+            NullLogger<MaintenanceCoordinator>.Instance,
+            runPool);
+    }
+
+    private async Task<TaskGraph> SeedRunningProjectAsync(WorkItemStatus taskStatus)
+    {
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        graph.Task.Status = taskStatus;
+        db.ProjectLoops.Add(new ProjectLoop
+        {
+            ProjectId = graph.Project.Id,
+            Status = LoopStatus.Running,
+            StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+            DeadlineAt = DateTimeOffset.UtcNow.AddHours(1),
+            UpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+            UpdatedBy = ProjectLoopActors.Human
+        });
+        await db.SaveChangesAsync();
+        return graph;
+    }
+
+    private async Task<(Guid TaskId, Guid RunId)> AddReviewTaskAsync(Guid projectId)
+    {
+        await using var db = Database.CreateDbContext();
+        var task = new TaskItem
+        {
+            ProjectId = projectId,
+            Title = "review me",
+            Description = "review",
+            AcceptanceCriteria = "review",
+            Status = WorkItemStatus.Review,
+            Attempts = 1,
+            AgentAttempts = 1
+        };
+        db.TaskItems.Add(task);
+        await db.SaveChangesAsync();
+
+        var run = new Run
+        {
+            TaskId = task.Id,
+            AgentInstanceId = (await db.Agents.SingleAsync(agent => agent.ProjectId == projectId)).Id,
+            Status = RunStatus.Succeeded,
+            Attempt = 1,
+            StartedAt = DateTimeOffset.UtcNow.AddMinutes(-2),
+            EndedAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+        };
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+        return (task.Id, run.Id);
+    }
+
+    private async Task<Guid> AddRunAsync(TaskGraph graph, Guid taskId, RunStatus status)
+    {
+        await using var db = Database.CreateDbContext();
+        var run = new Run
+        {
+            TaskId = taskId,
+            AgentInstanceId = graph.Agent.Id,
+            Status = status,
+            Attempt = 1,
+            StartedAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+        };
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+        return run.Id;
+    }
+
+    private async Task SetRunStatusAsync(Guid runId, RunStatus status)
+    {
+        await using var db = Database.CreateDbContext();
+        var run = await db.Runs.SingleAsync(row => row.Id == runId);
+        run.Status = status;
+        run.EndedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+    }
+
+    private async Task AddReviewVerdictAsync(Guid runId)
+    {
+        await using var db = Database.CreateDbContext();
+        db.Approvals.Add(new Approval
+        {
+            RunId = runId,
+            Kind = ReviewSchema.ReviewKind,
+            Status = ApprovalStatus.Pending,
+            PayloadJson = "{}",
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private async Task SetLoopPausedByHumanAsync(Guid projectId)
+    {
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.SingleAsync(row => row.ProjectId == projectId);
+        loop.Status = LoopStatus.Paused;
+        loop.StopReason = LoopStopReason.PausedByHuman;
+        loop.StopDetail = "Paused by human.";
+        loop.UpdatedAt = DateTimeOffset.UtcNow;
+        loop.UpdatedBy = ProjectLoopActors.Human;
+        await db.SaveChangesAsync();
+    }
+
+    private async Task<LoopStatus> PersistedLoopStatusAsync(Guid projectId)
+    {
+        await using var db = Database.CreateDbContext();
+        return (await db.ProjectLoops.AsNoTracking().SingleAsync(row => row.ProjectId == projectId)).Status;
+    }
+
+    private async Task<LoopStopReason?> PersistedLoopReasonAsync(Guid projectId)
+    {
+        await using var db = Database.CreateDbContext();
+        return (await db.ProjectLoops.AsNoTracking().SingleAsync(row => row.ProjectId == projectId)).StopReason;
+    }
+
+    private async Task<MaintenanceDrainState> PersistedStateAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        return (await db.MaintenanceDrains.AsNoTracking().OrderByDescending(row => row.StartedAt).FirstAsync()).State;
+    }
+
+    private async Task<string> PersistedDrainActorAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        return (await db.MaintenanceDrains.AsNoTracking().OrderByDescending(row => row.StartedAt).FirstAsync()).Actor;
+    }
+
+    private async Task<int> CountRunsAsync(Guid projectId)
+    {
+        await using var db = Database.CreateDbContext();
+        return await db.Runs.CountAsync(run => run.Task.ProjectId == projectId);
+    }
+
+    /// <summary>A factory whose contexts cannot be created, to exercise a failed durable write.</summary>
+    private sealed class ThrowingDbContextFactory : IDbContextFactory<AtriumDbContext>
+    {
+        public AtriumDbContext CreateDbContext() =>
+            throw new InvalidOperationException("The database is unavailable.");
+
+        public Task<AtriumDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
+            Task.FromException<AtriumDbContext>(
+                new InvalidOperationException("The database is unavailable."));
+    }
+}

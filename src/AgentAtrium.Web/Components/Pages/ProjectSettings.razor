@@ -1,13 +1,18 @@
 @page "/settings"
 @page "/settings/{ProjectId:guid}"
 @using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Components.Projects
 @using AgentAtrium.Web.Models
 @inject ProjectSettingsService Settings
+@inject IProjectDirectory Directory
+@inject NavigationManager Navigation
+@inject IMetricsService Metrics
 @inject ILogger<ProjectSettings> Logger
 
 <PageTitle>AgentAtrium — Settings</PageTitle>
 
-<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased">
+<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased" data-testid="project-settings-page">
+    <div inert="@(_dialogOpen ? "true" : null)">
     <header class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 backdrop-blur lg:px-6">
         <a href="/" class="flex items-center gap-3">
             <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
@@ -20,7 +25,7 @@
             <AppNavigation Current="settings" />
         </div>
         <div class="flex items-center gap-2">
-            <ProjectSwitcher ProjectId="@_settings?.ProjectId" />
+            <ProjectSwitcher ProjectId="@(_settings is { IsArchived: true } ? null : _settings?.ProjectId)" RefreshToken="@_directoryVersion" />
             <a href="/" class="hidden rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">Back to board</a>
         </div>
     </header>
@@ -36,13 +41,28 @@
         {
             @if (_message is not null)
             {
-                <p data-testid="settings-message" role="status" class="mb-4 rounded-xl border border-lime-300/20 bg-lime-300/[0.06] px-3 py-2 text-[11px] text-lime-100">@_message</p>
+                <p data-testid="project-lifecycle-status-message" role="status" aria-live="polite" class="mb-4 rounded-xl border border-lime-300/20 bg-lime-300/[0.06] px-3 py-2 text-[11px] text-lime-100">@_message</p>
             }
             @if (_error is not null)
             {
                 <p data-testid="settings-error" role="alert" class="mb-4 rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_error</p>
             }
 
+            @if (_settings.IsArchived)
+            {
+                <section data-testid="project-archived-banner"
+                         class="mb-4 rounded-3xl border border-amber-300/25 bg-amber-300/[0.06] p-4 lg:p-5">
+                    <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-amber-200/80">Archived project</p>
+                    <p class="mt-1 text-sm text-amber-100">
+                        Archived project. This is read-only history. Restore the project to run work again.
+                    </p>
+                    <p data-testid="project-readonly-history" class="mt-2 text-[11px] text-amber-200/80">
+                        The loop is stopped and all controls are read-only while this project is archived.
+                    </p>
+                </section>
+            }
+
+            <div data-testid="project-readonly" inert="@(_settings.IsArchived ? "true" : null)">
             <section class="rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -207,7 +227,7 @@
                     }
                 </div>
 
-                <details data-testid="settings-add-agent-panel" class="group mt-3 rounded-2xl border border-dashed border-[#334155] bg-white/[0.02]">
+                <details data-testid="settings-add-agent-panel" open="@_hirePanelOpen" class="group mt-3 rounded-2xl border border-dashed border-[#334155] bg-white/[0.02]">
                     <summary class="flex cursor-pointer list-none items-center justify-between p-3 [&::-webkit-details-marker]:hidden">
                         <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Add an agent</span>
                         <span class="rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2 py-1 text-[11px] font-semibold text-[#7dd3fc]">+ Add agent</span>
@@ -303,8 +323,161 @@
                     }
                 </div>
             </section>
+
+            <section id="metrics-thresholds" class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-cyan-300/80">Metrics &amp; hiring</p>
+                        <h2 class="mt-1 text-xl font-semibold text-white">Evidence thresholds</h2>
+                        <p class="mt-1 max-w-2xl text-[11px] leading-5 text-slate-500">
+                            The metrics page recommends a hire only when a role clears the sample, the sustained window and
+                            the utilization or at-capacity-wait threshold. Retry backoff is never counted as capacity evidence.
+                            A missing evidence case says <span class="font-mono">No hire needed</span>
+                            or <span class="font-mono">Not enough data</span>; these values never create work.
+                        </p>
+                    </div>
+                    <a href="/metrics" class="rounded-xl border border-white/10 px-3 py-2 text-[10px] text-slate-400 transition hover:border-cyan-300/40 hover:text-white">Open metrics</a>
+                </div>
+
+                @if (_metricsMessage is not null)
+                {
+                    <p data-testid="settings-metrics-message" role="status" class="mt-3 rounded-xl border border-lime-300/20 bg-lime-300/[0.06] px-3 py-2 text-[11px] text-lime-100">@_metricsMessage</p>
+                }
+                @if (_metricsError is not null)
+                {
+                    <p data-testid="settings-metrics-error" role="alert" class="mt-3 rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_metricsError</p>
+                }
+
+                <form class="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3" @onsubmit="SaveMetricsAsync" @onsubmit:preventDefault>
+                    <label>
+                        <span class="@LabelClass">Minimum completed sample</span>
+                        <input data-testid="settings-metrics-sample" class="@InputClass" type="number" min="1" max="1000" @bind="_metrics.MinCompletedTasks" />
+                        <span class="mt-1 block text-[10px] text-slate-500">A role with fewer completed tasks is “Not enough data”.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Lookback days</span>
+                        <input data-testid="settings-metrics-lookback" class="@InputClass" type="number" min="1" max="365" @bind="_metrics.LookbackDays" />
+                        <span class="mt-1 block text-[10px] text-slate-500">How far back demand and cost are measured.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Sustained window (days)</span>
+                        <input data-testid="settings-metrics-sustained" class="@InputClass" type="number" min="1" max="90" @bind="_metrics.SustainedWindowDays" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Overloaded days required inside the lookback.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Utilization threshold (%)</span>
+                        <input data-testid="settings-metrics-utilization" class="@InputClass" type="number" min="1" max="100" @bind="_metrics.UtilizationThresholdPercent" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Busy run time divided by agent capacity over the elapsed window.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">At-capacity wait threshold (min)</span>
+                        <input data-testid="settings-metrics-wait" class="@InputClass" type="number" min="0" max="1440" @bind="_metrics.QueueWaitThresholdMinutes" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Average wait while every agent was busy; retry backoff is excluded.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Extra agents to propose</span>
+                        <input data-testid="settings-metrics-extra" class="@InputClass" type="number" min="1" max="5" @bind="_metrics.ExtraAgents" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Used by the projected throughput and cost.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Fixed agent cost / period (USD)</span>
+                        <input data-testid="settings-metrics-agent-cost" class="@InputClass" type="number" min="0" step="0.01" @bind="_metrics.AgentCostPerPeriodUsd" />
+                        <span class="mt-1 block text-[10px] text-slate-500">0 means no fixed spend to recover; break-even is then “not modelled”.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Value per completed task (USD)</span>
+                        <input data-testid="settings-metrics-task-value" class="@InputClass" type="number" min="0" step="0.01" @bind="_metrics.ValuePerCompletedTaskUsd" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Used only for break-even, never for throughput or the hire trigger.</span>
+                    </label>
+                    <div class="flex items-end xl:col-span-3">
+                        <button type="submit" data-testid="settings-metrics-save" class="@ButtonClass" disabled="@_metricsBusy">Save thresholds</button>
+                    </div>
+                </form>
+            </section>
+            </div>
+
+            <section data-testid="project-danger-zone"
+                     aria-describedby="project-danger-description"
+                     class="mt-4 rounded-3xl border border-red-300/20 bg-red-950/[0.18] p-5 lg:p-6">
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-red-300/80">Lifecycle</p>
+                <h2 class="mt-1 text-xl font-semibold text-white">Danger zone</h2>
+                <p id="project-danger-description" class="mt-2 max-w-3xl text-[11px] leading-5 text-red-100/80">
+                    Archive is reversible. Delete is permanent. Both actions are recorded with the human actor.
+                </p>
+
+                <div data-testid="project-lifecycle-status"
+                     data-state="@(_settings.IsArchived ? "archived" : "active")"
+                     data-archived-at="@_settings.ArchivedAt?.ToUniversalTime().ToString("O")"
+                     class="mt-4 flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-black/20 px-3 py-2">
+                    <span class="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 font-mono text-[9px] uppercase tracking-[0.14em] text-slate-200">
+                        @(_settings.IsArchived ? "Archived" : "Active")
+                    </span>
+                    @if (_settings.ArchivedAt is { } archivedAt)
+                    {
+                        <span class="text-[11px] text-amber-100">@($"Archived {archivedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")}")</span>
+                    }
+                    <span data-testid="project-lifecycle-audit" class="text-[10px] text-slate-400">
+                        @(_settings.ArchivedAt is { } stamp
+                            ? $"Last lifecycle action: archived by human on {stamp.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")}."
+                            : "Last lifecycle action: none recorded.")
+                    </span>
+                </div>
+
+                <p data-testid="danger-human-only" class="mt-3 text-[10px] leading-5 text-red-200/70">
+                    Only a human can archive, restore or delete a project. Agents, the supervisor and API clients cannot.
+                </p>
+
+                <div class="mt-4 flex flex-wrap gap-2">
+                    @if (_settings.IsArchived)
+                    {
+                        <button type="button"
+                                id="danger-restore-project"
+                                data-testid="danger-restore-project"
+                                aria-label="@($"Restore project {_settings.Name}")"
+                                class="@LifecycleButtonClass"
+                                @onclick="OpenRestoreAsync">Restore project</button>
+                    }
+                    else
+                    {
+                        var lastActive = _activeProjectCount <= 1;
+                        <button type="button"
+                                id="danger-archive-project"
+                                data-testid="danger-archive-project"
+                                aria-label="@($"Archive project {_settings.Name}")"
+                                aria-disabled="@(lastActive ? "true" : null)"
+                                aria-describedby="@(lastActive ? "project-archive-last-active" : null)"
+                                disabled="@lastActive"
+                                class="@LifecycleButtonClass"
+                                @onclick="OpenArchiveAsync">Archive project</button>
+                        <button type="button"
+                                id="danger-delete-project"
+                                data-testid="danger-delete-project"
+                                aria-label="@($"Delete project {_settings.Name} permanently")"
+                                class="@DangerButtonClass"
+                                @onclick="OpenDeleteAsync">Delete project permanently</button>
+                        @if (lastActive)
+                        {
+                            <p id="project-archive-last-active" data-testid="project-archive-last-active" class="w-full text-[10px] leading-5 text-red-100/80">
+                                This is the only active project. At least one project must stay active, so archive is unavailable. Delete it with a replacement instead.
+                            </p>
+                        }
+                    }
+                </div>
+            </section>
         }
     </main>
+    </div>
+
+    <ProjectLifecycleDialog @ref="_dialog"
+                            Open="@_dialogOpen"
+                            Action="@_dialogAction"
+                            Project="@(_dialogProject ?? new ProjectOption(Guid.Empty, string.Empty))"
+                            ReplacementOptions="@_replacementOptions"
+                            RequiresReplacement="@_requiresReplacement"
+                            ReturnFocusId="@_returnFocusId"
+                            OnClose="CloseDialog"
+                            OnRefused="RefreshAfterRefusal"
+                            OnCompleted="CompleteDialogAsync" />
 </div>
 
 @code {
@@ -313,8 +486,15 @@
     private const string ButtonClass = "rounded-xl border border-lime-300/30 bg-lime-300/10 px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-lime-100 transition hover:border-lime-300/50 disabled:cursor-not-allowed disabled:opacity-40";
     private const string SmallButtonClass = "rounded-xl border border-lime-300/30 bg-lime-300/10 px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-lime-100 transition hover:border-lime-300/50";
     private const string DangerButtonClass = "rounded-xl border border-red-300/30 bg-red-300/10 px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-red-100 transition hover:border-red-300/50 disabled:cursor-not-allowed disabled:opacity-30";
+    private const string LifecycleButtonClass = "rounded-xl border border-white/10 bg-white/[0.02] px-2.5 py-1.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-200 transition hover:border-white/20 hover:text-white disabled:cursor-not-allowed disabled:opacity-30";
 
     [Parameter] public Guid? ProjectId { get; set; }
+
+    /// <summary>Set by a host/parent that wants the add-agent form to start on a role.</summary>
+    [Parameter] public Guid? HireRole { get; set; }
+
+    /// <summary>Set by the metrics recommendation link; the add-agent form starts on that role.</summary>
+    [SupplyParameterFromQuery(Name = "hireRole")] public Guid? HireRoleQuery { get; set; }
 
     /// <summary>Test/automation seam for the project form; the page binds the same object.</summary>
     public ProjectSettingsUpdate ProjectDraft => _project;
@@ -322,21 +502,47 @@
     /// <summary>Test/automation seam for the add-agent form; the page binds the same object.</summary>
     public AgentSettingsInput NewAgentDraft => _newAgent;
 
+    /// <summary>Test/automation seam for the metrics threshold form.</summary>
+    public MetricsSettingsUpdate MetricsDraft => _metrics;
+
     private ProjectSettingsView? _settings;
     private ProjectSettingsUpdate _project = new();
     private AgentSettingsInput _newAgent = new();
+    private MetricsSettingsUpdate _metrics = new();
     private readonly List<AgentDraft> _agents = [];
     private readonly List<RoleDraft> _roles = [];
     private string? _message;
     private string? _error;
+    private string? _metricsMessage;
+    private string? _metricsError;
     private bool _busy;
+    private ProjectOption? _dialogProject;
+    private ProjectLifecycleDialogAction _dialogAction;
+    private ProjectLifecycleDialog? _dialog;
+    private IReadOnlyList<ProjectOption> _replacementOptions = [];
+    private bool _requiresReplacement;
+    private bool _dialogOpen;
+    private string? _returnFocusId;
+    private int _directoryVersion;
+    private int _activeProjectCount;
+
+    /// <summary>The lifecycle dialog instance, exposed so tests drive the real confirmation path.</summary>
+    public ProjectLifecycleDialog? Dialog => _dialog;
+
+    /// <summary>The rendered settings view, exposed for interaction tests.</summary>
+    public ProjectSettingsView? CurrentSettings => _settings;
+    private bool _metricsBusy;
+
+    /// <summary>Opened automatically when a metrics recommendation links here with a role.</summary>
+    private bool _hirePanelOpen;
 
     protected override async Task OnParametersSetAsync()
     {
         await LoadAsync();
     }
 
-    private async Task LoadAsync()
+    /// <summary>Reload the persisted project after a lifecycle action.</summary>
+    public async Task LoadAsync()
     {
         try
         {
@@ -348,13 +554,31 @@
             }
 
             Apply(settings);
+
+            var metrics = await Metrics.GetSettingsAsync();
+            _metrics = metrics.ToUpdate();
         }
         catch (Exception ex)
         {
             Logger.LogError(ex, "Project settings could not be read.");
             _error = "Project settings could not be read from the database.";
         }
+
+        try
+        {
+            _activeProjectCount = (await Directory.ListAsync()).Count;
+        }
+        catch (Exception ex)
+        {
+            // The lifecycle cards read the same directory. A failed count must not hide the
+            // settings form; it only means the archive-last-active hint cannot be trusted.
+            Logger.LogWarning(ex, "The active project count could not be read for settings.");
+            _activeProjectCount = int.MaxValue;
+        }
     }
+
+    /// <summary>Test seam: re-render after a method was called outside a Blazor event handler.</summary>
+    public Task RefreshUiAsync() => InvokeAsync(StateHasChanged);
 
     private void Apply(ProjectSettingsView settings)
     {
@@ -387,15 +611,139 @@
         }
 
         var nextDesk = settings.Agents.Count == 0 ? 0 : settings.Agents.Max(agent => agent.DeskIndex) + 1;
+        var requestedRole = HireRole ?? HireRoleQuery;
+        var preselectedRole = requestedRole is { } hireRole && settings.Roles.Any(role => role.Id == hireRole)
+            ? hireRole
+            : settings.Roles.FirstOrDefault()?.Id ?? Guid.Empty;
+        _hirePanelOpen = requestedRole is { } requested &&
+                         settings.Roles.Any(role => role.Id == requested);
         _newAgent = new AgentSettingsInput
         {
-            RoleId = settings.Roles.FirstOrDefault()?.Id ?? Guid.Empty,
+            RoleId = preselectedRole,
             DeskIndex = nextDesk,
             DisplayName = string.Empty,
             Initials = string.Empty,
             Color = "#b8f36b",
             WorkerId = null
         };
+    }
+
+    /// <summary>Open the archive confirmation for the active project.</summary>
+    public async Task OpenArchiveAsync()
+    {
+        if (_settings is null || (!_settings.IsArchived && _activeProjectCount <= 1))
+        {
+            return;
+        }
+
+        await OpenDialogAsync(ProjectLifecycleDialogAction.Archive);
+    }
+
+    /// <summary>Open the delete confirmation for the active project.</summary>
+    public async Task OpenDeleteAsync()
+    {
+        if (_settings is null)
+        {
+            return;
+        }
+
+        await OpenDialogAsync(ProjectLifecycleDialogAction.Delete);
+    }
+
+    /// <summary>Open the restore confirmation for the archived project.</summary>
+    public async Task OpenRestoreAsync()
+    {
+        if (_settings is null)
+        {
+            return;
+        }
+
+        await OpenDialogAsync(ProjectLifecycleDialogAction.Restore);
+    }
+
+    private async Task OpenDialogAsync(ProjectLifecycleDialogAction action)
+    {
+        if (_settings is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var active = await Directory.ListAsync();
+            var archived = await Directory.ListArchivedAsync();
+            var all = active.Concat(archived).ToArray();
+            var project = await Directory.GetAsync(_settings.ProjectId) ??
+                          all.FirstOrDefault(candidate => candidate.Id == _settings.ProjectId) ??
+                          new ProjectOption(
+                              _settings.ProjectId,
+                              _settings.Name,
+                              _settings.RepoPath,
+                              _settings.DefaultBranch,
+                              _settings.WorktreeRoot,
+                              _settings.BudgetUsd,
+                              _settings.ArchivedAt);
+
+            _dialogProject = project;
+            _dialogAction = action;
+            _replacementOptions = all.Where(candidate => candidate.Id != project.Id).ToArray();
+            _requiresReplacement = action == ProjectLifecycleDialogAction.Delete &&
+                                   !project.IsArchived &&
+                                   !active.Any(candidate => candidate.Id != project.Id);
+            _returnFocusId = action switch
+            {
+                ProjectLifecycleDialogAction.Archive => "danger-archive-project",
+                ProjectLifecycleDialogAction.Delete => "danger-delete-project",
+                _ => "danger-restore-project"
+            };
+            _dialogOpen = true;
+            _message = null;
+            _error = null;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Project lifecycle options could not be read.");
+            _error = "The project lifecycle options could not be read from the database.";
+        }
+    }
+
+    /// <summary>
+    /// Re-read settings and the directory while a refused dialog is still open. The service can
+    /// stop the loop before it refuses, so the page behind the dialog must not stay stale.
+    /// </summary>
+    private async Task RefreshAfterRefusal()
+    {
+        await LoadAsync();
+        _directoryVersion++;
+    }
+
+    /// <summary>
+    /// Close the dialog without an outcome. The directory and settings are re-read even when
+    /// nothing was completed, so a refusal that followed a stopped loop or an external change
+    /// cannot leave the page stale.
+    /// </summary>
+    private async Task CloseDialog()
+    {
+        _dialogOpen = false;
+        await LoadAsync();
+        _directoryVersion++;
+    }
+
+    /// <summary>Apply the outcome of a confirmed dialog after the dialog has called the service.</summary>
+    public async Task CompleteDialogAsync(ProjectLifecycleDialogOutcome outcome)
+    {
+        _message = outcome.Message;
+        _dialogOpen = false;
+        await LoadAsync();
+        _directoryVersion++;
+
+        if (outcome.Action == ProjectLifecycleDialogAction.Delete)
+        {
+            var target = outcome.ReplacementProjectId is { } replacement && replacement != Guid.Empty
+                ? $"/?project={replacement}"
+                : "/projects";
+            Navigation.NavigateTo(target);
+        }
     }
 
     public async Task SaveProjectAsync()
@@ -462,6 +810,40 @@
             () => Settings.UpdateRoleAsync(_settings.ProjectId, draft.View.Id, draft.Input),
             "Role saved.");
         _busy = false;
+    }
+
+    public async Task SaveMetricsAsync()
+    {
+        if (_metricsBusy)
+        {
+            return;
+        }
+
+        _metricsBusy = true;
+        _metricsMessage = null;
+        _metricsError = null;
+
+        try
+        {
+            var result = await Metrics.SaveSettingsAsync(_metrics);
+            if (!result.Succeeded)
+            {
+                _metricsError = result.Error ?? "The thresholds were not saved.";
+                return;
+            }
+
+            _metrics = result.Settings!.ToUpdate();
+            _metricsMessage = "Metrics thresholds saved.";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The metrics thresholds could not be saved.");
+            _metricsError = "The thresholds could not be saved. Reload and try again.";
+        }
+        finally
+        {
+            _metricsBusy = false;
+        }
     }
 
     private async Task RunAsync(Func<Task<ProjectSettingsResult>> operation, string success)
