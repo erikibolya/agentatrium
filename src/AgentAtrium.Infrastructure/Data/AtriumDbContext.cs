@@ -110,6 +110,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.AvailableAt).IsRequired().HasDefaultValueSql("now()");
             entity.Property(x => x.LeaseOwner).HasMaxLength(200);
             entity.Property(x => x.StopReason).HasConversion<string>().HasMaxLength(64);
+            entity.Property(x => x.BudgetUsd).HasPrecision(18, 2);
             entity.Property(x => x.WorkScope).HasMaxLength(120);
 
             // The dependency list is a jsonb array of task ids. The comparer lets EF notice an

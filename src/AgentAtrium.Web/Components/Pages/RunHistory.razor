@@ -4,10 +4,10 @@
 
 <PageTitle>AgentAtrium — Run history</PageTitle>
 
-<div class="min-h-screen bg-[#0b1120]">
-    <RunsHeader />
+<div class="flex h-screen flex-col overflow-hidden bg-[#0b1120]">
+    <AppHeader Current="runs" ProjectId="_projectId" />
 
-    <main class="mx-auto max-w-[1500px] px-4 py-6 lg:px-6">
+    <main class="mx-auto w-full max-w-[1500px] flex-1 overflow-y-auto px-4 py-6 scrollbar-thin lg:px-6">
         <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5 lg:p-6">
             <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
                 <div>
@@ -15,12 +15,16 @@
                     <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">Run history</h1>
                     <p class="mt-2 max-w-2xl text-[14px] leading-6 text-[#94a3b8]">Every persisted attempt, newest first. This view reads the database only; the reviewer verdict and the human decision come from persisted <span class="font-mono text-[#cbd5e1]">Approvals</span> rows. Replay arrives with a later milestone.</p>
                 </div>
-                @if (_runs is { } runs)
-                {
-                    <span class="shrink-0 rounded-full border border-[#38bdf8]/25 bg-[#38bdf8]/10 px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">
-                        @($"{runs.Count} run{(runs.Count == 1 ? "" : "s")}")
-                    </span>
-                }
+                <div class="flex shrink-0 flex-wrap items-center gap-2">
+                    <span data-testid="runs-read-only"
+                          class="rounded-full border border-[#334155] bg-[#172033] px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Read-only</span>
+                    @if (_runs is { } runCount)
+                    {
+                        <span class="rounded-full border border-[#38bdf8]/25 bg-[#38bdf8]/10 px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">
+                            @($"{runCount.Count} run{(runCount.Count == 1 ? "" : "s")}")
+                        </span>
+                    }
+                </div>
             </div>
         </section>
 
@@ -128,16 +132,18 @@
 </div>
 
 @code {
+    /// <summary>The project selected by the shared header switcher; null lists every project.</summary>
+    [Parameter, SupplyParameterFromQuery(Name = "project")]
+    public Guid? Project { get; set; }
+
     private IReadOnlyList<RunListItem>? _runs;
     private RunHistoryProject? _project;
-
-    /// <summary>The project query string; absent means the all-project history.</summary>
-    [Parameter]
-    public Guid? ProjectFilter { get; set; }
+    private Guid? _projectId;
 
     protected override async Task OnParametersSetAsync()
     {
-        var projectId = ProjectFilter ?? ReadProjectFilterFromQuery();
+        var projectId = Project ?? ReadProjectFilterFromQuery();
+        _projectId = projectId;
 
         _project = projectId is { } selected
             ? await RunQuery.GetProjectAsync(selected)
@@ -177,5 +183,7 @@
         return null;
     }
 
-    private static string RunUrl(Guid runId) => $"/runs/{runId}";
+    private string RunUrl(Guid runId) => _projectId is { } project
+        ? $"/runs/{runId}?project={project}"
+        : $"/runs/{runId}";
 }

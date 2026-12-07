@@ -106,6 +106,7 @@ web/                           Tailwind input + PixiJS office
 docs/
   SPEC.md                      product and behaviour specification
   ARCHITECTURE.md              system design and decisions
+  SUPERVISOR_LOOP.md           authoritative claim→run→verify→review loop, states, budgets and gates
   TESTING.md                   test inventory and policy
   UI_POLISH.md                 palette, type scale and office canvas contract
 ```

@@ -29,6 +29,7 @@ public sealed class SupervisorRunCoordinator(
     private readonly object _activeGate = new();
     private readonly HashSet<Guid> _active = [];
     private int _limit = SupervisorConcurrencyLimits.Default;
+    private int _reviewInFlight;
 
     public int MaxConcurrentRuns => Volatile.Read(ref _limit);
 
@@ -44,6 +45,49 @@ public sealed class SupervisorRunCoordinator(
     }
 
     public bool HasInFlight => ActiveCount > 0;
+
+    /// <summary>
+    /// Whether one reviewer session is already advancing a review. Reviewers get their own slot:
+    /// they must not be counted as builder pipelines, and a second reviewer must not start while
+    /// the first still holds the worker's reviewer lane.
+    /// </summary>
+    public bool ReviewInFlight
+    {
+        get
+        {
+            lock (_activeGate)
+            {
+                return _reviewInFlight > 0;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reserves the single reviewer slot. The caller must release it with <see cref="EndReview"/>
+    /// in a finally block. A review backlog may not start a second session in parallel.
+    /// </summary>
+    public bool TryBeginReview()
+    {
+        lock (_activeGate)
+        {
+            if (_reviewInFlight > 0)
+            {
+                return false;
+            }
+
+            _reviewInFlight = 1;
+            return true;
+        }
+    }
+
+    /// <summary>Releases the reviewer slot after the session finishes, fails or is cancelled.</summary>
+    public void EndReview()
+    {
+        lock (_activeGate)
+        {
+            _reviewInFlight = 0;
+        }
+    }
 
     public IReadOnlyList<Guid> ActiveTaskIds
     {

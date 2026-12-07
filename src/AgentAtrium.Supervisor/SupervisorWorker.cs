@@ -162,7 +162,19 @@ public sealed class SupervisorWorker(
         {
             if (mayStart)
             {
-                while (inFlight.Count < coordinator.MaxConcurrentRuns && starts < MaxTicksPerWake)
+                var builderBudget = coordinator.MaxConcurrentRuns;
+                while (inFlight.Count < builderBudget && starts < MaxTicksPerWake)
+                {
+                    starts++;
+                    inFlight.Add(RunPipelineAsync(cancellationToken));
+                }
+
+                // A full builder pool must not starve the reviewer. Add one extra pipeline only
+                // when a due review exists; the loop still reserves the single reviewer slot, so
+                // an already-running review makes this extra tick a harmless no-op.
+                if (inFlight.Count < builderBudget + 1
+                    && starts < MaxTicksPerWake
+                    && await HasAnyDueReviewAsync(cancellationToken))
                 {
                     starts++;
                     inFlight.Add(RunPipelineAsync(cancellationToken));
@@ -198,6 +210,27 @@ public sealed class SupervisorWorker(
 
             mayStart = outcome.Kind == LoopOutcomeKind.RanTask;
         }
+    }
+
+    /// <summary>
+    /// Whether any running project has a review the policy can advance now. Used only to decide
+    /// whether a full builder pool gets one extra reviewer pipeline.
+    /// </summary>
+    private async Task<bool> HasAnyDueReviewAsync(CancellationToken cancellationToken)
+    {
+        var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
+            factory,
+            cancellationToken);
+
+        foreach (var projectId in projectIds)
+        {
+            if (await loop.HasDueReviewAsync(projectId, cancellationToken))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

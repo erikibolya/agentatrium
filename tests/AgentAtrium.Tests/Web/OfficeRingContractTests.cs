@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Web.Components.Dashboard;
 using AgentAtrium.Web.Components.Office;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
@@ -84,19 +85,19 @@ public sealed class OfficeRingContractTests
 
         var html = await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            var output = await renderer.RenderComponentAsync<OfficeSidebar>(
+            var output = await renderer.RenderComponentAsync<ProjectPanel>(
                 ParameterView.FromDictionary(new Dictionary<string, object?>
                 {
                     ["Snapshot"] = snapshot,
                     ["ProjectId"] = snapshot.ProjectId,
                     ["SelectedAgentId"] = snapshot.Agents[0].Id,
                     ["LiveState"] = "live",
-                    ["SnapshotAt"] = OfficeTestSupport.Now
+                    ["LiveText"] = "Live"
                 }));
             return output.ToHtmlString();
         });
 
-        Assert.Contains("data-testid=\"office-ring-legend\"", html);
+        Assert.Contains("data-testid=\"project-panel-rings\"", html);
         Assert.Contains(">Status rings<", html);
         Assert.Contains("The chip label is the state; the ring is a glance aid. The lime ring means selected.", html);
 

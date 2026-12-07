@@ -46,6 +46,8 @@ else if (_snapshot is null)
 else
 {
     <div class="flex h-screen flex-col overflow-hidden bg-[#0b1120]" data-testid="office-preview">
+        <AppHeader Current="office" ProjectId="_snapshot.ProjectId" Badge="Preview" />
+
         @if (_refreshError is not null)
         {
             <div role="alert"
@@ -58,26 +60,23 @@ else
                 }
             </div>
         }
-        <header class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 backdrop-blur lg:px-6">
-            <div class="flex min-w-0 items-center gap-3">
-                <a href="/" class="flex items-center gap-3">
-                    <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120]">AA</div>
-                    <div class="min-w-0">
-                        <p class="truncate font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
-                        <p class="truncate text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Office preview</p>
-                    </div>
-                </a>
-            </div>
-            <div class="order-3 w-full md:order-none md:w-auto"><AppNavigation Current="office" /></div>
-            <span class="order-2 rounded-full border border-[#334155] bg-[#172033] px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#94a3b8] md:order-none">Preview</span>
-        </header>
-        <div class="min-h-0 flex-1">
-            <PixelOfficeView Snapshot="_snapshot"
-                             SnapshotAt="_lastGoodAt"
-                             LiveState="@LiveState"
-                             ProjectId="@_snapshot.ProjectId"
-                             SelectedAgentId="_selectedAgentId"
-                             OnSelectAgent="SelectAgent" />
+
+        <div class="flex flex-1 overflow-hidden">
+            <ProjectPanel Snapshot="_snapshot"
+                          ProjectId="_snapshot.ProjectId"
+                          SelectedAgentId="_selectedAgentId"
+                          OnSelectAgent="SelectAgent"
+                          LiveState="@LiveState"
+                          LiveText="@LiveText"
+                          LiveTitle="@LiveTitle" />
+            <main class="flex min-w-0 flex-1 overflow-hidden">
+                <PixelOfficeView Snapshot="_snapshot"
+                                 SnapshotAt="_lastGoodAt"
+                                 LiveState="@LiveState"
+                                 ProjectId="@_snapshot.ProjectId"
+                                 SelectedAgentId="_selectedAgentId"
+                                 OnSelectAgent="SelectAgent" />
+            </main>
         </div>
     </div>
 }
@@ -85,6 +84,10 @@ else
 @code {
     /// <summary>How often the standalone preview re-reads the snapshot; zero disables polling.</summary>
     [Parameter] public TimeSpan RefreshInterval { get; set; } = TimeSpan.FromSeconds(3);
+
+    /// <summary>The project selected in the shared switcher; null keeps the preview unfiltered.</summary>
+    [Parameter, SupplyParameterFromQuery(Name = "project")]
+    public Guid? Project { get; set; }
 
     private DashboardSnapshot? _snapshot;
     private DateTimeOffset? _lastGoodAt;
@@ -112,6 +115,9 @@ else
             : _lastGoodAt is { } liveAt
                 ? $"Live · updated {OfficeDisplay.Timestamp(liveAt)}"
                 : "Waiting for the first read";
+
+    private string LiveTitle => _refreshError
+        ?? "The preview re-reads Postgres on its refresh interval.";
 
     private bool EmptyIsError => _initialError is not null;
 
@@ -182,7 +188,7 @@ else
 
         try
         {
-            var snapshot = await Dashboard.GetSnapshotAsync(cancellationToken);
+            var snapshot = await Dashboard.GetSnapshotAsync(Project, cancellationToken);
             if (version != _loadVersion)
             {
                 return;

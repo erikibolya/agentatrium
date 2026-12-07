@@ -242,22 +242,45 @@ public sealed class TaskCardViewRenderingTests
     }
 
     [Fact]
-    public async Task BlockedRow_ShowsThePersistedStopReasonAndDetail()
+    public async Task RowView_RendersThePersistedBudgetStopBadge()
     {
-        var blocked = BuildTask(null) with
+        var task = BuildTask(null) with
         {
             Status = WorkItemStatus.Blocked,
-            StopReason = TaskStopReason.MaxAttempts,
-            StopDetail = "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human."
+            StopReason = TaskStopReason.BudgetExhausted,
+            StopDetail = "The task budget of $2.00 is exhausted: $2.00 spent by terminal runs."
         };
 
-        var html = await RenderRowAsync(blocked);
+        var html = await RenderRowAsync(task);
         var rendered = WebUtility.HtmlDecode(html);
 
-        Assert.Contains("data-testid=\"task-stop-reason\"", html);
-        Assert.Contains("Attempt budget exhausted", rendered);
-        Assert.Contains("data-task-status=\"Blocked\"", html);
-        Assert.Contains("needs a human", rendered);
+        Assert.Contains("data-testid=\"task-stop-badge\"", html);
+        Assert.Contains("data-stop-reason=\"BudgetExhausted\"", html);
+        Assert.Contains(">Budget exhausted<", rendered);
+        Assert.Contains("The task budget of $2.00 is exhausted", rendered);
+        Assert.Contains(">Blocked<", rendered);
+    }
+
+    [Fact]
+    public async Task BlockedTask_RendersThePersistedBudgetStopReasonAndDetail()
+    {
+        const string detail = "The task budget of $2.00 is exhausted: $2.00 spent by terminal runs.";
+        var task = BuildTask(null) with
+        {
+            Status = WorkItemStatus.Blocked,
+            StopReason = TaskStopReason.BudgetExhausted,
+            StopDetail = detail
+        };
+
+        var html = await RenderAsync(task);
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"task-stop-badge\"", html);
+        Assert.Contains("data-stop-reason=\"BudgetExhausted\"", html);
+        Assert.Contains("blocked · budget exhausted", rendered);
+        Assert.Contains("data-testid=\"task-stop-detail\"", html);
+        Assert.Contains(detail, rendered);
+        Assert.Contains("text-[#fca5a5]", html);
     }
 
     private static async Task<string> RenderRowAsync(TaskCard task)
