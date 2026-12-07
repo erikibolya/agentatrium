@@ -26,7 +26,8 @@ public sealed record MaintenanceDrainRequest(
 /// loop, so pausing only the Atrium project would still lose a run in any other project.
 /// </para>
 /// <para>
-/// The drain waits for two kinds of live work: a run in <see cref="RunStatus.Starting"/>,
+/// The drain waits for three kinds of live work: a supervisor claim registered in memory before its
+/// <see cref="Run"/> row exists, a run in <see cref="RunStatus.Starting"/>,
 /// <see cref="RunStatus.Running"/> or <see cref="RunStatus.WaitingForApproval"/>, and a reviewer
 /// session, defined as a <see cref="WorkItemStatus.Review"/> task whose latest run succeeded and
 /// has neither a reviewer verdict nor a decision. The reviewer verdict is written only after the
@@ -49,7 +50,8 @@ public sealed class MaintenanceCoordinator(
     AtriumInstance instance,
     IOptions<MaintenanceOptions> options,
     TimeProvider time,
-    ILogger<MaintenanceCoordinator> logger)
+    ILogger<MaintenanceCoordinator> logger,
+    SupervisorRunCoordinator? runPool = null)
 {
     private static readonly RunStatus[] ActiveRunStatuses =
     [
@@ -91,8 +93,20 @@ public sealed class MaintenanceCoordinator(
         var actor = NormalizeActor(request.Actor);
 
         await _mutex.WaitAsync(cancellationToken);
+        var claimsHeld = false;
         try
         {
+            // Take the supervisor claim gate before closing the drain gate. A tick that is already
+            // between its work-source claim and its in-flight registration would otherwise register
+            // after the count read, and its run row appears a few queries later. Holding the claim
+            // gate makes the registration and the count mutually exclusive, so the drain never
+            // reports Ready while a claimed pipeline is about to start an agent turn.
+            if (runPool is not null)
+            {
+                await runPool.EnterClaimGateAsync(cancellationToken);
+                claimsHeld = true;
+            }
+
             // Close the in-memory gate before reading rows; pausing the durable loops alone leaves
             // a window where an in-flight tick can still claim. The gate is set after the mutex so
             // a cancelled request cannot leave claims blocked without starting a drain.
@@ -132,6 +146,11 @@ public sealed class MaintenanceCoordinator(
         }
         finally
         {
+            if (claimsHeld)
+            {
+                runPool!.ExitClaimGate();
+            }
+
             _mutex.Release();
         }
     }
@@ -497,6 +516,54 @@ public sealed class MaintenanceCoordinator(
                 run.Status,
                 run.StartedAt))
             .ToListAsync(cancellationToken);
+
+        // A supervisor claim is registered in memory before the Run row is inserted (the executor
+        // resolves the project, agent and model first). Include that in-flight claim so the drain
+        // cannot report Ready in the gap and let the restart kill an agent turn that has not been
+        // persisted yet. The synthetic entry has no run id; BuildRemainingWork labels it as a
+        // pending claim.
+        if (runPool is not null && runPool.ActiveCount > 0)
+        {
+            var persistedTaskIds = activeRuns.Select(run => run.TaskId).ToHashSet();
+            var pendingTaskIds = runPool.ActiveTaskIds
+                .Where(taskId => !persistedTaskIds.Contains(taskId))
+                .Distinct()
+                .ToArray();
+
+            if (pendingTaskIds.Length > 0)
+            {
+                var pending = await db.TaskItems
+                    .AsNoTracking()
+                    .Where(task => pendingTaskIds.Contains(task.Id))
+                    .Select(task => new
+                    {
+                        task.Id,
+                        task.Title,
+                        task.ProjectId,
+                        ProjectName = task.Project.Name
+                    })
+                    .ToListAsync(cancellationToken);
+
+                var claimedAt = time.GetUtcNow();
+                foreach (var task in pending)
+                {
+                    activeRuns.Add(new MaintenanceActiveRun(
+                        Guid.Empty,
+                        task.Id,
+                        task.Title,
+                        task.ProjectId,
+                        task.ProjectName,
+                        RunStatus.Starting,
+                        claimedAt));
+                }
+
+                activeRuns = activeRuns
+                    .OrderBy(run => run.StartedAt)
+                    .ThenBy(run => run.RunId)
+                    .ThenBy(run => run.TaskId)
+                    .ToList();
+            }
+        }
 
         // Mirrors the reviewer gap: the latest run succeeded, no verdict is recorded yet and no
         // decision exists. A verdict already recorded means the reviewer session ended; a run

@@ -111,9 +111,16 @@ public sealed record MaintenanceStatusView(
 
         foreach (var run in activeRuns)
         {
+            // A synthetic entry (empty run id) is a claim registered before its Run row exists.
+            var label = run.RunId == Guid.Empty
+                ? "pending claim"
+                : string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"run {run.RunId} ({run.Status})");
+
             remaining.Add(string.Create(
                 CultureInfo.InvariantCulture,
-                $"run {run.RunId} ({run.Status}) for task '{run.TaskTitle}' in project '{run.ProjectName}'"));
+                $"{label} for task '{run.TaskTitle}' in project '{run.ProjectName}'"));
         }
 
         foreach (var review in reviewerSessions)

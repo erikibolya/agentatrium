@@ -8,10 +8,12 @@
 #   POST /api/maintenance/resume  resume the loops paused for the deploy
 #   POST /api/maintenance/abort   cancel the deploy and resume the paused loops
 #
-# This script is called by deploy/komodo/trigger-auto-update.sh before it asks Komodo to
-# redeploy the stack. A Ready answer is the only answer that allows the restart. A timeout is a
-# denial: the script prints the remaining work, aborts the drain (resuming the loops) and the
-# Komodo deploy is skipped.
+# The deployer must run `drain` BEFORE it publishes a new image or restarts the app, and only
+# proceed when this script exits 0. A `Ready` answer is the only answer that allows the restart.
+# A timeout is a denial: the script prints the remaining work, aborts the drain (resuming the
+# loops) and no image or restart happens. `finish` is the cleanup for a deploy that did not
+# publish anything (build failure, cancelled publish): it aborts a still-paused drain.
+# `wait-resumed` proves the new app process resumed the loops.
 #
 # Environment:
 #   ATRIUM_MAINTENANCE_URL                    base URL, for example https://agent-atrium.ibolya.cz
@@ -160,6 +162,11 @@ drain() {
     return 2
   fi
 
+  if [ "$(http_status)" = "404" ]; then
+    echo "::warning::The running app returned HTTP 404 for /api/maintenance/drain: this image predates the drain API. This is the first-deploy bootstrap; merge the drain-capable image while no agent work is active, or set ATRIUM_MAINTENANCE_ENABLED=false for exactly one publish. See deploy/komodo/drain-before-deploy.md." >&2
+    return 3
+  fi
+
   print_status "$response"
 
   case "$state" in
@@ -267,6 +274,39 @@ resume() {
   return 3
 }
 
+# Cleanup for a deploy that did not publish a new image. A Ready/Draining/TimedOut drain is
+# aborted (loops resumed) because nothing new exists for a restart to pick up. A Resumed/Aborted/
+# Idle drain needs no action. Never use this after the image was published and the deploy is still
+# pending: resuming would let the scheduled restart interrupt a live run.
+finish() {
+  local response
+  response="$(request GET /api/maintenance/status '' 30)" || return 2
+  if [ "$(http_status)" = "000" ]; then
+    echo "::warning::Atrium maintenance endpoint could not be reached; the drain state is unknown. If loops are paused, run abort once the app is reachable." >&2
+    return 2
+  fi
+
+  local state
+  state="$(json_field "$response" state)"
+  print_status "$response"
+
+  case "$state" in
+    Draining|Ready|TimedOut)
+      echo "No new image was published; releasing the drain and resuming the paused loops."
+      abort
+      return $?
+      ;;
+    Resumed|Aborted|Idle)
+      echo "Atrium drain is already ${state}; nothing to release."
+      return 0
+      ;;
+    *)
+      echo "::warning::Atrium maintenance status returned '${state:-unknown}' (HTTP $(http_status)); check GET /api/maintenance/status and the loops manually." >&2
+      return 3
+      ;;
+  esac
+}
+
 status() {
   local response
   response="$(request GET /api/maintenance/status '' 30)" || return 2
@@ -307,12 +347,16 @@ case "${1:-}" in
     resume
     exit $?
     ;;
+  finish)
+    finish
+    exit $?
+    ;;
   status)
     status
     exit $?
     ;;
   *)
-    echo "usage: $0 [--self-test|drain|wait-resumed|abort|resume|status]" >&2
+    echo "usage: $0 [--self-test|drain|wait-resumed|abort|resume|finish|status]" >&2
     exit 64
     ;;
 esac

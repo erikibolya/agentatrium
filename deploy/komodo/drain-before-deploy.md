@@ -8,6 +8,32 @@ work can be duplicated. The deployment drain makes the restart wait for live wor
 The drain is **app-wide**. Pausing only the Atrium project would still lose a run in another
 project, so the gate pauses every running project loop and blocks every claim.
 
+## The drain gates the image, not just the webhook
+
+The safety property is ordering: **the drain runs before the new image is published**. A denied or
+timed-out drain leaves the previous `dev` image in GHCR, so the scheduled Komodo Global Auto Update
+has no new digest to pull and cannot perform the restart the drain refused. Draining after the push
+would leave the denied image in the registry, and the 15-minute schedule would restart the app
+mid-run anyway.
+
+`.github/workflows/ci.yml` therefore runs the steps in this order for a push to `dev`:
+
+1. **Drain active Atrium work before publishing** — mandatory; a non-zero exit fails `publish-image`.
+2. **Build and push** — skipped when the drain is not `Ready`, so no new digest exists.
+3. **Trigger Komodo auto-update** — sends the signed webhook after the publish and waits for the
+   new process to report `Resumed`.
+4. **Release the drain when no image was published** (`if: always()` and `steps.push.outcome !=
+   'success'`) — aborts the drain and resumes the loops, because nothing new can be pulled.
+
+If the webhook in step 3 fails after a successful publish, the drain is **not** aborted: the image
+exists, and aborting would let the schedule restart mid-run. The loops stay paused until the
+scheduled deploy (or a manual deploy) starts the new app, which resumes them at startup. That is the
+honest "waiting for the deploy outcome" state.
+
+The workflow's concurrency group only cancels pull-request runs. A `dev` push queues instead of
+cancelling, so a drain cannot be left paused by a cancelled publish. If a run is cancelled or the
+runner dies before the cleanup step, run `atrium-maintenance.sh abort` manually.
+
 ## What the app exposes
 
 | Endpoint | Purpose |
@@ -23,13 +49,16 @@ publish them to the internet.
 ### What counts as live work
 
 - **Active run:** a run in `Starting`, `Running` or `WaitingForApproval`, in any project.
+- **Pending claim:** a task claimed by a supervisor pipeline but whose `Run` row is not inserted
+  yet. The executor resolves the project, agent and model before inserting the run; the in-memory
+  in-flight registration is included so the drain cannot report `Ready` in that gap.
 - **Reviewer session:** a `Review` task whose latest run succeeded and has neither a reviewer
   verdict nor a decision. The verdict is written only after the reviewer OpenCode session ends, so
   a missing verdict is the live reviewer gate (in flight or interrupted by a crash). A
   reviewer-approved run waiting for a human decision is durable: the restart cannot lose it, so it
   does not hold the deploy.
 
-The drain returns `Ready` only when both counts are zero. `POST /drain` answers `200` for `Ready`
+The drain returns `Ready` only when every count is zero. `POST /drain` answers `200` for `Ready`
 and `409 Conflict` with the same report for `TimedOut`. The status endpoint always answers `200`.
 
 ## Durable state and automatic resume
@@ -48,9 +77,10 @@ On startup the new app process:
 4. never resumes a loop a human paused;
 5. logs the outcome and keeps claims closed until the resume is committed.
 
-The deployer does not have to call resume, but the trigger does call `wait-resumed`: polling
-`GET /api/maintenance/status` until `Resumed` also proves the new container is healthy and its
-API works. `POST /api/maintenance/resume` remains available for a manual completion.
+The deployer does not have to call resume: the new process does it, and the trigger's
+`wait-resumed` polls `GET /api/maintenance/status` until `Resumed`, which also proves the new
+container is healthy and its API works. `POST /api/maintenance/resume` remains available for a
+manual completion.
 
 A drain assumes a **single app replica**. Two app processes sharing one database would see each
 other's drain rows; do not scale the app horizontally without adding an instance heartbeat.
@@ -62,29 +92,54 @@ other's drain rows; do not scale the app horizontally without adding an instance
   `ATRIUM_MAINTENANCE_TIMEOUT_SECONDS` and `ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS` override the
   caller's budgets.
 - A hung run or reviewer session is not allowed to freeze deploys forever. At the deadline the
-  drain records `TimedOut` with the remaining run/review identifiers and leaves every loop
-  paused.
-- The CI gate treats `TimedOut` as a denial: it prints the remaining work, calls
-  `POST /api/maintenance/abort` (which resumes the loops), and **does not send the Komodo
-  webhook**. The deploy is skipped, not restarted mid-run.
+  drain records `TimedOut` with the remaining run/review identifiers and leaves every loop paused.
+- Before the image publish, a `TimedOut` drain is a denial: `atrium-maintenance.sh drain` prints the
+  remaining work, calls `POST /api/maintenance/abort` (which resumes the loops) and exits `3`. The
+  `publish-image` job fails, `Build and push` never runs, and no new image exists.
+- After a successful publish, nothing aborts the drain automatically. If the webhook is lost, the
+  loops stay paused until the scheduled deploy (or a manual deploy) restarts the app and the new
+  process resumes them. If no deploy will happen, run `atrium-maintenance.sh abort` yourself.
 - `POST /api/maintenance/abort` records `Aborted` and keeps the remaining counts in the report, so
   an aborted deploy is visible instead of silent. If the app process is unreachable, the caller
   must not restart it; the loops stay paused until a reachable resume/abort.
-- A new process that starts after a crash during a drain reports `Resumed` with a message that
-  the previous process did not finish the drain. Runs from the old process are not replayed by the
+- A new process that starts after a crash during a drain reports `Resumed` with a message that the
+  previous process did not finish the drain. Runs from the old process are not replayed by the
   drain; lease recovery remains the owner of stale leases.
+
+## First deploy: bootstrap order
+
+The drain endpoint only exists in the drain-capable image. If `ATRIUM_MAINTENANCE_URL` points at an
+older image, `/api/maintenance/drain` returns `404`, the gate denies, and every publish is skipped.
+Do this once, in order:
+
+1. Merge this change with no agent run active. Set the repository variable
+   `ATRIUM_MAINTENANCE_ENABLED` to `false` for that one publish (or let the scheduled Global Auto
+   Update deploy the image). The CI step logs that the drain is explicitly disabled and pushes.
+2. Wait until the new app container runs the drain-capable image.
+3. Verify the endpoint and the configuration:
+
+   ```bash
+   curl -fsS "$ATRIUM_MAINTENANCE_URL/api/maintenance/status"
+   ```
+
+   `200` with a JSON report means the bootstrap is complete.
+4. Set `ATRIUM_MAINTENANCE_ENABLED` back to `true` (or delete it) and set
+   `ATRIUM_MAINTENANCE_URL`. From then on the gate is mandatory.
+
+Leaving `ATRIUM_MAINTENANCE_ENABLED=false` permanently is an explicit ungated-deploy decision; the
+script warns that a restart can lose a live agent turn. Do not use it in normal operation.
 
 ## Komodo / CI wiring
 
-`.github/workflows/ci.yml` passes these secrets/variables to the existing
-`deploy/komodo/trigger-auto-update.sh`:
+`.github/workflows/ci.yml` passes these secrets/variables to the drain step and the trigger:
 
 | Name | Kind | Meaning |
 |---|---|---|
 | `ATRIUM_MAINTENANCE_URL` | GitHub Actions **secret** | Base URL of the app, reachable from the runner (LAN/VPN or a self-hosted runner). |
 | `ATRIUM_MAINTENANCE_TIMEOUT_SECONDS` | repository **variable** | Optional drain budget override. |
 | `ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS` | repository **variable** | Optional wait for the new app to report `Resumed`. |
-| `ATRIUM_MAINTENANCE_ENABLED` | repository **variable** | `false` disables the gate. |
+| `ATRIUM_MAINTENANCE_ENABLED` | repository **variable** | `false` disables the gate. Bootstrap only. |
+| `KOMODO_AUTO_UPDATE_WEBHOOK_URL` / `_SECRET` | GitHub Actions **secrets** | The signed Komodo trigger. |
 
 Set the URL without a trailing slash and without credentials:
 
@@ -95,47 +150,47 @@ gh variable set ATRIUM_MAINTENANCE_TIMEOUT_SECONDS --repo erikibolya/AgentAtrium
 gh variable set ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS --repo erikibolya/AgentAtrium --body 240
 ```
 
-The trigger then runs this order:
-
-1. `deploy/komodo/atrium-maintenance.sh drain` → fail closed if not `Ready`;
-2. send the signed Komodo webhook (no webhook if the drain failed);
-3. `deploy/komodo/atrium-maintenance.sh wait-resumed` → report whether the new process resumed.
-
-This CI step is dev-only. Any other deploy path — a release image, a manual Komodo deploy, a
-Holly script or the scheduled Global Auto Update — must run the same drain first. The script is
-the contract; call it with `ATRIUM_MAINTENANCE_URL` set and only restart when it exits `0`.
-
-A drain failure exits the step with a GitHub warning and the step keeps `continue-on-error: true`,
-so the image publish stays green while the deploy is skipped. If the trigger exits after draining
-but before the webhook was accepted — an unreachable or non-2xx Komodo webhook, or any error in
-between — its single `EXIT` trap calls `abort`, so the loops do not stay paused for a deploy that
-never happened. The trigger must keep exactly one `EXIT` trap; a second `trap ... EXIT` replaces it
-and silently disables this resume.
-
-If `ATRIUM_MAINTENANCE_URL` is unset, the script keeps the old best-effort behaviour and logs a
-loud warning: a restart can lose a live agent turn. Do not rely on that path in production.
+The trigger still has a standalone mode for a manual invocation: it requires
+`ATRIUM_MAINTENANCE_URL` when the gate is enabled and refuses to send the webhook without a drain.
+In CI it receives `ATRIUM_MAINTENANCE_DRAINED=1`, because step 1 already drained before the push.
 
 ### The scheduled Komodo path
 
-The Komodo Global Auto Update schedule is not able to call the app. It is still a fallback for a
-missed CI trigger, but it bypasses the drain. Before relying on the schedule for production:
+The Komodo Global Auto Update schedule cannot call the app. It is still a fallback for a missed CI
+trigger, and it is safe for the images CI publishes because a denied drain publishes **no new
+digest**. Two rules keep it safe:
 
-- run the same gate from a Holly script immediately before the scheduled deploy, or
-- disable the scheduled auto-update and keep the CI trigger as the only deploy path.
+- It must watch only the tag that CI writes after a `Ready` drain (`dev`). An image pushed by any
+  other path (manual `docker push`, a hotfix script) is ungated; route that deploy through the
+  wrapper below or disable the schedule first.
+- Do not disable the schedule while a drained publish is waiting for its restart. If you must, run
+  the gated wrapper explicitly so the restart happens.
+- An image published after a `Ready` drain but never deployed is still eligible later. Before
+  re-enabling the schedule, drain again or confirm that no run or reviewer session is live.
 
-A Holly wrapper can use the same script; the app URL is on the LAN:
+If the schedule is disabled, the CI webhook is the only deploy path, and a failed webhook leaves
+the loops paused until you deploy or abort manually.
+
+Release builds (`main`/tag) do not run the dev drain: their image is published for a manual or
+production deploy. Any stack that auto-pulls `stable` must use `gated-deploy.sh`, or keep its
+auto-update disabled while agent work is live.
+
+### Non-CI deploys
+
+`deploy/komodo/gated-deploy.sh` runs the same gate before any restart command. Use it for a Holly
+cron job, a Komodo procedure script or a manual deploy:
 
 ```bash
 export ATRIUM_MAINTENANCE_URL='https://agent-atrium.ibolya.cz'
 export ATRIUM_MAINTENANCE_TIMEOUT_SECONDS=300
-bash deploy/komodo/atrium-maintenance.sh drain &&
-  komodo-cli deploy agentatrium-preview &&
-  bash deploy/komodo/atrium-maintenance.sh wait-resumed
+bash deploy/komodo/gated-deploy.sh -- komodo-cli deploy agentatrium-preview
 ```
 
-`komodo-cli` is illustrative: use the actual Komodo CLI/API command of the installation. The
-important rule is that no restart command runs unless `drain` exited `0`, and the wrapper never
-starts a second deploy before the status reports `Resumed`.
+`komodo-cli` is illustrative: use the actual Komodo CLI/API command of the installation. If the
+drain is not `Ready`, the script exits `3` and never runs the deploy command. If the deploy command
+fails after a `Ready` drain, the script exits `4` and deliberately leaves the loops paused (the
+image may already be published); run `atrium-maintenance.sh finish` if nothing was published, or
+wait for the new app to resume.
 
 ## Manual operations
 
@@ -150,5 +205,5 @@ curl -fsS -X POST "$ATRIUM_MAINTENANCE_URL/api/maintenance/abort" \
 ```
 
 The report is the source of truth: `activeRunCount` and `reviewerSessionCount` are live reads, not
-the counts recorded when the drain began. `remainingWork` lists each blocking run or review by id
-and title so a timeout is actionable.
+the counts recorded when the drain began. `remainingWork` lists each blocking run, pending claim or
+review by id and title so a timeout is actionable.

@@ -12,7 +12,10 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A pull request may cancel its own older run. A push must not: cancelling a dev/publish run
+  # between the drain and the resume would leave every project loop paused with no new image to
+  # deploy, and a cancelled cleanup step cannot be guaranteed to run. Dev pushes queue instead.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-test:
@@ -72,8 +75,9 @@ jobs:
 
   # Publish only after the build-test job is green. A merge to dev publishes the dev image;
   # a release tag publishes the version image and refreshes stable. The Komodo stack watches
-  # the dev tag. After the push succeeds, the trigger step below wakes Komodo's Global Auto
-  # Update procedure immediately; the procedure's 15-minute schedule remains the fallback.
+  # the dev tag. For dev, the app-wide drain runs BEFORE the push: a denied drain publishes no
+  # image, so the procedure's 15-minute Global Auto Update schedule cannot pull a fresh digest
+  # and restart the app mid-run. After the push, the trigger wakes Komodo immediately.
   publish-image:
     needs: build-test
     if: >-
@@ -111,7 +115,25 @@ jobs:
             type=sha,prefix=sha-
             type=raw,value=stable,enable=${{ github.ref == 'refs/heads/main' }}
 
+      # The drain must run BEFORE the image is published. A denied or timed-out drain fails this
+      # step, so Build and push is skipped and GHCR keeps the previous dev image. The scheduled
+      # Komodo Global Auto Update then has no new digest to pull and cannot restart the app
+      # mid-run. Draining after the push (the old ordering) would leave that same image in GHCR,
+      # and the schedule would perform the very restart the drain refused. See
+      # deploy/komodo/drain-before-deploy.md.
+      - name: Drain active Atrium work before publishing
+        if: github.ref == 'refs/heads/dev'
+        shell: bash
+        env:
+          ATRIUM_MAINTENANCE_URL: ${{ secrets.ATRIUM_MAINTENANCE_URL }}
+          ATRIUM_MAINTENANCE_TIMEOUT_SECONDS: ${{ vars.ATRIUM_MAINTENANCE_TIMEOUT_SECONDS }}
+          ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS: ${{ vars.ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS }}
+          ATRIUM_MAINTENANCE_ENABLED: ${{ vars.ATRIUM_MAINTENANCE_ENABLED }}
+          ATRIUM_MAINTENANCE_ACTOR: ci-deploy
+        run: bash deploy/komodo/atrium-maintenance.sh drain
+
       - name: Build and push
+        id: push
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -121,11 +143,12 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # Best-effort and dev-only: the image is already in GHCR, so a slow or
-      # unavailable Komodo must never fail the publish. The script logs a
-      # warning and exits 0; continue-on-error is a second guard around it.
-      # Komodo's 15-minute schedule still catches a missed or rejected call.
-      # See deploy/komodo/auto-update.md for setup, rotation and disabling.
+      # Best-effort and dev-only: the image is already in GHCR, so a slow or unavailable Komodo
+      # must never fail the publish. The drain already ran above and the loops are paused; the
+      # trigger only sends the webhook and observes the new process resume. If the webhook fails,
+      # the drain STAYS paused (no abort): the scheduled Global Auto Update is still allowed to
+      # pull this image, and aborting would let it restart mid-run. continue-on-error keeps the
+      # publish green while the warning is visible. See deploy/komodo/auto-update.md.
       - name: Trigger Komodo auto-update
         if: github.ref == 'refs/heads/dev'
         continue-on-error: true
@@ -138,6 +161,23 @@ jobs:
           ATRIUM_MAINTENANCE_TIMEOUT_SECONDS: ${{ vars.ATRIUM_MAINTENANCE_TIMEOUT_SECONDS }}
           ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS: ${{ vars.ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS }}
           ATRIUM_MAINTENANCE_ENABLED: ${{ vars.ATRIUM_MAINTENANCE_ENABLED }}
+          ATRIUM_MAINTENANCE_DRAINED: '1'
+          ATRIUM_MAINTENANCE_ACTOR: ci-deploy
           KOMODO_WEBHOOK_BODY: >-
             {"ref":"${{ github.ref }}","repository":"${{ github.repository }}","after":"${{ github.sha }}","source":"github-actions"}
         run: bash deploy/komodo/trigger-auto-update.sh
+
+      # No image was published (the drain denied, the build failed, or another step failed before
+      # Build and push). Nothing new exists for the schedule to pull, so releasing the drain and
+      # resuming the loops is safe. `finish` only aborts a still-paused drain and is a no-op when
+      # the drain is already Aborted/Resumed/Idle. If the whole job is cancelled before this step
+      # can run, run `atrium-maintenance.sh abort` manually; see the runbook.
+      - name: Release the drain when no image was published
+        if: always() && github.ref == 'refs/heads/dev' && steps.push.outcome != 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          ATRIUM_MAINTENANCE_URL: ${{ secrets.ATRIUM_MAINTENANCE_URL }}
+          ATRIUM_MAINTENANCE_ENABLED: ${{ vars.ATRIUM_MAINTENANCE_ENABLED }}
+          ATRIUM_MAINTENANCE_ACTOR: ci-deploy
+        run: bash deploy/komodo/atrium-maintenance.sh finish

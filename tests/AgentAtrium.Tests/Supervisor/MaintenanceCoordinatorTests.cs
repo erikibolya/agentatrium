@@ -165,6 +165,48 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
+    public async Task DrainWaitsForAClaimedPipelineBeforeItsRunRowExists()
+    {
+        // The supervisor registers a claim before the executor inserts the Run row. The drain must
+        // see that in-memory claim instead of reporting Ready in the gap and letting the restart
+        // kill an agent turn that is about to start.
+        var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
+        var pool = new SupervisorRunCoordinator(new SupervisorState(TimeProvider.System));
+        var coordinator = CreateCoordinator(
+            new MaintenanceGate(),
+            "maintenance-test-instance",
+            out _,
+            pool);
+
+        pool.Register(graph.Task.Id);
+
+        var started = await coordinator.BeginDrainAsync(new MaintenanceDrainRequest(
+            Actor: "ci-deploy",
+            TimeoutSeconds: 30));
+
+        Assert.Equal(nameof(MaintenanceDrainState.Draining), started.State);
+        Assert.Equal(1, started.ActiveRunCount);
+        Assert.Contains(
+            started.RemainingWork,
+            line => line.Contains("pending claim", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(0, await CountRunsAsync(graph.Project.Id));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var wait = coordinator.WaitForDrainAsync(started.DrainId!.Value, timeout.Token);
+
+        await Task.Delay(250, timeout.Token);
+        Assert.False(wait.IsCompleted);
+
+        // The executor finishes (or the claim aborts) and unregisters; only then is the drain ready.
+        pool.Complete(graph.Task.Id);
+        var ready = await wait.WaitAsync(TimeSpan.FromSeconds(10), timeout.Token);
+
+        Assert.Equal(nameof(MaintenanceDrainState.Ready), ready.State);
+        Assert.Equal(0, ready.ActiveRunCount);
+        Assert.Empty(ready.RemainingWork);
+    }
+
+    [Fact]
     public async Task StatusWithoutAnyDrainReportsIdleAndTheLiveCounts()
     {
         var graph = await SeedRunningProjectAsync(WorkItemStatus.Running);
@@ -209,7 +251,8 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
     private MaintenanceCoordinator CreateCoordinator(
         MaintenanceGate gate,
         string instanceId,
-        out MaintenanceGate returnedGate)
+        out MaintenanceGate returnedGate,
+        SupervisorRunCoordinator? runPool = null)
     {
         returnedGate = gate;
         var factory = Database.CreateFactory();
@@ -229,7 +272,8 @@ public sealed class MaintenanceCoordinatorTests(PostgresFixture fixture) : Datab
                 PollMilliseconds = 25
             }),
             time,
-            NullLogger<MaintenanceCoordinator>.Instance);
+            NullLogger<MaintenanceCoordinator>.Instance,
+            runPool);
     }
 
     private async Task<TaskGraph> SeedRunningProjectAsync(WorkItemStatus taskStatus)
