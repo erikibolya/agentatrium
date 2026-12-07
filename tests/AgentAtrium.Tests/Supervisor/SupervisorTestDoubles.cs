@@ -788,6 +788,11 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
         CancellationToken cancellationToken = default) =>
         inner.GetNextReadyAtAsync(projectId, cancellationToken);
 
+    public Task<UnstaffedReadyWork?> GetUnstaffedReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        inner.GetUnstaffedReadyAsync(projectId, cancellationToken);
+
     public Task<int> RecoverExpiredAsync(
         Guid projectId,
         DateTimeOffset now,

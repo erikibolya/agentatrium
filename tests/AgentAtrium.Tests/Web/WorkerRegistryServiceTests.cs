@@ -1,3 +1,4 @@
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Tests.Database;
@@ -98,6 +99,72 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
 
         var all = await service.GetAllAsync();
         Assert.Equal("Revoked", Assert.Single(all).Status);
+    }
+
+    [Fact]
+    public async Task HeartbeatAsync_ReportsTheActiveRosterAsTheWorkerLaneCapacity()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var suffix = Guid.NewGuid().ToString("N");
+            var role = new Role
+            {
+                Name = $"lane-role-{suffix}",
+                AgentName = "lane-agent",
+                SystemPrompt = "test",
+                PermissionsJson = "{}"
+            };
+            var active = new Project
+            {
+                Name = $"lane-active-{suffix}",
+                RepoPath = "/tmp/agentatrium-tests",
+                DefaultBranch = "dev"
+            };
+            var archived = new Project
+            {
+                Name = $"lane-archived-{suffix}",
+                RepoPath = "/tmp/agentatrium-tests",
+                DefaultBranch = "dev",
+                ArchivedAt = ClockNow
+            };
+            db.AddRange(role, active, archived);
+            for (var index = 0; index < 2; index++)
+            {
+                db.Agents.Add(new AgentInstance
+                {
+                    Project = active,
+                    Role = role,
+                    DisplayName = $"Active {index}",
+                    Initials = $"A{index}",
+                    Color = "#ffffff",
+                    DeskIndex = index
+                });
+            }
+
+            db.Agents.Add(new AgentInstance
+            {
+                Project = archived,
+                Role = role,
+                DisplayName = "Archived agent",
+                Initials = "AR",
+                Color = "#ffffff",
+                DeskIndex = 0
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var response = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, []));
+
+        Assert.NotNull(response);
+        // The archived project is history and must not widen the worker's lane.
+        Assert.Equal(2, response!.AgentCapacity);
     }
 
     [Fact]

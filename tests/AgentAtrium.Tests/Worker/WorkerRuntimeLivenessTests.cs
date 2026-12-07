@@ -150,6 +150,55 @@ public sealed class WorkerRuntimeLivenessTests
     }
 
     [Fact]
+    public async Task OpenCodeLane_WidensToTheRosterCapacityReportedByAHeartbeat()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient { AgentCapacity = 2 };
+        var executor = new BlockingOpenCodeExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            // The local default is one, which would serialize the two-agent roster behind the
+            // first session; the heartbeat must widen the lane without a restart.
+            OpenCodeConcurrency = 1
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60,
+            OpenCodeConcurrency = 1
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (runtime.OpenCodeLaneWidth < 2 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(2, runtime.OpenCodeLaneWidth);
+
+        var first = api.Enqueue(WorkerCommandKinds.OpenCodeCreateSession, """{"directory":"/one","title":"one"}""");
+        var second = api.Enqueue(WorkerCommandKinds.OpenCodeCreateSession, """{"directory":"/two","title":"two"}""");
+
+        await executor.WaitForStartedAsync(2).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, executor.MaxActive);
+
+        executor.ReleaseAll();
+        await api.WaitForResultAsync(first.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        await api.WaitForResultAsync(second.Id).WaitAsync(TimeSpan.FromSeconds(5));
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task StartOptions_ReplaceTheConstructorLaneWidthForTheSavedConfig()
     {
         using var directory = new TemporaryDirectory();
@@ -268,6 +317,9 @@ public sealed class WorkerRuntimeLivenessTests
         public bool IsCompleted(Guid commandId) =>
             _results.TryGetValue(commandId, out var result) && result.Task.IsCompleted;
 
+        /// <summary>The roster width the server reports. Tests raise it to prove lane widening.</summary>
+        public int AgentCapacity { get; set; } = 1;
+
         public Task<WorkerHeartbeatResponse> HeartbeatAsync(
             WorkerHeartbeatRequest request,
             CancellationToken cancellationToken = default)
@@ -278,7 +330,8 @@ public sealed class WorkerRuntimeLivenessTests
                 "erik-pc",
                 DateTimeOffset.UtcNow,
                 WorkerTokens.OnlineSeconds,
-                ["worker"]));
+                ["worker"],
+                AgentCapacity));
         }
 
         public Task<WorkerView> GetMeAsync(CancellationToken cancellationToken = default) =>

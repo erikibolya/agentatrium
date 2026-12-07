@@ -214,6 +214,20 @@ public sealed class DapperTaskQueue(
         """;
 
     /// <summary>
+    /// A Ready row is only claimable when its role has at least one agent on the project roster.
+    /// The claim joins the agent, so a role with zero agents (or a task without a role) can never
+    /// be claimed; the count and next-ready reads carry the same predicate to stay consistent.
+    /// </summary>
+    private const string StaffedPredicateSql = """
+        EXISTS (
+            SELECT 1
+            FROM "Agents" AS roster_agent
+            WHERE roster_agent."ProjectId" = t."ProjectId"
+              AND roster_agent."RoleId" = t."RoleId"
+        )
+        """;
+
+    /// <summary>
     /// The queue never hands out work for an archived project, even when its loop row still says
     /// Running. The claim carries its own copy of this guard so it holds in one statement.
     /// </summary>
@@ -232,6 +246,7 @@ public sealed class DapperTaskQueue(
         WHERE t."ProjectId" = @projectId
           AND t."AvailableAt" <= @now
           AND {ClaimablePredicateSql}
+          AND {StaffedPredicateSql}
           AND {ActiveProjectPredicateSql};
         """;
 
@@ -240,7 +255,26 @@ public sealed class DapperTaskQueue(
         FROM "TaskItems" AS t
         WHERE t."ProjectId" = @projectId
           AND {ClaimablePredicateSql}
+          AND {StaffedPredicateSql}
           AND {ActiveProjectPredicateSql};
+        """;
+
+    /// <summary>
+    /// Finds otherwise-claimable work that is waiting only for a same-role agent. The role name is
+    /// reported so the board can say "hire a Designer" instead of a generic claim-race message.
+    /// </summary>
+    private static readonly string UnstaffedReadySql = $"""
+        SELECT COALESCE(role."Name", 'unassigned') AS "Role", COUNT(*)::int AS "ReadyCount"
+        FROM "TaskItems" AS t
+        LEFT JOIN "Roles" AS role ON role."Id" = t."RoleId"
+        WHERE t."ProjectId" = @projectId
+          AND t."AvailableAt" <= @now
+          AND {ClaimablePredicateSql}
+          AND NOT {StaffedPredicateSql}
+          AND {ActiveProjectPredicateSql}
+        GROUP BY COALESCE(role."Name", 'unassigned')
+        ORDER BY MIN(t."Priority") ASC, MIN(t."CreatedAt") ASC, MIN(COALESCE(role."Name", 'unassigned'))
+        LIMIT 1;
         """;
 
     private const string SelectExpiredSql = """
@@ -544,6 +578,22 @@ public sealed class DapperTaskQueue(
                 cancellationToken: cancellationToken));
 
         return AsUtc(nextReadyAt);
+    }
+
+    /// <inheritdoc />
+    public async Task<UnstaffedReadyWork?> GetUnstaffedReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var row = await db.Database.GetDbConnection().QuerySingleOrDefaultAsync<UnstaffedRow>(
+            new CommandDefinition(
+                UnstaffedReadySql,
+                new { projectId, now = _time.GetUtcNow() },
+                cancellationToken: cancellationToken));
+
+        return row is null ? null : new UnstaffedReadyWork(row.Role, row.ReadyCount);
     }
 
     /// <inheritdoc />
@@ -852,6 +902,12 @@ public sealed class DapperTaskQueue(
             DependsOnTaskIds = JsonSerializer.Deserialize<List<Guid>>(DependsOnTaskIds, EventJsonOptions)
                 ?? new List<Guid>()
         };
+    }
+
+    private sealed class UnstaffedRow
+    {
+        public string Role { get; set; } = string.Empty;
+        public int ReadyCount { get; set; }
     }
 
     private sealed class ExpiredRow

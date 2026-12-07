@@ -45,6 +45,7 @@ public sealed record LoopStatusView(
     int ReadyCount,
     int ActiveRunCount,
     LoopActiveTask? ActiveTask,
+    int ProjectCapacity,
     IReadOnlyList<RoleCapacityView> RoleCapacities,
     SupervisorSnapshot Worker,
     decimal ProjectBudgetUsd = 0m,

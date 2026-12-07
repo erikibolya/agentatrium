@@ -104,6 +104,37 @@ public sealed class RoleCapacityTests(PostgresFixture fixture) : DatabaseTestBas
         Assert.Null(await Queue.TryClaimAsync(seed.Project.Id, "worker-c", TimeSpan.FromMinutes(10)));
     }
 
+    [Fact]
+    public async Task ReadyWorkForARoleWithNoAgent_IsNotClaimableAndNamesTheMissingRole()
+    {
+        var seed = await SeedAsync(("Designer", agents: 0), ("Programmer", agents: 1));
+        var designerRole = seed.Roles["Designer"];
+        await AddTasksAsync(seed.Project.Id, designerRole.Id, "designer", count: 2);
+
+        Assert.Null(await Queue.TryClaimAsync(seed.Project.Id, "worker-a", TimeSpan.FromMinutes(10)));
+
+        // The queue must not report work that can never start as claimable, but it must still
+        // explain why: the Ready rows wait for an agent of the missing role.
+        Assert.Equal(0, await Queue.CountReadyAsync(seed.Project.Id));
+        Assert.Null(await Queue.GetNextReadyAtAsync(seed.Project.Id));
+
+        var unstaffed = await Queue.GetUnstaffedReadyAsync(seed.Project.Id);
+        Assert.NotNull(unstaffed);
+        Assert.Equal(designerRole.Name, unstaffed.Role);
+        Assert.Equal(2, unstaffed.ReadyCount);
+    }
+
+    [Fact]
+    public async Task UnstaffedReady_IsNullWhenEveryReadyRoleHasAnAgent()
+    {
+        var seed = await SeedAsync(("Designer", agents: 1));
+        var role = seed.Roles["Designer"];
+        await AddTasksAsync(seed.Project.Id, role.Id, "designer", count: 1);
+
+        Assert.Null(await Queue.GetUnstaffedReadyAsync(seed.Project.Id));
+        Assert.Equal(1, await Queue.CountReadyAsync(seed.Project.Id));
+    }
+
     private async Task<SeedResult> SeedAsync(params (string Role, int agents)[] roles)
     {
         await using var db = Database.CreateDbContext();

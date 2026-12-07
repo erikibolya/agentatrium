@@ -23,12 +23,18 @@ public sealed record WorkerHeartbeatRequest(
     IReadOnlyList<WorkerPathMapping>? PathMappings = null);
 
 /// <summary>The authoritative worker identity returned after a heartbeat.</summary>
+/// <param name="AgentCapacity">
+/// The number of agents on the server's active roster. A worker uses it to widen its OpenCode lane
+/// so a large roster is not serialized behind a smaller local default. It is not a supervisor
+/// limit: the queue still enforces the per-role and per-agent capacity.
+/// </param>
 public sealed record WorkerHeartbeatResponse(
     Guid WorkerId,
     string Name,
     DateTimeOffset ServerTime,
     int OnlineSeconds,
-    IReadOnlyList<string> Capabilities);
+    IReadOnlyList<string> Capabilities,
+    int AgentCapacity = 1);
 
 /// <summary>The registry row rendered on the workers page.</summary>
 public sealed record WorkerView(

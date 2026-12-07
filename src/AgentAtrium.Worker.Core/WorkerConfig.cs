@@ -15,8 +15,10 @@ public sealed class WorkerConfig
     public int HeartbeatSeconds { get; set; } = 30;
 
     /// <summary>
-    /// OpenCode commands this worker may execute at once. Defaults to eight, which covers a normal
-    /// roster; raise it for a bigger local OpenCode or add workers for a larger floor.
+    /// The minimum number of OpenCode commands this worker may execute at once. The worker widens
+    /// this lane to the server's roster total on every heartbeat (up to
+    /// <see cref="WorkerRuntime.MaxOpenCodeLaneWidth"/>), so a hire on a larger floor does not
+    /// serialize behind this local default. Lower it only for a small OpenCode box.
     /// </summary>
     public int OpenCodeConcurrency { get; set; } = 8;
 

@@ -30,9 +30,10 @@ public sealed class WorkerCommandRuntimeOptions
         WorkerCommandTimeouts.ForCommand;
 
     /// <summary>
-    /// OpenCode commands that may execute at once on this worker. The supervisor runs up to one
-    /// task per roster agent, so a lane width of one would serialize every agent behind the first
-    /// wait. Eight covers a normal atrium roster; add workers for a larger floor.
+    /// The minimum number of OpenCode commands the worker starts with. The supervisor runs up to
+    /// one task per roster agent, so a lane width of one would serialize every agent behind the
+    /// first wait. <see cref="WorkerRuntime"/> widens this lane to the roster total reported by a
+    /// heartbeat, so this value is a local floor rather than a ceiling.
     /// </summary>
     public int OpenCodeConcurrency { get; init; } = 8;
 

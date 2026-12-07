@@ -73,6 +73,9 @@ public sealed class LoopControlService(
             readyCount,
             activeTasks.Count,
             activeTasks.FirstOrDefault(),
+            // The panel shows this project's own roster. The in-memory pool capacity spans every
+            // active project, so rendering it on one project's card would overstate that project.
+            roleCapacities.Sum(role => role.Agents),
             roleCapacities,
             supervisor.Snapshot(),
             project.Value.BudgetUsd,

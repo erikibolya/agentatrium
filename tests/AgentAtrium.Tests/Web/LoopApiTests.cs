@@ -164,6 +164,7 @@ public sealed class LoopApiTests(PostgresFixture fixture) : DatabaseTestBase(fix
             $"/api/loop/{graph.Project.Id}");
         Assert.NotNull(status);
         Assert.Equal(1, status.Capacity);
+        Assert.Equal(1, status.ProjectCapacity);
         var role = Assert.Single(status.Roles);
         Assert.Equal(graph.Role.Name, role.Role);
         Assert.Equal(1, role.Agents);

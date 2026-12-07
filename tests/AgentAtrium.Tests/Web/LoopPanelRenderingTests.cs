@@ -322,15 +322,53 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     {
         var graph = await SeedLoopAsync(LoopStatus.Running);
 
+        // A second live project widens the process-wide pool. The panel must still show the
+        // rendered project's own roster, not the pool total from another project.
+        await using (var db = Database.CreateDbContext())
+        {
+            var suffix = Guid.NewGuid().ToString("N");
+            var otherRole = new Role
+            {
+                Name = $"other-role-{suffix}",
+                AgentName = "other-agent",
+                SystemPrompt = "test",
+                PermissionsJson = "{}"
+            };
+            var otherProject = new Project
+            {
+                Name = $"other-{suffix}",
+                RepoPath = "/tmp/agentatrium-tests",
+                DefaultBranch = "dev"
+            };
+            db.Projects.Add(otherProject);
+            db.Roles.Add(otherRole);
+            for (var index = 0; index < 2; index++)
+            {
+                db.Agents.Add(new AgentInstance
+                {
+                    Project = otherProject,
+                    Role = otherRole,
+                    DisplayName = $"Other {index}",
+                    Initials = $"O{index}",
+                    Color = "#ffffff",
+                    DeskIndex = index
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
         var time = new ManualTimeProvider(Now);
         var state = new SupervisorState(time);
         state.MarkAlive("worker-1");
-        state.SetCapacity(1);
+        // The live pool spans both projects (three agents) while this project has one.
+        state.SetCapacity(3);
         state.AddActiveTask(Guid.NewGuid());
 
         await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id, state, time);
 
-        Assert.Contains("1 / 1 active", host.Html);
+        Assert.Contains("0 / 1 active", host.Html);
+        Assert.DoesNotContain("0 / 3 active", host.Html);
         Assert.Contains("data-testid=\"loop-concurrency\"", host.Html);
         Assert.Contains("data-testid=\"loop-role-capacity\"", host.Html);
         Assert.Contains($"data-role=\"{graph.Role.Name}\"", host.Html);

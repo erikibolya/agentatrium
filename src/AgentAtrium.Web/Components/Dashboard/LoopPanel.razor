@@ -58,6 +58,7 @@
             <div class="flex items-center justify-between gap-2">
                 <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Roster capacity</p>
                 <span data-testid="@($"{IdPrefix}loop-concurrency")"
+                      title="Active runs in this project / agents on this project's roster"
                       class="font-mono text-[10px] text-slate-300">@ConcurrencyLabel</span>
             </div>
             @if (_status.RoleCapacities.Count == 0)
@@ -279,9 +280,12 @@
         ? "border-violet-300/30 bg-violet-300/10 text-violet-200"
         : "border-white/10 bg-white/[0.04] text-slate-300";
 
-    /// <summary>Live pool occupancy against the roster-derived capacity, not a stored limit.</summary>
+    /// <summary>
+    /// This project's active runs against its own roster capacity, not the process-wide pool and
+    /// not a stored limit. With several live projects the pool is wider than one project's roster.
+    /// </summary>
     private string ConcurrencyLabel =>
-        $"{_status?.Worker.ActiveCount ?? 0} / {_status?.Worker.Capacity ?? 0} active";
+        $"{_status?.ActiveRunCount ?? 0} / {_status?.ProjectCapacity ?? 0} active";
 
     private string ProjectBudgetLabel => _status is null
         ? "—"

@@ -451,6 +451,7 @@ public sealed class SupervisorWorker(
     private static string StatusFor(LoopOutcome outcome) => outcome.Kind switch
     {
         LoopOutcomeKind.RanTask => "running",
+        LoopOutcomeKind.NoWork when outcome.WaitKind == LoopWaitKind.RoleStaffing => "waiting for role",
         LoopOutcomeKind.NoWork when outcome.NoWorkDetail is not null => "waiting for retry",
         LoopOutcomeKind.NoWork => "waiting",
         LoopOutcomeKind.Stopped => $"stopped ({outcome.StopReason})",

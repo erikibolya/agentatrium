@@ -277,57 +277,109 @@ public sealed class SupervisorLoop(
                         projectId);
                     return LoopOutcome.NoWork;
                 }
-                else
-                {
-                    // The claim source saw nothing. A Ready row only held back by AvailableAt is still
-                    // work: wait for the backoff instead of turning the retry into a queue-empty stop.
-                    var nextReadyAt = await queue.GetNextReadyAtAsync(projectId, cancellationToken);
-                    if (nextReadyAt is { } readyAt)
-                    {
-                        if (readyAt > now)
-                        {
-                            var waitDetail = $"Waiting for retry backoff until {FormatUtc(readyAt)}.";
-                            logger.LogDebug(
-                                "Project {ProjectId} has a ready task waiting for its retry backoff until {AvailableAt}; polling again.",
-                                projectId,
-                                readyAt);
-                            return LoopOutcome.WaitingForRetry(waitDetail);
-                        }
 
-                        // The row is due but was not claimed: another worker holds it or the claim
-                        // raced this read. That is not an empty queue, so the loop keeps running.
+                // A Ready row can also be unclaimable because its role has no agent at all. That
+                // is not an empty queue and not a claim race: say which role must be hired so the
+                // human can fix it instead of reading a misleading "another claimant" message.
+                var unstaffed = await queue.GetUnstaffedReadyAsync(projectId, cancellationToken);
+                if (unstaffed is { } waitingForRole)
+                {
+                    var roleDetail = waitingForRole.ReadyCount == 1
+                        ? $"1 ready task needs a '{waitingForRole.Role}' agent, but the project roster has none. Hire one to open the role."
+                        : $"{waitingForRole.ReadyCount} ready tasks need a '{waitingForRole.Role}' agent, but the project roster has none. Hire one to open the role.";
+                    logger.LogDebug(
+                        "Project {ProjectId} has unstaffed ready work for role {Role}; the loop stays running until an agent is hired.",
+                        projectId,
+                        waitingForRole.Role);
+                    return LoopOutcome.WaitingForRole(roleDetail);
+                }
+
+                // A Review task is not an empty queue. Advance it when the reviewer verdict is
+                // missing, a reviewer reject/error still needs to return to the queue, or an
+                // approved run is eligible for autonomous merge. The gate is idempotent per run,
+                // so an existing approval is never reviewed twice; the policy decorator applies
+                // the project mode.
+                var recoverable = await FindReviewToAdvanceAsync(projectId, cancellationToken);
+                if (recoverable is not null)
+                {
+                    logger.LogInformation(
+                        "Advancing the review gate for run {RunId} task {TaskId}.",
+                        recoverable.Id,
+                        recoverable.TaskId);
+
+                    try
+                    {
+                        var result = await reviewGate.ReviewAsync(
+                            RunOutcome.FromRun(recoverable),
+                            recoverable.TaskId,
+                            cancellationToken);
+                        logger.LogInformation(
+                            "Advanced the review gate for run {RunId}: {Outcome} ({ErrorCode}).",
+                            recoverable.Id,
+                            result.Outcome,
+                            result.ErrorCode);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogError(
+                            ex,
+                            "The review advance for run {RunId} task {TaskId} failed; the next tick will retry.",
+                            recoverable.Id,
+                            recoverable.TaskId);
+                    }
+
+                    return LoopOutcome.WaitingForReview(
+                        "The review gate advanced the task; polling again.");
+                }
+
+                // The claim source saw nothing. A Ready row only held back by AvailableAt is still
+                // work: wait for the backoff instead of turning the retry into a queue-empty stop.
+                var nextReadyAt = await queue.GetNextReadyAtAsync(projectId, cancellationToken);
+                if (nextReadyAt is { } readyAt)
+                {
+                    if (readyAt > now)
+                    {
+                        var waitDetail = $"Waiting for retry backoff until {FormatUtc(readyAt)}.";
                         logger.LogDebug(
-                            "Project {ProjectId} has a ready task due at {AvailableAt}, but the work source returned nothing (another claimant or a race); polling again.",
+                            "Project {ProjectId} has a ready task waiting for its retry backoff until {AvailableAt}; polling again.",
                             projectId,
                             readyAt);
-                        return LoopOutcome.NoWork;
+                        return LoopOutcome.WaitingForRetry(waitDetail);
                     }
 
-                    // A review may already be in flight on another tick (the reviewer slot is taken) or
-                    // backed off after an infrastructure failure. Either way this is not an empty
-                    // queue; the wait below keeps the loop Running.
-
-                    // What remains in Review is reviewer-approved work waiting for a human. Keeping
-                    // the loop Running lets a human decision wake it instead of silently stopping the
-                    // project.
-                    if (await HasReviewTaskAsync(projectId, cancellationToken))
-                    {
-                        logger.LogDebug(
-                            "Project {ProjectId} has a reviewer-approved task in Review; the loop stays Running for the human decision.",
-                            projectId);
-                        return LoopOutcome.WaitingForReview("Waiting for a human review decision.");
-                    }
-
-                    // The active count was checked under the claim gate above, so no pipeline can be
-                    // registered between that check and this stop. A QueueEmpty write is therefore
-                    // never recorded while one of this coordinator's pipelines is in flight.
-                    var detail = $"No ready task and no active run (worker '{workerId}').";
-                    return await StopAsync(
+                    // The row is due but was not claimed: another worker holds it or the claim
+                    // raced this read. That is not an empty queue, so the loop keeps running.
+                    logger.LogDebug(
+                        "Project {ProjectId} has a ready task due at {AvailableAt}, but the work source returned nothing (another claimant or a race); polling again.",
                         projectId,
-                        new StopDecision(LoopStopReason.QueueEmpty, detail),
-                        now,
-                        cancellationToken);
+                        readyAt);
+                    return LoopOutcome.NoWork;
                 }
+
+                // A review may already be in flight on another tick (the reviewer slot is taken) or
+                // backed off after an infrastructure failure. Either way this is not an empty
+                // queue; the wait below keeps the loop Running.
+                if (await HasReviewTaskAsync(projectId, cancellationToken))
+                {
+                    logger.LogDebug(
+                        "Project {ProjectId} has a reviewer-approved task in Review; the loop stays Running for the human decision.",
+                        projectId);
+                    return LoopOutcome.WaitingForReview("Waiting for a human review decision.");
+                }
+
+                // The active count was checked under the claim gate above, so no pipeline can be
+                // registered between that check and this stop. A QueueEmpty write is therefore
+                // never recorded while one of this coordinator's pipelines is in flight.
+                var detail = $"No ready task and no active run (worker '{workerId}').";
+                return await StopAsync(
+                    projectId,
+                    new StopDecision(LoopStopReason.QueueEmpty, detail),
+                    now,
+                    cancellationToken);
             }
         }
         catch

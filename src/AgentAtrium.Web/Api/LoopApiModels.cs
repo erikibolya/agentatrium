@@ -20,6 +20,7 @@ public sealed record LoopStatusResponse(
     int ActiveRunCount,
     LoopActiveTaskResponse? ActiveTask,
     int Capacity,
+    int ProjectCapacity,
     IReadOnlyList<RoleCapacityResponse> Roles,
     LoopWorkerResponse Worker)
 {
@@ -41,6 +42,7 @@ public sealed record LoopStatusResponse(
             ? new LoopActiveTaskResponse(task.TaskId, task.Title, task.RunStatus.ToString(), task.StartedAt)
             : null,
         status.Worker.Capacity,
+        status.ProjectCapacity,
         status.RoleCapacities
             .Select(role => new RoleCapacityResponse(role.Role, role.Agents, role.Busy, role.Available))
             .ToArray(),

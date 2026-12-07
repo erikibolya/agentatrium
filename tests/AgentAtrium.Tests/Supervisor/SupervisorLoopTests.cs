@@ -90,6 +90,40 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task ExecuteOnce_WithReadyWorkForAnUnstaffedRole_WaitsAndNamesTheRoleInsteadOfStopping()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddMinutes(-5));
+
+        // The task's role exists but the project has no agent for it, so the claim can never match.
+        await using (var db = Database.CreateDbContext())
+        {
+            var agent = await db.Agents.SingleAsync(row => row.Id == graph.Agent.Id);
+            db.Agents.Remove(agent);
+            await db.SaveChangesAsync();
+        }
+
+        var outcome = await CreateLoop(new RecordingWorkSource(), new ManualTimeProvider(Now))
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.NoWork, outcome.Kind);
+        Assert.Equal(LoopWaitKind.RoleStaffing, outcome.WaitKind);
+        Assert.NotNull(outcome.NoWorkDetail);
+        Assert.Contains(graph.Role.Name, outcome.NoWorkDetail);
+        Assert.Contains("Hire one", outcome.NoWorkDetail);
+
+        // The loop stays Running: the queued work is real and a hire (which signals) can start it.
+        await using var verify = Database.CreateDbContext();
+        var loop = await verify.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Running, loop.Status);
+        Assert.Null(loop.StopReason);
+    }
+
+    [Fact]
     public async Task ExecuteOnce_WithARunningLoopAndWork_RunsTheExecutorThenTheLifecycle()
     {
         var graph = await SeedProjectWithLoopAsync(LoopStatus.Running, null, null);
