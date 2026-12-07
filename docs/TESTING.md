@@ -1169,3 +1169,38 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Settings Danger zone and typed confirmation | Render `/settings/{projectId}`, open Delete and type a wrong then the exact name | The Danger zone renders Archive/Restore/Delete and the human-only note; the delete dialog renders the name input and required replacement picker; a wrong name renders the mismatch and changes no row; the exact name without a replacement is refused; with a replacement the target rows are gone and the archived replacement is active (`ProjectLifecycleAcceptanceTests.ProjectSettings_DeleteRequiresTheExactNameAndAReplacementForTheLastActiveProject`, `ProjectSettings_DeleteNameMismatchChangesNothing`) |
 | Settings delete blocker | Delete a project with an active run from the rendered dialog | The rendered alert names the offending run id and task title; the project, agents, tasks, runs and other project are unchanged (`ProjectLifecycleAcceptanceTests.ProjectSettings_DeleteWithAnActiveRunIsRefusedInTheRenderedDialog`) |
 | Lifecycle cleanup and orphan audit | Seed a parent/child pair, two runs, events, approvals, loops, a real worktree/branch and evidence/intake; archive, restore, then delete | Archive keeps every row and file; Restore returns the project; an active run and live lease are refused with the run/task name; the confirmed delete removes every `Projects`, `Agents`, `TaskItems`, `Runs`, `RunEvents`, `Approvals` and `ProjectLoops` row, the worktree, `atrium/<taskId>` branch and evidence/intake folders; the checkout, `.git`, README and the other project stay; the SQL/filesystem orphan audit returns zero (`ProjectLifecycleCleanupTests.Archive_StopsTheLoopHidesTheProjectAndKeepsEveryRowAndFile_ThenRestoreReturnsIt`, `Delete_RefusesAnActiveRunAndALiveLease_ThenCleanupRemovesTheProject`, `Delete_RemovesEveryRowAndArtifactLeavesTheCheckoutAndOtherProject_AndOrphanAuditIsZero`, `Delete_LastActiveProject_IsRefusedWithoutReplacementAndSucceedsWithOne`) |
+
+## 4. MCP read-only server
+
+The MCP endpoint is tested through a real loopback Kestrel host that maps the same
+`UseAtriumMcpAuthentication` middleware and `MapAtriumMcp` endpoint as the application. The host
+uses the real read services, the real PostgreSQL database and a manual clock; it does not run the
+supervisor worker.
+
+| Feature | Test | Status |
+|---|---|---|
+| Closed read-only tool catalog and read-only annotations | `McpCatalogTests.ToolCatalog_IsExactlyTheReadOnlyAllowlist` | ✅ |
+| No mutation/control verb in a tool name | `McpCatalogTests.ToolCatalog_HasNoMutationOrControlVerb` | ✅ |
+| Tool type depends only on read services | `McpCatalogTests.ToolType_DependsOnlyOnReadServices` | ✅ |
+| Bearer exact-match and loopback-only fallback | `AtriumMcpAuthTests.ConfiguredToken_RequiresAnExactBearerMatch` / `NoToken_AcceptsOnlyLoopback` | ✅ |
+| Short configured token is a startup error | `AtriumMcpAuthTests.ShortConfiguredToken_IsRejectedAtStartup` | ✅ |
+| Real MCP handshake, server info and `tools/list` annotations | `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` | ✅ |
+| Missing/wrong bearer token refused before the transport | `McpServerTests.MissingOrWrongBearerToken_IsRefusedBeforeTheTransport` | ✅ |
+| No-token loopback preview boundary | `McpServerTests.NoTokenOnLoopback_UsesThePreviewBoundary` | ✅ |
+| Project/task filters, search, pagination, task acceptance and dependency detail | `McpServerTests.ProjectsAndTasks_ApplyFiltersSearchAndPagination` | ✅ |
+| Queue claimable/backoff/dependency/scope/exhausted/blocked/review/active groups | `McpServerTests.Queue_GroupsClaimableAndWaitStates` | ✅ |
+| Run filters, secret-field exclusion and event payload redaction | `McpServerTests.Runs_ApplyFiltersAndScrubEventPayloads` | ✅ |
+| Agent roster with no token/permission fields; loop read creates no row | `McpServerTests.AgentsAndLoop_ReadPersistedState_AndCreatingNoLoopRowWritesNothing` | ✅ |
+| Persisted loop deadline, status and stop reason | `McpServerTests.Loop_ReturnsPersistedStopReasonAndDeadline` | ✅ |
+| Board active/done/goals/agents/loop from the dashboard snapshot | `McpServerTests.Board_ExposesActiveDoneGoalsAgentsAndLoop` | ✅ |
+| Metrics throughput, durations, utilization and hiring projection | `McpServerTests.Metrics_ReturnThroughputDurationsUtilizationAndHiring` | ✅ |
+| Empty database returns empty pages and an empty board | `McpServerTests.EmptyDatabase_ReturnsEmptyPagesAndAnEmptyBoard` | ✅ |
+| Resources list/read the guarantee and project data | `McpServerTests.Resources_ListAndReadTheReadOnlyGuaranteeAndProjects` | ✅ |
+| Unknown tool and unknown ids are typed errors and write nothing | `McpServerTests.UnknownToolAndUnknownIds_ReturnTypedErrorsWithoutWriting` | ✅ |
+| A real `McpClient` lists the catalog and calls a read tool | `McpServerTests.RealMcpClient_ListsToolsAndCallsAReadTool` | ✅ |
+
+Run only these tests with:
+
+```bash
+dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj --filter "FullyQualifiedName~Mcp"
+```

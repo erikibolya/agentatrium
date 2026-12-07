@@ -242,10 +242,26 @@ task titles so the orchestrator can detect work that is already Done or already 
 `ProjectSettingsService` (Web) is the read/write boundary for project configuration. It stores project name, repository, default branch, commands, budgets, `ReviewMode`, `ReviewerRoleName` and the agent roster in PostgreSQL. `AgentInstance.Model` is an optional per-project override; `RunExecutor` uses `agent.Model ?? role.Model`, so a project can point one agent at a different provider/model without changing the shared role. The same service adds, edits and removes agents (desk uniqueness, role existence, valid model references, no deletion of an agent with run history) and edits the global role library (agent name, fallback model, prompt, permissions JSON). The review gate resolves the project's reviewer role first, then falls back to `Supervisor:ReviewerRoleName`. The Blazor page `/settings` binds these forms directly; the service re-reads every write and never returns an optimistic value. `Settings` links are present in the board, runs, office and settings headers.
 
 ### 3.13 Worker registry (M4.0)
-
 `WorkerRegistryService` (Web) and `WorkerNode` (PostgreSQL) add the control-plane half of the cluster fabric. A worker is a machine, not a human: it has a unique name, an optional machine/OS/version, a SHA-256 token hash, a JSON list of visible repositories, path mappings and `LastSeenAt`. The raw token is returned once by `POST /api/workers`; all worker-facing calls use `Authorization: Bearer`. A worker is online for 180 seconds after its last heartbeat. Revocation sets `RevokedAt` and the next heartbeat is 401. The `/workers` page creates/revokes tokens and shows the reported repositories; `AgentAtrium.Worker` is the Windows tray client.
 
 `Project.DefaultWorkerId` and the optional `AgentInstance.WorkerId` route a run to a worker; `Run.WorkerId` records the actual choice. `WorkerOpenCodeRouter` implements `IOpenCodeRunApi`: it looks up the run by worktree/session, enqueues an OpenCode command in `WorkerCommands`, waits for the worker’s persisted result and falls back to the server-local OpenCode when no worker is assigned. The worker polls commands and calls its local OpenCode; its heartbeat extends the command lease. `WorkerPathMapper` converts the server worktree/repository/evidence paths to the worker-local paths for prompts; the worker applies the same mapping to the OpenCode session directory. Git worktree, verify, commit, reviewer read-only checks, merge and prune still run on the server, so a worker must see the shared worktree; a worker-owned worktree is the next slice documented in `docs/WORKERS.md`.
+
+### 3.14 Read-only MCP surface
+
+`AgentAtrium.Web/Mcp` hosts a read-only MCP server on the app's own Kestrel endpoint at `/mcp`
+(Streamable HTTP, stateless). It is a composition layer, not a second data path: the tools call
+`IDashboardService` for the board, `RunQueryService` for runs and events, the new `TaskQueryService`,
+`AgentQueryService`, `QueueQueryService`, `LoopQueryService` and `MetricsService` for the remaining
+reads, and `IProjectDirectory` for projects. Every query is no-tracking and has no write path.
+
+The catalog is closed and generated from `AtriumMcpTools`; the read-only annotations and the
+constructor's read-service allowlist are asserted by `McpCatalogTests`. `LoopQueryService` reads the
+durable loop with `ProjectLoopStore.GetAsync` instead of `GetOrCreateAsync`, so an MCP read cannot
+create a loop row; the test proves the table stays empty. Authentication is a bearer token
+(`Atrium:Mcp:Token`, 24+ characters) or, without a token, loopback only; the middleware refuses
+before the transport. Run detail omits prompts, provider session ids, raw verify streams and worktree
+paths, and event payloads are scrubbed and bounded. Deployment, client configs, limits and metric
+formulas are in `docs/MCP.md`.
 
 ## 4. Key decisions
 
@@ -303,6 +319,7 @@ A prompt like "keep going until the tasks are done" is not a loop. It cannot enf
 - OpenCode may require HTTP Basic auth. `OpenCode__Username` and `OpenCode__Password` configure all three HTTP clients (health, event stream, run API); an empty password sends no `Authorization` header. The password comes from the environment or a secret store, never from committed `appsettings`. `OpenCodeOptions.ToString()` masks it.
 - The preview deployment under `deploy/preview/` is deliberately unauthenticated and LAN/VPN-only. It is temporary: the M5 auth boundary must exist before the route is exposed publicly. It is not production-ready.
 - The loop control API (`/api/loop/...`) and the review API (`/api/runs/{runId}/review...`) are unauthenticated local/LAN control surfaces in M3. They must not be exposed publicly before the M5 auth boundary.
+- The read-only MCP endpoint (`/mcp`) requires `Atrium:Mcp:Token` (24+ characters) for remote callers; without a token it accepts loopback only. It has no mutation tools and no loop-control tool. A deployment behind the proxy must set the token. Tokens are never committed; configure `Atrium__Mcp__Token` from the environment or secret store.
 - The human review merge is a local `git merge --no-ff` in the project's main checkout. It refuses `main`/`master`, a wrong branch, a dirty checkout and a stale run commit; a conflict is aborted. It does not push, force, open a PR or run CI; a remote merge/PR policy is later work. Reviewer sessions are read-only by role permissions and prompt, and the gate checks the worktree after the session; that check is not an OS sandbox.
 - The preview runs its own isolated OpenCode service with only the preview clone mounted. It must not use the shared OpenCode container (which mounts `/mnt/user` and the Docker socket) or the shared OpenCode network/config. The model auth file is mounted read-only; the shared config directory contains the shared server password and stays out of the stack.
 - Forwarded headers (`X-Forwarded-For`, `X-Forwarded-Proto`) are trusted only from loopback and the configured Traefik network (`ForwardedHeaders:KnownNetworks`, Holly default `172.28.0.0/16`). The app publishes no host port, but other containers on the private stack network can still reach it; they are outside the trusted ranges and cannot spoof the scheme. `HttpsPort` is explicit (443) so direct HTTP redirects work behind the TLS-terminating proxy. Never expose the app directly.

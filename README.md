@@ -92,6 +92,12 @@ The review endpoints are `GET /api/runs/{runId}/review` and `POST /api/runs/{run
 
 A green `dev` merge publishes `ghcr.io/erikibolya/agentatrium:dev` and then triggers Komodo's Global Auto Update immediately through a signed, best-effort webhook; Komodo's 15-minute schedule remains the fallback. See [`deploy/komodo/auto-update.md`](deploy/komodo/auto-update.md) for the GitHub Actions secrets, rotation and how to disable the trigger.
 
+### Read-only MCP server
+
+The app hosts a read-only MCP endpoint at `/mcp` (Streamable HTTP, stateless) for external AI clients and humans. It exposes projects, tasks, the board snapshot, queue state, runs and events, agents, loop status, task transitions and metrics. It has **no** create, update, delete, approve, start, pause, resume, stop, retry, merge or loop-control tool; the supervisor remains the only writer.
+
+Configure `Atrium__Mcp__Token` with at least 24 characters for remote clients, or leave it unset for loopback-only local use. Client examples for OpenCode V2, Claude Code and Codex, the full tool catalog, auth boundary, limits and limitations are in [`docs/MCP.md`](docs/MCP.md).
+
 ## Project layout
 
 ```

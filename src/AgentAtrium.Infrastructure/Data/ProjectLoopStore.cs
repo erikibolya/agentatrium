@@ -98,6 +98,21 @@ public sealed class ProjectLoopStore
     }
 
     /// <summary>
+    /// Reads the loop row without creating one. This is the read-only path for the MCP surface:
+    /// a project that has never run has no row, and reading it must not write one.
+    /// </summary>
+    public async Task<ProjectLoop?> GetAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+
+        return await db.ProjectLoops
+            .AsNoTracking()
+            .SingleOrDefaultAsync(x => x.ProjectId == projectId, cancellationToken);
+    }
+
+    /// <summary>
     /// Starts a <see cref="LoopStatus.Stopped"/> loop: sets <c>StartedAt</c>,
     /// <c>DeadlineAt = now + MaxLoopDuration</c>, clears the stop reason/detail, resets the
     /// heartbeat, and records the actor and time.
