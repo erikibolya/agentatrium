@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Workers;
@@ -16,17 +17,40 @@ public sealed class WorkerCommandTimeoutException(string message) : Exception(me
 public sealed class WorkerCommandFailedException(string message) : Exception(message);
 
 /// <summary>
+/// The narrow bridge seam used by read models that need one worker round trip. The durable
+/// implementation is <see cref="WorkerCommandService"/>; tests substitute it directly.
+/// </summary>
+public interface IWorkerCommandBridge
+{
+    Task<string> EnqueueAndWaitAsync(
+        Guid workerId,
+        string kind,
+        object payload,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// Durable reverse-RPC bridge to a worker. The server enqueues a command, the worker polls and
 /// executes it locally, and the server waits for the persisted result. No inbound connection to
 /// the worker is required.
 /// </summary>
 public sealed class WorkerCommandService(
     IDbContextFactory<AtriumDbContext> factory,
-    TimeProvider time)
+    TimeProvider time) : IWorkerCommandBridge
 {
     private static readonly TimeSpan CommandLease = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(200);
+
+    // The board asks a worker for its live OpenCode state every few seconds for the whole run.
+    // Completed reads are telemetry, not evidence, so keep only a short window: a few minutes of
+    // history is enough to diagnose the last refresh without growing the queue without bound.
+    private static readonly TimeSpan LiveCommandRetention = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan LivePruneInterval = TimeSpan.FromMinutes(1);
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    private readonly ConcurrentDictionary<Guid, DateTimeOffset> _lastLivePrune = new();
 
     public async Task<string> EnqueueAndWaitAsync(
         Guid workerId,
@@ -56,6 +80,14 @@ public sealed class WorkerCommandService(
                     $"The assigned worker '{worker.Name}' is offline.");
             }
 
+            var now = time.GetUtcNow();
+            if (kind == WorkerCommandKinds.OpenCodeLive)
+            {
+                // The live read is a recurring poll; prune its completed receipts before this one
+                // is queued so a board left open all day cannot grow the command table forever.
+                await PruneLiveCommandsAsync(db, workerId, now, cancellationToken);
+            }
+
             db.WorkerCommands.Add(new WorkerCommand
             {
                 Id = commandId,
@@ -63,7 +95,7 @@ public sealed class WorkerCommandService(
                 Kind = kind,
                 PayloadJson = JsonSerializer.Serialize(payload, JsonOptions),
                 Status = WorkerCommandStatus.Pending,
-                CreatedAt = time.GetUtcNow()
+                CreatedAt = now
             });
             await db.SaveChangesAsync(cancellationToken);
         }
@@ -222,6 +254,36 @@ public sealed class WorkerCommandService(
               AND "Status" = {"Running"}
             """,
             cancellationToken);
+    }
+
+    /// <summary>
+    /// Deletes completed or failed <c>opencode.live</c> receipts older than the retention window
+    /// for one worker. The prune is throttled per worker so a three-second board refresh does not
+    /// run a delete on every read, and only the live poll kind is pruned: other commands are
+    /// durable receipts for the run they belong to.
+    /// </summary>
+    private async Task PruneLiveCommandsAsync(
+        AtriumDbContext db,
+        Guid workerId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (_lastLivePrune.TryGetValue(workerId, out var lastPrune) &&
+            now - lastPrune < LivePruneInterval)
+        {
+            return;
+        }
+
+        var cutoff = now - LiveCommandRetention;
+        await db.WorkerCommands
+            .Where(command => command.WorkerId == workerId
+                && command.Kind == WorkerCommandKinds.OpenCodeLive
+                && (command.Status == WorkerCommandStatus.Completed ||
+                    command.Status == WorkerCommandStatus.Failed)
+                && command.CreatedAt < cutoff)
+            .ExecuteDeleteAsync(cancellationToken);
+
+        _lastLivePrune[workerId] = now;
     }
 
     private async Task MarkFailedAsync(
