@@ -1264,7 +1264,8 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         IRunLifecycle? lifecycle = null,
         SupervisorState? state = null,
         SupervisorOptions? options = null,
-        ITaskQueue? queue = null)
+        ITaskQueue? queue = null,
+        IReviewGate? reviewGate = null)
     {
         var factory = Database.CreateFactory();
         var supervisorOptions = options ?? new SupervisorOptions();
@@ -1277,7 +1278,7 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
             source,
             executor ?? new RecordingRunExecutor(),
             lifecycle ?? new RecordingRunLifecycle(),
-            new NoOpReviewGate(),
+            reviewGate ?? new NoOpReviewGate(),
             state ?? new SupervisorState(time),
             Options.Create(supervisorOptions),
             time,

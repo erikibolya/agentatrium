@@ -2019,6 +2019,15 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         TaskItem Task,
         TaskClaim Claim);
 
+    private sealed record TwoTaskGraph(
+        Project Project,
+        Role Role,
+        AgentInstance? Agent,
+        TaskItem FirstTask,
+        TaskItem SecondTask,
+        TaskClaim FirstClaim,
+        TaskClaim SecondClaim);
+
     private sealed record StoredRun(
         Run Run,
         IReadOnlyList<string> Events,
@@ -2118,6 +2127,51 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             CancellationToken cancellationToken = default,
             Guid? workerId = null) =>
             Inner.DeleteBranchAsync(project, branch, force, cancellationToken, workerId);
+    }
+
+    /// <summary>
+    /// Serialises the worktree lookup/creation of concurrent runs against one repository. Two runs
+    /// may start at the same moment; `git worktree add` racing itself is a git-index artifact, not
+    /// a product behaviour under test, so only the setup calls are serialised here.
+    /// </summary>
+    private sealed class SerializedWorktreeCreation(IWorktreeService inner)
+        : WorktreeDecorator(inner)
+    {
+        private readonly SemaphoreSlim _gate = new(1, 1);
+
+        public override async Task<WorktreeHandle> ResolveHandleAsync(
+            Project project,
+            TaskItem task,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null)
+        {
+            await _gate.WaitAsync(cancellationToken);
+            try
+            {
+                return await Inner.ResolveHandleAsync(project, task, cancellationToken, workerId);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+
+        public override async Task<WorktreeEnsureResult> EnsureWithResultAsync(
+            Project project,
+            TaskItem task,
+            CancellationToken cancellationToken = default,
+            Guid? workerId = null)
+        {
+            await _gate.WaitAsync(cancellationToken);
+            try
+            {
+                return await Inner.EnsureWithResultAsync(project, task, cancellationToken, workerId);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
     }
 
     private sealed class BlockingCommitWorktreeService(IWorktreeService inner)
