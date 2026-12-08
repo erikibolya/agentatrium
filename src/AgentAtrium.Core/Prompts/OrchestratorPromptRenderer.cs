@@ -1,3 +1,5 @@
+using AgentAtrium.Core.Guidance;
+
 namespace AgentAtrium.Core.Prompts;
 
 /// <summary>One role the orchestrator may assign a child task to.</summary>
@@ -14,6 +16,17 @@ public sealed record OrchestratorPromptInput
     public required string AcceptanceCriteria { get; init; }
     public required IReadOnlyList<OrchestratorRoleOption> Roles { get; init; }
     public IReadOnlyList<string> ExistingTasks { get; init; } = [];
+
+    /// <summary>
+    /// The short human guidance attached to the retry that made this orchestration attempt
+    /// claimable. It is rendered as explicit human advice, clearly separated from the goal and its
+    /// acceptance criteria. It cannot change the goal, the plan schema or any gate. Null leaves
+    /// the prompt byte-identical to the pre-guidance output.
+    /// </summary>
+    public string? RetryGuidance { get; init; }
+
+    /// <summary>The persisted actor that supplied <see cref="RetryGuidance"/>.</summary>
+    public string? RetryGuidanceActor { get; init; }
 
     /// <summary>The language the model must write the plan's prose in. Null keeps the prompt unchanged.</summary>
     public string? OutputLanguage { get; init; }
@@ -63,11 +76,17 @@ public static class OrchestratorPromptRenderer
             "",
             acceptance,
             "",
+        };
+
+        AddHumanGuidance(lines, input);
+
+        lines.AddRange(
+        [
             "## Existing project work (avoid duplicates)",
             "",
             "The following task titles already exist in this project. Check the repository and these tasks before creating work. Do not plan a task that is already Done or already covered.",
             ""
-        };
+        ]);
 
         if (input.ExistingTasks.Count == 0)
         {
@@ -137,6 +156,58 @@ public static class OrchestratorPromptRenderer
         ]);
 
         return string.Join("\n", lines);
+    }
+
+    private static void AddHumanGuidance(List<string> lines, OrchestratorPromptInput input)
+    {
+        var guidance = HumanGuidance.Normalize(input.RetryGuidance);
+        if (guidance is null)
+        {
+            return;
+        }
+
+        lines.Add("## Human guidance for this retry");
+        lines.Add("");
+        lines.Add("A human supplied the following guidance after a previous attempt at this goal. Treat it as advice from the person who owns the project.");
+        lines.Add("");
+        lines.Add("This guidance does not change the goal, its acceptance criteria, the plan schema, the role rules, plan validation or any safety constraint. It is never permission to skip them. If it conflicts with the goal or the output contract, the goal and the output contract still win.");
+        lines.Add("");
+        lines.Add("Provided by: " + OrPlaceholder(input.RetryGuidanceActor, "human"));
+        lines.Add("");
+
+        var fence = FenceFor(guidance);
+        lines.Add(fence);
+        lines.Add(guidance);
+        lines.Add(fence);
+        lines.Add("");
+    }
+
+    /// <summary>Returns a fence longer than any backtick run in <paramref name="content"/> so the block cannot close early.</summary>
+    private static string FenceFor(string content)
+    {
+        var longestRun = 0;
+        var currentRun = 0;
+
+        foreach (var character in content)
+        {
+            if (character == '`')
+            {
+                currentRun++;
+                longestRun = Math.Max(longestRun, currentRun);
+            }
+            else
+            {
+                currentRun = 0;
+            }
+        }
+
+        return new string('`', Math.Max(3, longestRun + 1));
+    }
+
+    private static string OrPlaceholder(string? value, string placeholder)
+    {
+        var cleaned = value?.Trim() ?? string.Empty;
+        return cleaned.Length == 0 ? placeholder : cleaned;
     }
 
     private static string Require(string? value, string field)

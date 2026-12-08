@@ -216,7 +216,6 @@ public sealed class RunExecutor(
         }
 
         await UpdateRunAsync(run.Id, row => row.PromptText = prompt.Text, cancellationToken);
-        await MarkRetryGuidanceAppliedAsync(claim, cancellationToken);
         await EmitSafeAsync(
             run.Id,
             "prompt.rendered",
@@ -287,6 +286,11 @@ public sealed class RunExecutor(
                 RunFailureReason.OpenCodeFailed,
                 $"OpenCode could not start the run: {ex.Message}");
         }
+
+        // The prompt is now delivered. Only here is the human retry note consumed: a failure while
+        // creating the session or sending the prompt leaves it pending for the next claim, so the
+        // board never claims the human's guidance was applied when the agent never saw it.
+        await MarkRetryGuidanceAppliedAsync(claim, cancellationToken);
 
         if (heartbeat.Failure is not null)
         {
@@ -638,6 +642,8 @@ public sealed class RunExecutor(
                     .Select(candidate => new OrchestratorRoleOption(candidate.Name, candidate.Purpose))
                     .ToArray(),
                 ExistingTasks = existingTasks,
+                RetryGuidance = claim.Task.RetryGuidancePending ? claim.Task.RetryGuidance : null,
+                RetryGuidanceActor = claim.Task.RetryGuidancePending ? claim.Task.RetryGuidanceActor : null,
                 OutputLanguage = outputLanguage
             });
         }
@@ -715,6 +721,11 @@ public sealed class RunExecutor(
                 RunFailureReason.OpenCodeFailed,
                 $"OpenCode could not start the orchestrator: {ex.Message}");
         }
+
+        // The orchestrator prompt is delivered. The note is consumed only now, with the same
+        // attempt guard as the builder path; a failed session or prompt leaves it pending so the
+        // next claim can deliver it instead of quietly dropping the human's advice.
+        await MarkRetryGuidanceAppliedAsync(claim, cancellationToken);
 
         if (heartbeat.Failure is not null || heartbeat.LeaseLost)
         {
@@ -2635,9 +2646,12 @@ public sealed class RunExecutor(
     }
 
     /// <summary>
-    /// Applies a pending human retry note to this attempt only. The update is guarded by the same
-    /// lease attempt that produced the prompt, so a stale executor cannot clear guidance a newer
-    /// claim is waiting to render. A task without a pending note is left untouched.
+    /// Applies a pending human retry note to this attempt only, after the prompt carrying it has
+    /// been accepted by OpenCode. The update is guarded by the same lease attempt that produced the
+    /// prompt, so a stale executor cannot clear guidance a newer claim is waiting to render. A task
+    /// without a pending note is left untouched. Calling this before delivery would consume the
+    /// note on a failed session or prompt; both the builder and orchestrator paths call it only
+    /// after a successful <c>PromptAsync</c>, so a failure leaves the note pending for the next claim.
     /// </summary>
     private async Task MarkRetryGuidanceAppliedAsync(
         TaskClaim claim,

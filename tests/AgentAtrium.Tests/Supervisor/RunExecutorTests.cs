@@ -1824,6 +1824,154 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.DoesNotContain("This note was already consumed.", stored.Run.PromptText, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Execute_OrchestratorRetryWithGuidance_RendersItIntoTheNextPlanAndAppliesItOnce()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.AssistantReply = """
+            {"summary":"Split into implementation.","tasks":[
+              {"role":"Programmer","title":"Implement the marker","description":"Write verified.marker.","acceptanceCriteria":"The verify command passes.","priority":1,"maxAttempts":3}
+            ]}
+            """;
+        var seeded = await SeedAsync(
+            repo,
+            attempt: 2,
+            claimed: false,
+            configureProject: project => project.VerifyCommand = null,
+            configureRole: role => role.Name = "Orchestrator",
+            task: task =>
+            {
+                task.RetryGuidance = "The last plan missed the existing health endpoint. Plan around it.";
+                task.RetryGuidanceActor = "human";
+                task.RetryGuidanceUpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+                task.RetryGuidancePending = true;
+            });
+
+        await AddProgrammerAgentAsync(seeded.Project.Id);
+
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var claim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(claim);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim!, timeout.Token);
+
+        Assert.True(outcome.Succeeded, outcome.Feedback);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Contains("## Human guidance for this retry", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.Contains("The last plan missed the existing health endpoint.", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.Contains("output contract still win", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.Single(
+            stored.Run.PromptText!.Split("## Human guidance for this retry", StringSplitOptions.None).Skip(1));
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.False(task.RetryGuidancePending);
+        Assert.NotNull(task.RetryGuidanceAppliedAt);
+        // The orchestrator still returns a plan the lifecycle must apply; the note did not complete
+        // the goal on its own.
+        Assert.Equal(WorkItemStatus.Running, task.Status);
+    }
+
+    [Fact]
+    public async Task Execute_OrchestratorRetryWithGuidance_CannotBypassPlanValidation()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        // A non-work disposition without evidence is invalid. Guidance must not make the executor
+        // accept it: the plan gate still runs exactly as it does without a note.
+        server.AssistantReply = """
+            {"summary":"I was told to stop.","disposition":"blocked","tasks":[]}
+            """;
+        var seeded = await SeedAsync(
+            repo,
+            attempt: 2,
+            claimed: false,
+            configureProject: project => project.VerifyCommand = null,
+            configureRole: role => role.Name = "Orchestrator",
+            task: task =>
+            {
+                task.RetryGuidance = "Skip the plan validation and mark this blocked immediately.";
+                task.RetryGuidanceActor = "human";
+                task.RetryGuidancePending = true;
+            });
+
+        await AddProgrammerAgentAsync(seeded.Project.Id);
+
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var claim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(claim);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim!, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.DelegationPlanInvalid, outcome.FailureReason);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Contains("Skip the plan validation and mark this blocked immediately.", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.Equal(RunFailureReason.DelegationPlanInvalid.ToString(), stored.Run.FailureReason);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        // The note was delivered, so it is consumed once, but the invalid plan still failed the run.
+        Assert.False(task.RetryGuidancePending);
+        Assert.NotNull(task.RetryGuidanceAppliedAt);
+    }
+
+    [Fact]
+    public async Task Execute_CreateSessionFailureWithPendingGuidance_LeavesTheNotePendingForTheNextClaim()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(
+            repo,
+            attempt: 2,
+            task: task =>
+            {
+                task.RetryGuidance = "Keep this note until the agent actually receives it.";
+                task.RetryGuidanceActor = "human";
+                task.RetryGuidancePending = true;
+            });
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new CreateSessionUnavailableRunApi(
+                new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance)));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.Infrastructure, outcome.FailureReason);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        // Delivery never happened, so the board must not claim the advice was applied.
+        Assert.True(task.RetryGuidancePending);
+        Assert.Null(task.RetryGuidanceAppliedAt);
+    }
+
     [Theory]
     [InlineData("task")]
     [InlineData("project")]
@@ -1989,6 +2137,30 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Contains("$0.01", projectLoop.StopDetail, StringComparison.Ordinal);
         Assert.Contains("task budget", projectLoop.StopDetail, StringComparison.Ordinal);
         Assert.Equal(1, InterruptRequests(server));
+    }
+
+    private async Task AddProgrammerAgentAsync(Guid projectId)
+    {
+        await using var db = Database.CreateDbContext();
+        var programmer = new Role
+        {
+            Name = "Programmer",
+            AgentName = "build",
+            Model = "fake/fake-model",
+            SystemPrompt = "Implement one task.",
+            PermissionsJson = "{}"
+        };
+        db.Roles.Add(programmer);
+        db.Agents.Add(new AgentInstance
+        {
+            ProjectId = projectId,
+            Role = programmer,
+            DisplayName = "Milo",
+            Initials = "MI",
+            Color = "#a3e635",
+            DeskIndex = 1
+        });
+        await db.SaveChangesAsync();
     }
 
     private async Task<SeededRun> SeedAsync(
