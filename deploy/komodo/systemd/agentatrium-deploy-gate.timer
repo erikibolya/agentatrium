@@ -1,0 +1,13 @@
+[Unit]
+Description=Run the AgentAtrium Holly deploy gate every five minutes
+Documentation=file:///opt/agentatrium/deploy/komodo/holly-deploy-gate.md
+
+[Timer]
+# Poll GHCR independently of the Komodo schedule. Persistent=true catches up after downtime.
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+Unit=agentatrium-deploy-gate.service
+
+[Install]
+WantedBy=timers.target

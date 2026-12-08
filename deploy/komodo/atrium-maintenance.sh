@@ -8,12 +8,14 @@
 #   POST /api/maintenance/resume  resume the loops paused for the deploy
 #   POST /api/maintenance/abort   cancel the deploy and resume the paused loops
 #
-# The deployer must run `drain` BEFORE it publishes a new image or restarts the app, and only
+# The deployer must run `drain` BEFORE it pulls a new image and restarts the app, and only
 # proceed when this script exits 0. A `Ready` answer is the only answer that allows the restart.
 # A timeout is a denial: the script prints the remaining work, aborts the drain (resuming the
-# loops) and no image or restart happens. `finish` is the cleanup for a deploy that did not
+# loops) and no deploy or restart happens. `finish` is the cleanup for a deploy that did not
 # publish anything (build failure, cancelled publish): it aborts a still-paused drain.
-# `wait-resumed` proves the new app process resumed the loops.
+# `wait-resumed` proves the new app process resumed the loops. `wait-reopened` is the stricter
+# gate check: it also requires a new app instance id and `claimsBlocked=false`, so a deploy that
+# reports success without actually restarting the process is rejected.
 #
 # Environment:
 #   ATRIUM_MAINTENANCE_URL                    base URL, for example https://agent-atrium.ibolya.cz
@@ -49,11 +51,21 @@ json_number() {
   printf '%s' "$body" | sed -n 's/.*"'"$name"'"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1
 }
 
+json_bool() {
+  local body="$1"
+  local name="$2"
+  printf '%s' "$body" | sed -n 's/.*"'"$name"'"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p' | head -n 1
+}
+
+# The browser/API uses System.Text.Json camelCase, but the parser accepts both compact and
+# pretty output because a proxy may reformat or indent the body.
 self_test() {
-  local sample='{"state":"TimedOut","activeRunCount":2,"reviewerSessionCount":1,"message":"Drain timed out"}'
+  local sample='{"state":"TimedOut","activeRunCount":2,"reviewerSessionCount":1,"instanceId":"00000000-0000-0000-0000-000000000001","claimsBlocked":true,"message":"Drain timed out"}'
   local pretty='{
   "state": "Ready",
-  "activeRunCount": 0
+  "activeRunCount": 0,
+  "instanceId": "00000000-0000-0000-0000-000000000002",
+  "claimsBlocked": false
 }'
 
   if [ "$(json_field "$sample" state)" != "TimedOut" ]; then
@@ -66,8 +78,23 @@ self_test() {
     return 1
   fi
 
+  if [ "$(json_field "$sample" instanceId)" != "00000000-0000-0000-0000-000000000001" ]; then
+    echo "atrium-maintenance self-test failed: compact instanceId parse." >&2
+    return 1
+  fi
+
+  if [ "$(json_bool "$sample" claimsBlocked)" != "true" ]; then
+    echo "atrium-maintenance self-test failed: compact claimsBlocked parse." >&2
+    return 1
+  fi
+
   if [ "$(json_field "$pretty" state)" != "Ready" ]; then
     echo "atrium-maintenance self-test failed: pretty state parse." >&2
+    return 1
+  fi
+
+  if [ "$(json_bool "$pretty" claimsBlocked)" != "false" ]; then
+    echo "atrium-maintenance self-test failed: pretty claimsBlocked parse." >&2
     return 1
   fi
 
@@ -127,7 +154,7 @@ request() {
   return 0
 }
 
-# Prints the live report in a form a human and the CI log can read.
+# Prints the live report in a form a human and the deploy log can read.
 print_status() {
   local body="$1"
   local state
@@ -136,13 +163,91 @@ print_status() {
   active="$(json_number "$body" activeRunCount)"
   local reviews
   reviews="$(json_number "$body" reviewerSessionCount)"
-  printf 'drain state=%s activeRuns=%s reviewerSessions=%s\n' \
-    "${state:-unknown}" "${active:-?}" "${reviews:-?}"
+  local instance
+  instance="$(json_field "$body" instanceId)"
+  local blocked
+  blocked="$(json_bool "$body" claimsBlocked)"
+  printf 'drain state=%s activeRuns=%s reviewerSessions=%s claimsBlocked=%s instanceId=%s\n' \
+    "${state:-unknown}" "${active:-?}" "${reviews:-?}" "${blocked:-?}" "${instance:-?}"
   local message
   message="$(json_field "$body" message)"
   if [ -n "$message" ]; then
     printf 'message: %s\n' "$message"
   fi
+}
+
+# Prints a shell-friendly snapshot of the live status. The Holly deploy gate reads individual
+# values with `sed -n 's/^name=//p'` instead of sourcing the output, so a message containing shell
+# metacharacters can never become code.
+snapshot() {
+  local response
+  response="$(request GET /api/maintenance/status '' 30)" || return 2
+  if [ "$(http_status)" = "000" ]; then
+    echo "::warning::Atrium maintenance endpoint could not be reached." >&2
+    return 2
+  fi
+
+  local state
+  state="$(json_field "$response" state)"
+  local instance
+  instance="$(json_field "$response" instanceId)"
+  local blocked
+  blocked="$(json_bool "$response" claimsBlocked)"
+  local active
+  active="$(json_number "$response" activeRunCount)"
+  local reviews
+  reviews="$(json_number "$response" reviewerSessionCount)"
+  local message
+  message="$(json_field "$response" message)"
+  message="${message//$'\n'/ }"
+
+  printf 'state=%s\ninstanceId=%s\nclaimsBlocked=%s\nactiveRunCount=%s\nreviewerSessionCount=%s\nmessage=%s\n' \
+    "${state:-unknown}" "${instance:-}" "${blocked:-?}" "${active:-?}" "${reviews:-?}" "$message"
+}
+
+# The strict post-deploy check used by the Holly gate. Unlike wait-resumed it requires the app
+# process instance to change (proof the container actually restarted) and claimsBlocked=false
+# (proof the reopened gate is not still holding new work).
+wait_reopened() {
+  local expected_instance="${1:-}"
+  local deadline=$((SECONDS + RESUME_TIMEOUT_SECONDS))
+  local response
+  local state
+  local instance
+  local blocked
+
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    response="$(request GET /api/maintenance/status '' 15)" || true
+    state="$(json_field "$response" state)"
+    instance="$(json_field "$response" instanceId)"
+    blocked="$(json_bool "$response" claimsBlocked)"
+
+    if [ "$state" = "Resumed" ] && [ "$blocked" = "false" ]; then
+      if [ -n "$expected_instance" ] && [ "$instance" = "$expected_instance" ]; then
+        print_status "$response"
+        echo "::warning::The app reports Resumed but the process instance did not change. The deploy command did not restart the app." >&2
+        return 3
+      fi
+      if [ -z "$instance" ]; then
+        echo "::warning::The app reports Resumed without an instance id; the restart cannot be proven." >&2
+        return 3
+      fi
+      print_status "$response"
+      echo "Atrium deploy verified: the new app instance reopened the gate and resumed the loops."
+      return 0
+    fi
+
+    if [ "$state" = "Aborted" ]; then
+      print_status "$response"
+      echo "::warning::Atrium reports Aborted instead of Resumed; the deploy did not complete." >&2
+      return 3
+    fi
+
+    sleep "$POLL_SECONDS"
+  done
+
+  echo "::warning::The new Atrium process did not report Resumed with claimsBlocked=false within ${RESUME_TIMEOUT_SECONDS}s." >&2
+  return 3
 }
 
 drain() {
@@ -318,6 +423,19 @@ status() {
   return 0
 }
 
+# Prints only the app instance id. The Holly gate records it before a deploy and passes it to
+# wait-reopened so a deploy command that reports success without restarting is rejected.
+instance() {
+  local response
+  response="$(request GET /api/maintenance/status '' 30)" || return 2
+  if [ "$(http_status)" = "000" ]; then
+    echo "::warning::Atrium maintenance endpoint could not be reached." >&2
+    return 2
+  fi
+  json_field "$response" instanceId
+  return 0
+}
+
 enabled="${ATRIUM_MAINTENANCE_ENABLED:-true}"
 case "$enabled" in
   false|FALSE|0|no|off)
@@ -339,6 +457,10 @@ case "${1:-}" in
     wait_resumed
     exit $?
     ;;
+  wait-reopened)
+    wait_reopened "${2:-}"
+    exit $?
+    ;;
   abort)
     abort
     exit $?
@@ -355,8 +477,16 @@ case "${1:-}" in
     status
     exit $?
     ;;
+  snapshot)
+    snapshot
+    exit $?
+    ;;
+  instance)
+    instance
+    exit $?
+    ;;
   *)
-    echo "usage: $0 [--self-test|drain|wait-resumed|abort|resume|finish|status]" >&2
+    echo "usage: $0 [--self-test|drain|wait-resumed|wait-reopened [instance-id]|abort|resume|finish|status|snapshot|instance]" >&2
     exit 64
     ;;
 esac

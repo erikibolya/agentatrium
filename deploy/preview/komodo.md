@@ -136,6 +136,7 @@ run_directory = "/mnt/user/appdata/komodo/periphery/stacks/agentatrium-preview"
 file_paths = ["compose.yaml", "compose.komodo.yaml"]
 env_file_path = ".env"
 project_name = "agentatrium-preview"
+auto_update = false
 auto_pull = false
 run_build = false
 ```
@@ -146,6 +147,9 @@ run_build = false
   `POSTGRES_PASSWORD` and `OPENCODE_PASSWORD` there from the secret source. If the stack uses
   Komodo-managed environment values instead, put them in the Stack `environment` field and let
   Komodo write `.env` at this path; never put them in `compose.yaml`.
+- `auto_update = false` is required: the Holly deploy gate is the only deployer and drains the app
+  before a restart. A Komodo auto-update tick would restart outside the drain. See
+  [`deploy/komodo/holly-deploy-gate.md`](../komodo/holly-deploy-gate.md).
 - `auto_pull = false` is required because `agentatrium-preview:local` is a local image; the default
   `docker compose pull` fails on it.
 - `run_build = false` is required because the live stack deliberately has no `build` section.
@@ -154,8 +158,10 @@ run_build = false
 
 ## 6. First start and health
 
-Deploy the Stack from Komodo (or, for a controlled first manual check, run the same compose command
-in the run directory). The first start applies migrations and seeds exactly once.
+Deploy the Stack through the Holly deploy gate (or, for a controlled first manual check only, run
+the same compose command in the run directory). The first start applies migrations and seeds
+exactly once. Do not use the Komodo deploy button as the normal update path: it restarts without
+the drain.
 
 ```bash
 cd /mnt/user/appdata/komodo/periphery/stacks/agentatrium-preview
@@ -198,8 +204,14 @@ docker compose --env-file .env -f compose.yaml -f compose.komodo.yaml run --rm -
 
 ## 7. Update and rollback
 
-Update the preview clone, rebuild/tag the app image, copy the refreshed compose files, then deploy
-the Stack in Komodo. Do not let the live stack build from an uncommitted checkout.
+The Holly deploy gate pulls the new image, drains the app and restarts it only on a `Ready` drain.
+Do not trigger a Komodo Global Auto Update or a bare `docker compose up` in normal operation; that
+would restart the app outside the drain. See
+[`deploy/komodo/holly-deploy-gate.md`](../komodo/holly-deploy-gate.md).
+
+For a manual preview rebuild, update the preview clone, rebuild/tag the app image, copy the
+refreshed compose files, then deploy through the gate (or, for a diagnostic-only restart, through
+`gated-deploy.sh`). Do not let the live stack build from an uncommitted checkout.
 
 Rollback options:
 
