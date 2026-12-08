@@ -96,10 +96,13 @@ The pool width is the persisted roster, not a setting:
   or one excluded for this pass whose run is still draining); the remaining budget is split so
   every eligible running project receives `budget / projectCount` slots and the first
   `budget % projectCount` projects in **rotation order** receive one extra. The rotation offset
-  starts at the oldest project and advances on every completed pipeline, so a project that waited
-  in one decision receives the guaranteed or spare slot in the next one instead of staying at zero
-  forever; the same order and offset always produce the same shares, so the policy is deterministic
-  rather than random. A scheduling decision therefore never hands every free slot to one project
+  starts at the oldest project and is then pointed at the first eligible project that received no
+  slot in the plan that was just filled, so the project that waited in one decision is served by
+  the next freed slot instead of staying at zero while the project that just finished takes the
+  slot back. An equal deficit between two projects is broken by that same rotation position, not by
+  the oldest-first caller order. The same order and offset always produce the same shares, so the
+  policy is deterministic rather than random. A scheduling decision therefore never hands every
+  free slot to one project
   while another eligible project waits, even when a paused project's long run occupies part of the
   pool. With more projects than slots the first projects in rotation order receive the slots, and a
   project with zero slots is reported as waiting; a lone project receives the whole capacity. A

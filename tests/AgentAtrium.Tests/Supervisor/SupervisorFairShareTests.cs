@@ -115,6 +115,47 @@ public sealed class SupervisorFairShareTests
     }
 
     [Fact]
+    public void ChooseNext_BreaksAnEqualDeficitByRotationPositionNotCallerOrder()
+    {
+        // Capacity 2, three projects, and the middle project already holds a slot. The rotation
+        // starts at the newest project (offset 2), so it is ahead of the oldest in rotation order
+        // even though the oldest comes first in the caller's list. Both have a one-slot deficit;
+        // the rotation position must decide, so the newest project gets the freed slot.
+        var inFlight = new Dictionary<Guid, int> { [Middle] = 1 };
+
+        var next = SupervisorFairShare.ChooseNext(
+            [Oldest, Middle, Newest],
+            inFlight,
+            capacity: 2,
+            rotationOffset: 2);
+
+        Assert.Equal(Newest, next);
+    }
+
+    [Fact]
+    public void ChooseNext_WhenTheMiddleProjectFinishesFirst_ServesTheNewestWaitingProject()
+    {
+        // Initial plan at offset 0 serves the two oldest projects, so the newest one is waiting and
+        // the worker points the next rotation at it (index 2). When the middle project finishes
+        // first, the freed slot must go to the newest project; the middle project must not take it
+        // straight back just because it is older.
+        var before = SupervisorFairShare.Allocate([Oldest, Middle, Newest], capacity: 2);
+        var waitingIndex = before
+            .Select((share, index) => (share, index))
+            .Single(row => row.share.ProjectId == Newest && row.share.Slots == 0)
+            .index;
+        Assert.Equal(2, waitingIndex);
+
+        var next = SupervisorFairShare.ChooseNext(
+            [Oldest, Middle, Newest],
+            new Dictionary<Guid, int> { [Oldest] = 1 },
+            capacity: 2,
+            rotationOffset: waitingIndex);
+
+        Assert.Equal(Newest, next);
+    }
+
+    [Fact]
     public void Allocate_WithAPausedProjectHoldingASlot_ReservesThatSlotBeforeTheSplit()
     {
         // The paused project's long run still uses one of the three pool slots. The two ready

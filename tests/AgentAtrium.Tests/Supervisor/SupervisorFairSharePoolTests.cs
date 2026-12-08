@@ -413,6 +413,43 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         await pool.WaitAsync(WaitTimeout);
     }
 
+    [Fact]
+    public async Task MiddleProjectFinishesFirst_TheNewestWaitingProjectGetsTheSlot()
+    {
+        // Capacity 2 with three ready projects: alpha and beta start and gamma waits. Beta is the
+        // middle project, so when its run ends the rotation must serve gamma (the project that
+        // waited), not hand the freed slot straight back to beta because it is older than gamma.
+        var alpha = await SeedProjectAsync("alpha", readyCount: 2, createdAt: Now.AddMinutes(-3), agentCount: 2);
+        var beta = await SeedProjectAsync("beta", readyCount: 2, createdAt: Now.AddMinutes(-2), agentCount: 2);
+        var gamma = await SeedProjectAsync("gamma", readyCount: 2, createdAt: Now.AddMinutes(-1));
+
+        var (worker, state, executor, _) = CreatePool(capacity: 2);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.DoesNotContain(executor.Claims, claim => claim.ProjectId == gamma.Project.Id);
+
+        Assert.True(executor.ReleaseProject(beta.Project.Id));
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Single(executor.Claims, claim => claim.ProjectId == gamma.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.Equal(2, executor.MaxConcurrent);
+
+        var snapshot = state.Snapshot();
+        var betaLoad = snapshot.Loads.Single(load => load.ProjectId == beta.Project.Id);
+        var gammaLoad = snapshot.Loads.Single(load => load.ProjectId == gamma.Project.Id);
+        Assert.Equal(0, betaLoad.Slots);
+        Assert.True(betaLoad.Waiting);
+        Assert.Equal(1, gammaLoad.Slots);
+        Assert.Equal(1, gammaLoad.Active);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
     private (SupervisorWorker Worker, SupervisorState State, GatedRunExecutor Executor, SupervisorRunCoordinator Coordinator)
         CreatePool(
             int capacity,

@@ -77,10 +77,13 @@ public sealed class SupervisorWorker(
     private bool _passHadFailure;
 
     /// <summary>
-    /// Rotation cursor for the fair-share allocation. It advances on every completed pipeline, so
-    /// the scheduling decisions of a long pass rotate which project receives the guaranteed and
-    /// spare slots instead of permanently serving the oldest projects. It is process state, not a
-    /// persisted setting: a restart starts again at the oldest project, which is deterministic.
+    /// Rotation cursor for the fair-share allocation: the position in the eligible project order
+    /// that the next scheduling decision serves first. After each decision it is pointed at the
+    /// first eligible project that received no slot, so the next freed slot goes to the project
+    /// that was actually waiting instead of back to the project that just finished. When every
+    /// project already holds a slot it advances by one to rotate the spare capacity. It is process
+    /// state, not a persisted setting: a restart starts again at the oldest project, which is
+    /// deterministic.
     /// </summary>
     private int _shareRotation;
 
@@ -172,8 +175,9 @@ public sealed class SupervisorWorker(
     /// Each builder pipeline is bound to exactly one project (<see cref="SupervisorLoop.ExecuteOnceAsync(Guid, CancellationToken)"/>).
     /// The worker owns the project allocation, so two pipelines started together cannot both pick the
     /// same oldest project and leave another project waiting: the first allocation gives every
-    /// eligible project one guaranteed slot, and spare slots go to the largest deficit in rotation
-    /// order (oldest first, then the offset advances on each completion). Slots still held by a
+    /// eligible project one guaranteed slot, spare slots go to the largest deficit in rotation
+    /// order, and the rotation is pointed at the first project that received no slot so the next
+    /// completion serves the project that actually waited. Slots still held by a
     /// project that is no longer eligible are reserved before
     /// the eligible projects are split, so a draining paused run cannot let the oldest ready
     /// project take every free slot while a newer ready project waits. A project that returns
@@ -278,8 +282,15 @@ public sealed class SupervisorWorker(
                 }
 
                 // Publish again with the pipelines actually started so the status shows which
-                // project is running and which still waits for a slot.
+                // project is running and which still waits for a slot, then point the rotation at
+                // the project that is still waiting. The next completion therefore serves that
+                // project instead of handing the freed slot back to the one that just finished.
                 PublishSharePlan(eligible, BuildBuilderCounts(inFlight), builderBudget, rotationOffset);
+                _shareRotation = NextShareRotation(
+                    eligible,
+                    BuildBuilderCounts(inFlight),
+                    builderBudget,
+                    rotationOffset);
             }
 
             if (inFlight.Count == 0)
@@ -302,11 +313,8 @@ public sealed class SupervisorWorker(
             var outcome = await completed;
             last = outcome;
 
-            // Advance the rotation on every completion. The next refill therefore serves the
-            // project that waited behind the older ones, so a long pass cannot permanently starve
-            // the newest ready project when there are more ready projects than slots.
-            _shareRotation = (_shareRotation + 1) % 1_000_003;
-
+            // The rotation was already pointed at the waiting project when the last plan was
+            // published, so this completion only decides whether the project is eligible again.
             switch (outcome.Kind)
             {
                 case LoopOutcomeKind.RanTask:
@@ -365,6 +373,42 @@ public sealed class SupervisorWorker(
             .ToArray();
 
         state.SetProjectLoads(plan);
+    }
+
+    /// <summary>
+    /// Chooses the rotation offset for the next scheduling decision from the plan that is now in
+    /// flight. The first eligible project with zero slots is the project that is waiting, so the
+    /// next decision starts its rotation there and serves it before the project that just finished
+    /// can take the slot back. When every eligible project already holds a slot there is no waiting
+    /// project, and the offset advances by one so the spare slot rotates instead of staying with the
+    /// same project.
+    /// </summary>
+    private static int NextShareRotation(
+        IReadOnlyList<Guid> eligibleProjects,
+        IReadOnlyDictionary<Guid, int> inFlightByProject,
+        int capacity,
+        int rotationOffset)
+    {
+        if (eligibleProjects.Count == 0)
+        {
+            return rotationOffset;
+        }
+
+        var shares = SupervisorFairShare.Allocate(
+            eligibleProjects,
+            capacity,
+            inFlightByProject,
+            rotationOffset);
+
+        for (var index = 0; index < eligibleProjects.Count; index++)
+        {
+            if (shares[index].Eligible && shares[index].Slots == 0)
+            {
+                return index;
+            }
+        }
+
+        return (rotationOffset + 1) % eligibleProjects.Count;
     }
 
     private static IReadOnlyDictionary<Guid, int> BuildBuilderCounts(IReadOnlyList<Pipeline> inFlight)
