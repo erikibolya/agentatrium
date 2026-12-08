@@ -52,6 +52,10 @@ else
                    OnBoard="ShowBoardAsync"
                    OnOffice="ShowOfficeAsync">
             <Actions>
+                <button type="button"
+                        data-testid="boost-button-header"
+                        class="rounded-xl border border-amber-300/35 bg-amber-300/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/70"
+                        @onclick="OpenBoostAsync">Boost</button>
                 <AutonomyDevelopmentDialog Projects="Snapshot.Projects" ProjectId="Snapshot.ProjectId" />
             </Actions>
         </AppHeader>
