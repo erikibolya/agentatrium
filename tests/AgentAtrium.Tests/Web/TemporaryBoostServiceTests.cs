@@ -383,6 +383,32 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task ConcurrentStarts_CannotSpendTheSameWorkerLaneTwice()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        // Three lanes, one reserved for review/live and one held by the permanent agent, leaves
+        // exactly one temporary lane. Two starts that race must not both spend it.
+        var graph = await SeedGraphAsync(now, workerLaneCapacity: 3);
+        var first = NewService(clock);
+        var second = NewService(clock);
+
+        var results = await Task.WhenAll(
+            first.StartAsync(graph.Project.Id, TemporaryBoostStartRequest.Duration(graph.Role.Id, 2, 30)),
+            second.StartAsync(graph.Project.Id, TemporaryBoostStartRequest.Duration(graph.Role.Id, 2, 30)));
+
+        Assert.Single(results, result => result.Succeeded);
+        Assert.Single(results, result => !result.Succeeded);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            1,
+            await db.Agents.CountAsync(agent =>
+                agent.ProjectId == graph.Project.Id && agent.TemporaryBoostId != null));
+        Assert.Equal(1, await db.TemporaryBoosts.CountAsync(boost => boost.ProjectId == graph.Project.Id));
+    }
+
+    [Fact]
     public async Task FairShare_KeepsCapacityForAnotherReadyProject_AndReviewerLaneIsNeverConsumed()
     {
         var now = DateTimeOffset.UtcNow;

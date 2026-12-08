@@ -64,7 +64,9 @@ The pure `TemporaryBoostPlanner` is the single source of the decision:
    does not open sessions the worker cannot serve.
 
 The same plan feeds the preview/estimate API and the start path, so the visible constraints and the
-created rows cannot disagree.
+created rows cannot disagree. The start path runs the preview and the insert in one transaction
+under a transaction-scoped advisory lock, so two concurrent requests cannot both spend the same
+remaining lane; the second sees the first commit and is capped or refused honestly.
 
 ## Queue guard
 

@@ -70,90 +70,114 @@ public sealed class TemporaryBoostService(
         // first so the new plan counts only live temporary agents.
         await EvaluateProjectAsync(projectId, TemporaryBoostActors.Human, cancellationToken);
 
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var now = time.GetUtcNow();
-        var preview = await BuildPreviewAsync(db, projectId, request, now, cancellationToken);
-        if (!preview.CanStart)
+        // The remaining worker lanes are a shared resource across projects. Serialize the whole
+        // preview-and-create decision on a transaction-scoped advisory lock, otherwise two
+        // concurrent starts can both see the same free lane and together open more temporary
+        // sessions than the worker can serve. The lock is released by commit or rollback.
+        await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
+        var outcome = await strategy.ExecuteAsync(async () =>
         {
-            return new TemporaryBoostStartResult(null, preview, preview.Error);
-        }
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
-        var project = await db.Projects
-            .SingleAsync(row => row.Id == projectId && row.ArchivedAt == null, cancellationToken);
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(hashtextextended('temporary-boost-start', 0))",
+                cancellationToken);
 
-        var boost = new TemporaryBoost
-        {
-            ProjectId = projectId,
-            Mode = request.Mode,
-            Status = TemporaryBoostStatus.Active,
-            RequestedAgents = preview.RequestedAgents,
-            GrantedAgents = preview.GrantedAgents,
-            Roles = preview.RoleMix
-                .Select(role => new TemporaryBoostRoleAllocation(role.RoleId, role.Role, role.Agents))
-                .ToList(),
-            TaskSetTaskIds = request.Mode == TemporaryBoostMode.TaskSet
-                ? preview.TaskIds.ToList()
-                : [],
-            Warning = preview.Warning,
-            CreatedBy = string.IsNullOrWhiteSpace(request.Actor) ? TemporaryBoostActors.Human : request.Actor,
-            CreatedAt = now,
-            StatusChangedAt = now,
-            ExpiresAt = request.Mode == TemporaryBoostMode.Duration
-                ? now.AddMinutes(request.DurationMinutes)
-                : null
-        };
-
-        db.TemporaryBoosts.Add(boost);
-        AddEvent(db, boost, TemporaryBoostEventTypes.Created, boost.CreatedBy, now,
-            $"Requested {preview.RequestedAgents} externalist(s) in {request.Mode} mode.");
-        if (preview.Warning is not null)
-        {
-            AddEvent(db, boost, TemporaryBoostEventTypes.Capped, boost.CreatedBy, now, preview.Warning);
-        }
-
-        var nextDesk = (await db.Agents
-            .Where(agent => agent.ProjectId == projectId
-                && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
-                && (agent.TemporaryBoostId == null
-                    || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
-            .Select(agent => (int?)agent.DeskIndex)
-            .MaxAsync(cancellationToken) ?? -1) + 1;
-
-        var avatars = AgentAvatars.All;
-        foreach (var rolePlan in preview.RoleMix)
-        {
-            for (var index = 0; index < rolePlan.Agents; index++)
+            var now = time.GetUtcNow();
+            var preview = await BuildPreviewAsync(db, projectId, request, now, cancellationToken);
+            if (!preview.CanStart)
             {
-                var desk = nextDesk++;
-                db.Agents.Add(new AgentInstance
-                {
-                    ProjectId = projectId,
-                    RoleId = rolePlan.RoleId,
-                    DisplayName = $"Externist {desk + 1}",
-                    Initials = $"EX{desk + 1}",
-                    Color = "#fbbf24",
-                    Avatar = avatars[(desk + index) % avatars.Count].Id,
-                    DeskIndex = desk,
-                    State = AgentState.Idle,
-                    StateChangedAt = now,
-                    CostToday = 0m,
-                    WorkerId = project.DefaultWorkerId,
-                    TemporaryUntil = boost.ExpiresAt,
-                    TemporaryBoostId = boost.Id
-                });
+                await transaction.RollbackAsync(cancellationToken);
+                return new StartTransaction(null, preview, preview.Error, now);
             }
+
+            var project = await db.Projects
+                .SingleAsync(row => row.Id == projectId && row.ArchivedAt == null, cancellationToken);
+
+            var boost = new TemporaryBoost
+            {
+                ProjectId = projectId,
+                Mode = request.Mode,
+                Status = TemporaryBoostStatus.Active,
+                RequestedAgents = preview.RequestedAgents,
+                GrantedAgents = preview.GrantedAgents,
+                Roles = preview.RoleMix
+                    .Select(role => new TemporaryBoostRoleAllocation(role.RoleId, role.Role, role.Agents))
+                    .ToList(),
+                TaskSetTaskIds = request.Mode == TemporaryBoostMode.TaskSet
+                    ? preview.TaskIds.ToList()
+                    : [],
+                Warning = preview.Warning,
+                CreatedBy = string.IsNullOrWhiteSpace(request.Actor) ? TemporaryBoostActors.Human : request.Actor,
+                CreatedAt = now,
+                StatusChangedAt = now,
+                ExpiresAt = request.Mode == TemporaryBoostMode.Duration
+                    ? now.AddMinutes(request.DurationMinutes)
+                    : null
+            };
+
+            db.TemporaryBoosts.Add(boost);
+            AddEvent(db, boost, TemporaryBoostEventTypes.Created, boost.CreatedBy, now,
+                $"Requested {preview.RequestedAgents} externalist(s) in {request.Mode} mode.");
+            if (preview.Warning is not null)
+            {
+                AddEvent(db, boost, TemporaryBoostEventTypes.Capped, boost.CreatedBy, now, preview.Warning);
+            }
+
+            var nextDesk = (await db.Agents
+                .Where(agent => agent.ProjectId == projectId
+                    && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+                    && (agent.TemporaryBoostId == null
+                        || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
+                .Select(agent => (int?)agent.DeskIndex)
+                .MaxAsync(cancellationToken) ?? -1) + 1;
+
+            var avatars = AgentAvatars.All;
+            foreach (var rolePlan in preview.RoleMix)
+            {
+                for (var index = 0; index < rolePlan.Agents; index++)
+                {
+                    var desk = nextDesk++;
+                    db.Agents.Add(new AgentInstance
+                    {
+                        ProjectId = projectId,
+                        RoleId = rolePlan.RoleId,
+                        DisplayName = $"Externist {desk + 1}",
+                        Initials = $"EX{desk + 1}",
+                        Color = "#fbbf24",
+                        Avatar = avatars[(desk + index) % avatars.Count].Id,
+                        DeskIndex = desk,
+                        State = AgentState.Idle,
+                        StateChangedAt = now,
+                        CostToday = 0m,
+                        WorkerId = project.DefaultWorkerId,
+                        TemporaryUntil = boost.ExpiresAt,
+                        TemporaryBoostId = boost.Id
+                    });
+                }
+            }
+
+            AddEvent(db, boost, TemporaryBoostEventTypes.Started, boost.CreatedBy, now,
+                $"{preview.GrantedAgents} temporary externalist(s) started" +
+                (boost.ExpiresAt is { } expires ? $" until {expires:O}." : " for the task-set snapshot."));
+
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return new StartTransaction(boost, preview, null, now);
+        });
+
+        if (outcome.Boost is null)
+        {
+            return new TemporaryBoostStartResult(null, outcome.Preview, outcome.Error);
         }
 
-        AddEvent(db, boost, TemporaryBoostEventTypes.Started, boost.CreatedBy, now,
-            $"{preview.GrantedAgents} temporary externalist(s) started" +
-            (boost.ExpiresAt is { } expires ? $" until {expires:O}." : " for the task-set snapshot."));
-
-        await db.SaveChangesAsync(cancellationToken);
         signal.Signal();
         events.NotifyChanged();
 
-        var view = ToView(boost, now, preview.RemainingTaskSetTasks);
-        return new TemporaryBoostStartResult(view, preview, null);
+        var view = ToView(outcome.Boost, outcome.Now, outcome.Preview.RemainingTaskSetTasks);
+        return new TemporaryBoostStartResult(view, outcome.Preview, null);
     }
 
     /// <summary>Compatibility overload for the old single-role duration form.</summary>
@@ -859,6 +883,16 @@ public sealed class TemporaryBoostService(
     private sealed record TemporaryBoostTaskSet(IReadOnlyList<Guid> TaskIds, string? Error);
 
     private sealed record TemporaryBoostWorkerCapacity(int LaneCapacity, string Source);
+
+    /// <summary>
+    /// One committed start decision. The boost row is detached from the disposed context, but the
+    /// view only needs its scalars and its loaded role/snapshot lists.
+    /// </summary>
+    private sealed record StartTransaction(
+        TemporaryBoost? Boost,
+        TemporaryBoostPreviewResult Preview,
+        string? Error,
+        DateTimeOffset Now);
 
     /// <summary>
     /// Hands out parked desks above the reserved offset for retained externalists, one per call.
