@@ -2,8 +2,11 @@
 
 Date: 2026-12-08. Worktree: `atrium/7b803156bb614292a204877c0c9dc2ae`.
 
-This is the verification report for the scheduled-autonomy feature on the **current** integration
-base. The task branch starts at `origin/dev` (`01f41a0`) and adds only three things:
+This is the verification report for the scheduled-autonomy feature on the integration base the
+branch was cut from. The task branch is based on `01f41a0`, which was the `origin/dev` tip when the
+branch was created. `origin/dev` has since advanced 75 commits to `e7700a9`, and this branch was
+neither rebased onto nor re-verified against that newer base; the unassessed merge risk is listed
+as Residual risk 6. The branch adds only three things:
 
 1. the **autonomy session review surface** (the human decision path for a session's features);
 2. the **navigation fix** that sends the session banner's Report action to that review surface and
@@ -14,9 +17,9 @@ base. The task branch starts at `origin/dev` (`01f41a0`) and adds only three thi
 
 The product autonomy code itself — schedule resolution, the session runner, the durable
 `autonomy-report/v1` model, the report API, the hosted window-end sweep, the start dialog and the
-session banner — already exists on `origin/dev` and is verified here unchanged. Earlier attempts of
-this task (1–9) were written against a pre-merge branch that did not contain those revisions; this
-attempt re-bases the verification on the current `dev` and re-runs everything.
+session banner — already exists on that base and is verified here unchanged. Earlier attempts of
+this task (1–9) were written against a pre-merge branch that did not contain those revisions; later
+attempts verified the feature on `01f41a0` and did not follow `origin/dev` past it.
 
 The verification commands were last executed in attempt 16 against the tree at commit `f9807c5`
 (`docs: state the observed build warning variability in the autonomy verification`). The last
@@ -268,6 +271,36 @@ The attempt-16 build quoted above is the 12 case; the full test run in the same 
 (the same `NU1900` warnings appear at the top of `verify16-test-full.log`) and still passed. Every
 variant reports `Počet chyb: 0`, and none of these warnings comes from this branch: they are all
 pre-existing or environment noise.
+## Reported failures
+
+The verification found one product gap that this task does not fix, because the task allows only
+test-only changes and requires product failures to be reported with file and line.
+
+### F-1 — A human review decision leaves the proposal row `Submitted`
+
+- **Where:** `src/AgentAtrium.Web/Services/AutonomySessionReviewService.cs:507`
+  (`PersistDecisionAsync` writes only an `autonomy.review.decision` approval in a fresh
+  `DbContext`) and `src/AgentAtrium.Web/Services/AutonomySessionReviewService.cs:407`
+  (`RejectAsync` updates `TaskItems` and inserts the approval). Neither path updates the proposal.
+- **Observed:** after approve, reject or request changes, `AutonomyProposals.Status` is still
+  `Submitted` and `AutonomyProposals.DecidedAt` is still `null`. `git grep -n 'UPDATE "AutonomyProposals"'`
+  finds only `src/AgentAtrium.Supervisor/RunLifecycle.cs:727` (the rejected multi-task plan); no
+  review-decision path touches the row.
+- **Visible effect:** the raw session report at `/autonomy/{id}` renders
+  `data-proposal-status="Submitted"` for a feature that was approved, rejected or sent back
+  (`src/AgentAtrium.Web/Components/Pages/AutonomySessionPage.razor:123`). The review surface at
+  `/autonomy/sessions/{id}` is correct because it reads the persisted `autonomy.review.decision`
+  approval, not the proposal row.
+- **Evidence:** `AutonomySessionReviewServiceTests.Approve_MergesIntoTheProjectDefaultBranchAndRecordsTheHumanDecision`,
+  `Reject_BlocksTheTaskPersistsTheNoteAndKeepsTheBranchAndWorktree` and
+  `RequestChanges_RequeuesTheSameTaskWithTheNoteAndKeepsTheBranch` assert the approval and the task
+  transition; the current code has no proposal transition for them to assert.
+  `AutonomyEndToEndTests.ScheduledProposal_RunsTheRealPipeline_ThenApproveMergesDevAndTheReportIsDurable`
+  asserts `Submitted` before the human approve only.
+- **Why it is not fixed here:** the fix is a product change (transition
+  `Submitted -> Accepted/Rejected/Draft` and set `DecidedAt` inside the decision transaction), which
+  the task forbids. It is recorded as F-1 in `docs/TESTING.md` §3 and §6 as well.
+
 ## Review evidence
 
 `./.agentatrium/evidence/manifest.json` points at five 1440×1000 captures taken from the real
@@ -293,8 +326,12 @@ page with the new Review and decide link. The folder is ignored by git.
 4. **Local-only verification.** No deploy or live production check; the verification is local
    PostgreSQL + git + fake OpenCode, as the task requires.
 5. **Adjacent feature work on the machine.** Local `dev` contains unrelated in-flight work (office
-   remake, metrics). This branch is based on `origin/dev` instead, which keeps the web build and the
-   autonomy verification independent of that work.
+   remake, metrics). This branch is based on `01f41a0`, the `origin/dev` tip when it was cut, so it
+   does not include that work; the web build and the autonomy verification are independent of it.
+6. **Stale integration base.** `origin/dev` is now `e7700a9`, 75 commits ahead of the merge base
+   `01f41a0`. The branch was not rebased and the merge risk from those newer commits is not
+   assessed or tested here; CI must merge it into the current `dev` and rerun the full suite before
+   the change is treated as integrated.
 
 ## History
 
