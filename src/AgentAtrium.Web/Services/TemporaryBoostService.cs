@@ -193,9 +193,10 @@ public sealed class TemporaryBoostService(
 
         var boosts = await query.ToListAsync(cancellationToken);
         var views = new List<TemporaryBoostView>(boosts.Count);
+        var desks = new HighDeskCursor();
         foreach (var boost in boosts)
         {
-            await EndBoostAsync(db, boost, TemporaryBoostStatus.Stopped, now, actor, cancellationToken);
+            await EndBoostAsync(db, boost, TemporaryBoostStatus.Stopped, now, actor, cancellationToken, desks);
             views.Add(ToView(boost, now, remainingTaskSet: 0));
         }
 
@@ -359,6 +360,7 @@ public sealed class TemporaryBoostService(
 
         var views = new List<TemporaryBoostView>(boosts.Count);
         var changed = false;
+        var desks = new HighDeskCursor();
         foreach (var boost in boosts)
         {
             boost.LastEvaluatedAt = now;
@@ -379,7 +381,7 @@ public sealed class TemporaryBoostService(
 
             if (reason is { } endStatus)
             {
-                await EndBoostAsync(db, boost, endStatus, now, actor, cancellationToken);
+                await EndBoostAsync(db, boost, endStatus, now, actor, cancellationToken, desks);
                 changed = true;
             }
 
@@ -402,8 +404,10 @@ public sealed class TemporaryBoostService(
         TemporaryBoostStatus status,
         DateTimeOffset now,
         string actor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        HighDeskCursor? desks = null)
     {
+        desks ??= new HighDeskCursor();
         boost.Status = status;
         boost.StatusChangedAt = now;
         boost.LastEvaluatedAt = now;
@@ -457,12 +461,9 @@ public sealed class TemporaryBoostService(
 
         // Run history needs the row, but the normal desk range must stay free for permanent hires.
         // Park retained externalists above a reserved offset; the next free desk scan ignores them.
-        var highestDesk = await db.Agents
-            .Where(agent => agent.ProjectId == boost.ProjectId)
-            .Select(agent => (int?)agent.DeskIndex)
-            .MaxAsync(cancellationToken) ?? 0;
-        var nextHighDesk = Math.Max(100_000, highestDesk + 1);
-
+        // The cursor carries assignments made earlier in the same pass: SaveChanges has not run
+        // yet, so the database still reports the pre-pass maximum and two boosts would otherwise
+        // both pick 100000 and trip the unique (ProjectId, DeskIndex) index.
         var deleted = 0;
         var deactivated = 0;
         foreach (var agent in agents)
@@ -481,7 +482,7 @@ public sealed class TemporaryBoostService(
             agent.State = AgentState.Idle;
             agent.CurrentTask = null;
             agent.StateChangedAt = now;
-            agent.DeskIndex = nextHighDesk++;
+            agent.DeskIndex = await desks.TakeAsync(db, boost.ProjectId, cancellationToken);
             deactivated++;
         }
 
@@ -858,6 +859,36 @@ public sealed class TemporaryBoostService(
     private sealed record TemporaryBoostTaskSet(IReadOnlyList<Guid> TaskIds, string? Error);
 
     private sealed record TemporaryBoostWorkerCapacity(int LaneCapacity, string Source);
+
+    /// <summary>
+    /// Hands out parked desks above the reserved offset for retained externalists, one per call.
+    /// A cleanup pass can end several boosts before the context is saved, so the cursor must keep
+    /// advancing in memory instead of re-reading the maximum on every boost.
+    /// </summary>
+    private sealed class HighDeskCursor
+    {
+        private const int ReservedOffset = 100_000;
+        private readonly Dictionary<Guid, int> _next = new();
+
+        public async Task<int> TakeAsync(
+            AtriumDbContext db,
+            Guid projectId,
+            CancellationToken cancellationToken)
+        {
+            if (!_next.TryGetValue(projectId, out var next))
+            {
+                var highest = await db.Agents
+                    .AsNoTracking()
+                    .Where(agent => agent.ProjectId == projectId)
+                    .Select(agent => (int?)agent.DeskIndex)
+                    .MaxAsync(cancellationToken) ?? 0;
+                next = Math.Max(ReservedOffset, highest + 1);
+            }
+
+            _next[projectId] = next + 1;
+            return next;
+        }
+    }
 }
 
 /// <summary>One role request inside a boost.</summary>

@@ -27,15 +27,19 @@ excludes rows with a non-null `TemporaryBoostId`:
 
 - the hiring projection and metrics agent counts,
 - the project directory agent count,
-- role capacity evidence used by hiring,
-- desk allocation for permanent hires.
+- role capacity evidence used by hiring.
+
+A permanent hire still needs a genuinely free desk, so the Hire dialog previews the same desk the
+save will use: permanent agents and active temporary externalists both occupy their desks (the
+unique `(ProjectId, DeskIndex)` index enforces it). Only the capacity projection and the
+duplicate-name check ignore the temporary rows.
 
 Project Settings renders a running boost's externalists in a separate read-only block and never as
 editable roster rows, so a human cannot rename, re-role, re-desk or delete one mid-boost. The same
 rule keeps the permanent surfaces honest:
 
-- the Hire dialog's capacity projection, suggested desk and duplicate-name check use the permanent
-  roster only,
+- the Hire dialog's capacity projection and duplicate-name check use the permanent roster only
+  (its desk preview does count active externalist desks, so it agrees with the save),
 - the "cannot remove the last agent" guard counts permanent agents only,
 - a generated externalist name never blocks a permanent hire.
 
@@ -87,8 +91,10 @@ persisted row:
 Ending a boost writes an audit event and deactivates its agents. Agents with no run history are
 deleted, which releases the desk. Agents with run history are retained (the run rows need them),
 moved to a reserved high desk range and given `TemporaryUntil = now`; they no longer contribute
-capacity or appear in the office. Restart recovery is the same evaluation over the same rows, not
-process memory.
+capacity or appear in the office. A single stop or reaper pass can end several boosts before it
+saves, so parked desks are handed out by an in-memory cursor per project rather than re-reading the
+stored maximum; two retained boosts can never collide on the unique desk index. Restart recovery is
+the same evaluation over the same rows, not process memory.
 
 ## Audit and API
 

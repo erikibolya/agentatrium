@@ -496,6 +496,175 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
         }
     }
 
+    [Fact]
+    public async Task StopManyAtOnce_ParksRetainedExternalistsOnDistinctDesks()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        var graph = await SeedGraphAsync(now, seedReadyTasks: 2);
+        var service = NewService(clock);
+
+        var first = await service.StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Duration(graph.Role.Id, 1, 60));
+        var second = await service.StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Duration(graph.Role.Id, 1, 60));
+        Assert.True(first.Succeeded, first.Error);
+        Assert.True(second.Succeeded, second.Error);
+
+        // Both externalists own a run, so both must be retained after the boost ends. A single
+        // StopAll pass ends them before SaveChanges, which used to hand out the same parked desk.
+        await using (var db = Database.CreateDbContext())
+        {
+            var temporaryAgentIds = await db.Agents
+                .Where(agent => agent.TemporaryBoostId != null)
+                .Select(agent => agent.Id)
+                .ToListAsync();
+            Assert.Equal(2, temporaryAgentIds.Count);
+
+            var tasks = await db.TaskItems
+                .Where(task => task.ProjectId == graph.Project.Id)
+                .OrderBy(task => task.CreatedAt)
+                .ToListAsync();
+            for (var index = 0; index < temporaryAgentIds.Count; index++)
+            {
+                db.Runs.Add(new Run
+                {
+                    TaskId = tasks[index].Id,
+                    AgentInstanceId = temporaryAgentIds[index],
+                    Status = RunStatus.Succeeded,
+                    StartedAt = now,
+                    EndedAt = now
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var stopped = await service.StopAsync(graph.Project.Id, null, TemporaryBoostActors.Human);
+        Assert.True(stopped.Succeeded);
+        Assert.Equal(2, stopped.Boosts.Count);
+        Assert.All(stopped.Boosts, boost => Assert.Equal(TemporaryBoostStatus.Stopped, boost.Status));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var retained = await db.Agents
+                .AsNoTracking()
+                .Where(agent => agent.TemporaryBoostId != null)
+                .Select(agent => new { agent.Id, agent.DeskIndex })
+                .ToListAsync();
+
+            Assert.Equal(2, retained.Count);
+            Assert.All(retained, agent => Assert.True(agent.DeskIndex >= 100_000));
+            Assert.Equal(2, retained.Select(agent => agent.DeskIndex).Distinct().Count());
+            Assert.Equal(
+                2,
+                await db.TemporaryBoostEvents.CountAsync(row => row.Type == TemporaryBoostEventTypes.Cleaned));
+        }
+    }
+
+    [Fact]
+    public async Task ReaperEndingTwoBoostsAtOnce_ParksEachRetainedExternalistSeparately()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        var graph = await SeedGraphAsync(now, seedReadyTasks: 2);
+        var service = NewService(clock);
+
+        var first = await service.StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Duration(graph.Role.Id, 1, 15));
+        var second = await service.StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Duration(graph.Role.Id, 1, 30));
+        Assert.True(first.Succeeded, first.Error);
+        Assert.True(second.Succeeded, second.Error);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var temporaryAgentIds = await db.Agents
+                .Where(agent => agent.TemporaryBoostId != null)
+                .Select(agent => agent.Id)
+                .ToListAsync();
+            var tasks = await db.TaskItems
+                .Where(task => task.ProjectId == graph.Project.Id)
+                .OrderBy(task => task.CreatedAt)
+                .ToListAsync();
+            for (var index = 0; index < temporaryAgentIds.Count; index++)
+            {
+                db.Runs.Add(new Run
+                {
+                    TaskId = tasks[index].Id,
+                    AgentInstanceId = temporaryAgentIds[index],
+                    Status = RunStatus.Succeeded,
+                    StartedAt = now,
+                    EndedAt = now
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        // Both boundaries pass before a single reaper evaluation: the same failure mode as StopAll.
+        clock.Advance(TimeSpan.FromMinutes(31));
+
+        var reaped = await NewService(clock).EvaluateAllAsync(TemporaryBoostActors.Reaper);
+        Assert.Equal(2, reaped.Count);
+        Assert.All(reaped, boost => Assert.Equal(TemporaryBoostStatus.Expired, boost.Status));
+
+        await using var verifyDb = Database.CreateDbContext();
+        var retained = await verifyDb.Agents
+            .AsNoTracking()
+            .Where(agent => agent.TemporaryBoostId != null)
+            .Select(agent => agent.DeskIndex)
+            .ToListAsync();
+        Assert.Equal(2, retained.Count);
+        Assert.All(retained, desk => Assert.True(desk >= 100_000));
+        Assert.Equal(2, retained.Distinct().Count());
+    }
+
+    [Fact]
+    public async Task HireDuringAnActiveBoost_PersistsTheDeskTheDialogPreviews()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        var graph = await SeedGraphAsync(now);
+        var service = NewService(clock);
+
+        var started = await service.StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Duration(graph.Role.Id, 2, 30));
+        Assert.True(started.Succeeded, started.Error);
+
+        // This is the exact rule the hire dialog uses for its desk preview: permanent agents plus
+        // active externalists occupy their desks until the boost ends.
+        var settings = await ReadSettingsAsync(graph.Project.Id);
+        var occupied = settings.Agents
+            .Concat(settings.TemporaryAgents!)
+            .Select(agent => agent.DeskIndex)
+            .ToHashSet();
+        var previewedDesk = 0;
+        while (occupied.Contains(previewedDesk))
+        {
+            previewedDesk++;
+        }
+
+        var hire = await NewSettingsService().HireAgentAsync(
+            graph.Project.Id,
+            new HireAgentInput
+            {
+                RoleId = graph.Role.Id,
+                DisplayName = "Desk Match",
+                Avatar = AgentAvatars.Default.Id
+            });
+        Assert.True(hire.Succeeded, hire.Error);
+
+        var hired = hire.Settings!.Agents.Single(agent => agent.DisplayName == "Desk Match");
+        Assert.Equal(previewedDesk, hired.DeskIndex);
+        Assert.NotEqual(0, hired.DeskIndex);
+    }
+
     private TemporaryBoostService NewService(TimeProvider clock) =>
         new(
             Database.CreateFactory(),

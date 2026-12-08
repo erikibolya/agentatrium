@@ -116,7 +116,7 @@
                 <dl class="mt-4 space-y-2 border-t border-[#334155] pt-3 font-mono text-[10px]">
                     <div class="flex items-center justify-between gap-2">
                         <dt class="uppercase tracking-[0.08em] text-slate-500">@UiText.Common.Desk</dt>
-                        <dd class="text-slate-200">#@(NextDeskIndex + 1)</dd>
+                        <dd data-testid="hire-preview-desk" class="text-slate-200">#@(NextDeskIndex + 1)</dd>
                     </div>
                     <div class="flex items-center justify-between gap-2">
                         <dt class="uppercase tracking-[0.08em] text-slate-500">@UiText.Hire.RoleCapacity</dt>
@@ -148,6 +148,12 @@
     [Parameter, EditorRequired] public string ProjectName { get; set; } = string.Empty;
     [Parameter, EditorRequired] public IReadOnlyList<RoleSettingsView> Roles { get; set; } = [];
     [Parameter, EditorRequired] public IReadOnlyList<AgentSettingsView> Agents { get; set; } = [];
+
+    /// <summary>
+    /// Active temporary externalists, shown read-only in project settings. They never inflate the
+    /// permanent capacity projection, but they do occupy their desks until the boost ends.
+    /// </summary>
+    [Parameter] public IReadOnlyList<AgentSettingsView> TemporaryAgents { get; set; } = [];
     [Parameter] public EventCallback<HireAgentInput> OnHire { get; set; }
     [Parameter] public EventCallback OnClose { get; set; }
     [Parameter] public bool Busy { get; set; }
@@ -189,18 +195,26 @@
         : _model.Trim();
 
     /// <summary>
-    /// The permanent roster is the only input to hiring. A temporary externalist belongs to a
-    /// running boost: it must not change the capacity projection, the name-uniqueness check or the
-    /// suggested desk of a long-lived hire.
+    /// The permanent roster is the only input to the capacity projection and the name-uniqueness
+    /// check: a temporary externalist belongs to a running boost and must not inflate a long-lived
+    /// role count or block a permanent hire's name.
     /// </summary>
     private IReadOnlyList<AgentSettingsView> PermanentAgents =>
         Agents.Where(agent => !agent.IsTemporary).ToArray();
+
+    /// <summary>
+    /// Desks in use while the dialog is open. An active externalist physically occupies its desk
+    /// (and the unique (ProjectId, DeskIndex) index enforces it), so the preview must count it too.
+    /// Otherwise the dialog would promise "Desk #1" while the save lands somewhere else.
+    /// </summary>
+    private IReadOnlyList<AgentSettingsView> DeskOccupants =>
+        Agents.Concat(TemporaryAgents).ToArray();
 
     public int NextDeskIndex
     {
         get
         {
-            var occupied = PermanentAgents.Select(agent => agent.DeskIndex).ToHashSet();
+            var occupied = DeskOccupants.Select(agent => agent.DeskIndex).ToHashSet();
             var desk = 0;
             while (occupied.Contains(desk))
             {

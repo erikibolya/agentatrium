@@ -562,6 +562,7 @@ else
             <HireAgentDialog ProjectName="@Snapshot.ProjectName"
                              Roles="_hireSettings.Roles"
                              Agents="_hireSettings.Agents"
+                             TemporaryAgents="_hireSettings.TemporaryAgents ?? []"
                              Busy="@_hireBusy"
                              Error="@_hireError"
                              OnHire="HireAgentAsync"
