@@ -1,0 +1,251 @@
+#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using AgentAtrium.Web.Components.Pages;
+using AgentAtrium.Web.Models;
+using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Microsoft.JSInterop;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// The board's boost entry point is a real button that must open the dialog and create the
+/// externalists. A failure used to render nothing at all, so these tests drive the rendered
+/// controls and assert the visible result and the persisted rows instead of calling the service.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    [Fact]
+    public async Task ClickingTheHeaderBoost_OpensTheDialogWithTheProjectRoles()
+    {
+        var time = TimeProvider.System;
+        var (project, role) = await SeedProjectAsync(time);
+        await using var host = await BoostHost.StartAsync(Database.CreateFactory(), time, project.Id);
+
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-header\"", StringComparison.Ordinal));
+
+        await host.ClickAsync("boost-button-header");
+
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-dialog\"", StringComparison.Ordinal));
+        var html = host.Html;
+        Assert.Contains("Temporary boost", html);
+        Assert.Contains($"data-testid=\"temporary-boost-role\"", html);
+        Assert.Contains(role.Name, html);
+        Assert.Contains("data-testid=\"temporary-boost-start\"", html);
+    }
+
+    [Fact]
+    public async Task StartingTheBoost_FromTheDialog_CreatesTemporaryAgentsAndShowsTheCountdownMessage()
+    {
+        var time = TimeProvider.System;
+        var (project, _) = await SeedProjectAsync(time);
+        await using var host = await BoostHost.StartAsync(Database.CreateFactory(), time, project.Id);
+
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-header\"", StringComparison.Ordinal));
+        await host.ClickAsync("boost-button-header");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-dialog\"", StringComparison.Ordinal));
+
+        await host.ClickAsync("temporary-boost-start");
+
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-success\"", StringComparison.Ordinal));
+        Assert.Contains("temporary externalist", host.Html);
+
+        await using var verify = Database.CreateDbContext();
+        var agents = await verify.Agents
+            .AsNoTracking()
+            .Where(agent => agent.ProjectId == project.Id && agent.TemporaryUntil != null)
+            .ToListAsync();
+        Assert.Equal(2, agents.Count);
+        Assert.All(agents, agent => Assert.True(agent.TemporaryUntil > time.GetUtcNow()));
+        Assert.All(agents, agent => Assert.Equal("Externist", agent.DisplayName.Split(' ')[0]));
+    }
+
+    private async Task<(Project Project, Role Role)> SeedProjectAsync(TimeProvider time)
+    {
+        await using var db = Database.CreateDbContext();
+        var suffix = Guid.NewGuid().ToString("N");
+        var project = new Project
+        {
+            Name = "board-boost-" + suffix,
+            RepoPath = "/tmp/board-boost-" + suffix,
+            DefaultBranch = "dev",
+            CreatedAt = time.GetUtcNow()
+        };
+        var role = new Role
+        {
+            Name = "boost-role-" + suffix,
+            AgentName = "build",
+            Model = "fake/fake-model",
+            SystemPrompt = "test",
+            PermissionsJson = "{}"
+        };
+        db.Add(project);
+        db.Add(role);
+        await db.SaveChangesAsync();
+        return (project, role);
+    }
+
+    private sealed class BoostHost : IAsyncDisposable
+    {
+        private readonly ServiceProvider _provider;
+        private readonly ComponentTestRenderer _renderer;
+        private readonly RenderedComponent<Home> _home;
+        private readonly ParameterView _parameters;
+
+        private BoostHost(
+            ServiceProvider provider,
+            ComponentTestRenderer renderer,
+            RenderedComponent<Home> home,
+            ParameterView parameters)
+        {
+            _provider = provider;
+            _renderer = renderer;
+            _home = home;
+            _parameters = parameters;
+        }
+
+        public Home Page => _home.Component;
+
+        public string Html => _renderer.GetHtml(_home.ComponentId);
+
+        public async Task ClickAsync(string testId)
+        {
+            Task nextRender = Task.CompletedTask;
+
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                nextRender = _renderer.NextRenderAsync();
+                await _renderer.DispatchEventAsync(
+                    _home.ComponentId,
+                    "data-testid",
+                    testId,
+                    "onclick",
+                    new MouseEventArgs());
+                await _home.Component.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        public Task WaitForAsync(Func<string, bool> condition) =>
+            BoundedWait.UntilAsync(() => condition(Html), "the expected boost markup");
+
+        public async Task InvokeAsync(Func<Task> action)
+        {
+            Task nextRender = Task.CompletedTask;
+
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                await action();
+                nextRender = _renderer.NextRenderAsync();
+                await _home.Component.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        public static async Task<BoostHost> StartAsync(
+            IDbContextFactory<AtriumDbContext> factory,
+            TimeProvider time,
+            Guid projectId)
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(
+                new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+            services.AddSingleton<Microsoft.AspNetCore.Hosting.IWebHostEnvironment>(
+                new TestWebHostEnvironment());
+            var js = new FakeJSRuntime();
+            services.AddSingleton<IJSRuntime>(js);
+            services.AddSingleton<NavigationManager>(new BoostNavigationManager());
+            services.AddSingleton<IDashboardService>(new FixedDashboardService(
+                OfficeTestSupport.CreateSnapshot(projectId)));
+            services.AddSingleton<IRunQueryService>(new NullRunQueryService());
+            services.AddSingleton<ITaskIntakeService>(new StubTaskIntakeService());
+            services.AddSingleton<ITaskService>(new StubTaskService());
+            services.AddSingleton<ITaskRetryService>(new StubTaskRetryService());
+            services.AddSingleton<IProjectDirectory>(new EmptyProjectDirectory());
+            services.AddSingleton<IDeskTranscriptService>(new EmptyDeskTranscriptService());
+            services.AddSingleton<IReviewService, StubReviewService>();
+            services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
+            services.AddSingleton(time);
+            OfficeTestSupport.AddLoopServices(services);
+            services.AddSingleton(Options.Create(new SupervisorOptions()));
+            services.AddSingleton(new ProjectSettingsService(
+                factory,
+                new SupervisorSignal(time),
+                new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+                Options.Create(new SupervisorOptions()),
+                time));
+            services.AddSingleton(new TemporaryBoostService(
+                factory,
+                new SupervisorSignal(time),
+                new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+                time));
+            services.AddRazorComponents();
+
+            var provider = services.BuildServiceProvider();
+            var renderer = new ComponentTestRenderer(provider);
+            var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["RefreshInterval"] = TimeSpan.Zero
+            });
+
+            var home = await renderer.RenderAsync<Home>(parameters);
+            return new BoostHost(provider, renderer, home, parameters);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _renderer.DisposeAsync();
+            await _provider.DisposeAsync();
+        }
+    }
+
+    private sealed class BoostNavigationManager : NavigationManager
+    {
+        public BoostNavigationManager() => Initialize("http://localhost/", "http://localhost/");
+    }
+
+    private sealed class FixedDashboardService(DashboardSnapshot snapshot) : IDashboardService
+    {
+        public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<DashboardSnapshot?>(snapshot);
+    }
+
+    private sealed class NullRunQueryService : IRunQueryService
+    {
+        public Task<RunDetail?> GetAsync(Guid runId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<RunDetail?>(null);
+    }
+
+    private sealed class EmptyDeskTranscriptService : IDeskTranscriptService
+    {
+        public Task<DeskTranscript> GetAsync(
+            Guid agentId,
+            int maxMessages = OpenCodeTranscriptLimits.DefaultMaxMessages,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new DeskTranscript(
+                agentId,
+                DeskTranscriptState.NoRun,
+                null,
+                0,
+                null,
+                null,
+                null,
+                null,
+                null,
+                [],
+                LoadedAt: DateTimeOffset.UnixEpoch));
+    }
+}
