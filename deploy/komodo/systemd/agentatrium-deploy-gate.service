@@ -9,6 +9,9 @@ Type=oneshot
 # Adjust the checkout path if the gate is not installed at /opt/agentatrium. The checkout only
 # needs deploy/komodo; keep it on a path the service user can read.
 WorkingDirectory=/opt/agentatrium
+# The environment file must also carry the single-deployer guard credentials
+# (ATRIUM_GATE_KOMODO_URL / _API_KEY / _API_SECRET / _PROCEDURE). Without them the gate fails
+# closed (exit 64, status=single-deployer-unverified) before it drains anything.
 EnvironmentFile=/etc/agentatrium/deploy-gate.env
 # The gate records the last deployed digest and holds its lock here. systemd creates
 # /var/lib/agentatrium owned by User=:Group= before ExecStart, so the unprivileged service user can

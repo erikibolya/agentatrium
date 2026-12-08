@@ -7,10 +7,10 @@ maintenance API must not be exposed publicly or weakened to make the runner work
 
 ## What changed
 
-The old 15-minute Komodo Global Auto Update path must be disabled (the live disable is the
-operator handoff below). It cannot call the drain, so a schedule tick would restart the app
-mid-run. It is also redundant: the Holly gate polls GHCR and deploys the same image after a
-`Ready` drain.
+The old 15-minute Komodo Global Auto Update path must be off: it cannot call the drain, so a
+schedule tick would restart the app mid-run. It is also redundant, because the Holly gate polls
+GHCR and deploys the same image after a `Ready` drain. The gate disables the schedule itself on
+every pass (see below), so this is no longer an operator-only promise.
 
 The workflow now:
 
@@ -31,11 +31,13 @@ installation, single-deployer rule and failure table are in
 
 ## One deployer only
 
-Disable both Komodo paths before relying on the gate:
+The gate is the only deployer. It enforces this itself and the versioned configuration removes
+the other paths:
 
-1. **Global Auto Update procedure/schedule:** disable the schedule for the Atrium stack. It must
-   not run on a timer. In a Resource Sync, remove the procedure from the sync or write its schedule
-   as disabled and apply the sync.
+1. **Global Auto Update procedure/schedule:** the gate's single-deployer guard disables the live
+   schedule on every pass through `komodo-schedule.sh` and refuses to deploy when it cannot verify
+   `schedule_enabled=false`. A Resource Sync must not re-enable it; if it does, the gate turns it
+   off again before the next deploy.
 2. **Stack auto-update:** set `auto_update = false` on the stack resource. Keep
    `auto_pull = false`; the gate's deploy command runs `docker compose pull app` itself with the
    exact drained GHCR digest, so a Komodo auto-pull would deploy outside the drain.
@@ -45,35 +47,42 @@ Disable both Komodo paths before relying on the gate:
    cannot make the runner reach the internal host and must not be reintroduced.
 
 The gate also holds an atomic state lock, so overlapping timer ticks or manual runs cannot deploy
-twice. A schedule that runs outside the gate is still a second deployer; the lock cannot stop it.
+twice. Together with the guard, there is one deployer only.
 
-### Live schedule disable — required handoff and evidence
+### The gate disables the live schedule itself
 
-The repository controls the workflow, the stack template and the gate, but the **live** Komodo
-schedule is made on Holly and is not versioned here. A worktree agent must not change live Komodo
-config, so this is a blocked handoff for the Holly operator. Do it and record the evidence before
-the gate timer is enabled:
+The **live** Komodo Global Auto Update schedule is made on Holly and is not versioned here, so the
+repository cannot rely on a one-time operator edit. Instead, the Holly gate enforces it on every
+pass: before it polls GHCR, drains or deploys, it runs
+[`komodo-schedule.sh`](komodo-schedule.sh) `ensure-disabled`. That reads the Global Auto Update
+procedure and, when `config.schedule_enabled` is true, writes
+`POST /write/UpdateProcedure` with `schedule_enabled=false`, then requires the verified answer.
+If the schedule cannot be disabled or verified, the gate records
+`status=single-deployer-unverified` and exits `64` **without draining or restarting anything**, so
+the gate can never be the second deployer and cannot act while another one may be live.
 
-1. Komodo -> **Global Auto Update**: disable the Atrium stack's schedule (or remove it from the
-   procedure). Save the procedure config JSON or a screenshot showing no enabled schedule.
-2. Komodo -> **Stacks -> agentatrium-preview -> Config**: confirm `auto_update = false` and
-   `auto_pull = false`; save the config excerpt.
-3. Record the verification output:
+The stack template still sets `auto_update = false` / `auto_pull = false`, and the workflow still
+has no Komodo trigger, so no versioned path pulls or restarts the app outside the gate.
 
-   ```bash
-   # Only the gate timer may deploy Atrium.
-   sudo systemctl list-timers --all | grep -i atrium
+Record the verification on Holly:
 
-   # No Komodo trigger or webhook secret in the workflow.
-   ! grep -nE 'Trigger Komodo auto-update|KOMODO_AUTO_UPDATE_WEBHOOK' .github/workflows/ci.yml
+```bash
+# A. The gate disables and verifies the schedule (no drain, no deploy).
+bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --assert-single-deployer
 
-   # The gate owns the state and the lock.
-   cat /var/lib/agentatrium/deploy-gate.state
-   ```
+# B. Only the gate timer may deploy Atrium.
+sudo systemctl list-timers --all | grep -i atrium
 
-Expected: one `agentatrium-deploy-gate.timer`, no Atrium schedule in Komodo, and a gate state file
-with `status=deployed` (or a clear `denied`/`failed`). Until this handoff is recorded, the gate is
-not yet proven to be the only deployer; do not leave both the schedule and the timer enabled.
+# C. No Komodo trigger or webhook secret in the workflow.
+! grep -nE 'Trigger Komodo auto-update|KOMODO_AUTO_UPDATE_WEBHOOK' .github/workflows/ci.yml
+
+# D. The gate owns the state and the lock.
+cat /var/lib/agentatrium/deploy-gate.state
+```
+
+A schedule re-enabled in Komodo is disabled again on the next gate tick. The gate keeps its own
+`status=deployed` record only after a verified drain and restart; the runbook in
+[`holly-deploy-gate.md`](holly-deploy-gate.md) carries the full single-deployer guard details.
 
 ## Manual trigger script (legacy, gated)
 
@@ -173,7 +182,7 @@ the same if the override is recreated with the same value.
 | Symptom | Check |
 |---|---|
 | CI is green but the app did not restart | The Holly gate timer is not running, or it has not seen a new digest. Check `systemctl status agentatrium-deploy-gate.timer`, `--status` and the state file. |
-| App restarted without a drain | Global Auto Update or stack auto-update is still enabled. Disable it; the gate must be the only deployer. |
+| App restarted without a drain | Global Auto Update or stack auto-update is still enabled. Run the gate (`--once`) so its guard disables the schedule, and keep `auto_update = false`; the gate must be the only deployer. |
 | Gate says `denied` | A run or reviewer session is live. Check `remainingWork`; the drain aborted and resumed the loops. The old container still runs. |
 | Gate says `failed` with the old container running | The deploy command failed before the restart. The gate aborted the drain; fix the command and rerun `--once`. |
 | `401 Unauthorized` from Komodo (manual path) | The webhook secret and the Komodo override/Core secret do not match. Re-enter both; the signature is over the exact JSON body. |

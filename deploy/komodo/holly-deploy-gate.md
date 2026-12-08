@@ -27,6 +27,13 @@ container keeps running; the gate retries on its next tick.
 
 The gate is fail-closed and performs these steps in order:
 
+0. **Disable and verify the second deployer.** Before any digest poll, drain or deploy, the gate
+   runs the single-deployer guard (`ATRIUM_GATE_SCHEDULE_COMMAND`, default
+   [`komodo-schedule.sh`](komodo-schedule.sh) `ensure-disabled`). It reads the Komodo Global Auto
+   Update procedure and disables its schedule when needed, then requires the verified answer
+   `disabled`. No verification means no drain and no deploy (exit `64`,
+   `status=single-deployer-unverified`). The guard runs on every pass, so a re-enabled schedule is
+   turned off again on the next tick.
 1. **Resolve the GHCR digest** for `ATRIUM_GATE_IMAGE` (default
    `ghcr.io/erikibolya/agentatrium:dev`).
 2. **Compare with the state file.** When the digest equals the last successfully deployed digest,
@@ -45,6 +52,13 @@ The gate is fail-closed and performs these steps in order:
    - `state=Resumed` (startup recovery resumed the deploy-paused loops);
    - `claimsBlocked=false` (the gate is reopened for new work);
    - when a container name is configured, the running image digest equals the GHCR digest.
+
+   A normal `docker compose up -d app` returns before ASP.NET is listening, and the old container
+   stops answering while it is recreated. The verification therefore **polls**
+   `GET /api/maintenance/status` for the whole `ATRIUM_GATE_VERIFY_TIMEOUT_SECONDS` window
+   (`ATRIUM_GATE_VERIFY_POLL_SECONDS`, default 5) instead of trusting one immediate snapshot, and
+   polls the running digest the same way. A short unreachable window is a restart in progress, not
+   a failed deploy.
 7. **Record the digest durably** as `deployed` only after that verification. A deploy that reports
    success without restarting the process is rejected. If the digest cannot be written to the state
    file, the pass fails loudly with exit `73` instead of reporting a deploy: a lost digest would make
@@ -57,12 +71,17 @@ resume are in [`drain-before-deploy.md`](drain-before-deploy.md).
 ## One deployer only
 
 Two independent deployers can race: one drains and restarts while the other pulls the same tag.
-Disable the old path before enabling the gate.
+The gate is the only deployer, and it enforces that mechanically instead of relying on a handoff.
 
-1. **Disable Komodo Global Auto Update.** In Komodo, open the Global Auto Update procedure (or the
-   stack's auto-update setting) and disable its schedule. The old 15-minute schedule must not run.
-   If the Atrium stack is managed by a Resource Sync, remove the procedure from the sync or set its
-   schedule to disabled, then apply the sync.
+1. **The gate disables Komodo Global Auto Update itself.** On every pass, before any digest poll,
+   drain or deploy, the single-deployer guard runs
+   [`komodo-schedule.sh ensure-disabled`](komodo-schedule.sh). It reads
+   `POST /read/GetProcedure` and, when `config.schedule_enabled` is true, writes
+   `POST /write/UpdateProcedure` with `{"id":"<procedure>","config":{"schedule_enabled":false}}`,
+   then requires `schedule_enabled=false` in the response. The guard prints exactly `disabled`
+   only on that verified state. A re-enabled schedule is turned off again on the next tick, and a
+   gate pass that cannot verify it records `status=single-deployer-unverified` and exits `64`
+   **without draining or restarting anything**.
 2. **Disable stack auto-update and auto-pull.** The Atrium stack must not pull/restart on its own.
    For a Komodo stack resource, set:
 
@@ -72,26 +91,27 @@ Disable the old path before enabling the gate.
    auto_pull = false
    ```
 
-   The live template in [`deploy/preview/komodo.md`](../preview/komodo.md) already contains both.
+   The live template in [`deploy/preview/komodo.md`](../preview/komodo.md) already contains both,
+   so the versioned stack cannot auto-update.
 3. **Leave the GitHub workflow without a Komodo trigger.** `.github/workflows/ci.yml` has no
    `Trigger Komodo auto-update` step and no `KOMODO_AUTO_UPDATE_*` secret. CI publishes only.
 4. **Let the gate own the lock.** The state file has an atomic `mkdir` lock. An overlapping cron
    tick or a second manual invocation exits `17` without deploying. The lock is removed on exit;
    a stale lock is cleaned by pid or age (`ATRIUM_GATE_LOCK_STALE_SECONDS`).
 
-### Live disable is a required handoff, not a repository change
+### The single-deployer guard
 
-This repository can only disable the paths it owns (the workflow has no Komodo trigger, the stack
-template sets `auto_update = false`, and the gate self-test covers the lock). The **live** Komodo
-Global Auto Update schedule lives on Holly and is not versioned here. A worktree cannot apply it
-safely, so the operator must complete and record it before the gate timer is enabled:
+The guard is part of the deployed gate, not an operator promise:
 
-1. In Komodo, open **Global Auto Update** and disable the schedule for the Atrium stack (or remove
-   the Atrium stack from the procedure). Record a screenshot or the procedure's config JSON showing
-   the schedule is off.
-2. In the Atrium stack, confirm `auto_update = false` and `auto_pull = false` in the resource
-   config. Record the stack config excerpt.
-3. Run the verification below and paste the output into the deployment record.
+- The gate calls it on every `--once`/`--watch` pass and in `--assert-single-deployer` mode.
+- The default command is `bash deploy/komodo/komodo-schedule.sh ensure-disabled`; override it with
+  `ATRIUM_GATE_SCHEDULE_COMMAND` only to point at the same guarantee for another scheduler. Never
+  replace it with a constant that always prints `disabled`.
+- It needs `ATRIUM_GATE_KOMODO_URL`, `ATRIUM_GATE_KOMODO_API_KEY`,
+  `ATRIUM_GATE_KOMODO_API_SECRET` and `ATRIUM_GATE_KOMODO_PROCEDURE` in the gate environment file.
+  Use a Komodo service user that can write the Atrium procedure; the key and secret are secrets and
+  stay out of git.
+- The Komodo API call is the same one the Komodo UI makes. Record the verification below.
 
 ```bash
 # A. The only timer that may deploy the app is the gate timer.
@@ -104,17 +124,19 @@ sudo systemctl list-timers --all | grep -i atrium
 # C. The workflow has no Komodo trigger or webhook secret.
 ! grep -nE 'Trigger Komodo auto-update|KOMODO_AUTO_UPDATE_WEBHOOK' .github/workflows/ci.yml
 
-# D. The gate state and lock live here by default.
+# D. The gate can disable and verify the schedule from Holly.
+bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --assert-single-deployer
+# expected: single deployer verified: the Komodo Global Auto Update schedule is disabled.
+
+# E. The gate state and lock live here by default.
 sudo systemctl status agentatrium-deploy-gate.timer
 sudo journalctl -u agentatrium-deploy-gate.service -n 50 --no-pager
 cat /var/lib/agentatrium/deploy-gate.state
 ```
 
-**Blocked handoff status:** the live disable has not been applied from this worktree. It must be
-confirmed by the Holly operator before the gate timer runs. Until then, treat the gate as not yet
-authoritative and do not leave both running. If the schedule is accidentally re-enabled, it can
-restart the app outside the drain; stop it and run the gate manually (`--once`) once the app is
-reachable.
+If the schedule is accidentally re-enabled while the gate timer is running, the next pass disables
+it again before it can deploy. If the guard cannot reach Komodo the gate stops deploying and says
+so in the state file and the journal; it never drains the app as a side effect of that failure.
 
 ## Install on Holly
 
@@ -163,9 +185,19 @@ ATRIUM_GATE_DEPLOY_COMMAND='cd /mnt/user/appdata/komodo/periphery/stacks/agentat
 # Required unless ATRIUM_GATE_RUNNING_DIGEST_COMMAND or ATRIUM_GATE_VERIFY_IMAGE=false is set.
 ATRIUM_GATE_CONTAINER=agentatrium-preview-app-1
 
+# The single-deployer guard. The gate disables the Komodo Global Auto Update schedule on every
+# pass and refuses to deploy when it cannot verify that state. Keep this default unless another
+# scheduler needs the same treatment. Use a service user scoped to the Atrium procedure.
+ATRIUM_GATE_SCHEDULE_COMMAND='bash /opt/agentatrium/deploy/komodo/komodo-schedule.sh ensure-disabled'
+ATRIUM_GATE_KOMODO_URL=https://komodo.ibolya.cz
+ATRIUM_GATE_KOMODO_API_KEY=<service-user-api-key>
+ATRIUM_GATE_KOMODO_API_SECRET=<service-user-api-secret>
+ATRIUM_GATE_KOMODO_PROCEDURE=<global-auto-update-procedure-id>
+
 # Optional budgets and state path.
 ATRIUM_MAINTENANCE_TIMEOUT_SECONDS=300
 ATRIUM_GATE_VERIFY_TIMEOUT_SECONDS=180
+ATRIUM_GATE_VERIFY_POLL_SECONDS=5
 ATRIUM_GATE_DEPLOY_TIMEOUT_SECONDS=900
 ATRIUM_GATE_STATE_FILE=/var/lib/agentatrium/deploy-gate.state
 
@@ -264,12 +296,14 @@ healthy.
 
 | Situation | What the gate does | Old container |
 |---|---|---|
-| No new digest | Exits `0`; no drain, no deploy. | Keeps running. |
+| No new digest | Exits `0`; no drain, no deploy. The single-deployer guard still runs and disables a re-enabled schedule. | Keeps running. |
+| Komodo schedule cannot be disabled/verified | Exits `64` before the digest poll and before any drain; records `status=single-deployer-unverified`. | Keeps running; nothing was drained. |
 | Drain `TimedOut` / denied | Exits `3`, records `status=denied`; the drain script aborts and resumes the loops. The deploy command never runs. | Keeps running. |
 | Drain endpoint unreachable | Exits `2`, records `status=unreachable`; no deploy. | Keeps running. |
-| Deploy command fails, old app still reachable | Calls `POST /api/maintenance/abort` so the loops are not left paused, records `status=failed`, exits `4`. | Keeps running. |
-| Deploy command fails, old app unreachable | Records `status=failed` with the abort command, exits `4`. It cannot resume a dead app. | Unknown; fix the deploy and start the old container. |
-| Deploy restarts but never resumes | Calls abort explicitly if possible, records `status=failed`, exits `4`. | New container is up but not reopened; the state file says so. |
+| Deploy command fails, old app still reachable | Polls the verify window, then calls `POST /api/maintenance/abort` so the loops are not left paused, records `status=failed`, exits `4`. | Keeps running. |
+| Deploy command fails, old app unreachable for the whole verify window | Records `status=failed` with the abort command, exits `4`. It cannot resume a dead app. | Unknown; fix the deploy and start the old container. |
+| Deploy restarts but never resumes | Polls the verify window, calls abort explicitly if possible, records `status=failed`, exits `4`. | New container is up but not reopened; the state file says so. |
+| Deploy restarts with a short unreachable window | The status and running-digest checks keep polling through the restart and record `deployed` once the new instance reports `Resumed`/`claimsBlocked=false`. | New container is up and verified. |
 | New instance resumes but the running digest is wrong or unreadable | Records `status=failed`, exits `5`. The app is up and resumed; fix `ATRIUM_GATE_CONTAINER` or the image tag. | New container is up; the digest check failed. |
 | Another gate run holds the lock | Exits `17`; no deploy. | Keeps running. |
 | State directory unwritable | Exits `73` before draining; prints the `StateDirectory`/`install -d` fix. A verified deploy whose digest cannot be persisted also exits `73` instead of reporting success. | Keeps running. |
@@ -286,12 +320,21 @@ Run this on Holly after installing or changing the gate:
 
 ```bash
 # 1. Offline checks: image/digest parsing, deploy digest reference, state round-trip (including
-#    the unwritable-directory refusal) and the lock.
+#    the unwritable-directory refusal), the lock and the single-deployer verdict parsing.
 bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --self-test
 # expected: holly-deploy-gate self-test passed.
 
+# 1a. Offline checks for the Komodo schedule helper (request bodies, response parsing, id guard).
+bash /opt/agentatrium/deploy/komodo/komodo-schedule.sh --self-test
+# expected: komodo-schedule self-test passed.
+
 # 1b. The state directory the timer uses is writable by the service user.
 sudo -u agentatrium test -w /var/lib/agentatrium && echo "state directory writable"
+
+# 1c. The gate can actually disable the Komodo Global Auto Update schedule. This does not drain,
+#     pull or restart anything.
+bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --assert-single-deployer
+# expected: single deployer verified: the Komodo Global Auto Update schedule is disabled.
 
 # 2. The app is reachable from Holly (and only from Holly/LAN/VPN).
 curl -fsS "$ATRIUM_MAINTENANCE_URL/api/maintenance/status"
@@ -307,13 +350,14 @@ bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --status
 #    instance id. With no live work the drain is Ready and the deploy runs.
 
 # 5. Prove the success path: merge a dev change, wait for CI to publish, then run --once.
-#    Expected: drain state=Ready, deploy command runs, wait-reopened reports Resumed,
-#    claimsBlocked=false, instanceId changed, and the state file records deployed_digest.
+#    Expected: drain state=Ready, deploy command runs, the gate polls through the restart until a
+#    new instance reports Resumed with claimsBlocked=false, the running digest matches, and the
+#    state file records deployed_digest. A short unreachable window is normal and is not a failure.
 ```
 
 The automated tests in `tests/AgentAtrium.Tests/Deploy/HollyDeployGateTests.cs` mirror steps 4 and
-5 against a loopback maintenance API, including the denied drain, failed deploy, digest mismatch
-and lock cases.
+5 against a loopback maintenance API, including the denied drain, a restart with a temporary
+unreachable window, a failed deploy, digest mismatch, the single-deployer guard and the lock.
 
 ## Manual operations
 
@@ -345,5 +389,6 @@ sudo journalctl -u agentatrium-deploy-gate.service -n 100 --no-pager
 | `failed` with "new app did not reopen" | Inspect the new container's startup logs and its maintenance rows. The gate released the drain where possible. |
 | `failed` with "digest does not match" | `ATRIUM_GATE_CONTAINER` points at the wrong container, or the deploy pulled a different tag/digest. The app is up; fix the tag and rerun. |
 | `misconfigured` | Set `ATRIUM_MAINTENANCE_URL`, `ATRIUM_GATE_DEPLOY_COMMAND` (or `-- args`) and do not set `ATRIUM_MAINTENANCE_ENABLED=false`. |
+| `single-deployer-unverified` / exit `64` before any drain | The gate could not read or disable the Komodo Global Auto Update schedule. Check `ATRIUM_GATE_KOMODO_*` (URL, service-user key/secret, procedure id) and run `--assert-single-deployer`. Nothing was drained or restarted. |
 | Exit `17` | Another gate run holds the lock. Check `ps` and the lock's pid; remove a stale lock only after confirming no deploy is in flight. |
-| App restarted outside a drain | The Global Auto Update schedule or stack auto-update is still enabled. Disable it; the gate must be the only deployer. |
+| App restarted outside a drain | The Global Auto Update schedule was re-enabled and the gate has not run yet. Run the gate (`--once`) so its guard disables the schedule; the stack template keeps `auto_update = false`. |

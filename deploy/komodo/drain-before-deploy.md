@@ -51,8 +51,8 @@ reachable.
 6. Record the digest as deployed. A failed deploy with the old container still reachable calls
    `POST /api/maintenance/abort` so the loops are not left paused.
 
-The gate holds an atomic lock, and Komodo Global Auto Update plus stack auto-update must be
-disabled. One deployer only.
+The gate holds an atomic lock, and its single-deployer guard disables the Komodo Global Auto
+Update schedule on every pass; the stack template keeps `auto_update = false`. One deployer only.
 
 ## What the app exposes
 
@@ -97,10 +97,11 @@ On startup the new app process:
 4. never resumes a loop a human paused;
 5. logs the outcome and keeps claims closed until the resume is committed.
 
-The deployer does not have to call resume: the new process does it. The gate's `wait-reopened`
-polls `GET /api/maintenance/status` until `Resumed` with `claimsBlocked=false` **and** a different
-`instanceId`; that also proves the new container is healthy and its API works. `POST
-/api/maintenance/resume` remains available for a manual completion.
+The deployer does not have to call resume: the new process does it. The gate polls
+`GET /api/maintenance/status` for the whole verify window until `Resumed` with
+`claimsBlocked=false` **and** a different `instanceId`; the maintenance script's `wait-reopened`
+implements the same strict check for a manual run. That also proves the new container is healthy
+and its API works. `POST /api/maintenance/resume` remains available for a manual completion.
 
 A drain assumes a **single app replica**. Two app processes sharing one database would see each
 other's drain rows; do not scale the app horizontally without adding an instance heartbeat.
@@ -144,13 +145,15 @@ order:
    ```
 
    `200` with a JSON report means the bootstrap is complete.
-4. Install the gate with a writable state directory, record the baseline, and disable Global Auto
-   Update / stack auto-update (the live disable is the operator handoff in
-   [`holly-deploy-gate.md`](holly-deploy-gate.md#live-disable-is-a-required-handoff-not-a-repository-change)):
+4. Install the gate with a writable state directory, record the baseline, and give it the Komodo
+   credentials so its single-deployer guard can disable the Global Auto Update schedule (see
+   [`holly-deploy-gate.md`](holly-deploy-gate.md#the-single-deployer-guard)). The gate disables the
+   live schedule itself on every pass; the stack template keeps `auto_update = false`:
 
    ```bash
    sudo install -d -o agentatrium -g docker -m 0750 /var/lib/agentatrium
    bash deploy/komodo/holly-deploy-gate.sh --self-test
+   bash deploy/komodo/holly-deploy-gate.sh --assert-single-deployer
    bash deploy/komodo/holly-deploy-gate.sh --baseline
    bash deploy/komodo/holly-deploy-gate.sh --status
    ```
@@ -182,17 +185,20 @@ expected, not a failed gate.
 ### The scheduled Komodo path must be disabled
 
 Komodo Global Auto Update must not run. It cannot call the drain, so any schedule tick would be a
-second deployer that can restart the app mid-run. Before enabling the gate:
+second deployer that can restart the app mid-run. The gate's single-deployer guard disables the
+live schedule itself, on every pass, and refuses to deploy when it cannot verify
+`schedule_enabled=false`:
 
-- disable the Global Auto Update procedure/schedule for the Atrium stack;
+- the gate runs `komodo-schedule.sh ensure-disabled` with `ATRIUM_GATE_KOMODO_*` credentials;
 - set `auto_update = false` and `auto_pull = false` on the stack resource (the gate pulls the
   drained GHCR digest itself);
 - leave the CI workflow without a Komodo webhook trigger.
 
-The gate's lock prevents two gate runs from overlapping, but it cannot stop a schedule that never
-enters the gate. The single-deployer rule and the required live-disable handoff (with the evidence
-to record) are in `holly-deploy-gate.md`; the live Komodo schedule is not versioned in this
-repository, so the operator confirms it before the timer is enabled.
+The gate's lock prevents two gate runs from overlapping, and the gate's single-deployer guard
+disables the live Komodo Global Auto Update schedule on every pass and refuses to deploy when it
+cannot verify that state. The guard details and the evidence to record are in
+`holly-deploy-gate.md`; the live Komodo schedule is not versioned in this repository, so the gate
+writes `schedule_enabled=false` itself before it drains.
 
 ## Non-CI and manual deploys
 

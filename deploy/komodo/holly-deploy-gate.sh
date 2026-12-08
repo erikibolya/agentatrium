@@ -7,21 +7,26 @@
 # weakened just to let CI reach it. The workflow therefore only builds and publishes an image
 # after its tests. This script runs on Holly, where the app is reachable, and owns the restart:
 #
+#   0. on EVERY pass, disable and verify the Komodo Global Auto Update schedule (the second
+#      deployer); no drain and no deploy unless that state is verified;
 #   1. poll GHCR for the digest of ATRIUM_GATE_IMAGE;
 #   2. compare it with the last successfully deployed digest recorded in the state file;
 #   3. when it is new, call POST /api/maintenance/drain with wait;
 #   4. run the deploy command ONLY on a Ready drain (a denial/timed-out drain runs nothing);
-#   5. verify the new process: a different instance id, state Resumed, claimsBlocked=false and,
-#      when configured, the running container image digest;
+#   5. verify the new process for the whole verify window: a normal `docker compose up -d app`
+#      returns before ASP.NET listens, so the gate polls through the restart until a different
+#      instance id reports state Resumed and claimsBlocked=false, then verifies the running
+#      container image digest (also polled);
 #   6. record the digest as deployed. On a failed deploy with the old app still reachable, abort
 #      the drain so the loops are not left paused; the old container keeps running.
 #
-# One deployer only: disable Komodo's Global Auto Update schedule and the stack's auto-update
-# before enabling this gate. The state lock also prevents two overlapping gate runs (for example
-# an overlapping cron tick) from deploying twice.
+# One deployer only: the schedule guard below is mandatory and runs before any deploy. The state
+# lock also prevents two overlapping gate runs (for example an overlapping cron tick) from
+# deploying twice.
 #
 # Usage:
 #   holly-deploy-gate.sh [--once] [--watch] [--status] [--baseline] [--force] [--self-test]
+#                        [--assert-single-deployer]
 #                        [-- <deploy command> [args...]]
 #
 #   --once      check once (default; suitable for cron/systemd timer)
@@ -29,7 +34,9 @@
 #   --status    print the last state and the remote digest, run no deploy
 #   --baseline  record the current remote digest as deployed without draining/deploying
 #   --force     deploy even when the remote digest equals the recorded deployed digest
-#   --self-test run offline checks (digest parsing, state round-trip, lock)
+#   --self-test run offline checks (digest parsing, state round-trip, lock, guard parsing)
+#   --assert-single-deployer
+#               disable and verify the Komodo schedule, then exit (runbook self-test; no drain)
 #
 # Deploy command:
 #   Pass it after `--`, or set ATRIUM_GATE_DEPLOY_COMMAND. The gate fails closed before draining
@@ -43,6 +50,12 @@
 #   ATRIUM_APP_IMAGE                          exported TO the deploy command as the drained
 #                                             digest reference; compose.komodo.yaml reads it
 #   ATRIUM_GATE_STATE_FILE                    default /var/lib/agentatrium/deploy-gate.state
+#   ATRIUM_GATE_SCHEDULE_COMMAND              the single-deployer guard, default
+#                                             `bash deploy/komodo/komodo-schedule.sh ensure-disabled`
+#                                             (Komodo Global Auto Update). It must print exactly
+#                                             `disabled` as its last stdout line; otherwise the
+#                                             gate refuses to deploy (exit 64).
+#   ATRIUM_GATE_VERIFY_POLL_SECONDS           post-deploy status/digest poll interval, default 5
 #   ATRIUM_GATE_POLL_SECONDS                  watch interval, default 60
 #   ATRIUM_GATE_WATCH_TIMEOUT_SECONDS         0 = forever, default 0
 #   ATRIUM_GATE_VERIFY_TIMEOUT_SECONDS        wait for Resumed/reopened, default 180
@@ -76,6 +89,7 @@ lock_dir="$state_file.lock"
 poll_seconds="${ATRIUM_GATE_POLL_SECONDS:-60}"
 watch_timeout_seconds="${ATRIUM_GATE_WATCH_TIMEOUT_SECONDS:-0}"
 verify_timeout_seconds="${ATRIUM_GATE_VERIFY_TIMEOUT_SECONDS:-180}"
+verify_poll_seconds="${ATRIUM_GATE_VERIFY_POLL_SECONDS:-5}"
 deploy_timeout_seconds="${ATRIUM_GATE_DEPLOY_TIMEOUT_SECONDS:-900}"
 lock_stale_seconds="${ATRIUM_GATE_LOCK_STALE_SECONDS:-3600}"
 image="${ATRIUM_GATE_IMAGE:-ghcr.io/erikibolya/agentatrium:dev}"
@@ -265,6 +279,55 @@ release_lock() {
 }
 
 trap release_lock EXIT INT TERM
+
+# ---------------------------------------------------------------------------
+# Single-deployer guard
+#
+# The Komodo Global Auto Update schedule is a second deployer: it restarts the app without the
+# drain. The gate therefore disables and verifies it on EVERY pass, before it can drain or deploy.
+# The default command reads the procedure and disables it only when needed; a re-enabled schedule
+# is turned off on the next tick. The guard fails closed: when the state cannot be verified the
+# gate records `single-deployer-unverified` and exits 64 without touching the app.
+# ---------------------------------------------------------------------------
+
+default_schedule_command() {
+  printf "bash '%s' ensure-disabled" "$script_dir/komodo-schedule.sh"
+}
+
+# Prints the verdict from the guard output: the last line that is exactly `disabled`.
+schedule_verdict() {
+  printf '%s\n' "$1" | sed -n '/^disabled$/p' | tail -n 1
+}
+
+schedule_guard() {
+  local command
+  command="${ATRIUM_GATE_SCHEDULE_COMMAND:-$(default_schedule_command)}"
+
+  local output=""
+  local exit_code=0
+  output="$(bash -c "$command" 2>&1)" || exit_code=$?
+
+  if [ -n "$output" ]; then
+    local line
+    while IFS= read -r line; do
+      log "single-deployer: $line"
+    done <<< "$output"
+  fi
+
+  if [ "$exit_code" -eq 0 ] && [ "$(schedule_verdict "$output")" = "disabled" ]; then
+    return 0
+  fi
+
+  state_status="single-deployer-unverified"
+  state_message="the Komodo Global Auto Update schedule could not be disabled/verified (exit ${exit_code})"
+  state_updated_at="$(utc_now)"
+  state_write || warn "could not persist the single-deployer status to $state_file."
+
+  fail "could not disable and verify the Komodo Global Auto Update schedule (guard exit ${exit_code})."
+  fail "refusing to drain or deploy while a second deployer may restart the app."
+  fail "check ATRIUM_GATE_KOMODO_* (see deploy/komodo/komodo-schedule.sh) and rerun."
+  return 64
+}
 
 # ---------------------------------------------------------------------------
 # Image reference and registry digest
@@ -515,25 +578,99 @@ verify_running_digest() {
     return 5
   fi
 
-  local digests
-  digests="$(running_digests)" || {
+  # Docker can report the old container, or no digest yet, for a moment after the new container
+  # answers HTTP. Poll for the same verify window instead of failing on one immediate inspect.
+  local deadline=$((SECONDS + verify_timeout_seconds))
+  local digests=""
+  local last=""
+  local readable=0
+  while :; do
+    if digests="$(running_digests)"; then
+      readable=1
+      last="$digests"
+      if [ -n "$digests" ] && printf '%s\n' "$digests" | grep -qx "$target"; then
+        log "running image digest matches the deployed digest: $target"
+        return 0
+      fi
+    fi
+
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      break
+    fi
+    sleep "$verify_poll_seconds"
+  done
+
+  if [ "$readable" -eq 0 ]; then
     fail "could not read the running container image digest; check ATRIUM_GATE_CONTAINER or ATRIUM_GATE_RUNNING_DIGEST_COMMAND."
     return 5
-  }
+  fi
 
-  if [ -z "$digests" ]; then
+  if [ -z "$last" ]; then
     fail "the running container reported no image digest; the deployed revision cannot be verified."
     return 5
   fi
 
-  if ! printf '%s\n' "$digests" | grep -qx "$target"; then
-    fail "the running image digest does not match the deployed digest."
-    printf 'expected: %s\nrunning:\n%s\n' "$target" "$digests" >&2
+  fail "the running image digest does not match the deployed digest."
+  printf 'expected: %s\nrunning:\n%s\n' "$target" "$last" >&2
+  return 5
+}
+
+# Polls GET /api/maintenance/status for the whole verify window after the deploy command. A normal
+# `docker compose up -d app` returns before Kestrel/ASP.NET is listening, and the old container
+# stops answering while it is recreated, so one immediate snapshot would record a healthy restart
+# as a failure. Sets verified_state/verified_instance/verified_reachable; returns:
+#   0 the new instance is live, Resumed, claimsBlocked=false
+#   3 a new instance is live but did not reopen the gate in time
+#   4 the old instance is still answering (nothing restarted)
+#   5 the app was unreachable for the whole window
+await_reopened() {
+  local old_instance="$1"
+  local deadline=$((SECONDS + verify_timeout_seconds))
+  local snapshot=""
+  local state=""
+  local instance=""
+  local blocked=""
+  local unreachable_polls=0
+
+  verified_state=""
+  verified_instance=""
+  verified_reachable=0
+
+  while :; do
+    snapshot="$(maintenance_env snapshot 2>/dev/null || true)"
+    state="$(snapshot_value "$snapshot" state)"
+    instance="$(snapshot_value "$snapshot" instanceId)"
+    blocked="$(snapshot_value "$snapshot" claimsBlocked)"
+
+    if [ -n "$state" ] && [ "$state" != "unknown" ]; then
+      verified_reachable=1
+      verified_state="$state"
+      verified_instance="$instance"
+      unreachable_polls=0
+      if [ -n "$instance" ] && [ "$instance" != "$old_instance" ] \
+         && [ "$state" = "Resumed" ] && [ "$blocked" = "false" ]; then
+        return 0
+      fi
+    else
+      unreachable_polls=$((unreachable_polls + 1))
+      if [ "$unreachable_polls" -eq 1 ]; then
+        log "the app is not answering the maintenance status yet (restart in progress); still polling."
+      fi
+    fi
+
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      break
+    fi
+    sleep "$verify_poll_seconds"
+  done
+
+  if [ "$verified_reachable" -eq 0 ]; then
     return 5
   fi
-
-  log "running image digest matches the deployed digest: $target"
-  return 0
+  if [ -n "$verified_instance" ] && [ "$verified_instance" != "$old_instance" ]; then
+    return 3
+  fi
+  return 4
 }
 
 # Called after a deploy command (success or failure). Proves the new process actually restarted
@@ -543,20 +680,15 @@ finish_deploy() {
   local desired="$2"
   local deploy_exit="$3"
 
-  # A failed deploy command may still have restarted the app (for example a webhook fired and the
-  # response was lost). Inspect the live process before assuming the old container is still there.
-  local snapshot=""
-  snapshot="$(maintenance_env snapshot 2>/dev/null || true)"
-  local current_instance
-  current_instance="$(snapshot_value "$snapshot" instanceId)"
-  local current_state
-  current_state="$(snapshot_value "$snapshot" state)"
+  log "waiting up to ${verify_timeout_seconds}s for the restarted app to reopen the gate..."
+  local poll=0
+  await_reopened "$old_instance" || poll=$?
 
-  if [ -n "$current_instance" ] && [ "$current_instance" != "$old_instance" ]; then
-    log "a new app instance is live ($current_instance); waiting for it to reopen the gate."
-    if maintenance_env wait-reopened "$old_instance"; then
+  case "$poll" in
+    0)
+      log "the new app instance ${verified_instance} is live and reopened the gate (state=${verified_state}, claimsBlocked=false)."
       if verify_running_digest "$desired"; then
-        if ! record_deployed "$desired" "$current_instance" "deploy command exited ${deploy_exit}; the new instance was verified."; then
+        if ! record_deployed "$desired" "$verified_instance" "deploy command exited ${deploy_exit}; the new instance was verified."; then
           fail "the new app is live and verified, but the deployed digest could not be persisted to $state_file."
           fail "refusing to report a successful deploy: without the state file the next tick would drain and restart the app again."
           fail "give the service a writable state directory (StateDirectory=agentatrium in the unit, or install -d -o <user> /var/lib/agentatrium), then record the running digest with --baseline."
@@ -567,53 +699,48 @@ finish_deploy() {
       fi
       record_failed "$desired" "the new app is live but its running image digest does not match $desired."
       return 5
-    fi
-
-    # The new process is up but did not reopen the gate. Try an explicit abort so the drain does
-    # not keep the loops paused; the caller sees the failure either way.
-    warn "the new app did not report Resumed/claimsBlocked=false; releasing the drain explicitly."
-    local after
-    after="$(maintenance_env snapshot 2>/dev/null || true)"
-    if [ -z "$after" ]; then
-      record_failed "$desired" "the new app instance became unreachable before it reopened the gate; the drain state is unknown."
-      fail "the new container is unreachable; check its logs and GET /api/maintenance/status before retrying."
-      return 4
-    fi
-    maintenance_env abort || warn "the explicit abort failed; check GET /api/maintenance/status."
-    record_failed "$desired" "the new app instance did not reopen the gate (state '${current_state:-unknown}')."
-    return 4
-  fi
-
-  if [ -z "$snapshot" ] || [ "$current_state" = "unknown" ]; then
-    record_failed "$desired" "the deploy failed and the app is unreachable; the drain stays paused because it cannot be resumed safely."
-    fail "the app is unreachable after the failed deploy. Start the old container or fix the deploy, then run:"
-    fail "  ATRIUM_MAINTENANCE_URL=<url> bash deploy/komodo/atrium-maintenance.sh abort"
-    return 4
-  fi
-
-  # The old process is still answering. Release a drain that is still paused; nothing was
-  # restarted, so keeping the loops paused would be a self-inflicted outage.
-  case "$current_state" in
-    Ready|Draining|TimedOut)
-      log "the old container is still running (state ${current_state}); releasing the drain."
-      if maintenance_env abort; then
-        record_failed "$desired" "the deploy command exited ${deploy_exit}; the old container still runs and the drain was aborted (loops resumed)."
-        fail "deploy failed; the old container still runs and the loops were resumed."
-      else
-        record_failed "$desired" "the deploy command exited ${deploy_exit}; the old container still runs but the abort failed."
-        fail "deploy failed and the abort failed; run atrium-maintenance.sh abort once the app is reachable."
-      fi
+      ;;
+    3)
+      # The new process is up but did not reopen the gate. Try an explicit abort so the drain does
+      # not keep the loops paused; the caller sees the failure either way.
+      warn "the new app did not report Resumed/claimsBlocked=false within ${verify_timeout_seconds}s; releasing the drain explicitly."
+      maintenance_env abort >/dev/null 2>&1 || warn "the explicit abort failed; check GET /api/maintenance/status."
+      record_failed "$desired" "the new app instance did not reopen the gate (state '${verified_state:-unknown}')."
+      fail "the new container is up but the gate did not reopen; check its startup logs and GET /api/maintenance/status."
       return 4
       ;;
-    Resumed|Aborted|Idle)
-      record_failed "$desired" "the deploy command exited ${deploy_exit}; the app reports ${current_state} and the loops are not paused."
-      fail "deploy failed; the old container still runs and the loops are not paused."
+    5)
+      record_failed "$desired" "the app is unreachable after the deploy command; the drain state is unknown."
+      fail "the app did not answer the maintenance status for the whole ${verify_timeout_seconds}s window after the deploy command (exit ${deploy_exit})."
+      fail "if the container did not restart, start the old container; then run:"
+      fail "  ATRIUM_MAINTENANCE_URL=<url> bash deploy/komodo/atrium-maintenance.sh abort"
       return 4
       ;;
     *)
-      record_failed "$desired" "the deploy command exited ${deploy_exit}; the drain state '${current_state}' is unknown."
-      fail "deploy failed with an unknown drain state; check GET /api/maintenance/status."
-      return 4
+      # 4: the old instance is still answering after the deploy command exited.
+      case "$verified_state" in
+        Ready|Draining|TimedOut)
+          log "the old container is still running (state ${verified_state}); releasing the drain."
+          if maintenance_env abort >/dev/null 2>&1; then
+            record_failed "$desired" "the deploy command exited ${deploy_exit}; the old container still runs and the drain was aborted (loops resumed)."
+            fail "deploy failed; the old container still runs and the loops were resumed."
+          else
+            record_failed "$desired" "the deploy command exited ${deploy_exit}; the old container still runs but the abort failed."
+            fail "deploy failed and the abort failed; run atrium-maintenance.sh abort once the app is reachable."
+          fi
+          return 4
+          ;;
+        Resumed|Aborted|Idle)
+          record_failed "$desired" "the deploy command exited ${deploy_exit}; the app reports ${verified_state} and the loops are not paused."
+          fail "deploy failed; the old container still runs and the loops are not paused."
+          return 4
+          ;;
+        *)
+          record_failed "$desired" "the deploy command exited ${deploy_exit}; the drain state '${verified_state:-unknown}' is unknown."
+          fail "deploy failed with an unknown drain state; check GET /api/maintenance/status."
+          return 4
+          ;;
+      esac
       ;;
   esac
 }
@@ -642,6 +769,12 @@ gate_pass() {
   fi
 
   state_load
+
+  # One deployer only. This runs on every pass, before the registry poll and before any drain: a
+  # re-enabled Komodo schedule is disabled again, and an unverifiable schedule stops the pass.
+  if ! schedule_guard; then
+    return 64
+  fi
 
   local desired
   if ! desired="$(registry_digest)" || [ -z "$desired" ]; then
@@ -788,6 +921,23 @@ self_test() {
     failures=$((failures + 1))
   fi
 
+  # The single-deployer guard accepts only an explicit `disabled` verdict from the schedule
+  # command; noise or a failure must stop the gate.
+  local guard_output=$'komodo-schedule: reading the procedure\nkomodo-schedule: disabling it\ndisabled'
+  if [ "$(schedule_verdict "$guard_output")" != "disabled" ]; then
+    fail "self-test: the single-deployer verdict was not parsed."
+    failures=$((failures + 1))
+  fi
+  if [ -n "$(schedule_verdict 'komodo-schedule: unreachable')" ]; then
+    fail "self-test: an unreachable guard output produced a verdict."
+    failures=$((failures + 1))
+  fi
+
+  if [ "$(snapshot_value $'state=Ready\ninstanceId=abc' instanceId)" != "abc" ]; then
+    fail "self-test: the maintenance snapshot was not parsed."
+    failures=$((failures + 1))
+  fi
+
   local saved_image="$image"
   image="ghcr.io/erikibolya/agentatrium:dev"
   if [ "$(deploy_image_reference "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")" \
@@ -865,6 +1015,21 @@ self_test() {
   fi
 
   echo "holly-deploy-gate self-test passed."
+  return 0
+}
+
+# Disables and verifies the Komodo Global Auto Update schedule, then exits. Used by the runbook
+# self-test and by the installer; it never drains, pulls or restarts the app.
+assert_single_deployer() {
+  if ! state_writable; then
+    fail "the gate state directory is not writable; the single-deployer check cannot record its result."
+    return 73
+  fi
+  state_load
+  if ! schedule_guard; then
+    return 64
+  fi
+  log "single deployer verified: the Komodo Global Auto Update schedule is disabled."
   return 0
 }
 
@@ -954,7 +1119,7 @@ watch() {
 usage() {
   cat >&2 <<'USAGE'
 usage: holly-deploy-gate.sh [--once] [--watch] [--status] [--baseline] [--force] [--self-test]
-                            [-- <deploy command> [args...]]
+                            [--assert-single-deployer] [-- <deploy command> [args...]]
 USAGE
 }
 
@@ -964,6 +1129,7 @@ while [ "$#" -gt 0 ]; do
     --watch) mode="watch" ;;
     --status) mode="status" ;;
     --baseline) mode="baseline" ;;
+    --assert-single-deployer) mode="assert-single-deployer" ;;
     --force) force=1 ;;
     --self-test) mode="self-test" ;;
     --)
@@ -995,6 +1161,10 @@ case "$mode" in
     ;;
   baseline)
     baseline
+    exit $?
+    ;;
+  assert-single-deployer)
+    assert_single_deployer
     exit $?
     ;;
   watch)

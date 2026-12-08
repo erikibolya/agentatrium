@@ -57,7 +57,11 @@ public sealed class HollyDeployGateTests
                      "ATRIUM_APP_IMAGE",
                      "docker compose",
                      "pull app",
-                     "blocked handoff",
+                     "single-deployer",
+                     "komodo-schedule.sh",
+                     "ATRIUM_GATE_KOMODO_URL",
+                     "ATRIUM_GATE_KOMODO_PROCEDURE",
+                     "/write/UpdateProcedure",
                      "writable",
                  })
         {
@@ -99,11 +103,15 @@ public sealed class HollyDeployGateTests
         Assert.Contains("auto_update = false", preview);
         Assert.Contains("one deployer", gate, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Global Auto Update", gate);
-        // The live disable is a handoff, not a repository edit: the runbook must say so and carry
-        // the verification the operator records.
-        Assert.Contains("blocked handoff", gate, StringComparison.OrdinalIgnoreCase);
+        // The single-deployer rule is enforced by the gate itself: it disables and verifies the
+        // Komodo schedule on every pass and refuses to deploy when that fails, so the live
+        // schedule cannot be a second deployer.
+        Assert.Contains("single-deployer guard", gate, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("komodo-schedule.sh", gate);
+        Assert.Contains("/write/UpdateProcedure", gate);
         Assert.Contains("sudo systemctl list-timers --all | grep -i atrium", gate);
-        Assert.Contains("blocked handoff", autoUpdate, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("komodo-schedule.sh", autoUpdate);
+        Assert.Contains("single-deployer", autoUpdate, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -654,11 +662,256 @@ public sealed class HollyDeployGateTests
         }
     }
 
+    [Fact]
+    public async Task RestartWithATemporaryUnreachableWindow_IsRecordedAsDeployed()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            var state = Path.Combine(temp, "gate.state");
+            File.WriteAllText(state, $"deployed_digest={OldDigest}\nstatus=deployed\n");
+
+            await using var app = await FakeMaintenanceApp.StartDeployScenarioAsync(
+                drainState: "Ready",
+                statusBefore: "Ready",
+                statusAfter: "Resumed");
+            var environment = GateEnvironment(app, state, NewDigest);
+            environment["ATRIUM_GATE_VERIFY_TIMEOUT_SECONDS"] = "10";
+
+            // A compose restart flips the container and then stops answering for a moment: the old
+            // process is gone and the new one is not listening yet. The gate must poll through
+            // that window instead of recording the healthy restart as a failed deploy.
+            var deploy = $"curl -fsS -X POST {app.BaseUrl}/deploy-flip >/dev/null; "
+                         + $"curl -fsS -X POST '{app.BaseUrl}/blackout?seconds=2' >/dev/null";
+            var result = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                ["--once", "--", "bash", "-c", deploy],
+                environment);
+
+            Assert.True(
+                result.ExitCode == 10,
+                $"A restart with a short unreachable window must be verified. stdout: {result.Stdout} stderr: {result.Stderr}");
+            Assert.Contains("restart in progress", result.Stdout, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("deployed", ReadState(state, "status"));
+            Assert.Equal(NewDigest, ReadState(state, "deployed_digest"));
+            Assert.Equal(FakeMaintenanceApp.NewInstanceId, ReadState(state, "instance_id"));
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
+    [Fact]
+    public void KomodoScheduleHelper_SelfTestPasses()
+    {
+        var result = DeployScriptHarness.RunScript("deploy/komodo/komodo-schedule.sh", ["--self-test"]);
+
+        Assert.True(
+            result.ExitCode == 0,
+            $"komodo-schedule self-test failed.{Environment.NewLine}{result.Stdout}{result.Stderr}");
+        Assert.Contains("komodo-schedule self-test passed", result.Stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SingleDeployerGuard_DisablesKomodoBeforeDeploying()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            var state = Path.Combine(temp, "gate.state");
+            File.WriteAllText(state, $"deployed_digest={OldDigest}\nstatus=deployed\n");
+            var marker = Path.Combine(temp, "deployed.marker");
+
+            await using var app = await FakeMaintenanceApp.StartDeployScenarioAsync(
+                drainState: "Ready",
+                statusBefore: "Ready",
+                statusAfter: "Resumed");
+            await using var komodo = await FakeKomodo.StartAsync(scheduleEnabled: true);
+            var environment = GateEnvironment(
+                app,
+                state,
+                NewDigest,
+                scheduleCommand: "bash deploy/komodo/komodo-schedule.sh ensure-disabled",
+                komodo: komodo);
+
+            var result = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                DeployArgs(app, marker, flip: true),
+                environment);
+
+            Assert.True(
+                result.ExitCode == 10,
+                $"Expected the gated deploy. stdout: {result.Stdout} stderr: {result.Stderr}");
+            Assert.False(komodo.ScheduleEnabled, "The gate must disable the Komodo schedule.");
+            Assert.Contains(komodo.Calls, call => call == "POST /write/UpdateProcedure");
+            Assert.Equal("test-key", komodo.LastApiKey);
+            Assert.Equal("test-secret", komodo.LastApiSecret);
+            Assert.True(File.Exists(marker), "The deploy must run after the drain.");
+            Assert.Equal("deployed", ReadState(state, "status"));
+            Assert.Equal(NewDigest, ReadState(state, "deployed_digest"));
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
+    [Fact]
+    public async Task SingleDeployerGuard_RefusesToDeployWhenTheScheduleCannotBeDisabled()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            var state = Path.Combine(temp, "gate.state");
+            File.WriteAllText(state, $"deployed_digest={OldDigest}\nstatus=deployed\n");
+            var marker = Path.Combine(temp, "deployed.marker");
+
+            await using var app = await FakeMaintenanceApp.StartDeployScenarioAsync(
+                drainState: "Ready",
+                statusBefore: "Ready",
+                statusAfter: "Resumed");
+            await using var komodo = await FakeKomodo.StartAsync(scheduleEnabled: true);
+            komodo.RejectWrites();
+            var environment = GateEnvironment(
+                app,
+                state,
+                NewDigest,
+                scheduleCommand: "bash deploy/komodo/komodo-schedule.sh ensure-disabled",
+                komodo: komodo);
+
+            var result = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                DeployArgs(app, marker, flip: true),
+                environment);
+
+            Assert.Equal(64, result.ExitCode);
+            Assert.False(File.Exists(marker), "A schedule that cannot be disabled must not deploy.");
+            Assert.DoesNotContain(app.Calls, call => call == "POST /api/maintenance/drain");
+            Assert.True(komodo.ScheduleEnabled);
+            Assert.Equal("single-deployer-unverified", ReadState(state, "status"));
+            Assert.Equal(OldDigest, ReadState(state, "deployed_digest"));
+            Assert.Contains("second deployer", result.Stderr, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
+    [Fact]
+    public async Task SingleDeployerGuard_ReDisablesAReenabledScheduleWithoutADeploy()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            // The new digest was deployed on an earlier pass. A re-enabled Komodo schedule must be
+            // turned off again on this pass even though there is nothing to deploy.
+            var state = Path.Combine(temp, "gate.state");
+            File.WriteAllText(state, $"deployed_digest={NewDigest}\nstatus=deployed\n");
+
+            await using var app = await FakeMaintenanceApp.StartAsync("Ready", "Resumed");
+            await using var komodo = await FakeKomodo.StartAsync(scheduleEnabled: true);
+            var environment = GateEnvironment(
+                app,
+                state,
+                NewDigest,
+                scheduleCommand: "bash deploy/komodo/komodo-schedule.sh ensure-disabled",
+                komodo: komodo);
+
+            var result = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                ["--once"],
+                environment);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.False(komodo.ScheduleEnabled, "A re-enabled schedule must be disabled again.");
+            Assert.Contains(komodo.Calls, call => call == "POST /write/UpdateProcedure");
+            Assert.DoesNotContain(app.Calls, call => call == "POST /api/maintenance/drain");
+            Assert.Contains("no new image digest", result.Stdout, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
+    [Fact]
+    public async Task SingleDeployerGuard_RefusesToDeployWhenKomodoIsNotConfigured()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            var state = Path.Combine(temp, "gate.state");
+            File.WriteAllText(state, $"deployed_digest={OldDigest}\nstatus=deployed\n");
+            var marker = Path.Combine(temp, "deployed.marker");
+
+            await using var app = await FakeMaintenanceApp.StartDeployScenarioAsync(
+                drainState: "Ready",
+                statusBefore: "Ready",
+                statusAfter: "Resumed");
+            // No ATRIUM_GATE_SCHEDULE_COMMAND and no ATRIUM_GATE_KOMODO_*: the default helper cannot
+            // prove the schedule is off, so the gate must fail closed.
+            var environment = GateEnvironment(app, state, NewDigest, scheduleCommand: string.Empty);
+
+            var result = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                DeployArgs(app, marker, flip: true),
+                environment);
+
+            Assert.Equal(64, result.ExitCode);
+            Assert.False(File.Exists(marker));
+            Assert.DoesNotContain(app.Calls, call => call == "POST /api/maintenance/drain");
+            Assert.Equal("single-deployer-unverified", ReadState(state, "status"));
+            Assert.Contains("ATRIUM_GATE_KOMODO", result.Stdout + result.Stderr, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
+    [Fact]
+    public async Task AssertSingleDeployerMode_VerifiesWithoutDraining()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            var state = Path.Combine(temp, "gate.state");
+            File.WriteAllText(state, $"deployed_digest={OldDigest}\nstatus=deployed\n");
+
+            await using var app = await FakeMaintenanceApp.StartAsync("Ready", "Resumed");
+            await using var komodo = await FakeKomodo.StartAsync(scheduleEnabled: true);
+            var environment = GateEnvironment(
+                app,
+                state,
+                OldDigest,
+                scheduleCommand: "bash deploy/komodo/komodo-schedule.sh ensure-disabled",
+                komodo: komodo);
+
+            var result = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                ["--assert-single-deployer"],
+                environment);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.False(komodo.ScheduleEnabled);
+            Assert.DoesNotContain(app.Calls, call => call == "POST /api/maintenance/drain");
+            Assert.Contains("single deployer verified", result.Stdout, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
     private static Dictionary<string, string> GateEnvironment(
         FakeMaintenanceApp app,
         string statePath,
         string remoteDigest,
-        string? runningDigest = null)
+        string? runningDigest = null,
+        string scheduleCommand = "printf 'disabled\\n'",
+        FakeKomodo? komodo = null)
     {
         var environment = new Dictionary<string, string>(app.Environment(TimeSpan.FromSeconds(3)))
         {
@@ -667,13 +920,24 @@ public sealed class HollyDeployGateTests
             ["ATRIUM_GATE_STATE_FILE"] = ToPosix(statePath),
             ["ATRIUM_GATE_IMAGE"] = "ghcr.io/erikibolya/agentatrium:dev",
             ["ATRIUM_GATE_DEPLOY_COMMAND"] = string.Empty,
+            ["ATRIUM_GATE_SCHEDULE_COMMAND"] = scheduleCommand,
             ["ATRIUM_GATE_DIGEST_COMMAND"] = $"printf '%s\\n' '{remoteDigest}'",
             ["ATRIUM_GATE_RUNNING_DIGEST_COMMAND"] = $"printf '%s\\n' '{runningDigest ?? remoteDigest}'",
             ["ATRIUM_GATE_VERIFY_IMAGE"] = "true",
             ["ATRIUM_GATE_VERIFY_TIMEOUT_SECONDS"] = "3",
+            ["ATRIUM_GATE_VERIFY_POLL_SECONDS"] = "1",
             ["ATRIUM_GATE_DEPLOY_TIMEOUT_SECONDS"] = "10",
             ["ATRIUM_GATE_LOCK_STALE_SECONDS"] = "3600",
         };
+
+        if (komodo is not null)
+        {
+            environment["ATRIUM_GATE_KOMODO_URL"] = komodo.BaseUrl;
+            environment["ATRIUM_GATE_KOMODO_API_KEY"] = "test-key";
+            environment["ATRIUM_GATE_KOMODO_API_SECRET"] = "test-secret";
+            environment["ATRIUM_GATE_KOMODO_PROCEDURE"] = FakeKomodo.ProcedureId;
+        }
+
         return environment;
     }
 

@@ -39,6 +39,11 @@ jobs:
       - name: Test Holly deploy gate
         run: bash deploy/komodo/holly-deploy-gate.sh --self-test
 
+      # The gate's single-deployer guard is the only thing that disables the Komodo schedule.
+      # Catch a broken request body or response parser before it reaches Holly.
+      - name: Test Komodo schedule guard
+        run: bash deploy/komodo/komodo-schedule.sh --self-test
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
@@ -89,10 +94,9 @@ jobs:
   # pulls/restarts only when the drain is Ready. A denied drain publishes the image but deploys
   # nothing; the old container keeps running.
   #
-  # The workflow must not trigger Komodo outside that gate. Komodo's Global Auto Update schedule
-  # and the stack's auto-update must be disabled (the operator handoff and the evidence to record
-  # are in the runbook), so this gate is the only deployer. See
-  # deploy/komodo/holly-deploy-gate.md.
+  # The workflow must not trigger Komodo outside that gate. The gate disables the Komodo Global
+  # Auto Update schedule on every pass and refuses to deploy when it cannot verify that state, so
+  # this gate is the only deployer. See deploy/komodo/holly-deploy-gate.md.
   publish-image:
     needs: build-test
     if: >-
@@ -175,7 +179,8 @@ jobs:
             echo
             echo "The Holly deploy gate polls GHCR, drains the Atrium app and deploys only on a"
             echo "Ready drain. CI does not call the internal maintenance API and does not trigger"
-            echo "Komodo; Global Auto Update must be disabled (operator handoff) for one deployer only."
+            echo "Komodo; the gate disables the Global Auto Update schedule on every pass, so there"
+            echo "is one deployer only."
             echo
             echo "Runbook: deploy/komodo/holly-deploy-gate.md"
           } >> "$GITHUB_STEP_SUMMARY"

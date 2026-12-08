@@ -22,6 +22,7 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
     private readonly List<string> _calls = [];
     private bool _deployed;
     private bool _aborted;
+    private long _statusBlackoutUntilUtcTicks;
 
     private FakeMaintenanceApp(
         WebApplication app,
@@ -39,6 +40,9 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
     public string StatusBefore { get; }
     public string StatusAfter { get; }
     public string BaseUrl { get; private set; } = string.Empty;
+
+    private bool StatusBlackedOut =>
+        Interlocked.Read(ref _statusBlackoutUntilUtcTicks) > DateTime.UtcNow.Ticks;
 
     public IReadOnlyList<string> Calls
     {
@@ -85,6 +89,20 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
 
         var app = builder.Build();
         var fake = new FakeMaintenanceApp(app, drainState, statusBefore, statusAfter);
+
+        // Models the window during a container restart when the old process has stopped accepting
+        // connections and the new one is not listening yet. Kestrel aborts the connection, so curl
+        // reports a transport failure (HTTP 000) exactly like an unreachable app.
+        app.Use(async (context, next) =>
+        {
+            if (context.Request.Path == "/api/maintenance/status" && fake.StatusBlackedOut)
+            {
+                context.Abort();
+                return;
+            }
+
+            await next();
+        });
 
         app.MapPost("/api/maintenance/drain", () =>
         {
@@ -168,6 +186,21 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
             fake.Record("POST /komodo");
             fake._deployed = true;
             return Results.StatusCode(StatusCodes.Status202Accepted);
+        });
+
+        app.MapPost("/blackout", (HttpRequest request) =>
+        {
+            fake.Record("POST /blackout");
+            var raw = request.Query["seconds"].ToString();
+            if (double.TryParse(raw, System.Globalization.CultureInfo.InvariantCulture, out var seconds)
+                && seconds > 0)
+            {
+                Interlocked.Exchange(
+                    ref fake._statusBlackoutUntilUtcTicks,
+                    DateTime.UtcNow.AddSeconds(seconds).Ticks);
+            }
+
+            return Results.Ok();
         });
 
         await app.StartAsync();

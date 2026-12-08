@@ -230,8 +230,8 @@ ATRIUM_GATE_DEPLOY_COMMAND='cd /mnt/user/appdata/komodo/periphery/stacks/agentat
 The gate sets `ATRIUM_APP_IMAGE` to the drained digest, so the pull and the running container
 target the same revision. Do not trigger a Komodo Global Auto Update, a stack auto-update or a bare
 `docker compose up` in normal operation; each would restart the app outside the drain. See
-[`deploy/komodo/holly-deploy-gate.md`](../komodo/holly-deploy-gate.md) and the disabled-schedule
-handoff in [`deploy/komodo/auto-update.md`](../komodo/auto-update.md).
+[`deploy/komodo/holly-deploy-gate.md`](../komodo/holly-deploy-gate.md) and the single-deployer
+guard in [`deploy/komodo/auto-update.md`](../komodo/auto-update.md).
 
 For a manual preview rebuild, copy refreshed compose files and deploy through the gate (or, for a
 diagnostic-only restart, through `gated-deploy.sh`). Do not let the live stack build from an
