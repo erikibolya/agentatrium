@@ -25,16 +25,16 @@ public sealed record SearchTextSegment(string Text, bool Highlighted);
 
 /// <summary>
 /// Pure, in-memory search over the board snapshot. It never reads the database: the dialog only
-/// ranks the tasks the Active tab already has, including the steps of an active goal. Matching is
+/// ranks the Queued ∪ In progress pool, including the steps of an unfinished goal. Matching is
 /// case- and diacritics-insensitive and every whitespace-separated term must match (AND) across
 /// title, description, acceptance criteria, role, agent name or parent goal title.
 /// </summary>
 public static class TaskSearch
 {
     /// <summary>
-    /// The same task set the Active tab projects: top-level work that is not Done/Cancelled, a
+    /// The union of the Queued and In progress tabs: top-level work that is not Done/Cancelled, a
     /// multi-step goal whose children are not all Done (shown as Delegated), and the non-terminal
-    /// children of those active goals so a step can be found without expanding the row first.
+    /// children of those goals so a step can be found without expanding the row first.
     /// Done and Cancelled rows never enter the set; the Done tab has its own list.
     /// </summary>
     public static IReadOnlyList<TaskCard> ActiveTasks(IEnumerable<TaskCard> tasks)

@@ -162,35 +162,51 @@ else
 
                     <section class="mt-4 space-y-2" data-testid="board">
                         <div class="flex flex-wrap items-end justify-between gap-3 px-1">
-                            <div role="tablist" aria-label="@UiText.Board.BoardTasksAria" class="inline-flex items-center gap-1 rounded-xl border border-[#334155] bg-[#172033] p-1">
+                            <div role="tablist" aria-label="@UiText.Board.BoardTasksAria" data-testid="board-tabs" class="inline-flex items-center gap-1 rounded-xl border border-[#334155] bg-[#172033] p-1">
                                 <button type="button"
                                         role="tab"
-                                        id="board-tab-active"
-                                        data-testid="board-tab-active"
-                                        aria-selected="@(IsBoardTab("active") ? "true" : "false")"
+                                        id="board-tab-queued"
+                                        data-testid="board-tab-queued"
+                                        data-board-tab="queued"
+                                        aria-selected="@(IsBoardTab("queued") ? "true" : "false")"
                                         aria-controls="board-panel"
-                                        class="@BoardTabClass("active")"
-                                        @onclick='() => SelectBoardTab("active")'>
-                                    <span class="h-2 w-2 rounded-full bg-sky-400"></span>
-                                    <span>@UiText.Board.ActiveTab</span>
-                                    <span data-testid="board-tab-active-count"
-                                          class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("active") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@ActiveTasks.Count</span>
+                                        class="@BoardTabClass("queued")"
+                                        @onclick='() => SelectBoardTab("queued")'>
+                                    <span aria-hidden="true" class="h-2 w-2 rounded-full bg-sky-400"></span>
+                                    <span>@UiText.Board.QueuedTab</span>
+                                    <span data-testid="board-tab-queued-count"
+                                          class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("queued") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@QueuedTasks.Count</span>
+                                </button>
+                                <button type="button"
+                                        role="tab"
+                                        id="board-tab-progress"
+                                        data-testid="board-tab-progress"
+                                        data-board-tab="progress"
+                                        aria-selected="@(IsBoardTab("progress") ? "true" : "false")"
+                                        aria-controls="board-panel"
+                                        class="@BoardTabClass("progress")"
+                                        @onclick='() => SelectBoardTab("progress")'>
+                                    <span aria-hidden="true" class="h-2 w-2 rounded-full bg-[#a3e635]"></span>
+                                    <span>@UiText.Board.ProgressTab</span>
+                                    <span data-testid="board-tab-progress-count"
+                                          class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("progress") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@ProgressTasks.Count</span>
                                 </button>
                                 <button type="button"
                                         role="tab"
                                         id="board-tab-done"
                                         data-testid="board-tab-done"
+                                        data-board-tab="done"
                                         aria-selected="@(IsBoardTab("done") ? "true" : "false")"
                                         aria-controls="board-panel"
                                         class="@BoardTabClass("done")"
                                         @onclick='() => SelectBoardTab("done")'>
-                                    <span class="h-2 w-2 rounded-full bg-emerald-400"></span>
+                                    <span aria-hidden="true" class="h-2 w-2 rounded-full bg-emerald-400"></span>
                                     <span>@UiText.Board.DoneTab</span>
                                     <span data-testid="board-tab-done-count"
                                           class="rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[10px] @(IsBoardTab("done") ? "text-[#e2e8f0]" : "text-[#94a3b8]")">@DoneTasks.Count</span>
                                 </button>
                             </div>
-                            <p class="text-[11px] text-[#64748b]">@(IsBoardTab("active") ? UiText.Board.ActiveHint : UiText.Board.DoneHint)</p>
+                            <p class="text-[11px] text-[#64748b]">@BoardHint</p>
                         </div>
 
                         <div id="board-panel"
@@ -201,7 +217,7 @@ else
                              class="space-y-2">
                             @if (BoardTasks.Count == 0)
                             {
-                                <div class="rounded-xl border border-dashed border-[#334155] px-4 py-8 text-center text-[12px] text-[#64748b]">@BoardEmptyText</div>
+                                <div data-testid="board-empty" class="rounded-xl border border-dashed border-[#334155] px-4 py-8 text-center text-[12px] text-[#64748b]">@BoardEmptyText</div>
                             }
                             @foreach (var task in BoardTasks)
                             {
@@ -655,7 +671,7 @@ else
     private DashboardSnapshot? _snapshot;
     private bool _loading = true;
     private string _view = "board";
-    private string _boardTab = "active";
+    private string _boardTab = "queued";
     private Guid? _selectedAgentId;
     private Guid? _deskAgentId;
     private Guid? _selectedTaskId;
@@ -712,6 +728,7 @@ else
     private bool _intakePasteInitializing;
     private ElementReference _intakeMessageTextarea;
     private bool _intakeFocusPending;
+    private Guid? _pendingScrollTaskId;
     private IJSObjectReference? _searchModule;
     private DotNetObjectReference<Home>? _searchDotNetRef;
     private bool _searchShortcutInitialized;
@@ -865,6 +882,13 @@ else
 
         // Ctrl/Cmd+K is a window-level shortcut; register it once with the live circuit.
         await EnsureSearchShortcutAsync();
+
+        // A new-task success scrolls the created goal after its tab has rendered the row.
+        if (_pendingScrollTaskId is { } pendingScroll)
+        {
+            _pendingScrollTaskId = null;
+            await ScrollTaskIntoViewAsync(pendingScroll);
+        }
     }
 
     private async Task RunRefreshLoopAsync(CancellationToken cancellationToken)
@@ -1259,8 +1283,8 @@ else
 
     /// <summary>
     /// Only a non-terminal task is editable, matching <see cref="ITaskService.UpdatePriorityAsync"/>.
-    /// An incomplete goal whose own status is already Done or Cancelled can stay on the Active tab
-    /// as Delegated, but its priority is read-only because the write would be rejected.
+    /// An incomplete goal whose own status is already Done or Cancelled can stay on the In progress
+    /// tab as Delegated, but its priority is read-only because the write would be rejected.
     /// </summary>
     private bool IsPriorityEditable(TaskCard task) =>
         task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled;
@@ -1289,10 +1313,7 @@ else
         _selectedAgentId = null;
         _deskAgentId = null;
         _selectedTaskId = null;
-        _boardTab = "active";
-        _failureExplanations = new Dictionary<Guid, TaskFailureExplanation>();
-        _failureExplanationError = null;
-        _retryDialogTask = null;
+        _boardTab = "queued";
         ClearRunDetail();
         _lastGoodAt = null;
     }
@@ -1301,33 +1322,35 @@ else
         (snapshot.Agents.FirstOrDefault(agent => agent.State == AgentState.Working)
             ?? snapshot.Agents.FirstOrDefault())?.Id;
 
-    /// <summary>Not finished yet; review and blocked work is surfaced before the queue.</summary>
-    private IReadOnlyList<TaskCard> ActiveTasks =>
-        _snapshot is null
-            ? []
-            : _snapshot.Tasks
-                .Where(task => task.ParentTaskId is null)
-                .Where(task => task.Status is not WorkItemStatus.Done and not WorkItemStatus.Cancelled
-                    || IsIncompleteGoal(task))
-                .OrderBy(task => IsIncompleteGoal(task) ? 0 : StatusRank(task.Status))
-                .ThenBy(task => task.Priority)
-                .ThenBy(task => task.CreatedAt)
-                .ToArray();
+    /// <summary>
+    /// The work waiting to be claimed: Backlog and Ready top-level tasks, priority first. Status does
+    /// not rank here, so a P1 Backlog row sorts above a P3 Ready row.
+    /// </summary>
+    private IReadOnlyList<TaskCard> QueuedTasks =>
+        BoardOrdering.Sort(TopLevelTasks("queued"), _ => 0);
 
-    /// <summary>Finished work, newest first by the run end time, then creation.</summary>
+    /// <summary>
+    /// Live work: Review and Blocked first, then Running, with a terminal incomplete goal in the
+    /// first band because its steps still carry open work.
+    /// </summary>
+    private IReadOnlyList<TaskCard> ProgressTasks =>
+        BoardOrdering.Sort(TopLevelTasks("progress"), ProgressRank);
+
+    /// <summary>Finished work, newest first by the run end time, then creation and id.</summary>
     private IReadOnlyList<TaskCard> DoneTasks =>
-        _snapshot is null
-            ? []
-            : _snapshot.Tasks
-                .Where(task => task.ParentTaskId is null)
-                .Where(task => (task.Status is WorkItemStatus.Done or WorkItemStatus.Cancelled)
-                    && !IsIncompleteGoal(task))
-                .OrderByDescending(task => task.LatestRun?.EndedAt ?? task.CreatedAt)
-                .ThenBy(task => task.Priority)
-                .ToArray();
+        TopLevelTasks("done")
+            .OrderByDescending(task => task.LatestRun?.EndedAt ?? task.CreatedAt)
+            .ThenBy(task => task.Priority)
+            .ThenBy(task => task.Id)
+            .ToArray();
 
-    /// <summary>The one list the tab panel draws; the other tab's tasks stay out of the DOM.</summary>
-    private IReadOnlyList<TaskCard> BoardTasks => IsBoardTab("active") ? ActiveTasks : DoneTasks;
+    /// <summary>The one list the tab panel draws; the other tabs' tasks stay out of the DOM.</summary>
+    private IReadOnlyList<TaskCard> BoardTasks => _boardTab switch
+    {
+        "queued" => QueuedTasks,
+        "progress" => ProgressTasks,
+        _ => DoneTasks
+    };
 
     /// <summary>
     /// Every blocked task, child steps included. The panel is intentionally independent of the
@@ -1340,11 +1363,57 @@ else
                 .Where(task => task.Status == WorkItemStatus.Blocked)
                 .OrderBy(task => task.Priority)
                 .ThenBy(task => task.CreatedAt)
+                .ThenBy(task => task.Id)
                 .ToArray();
 
-    private string BoardEmptyText => IsBoardTab("active") ? UiText.Board.EmptyActive : UiText.Board.EmptyDone;
+    private string BoardEmptyText => _boardTab switch
+    {
+        "queued" => UiText.Board.EmptyQueued,
+        "progress" => UiText.Board.EmptyProgress,
+        _ => UiText.Board.EmptyDone
+    };
 
-    private bool IsBoardTab(string tab) => string.Equals(_boardTab, tab, StringComparison.Ordinal);
+    private string BoardHint => _boardTab switch
+    {
+        "queued" => UiText.Board.QueuedHint,
+        "progress" => UiText.Board.ProgressHint,
+        _ => UiText.Board.DoneHint
+    };
+
+    private bool IsBoardTab(string tab) =>
+        string.Equals(_boardTab, tab, StringComparison.Ordinal);
+
+    /// <summary>
+    /// The single status-to-tab placement function. Children never own a tab; callers pass only
+    /// top-level rows. An incomplete goal whose own status is terminal stays in In progress.
+    /// </summary>
+    private static string TabOf(TaskCard task)
+    {
+        if (task.ParentTaskId is not null)
+        {
+            throw new InvalidOperationException("A child row never owns a board tab.");
+        }
+
+        if (IsIncompleteGoal(task) && task.Status is WorkItemStatus.Done or WorkItemStatus.Cancelled)
+        {
+            return "progress";
+        }
+
+        return task.Status switch
+        {
+            WorkItemStatus.Backlog or WorkItemStatus.Ready => "queued",
+            WorkItemStatus.Running or WorkItemStatus.Review or WorkItemStatus.Blocked => "progress",
+            _ => "done"
+        };
+    }
+
+    private IReadOnlyList<TaskCard> TopLevelTasks(string tab) =>
+        _snapshot is null
+            ? []
+            : _snapshot.Tasks
+                .Where(task => task.ParentTaskId is null &&
+                    string.Equals(TabOf(task), tab, StringComparison.Ordinal))
+                .ToArray();
 
     /// <summary>A goal remains a feature in progress until every child is finished.</summary>
     private static bool IsIncompleteGoal(TaskCard task) =>
@@ -1353,14 +1422,12 @@ else
     private static string DisplayStatus(TaskCard task) =>
         IsIncompleteGoal(task) ? UiText.Status.Delegated : UiText.Status.TaskLabel(task.Status);
 
-    private static int StatusRank(WorkItemStatus status) => status switch
-    {
-        WorkItemStatus.Review or WorkItemStatus.Blocked => 0,
-        WorkItemStatus.Running => 1,
-        WorkItemStatus.Ready => 2,
-        WorkItemStatus.Backlog => 3,
-        _ => 4
-    };
+    /// <summary>Band 0 is human-attention work; band 1 is a plain Running row.</summary>
+    private static int ProgressRank(TaskCard task) =>
+        task.Status is WorkItemStatus.Review or WorkItemStatus.Blocked ||
+        IsIncompleteGoal(task) && task.Status is WorkItemStatus.Done or WorkItemStatus.Cancelled
+            ? 0
+            : 1;
 
     private bool IsTaskSelected(TaskCard task) => _selectedTaskId == task.Id;
 
@@ -1427,7 +1494,7 @@ else
         _selectedAgentId = null;
         _deskAgentId = null;
         _selectedTaskId = null;
-        _boardTab = "active";
+        _boardTab = "queued";
         _boardError = null;
         _taskMessage = null;
         ClearRunDetail();
@@ -1639,21 +1706,32 @@ else
     }
 
     /// <summary>
-    /// Applies a search selection: switches back to the Active board, expands the goal that owns the
-    /// step, selects the task and asks the browser to scroll its row into view.
+    /// Applies a search selection: switches back to the board, opens the owning top-level task's
+    /// tab, expands the goal that owns the step, selects the task and asks the browser to scroll
+    /// its row into view. A stale dialog result leaves the board untouched.
     /// </summary>
     public async Task SelectTaskFromSearchAsync(TaskCard task)
     {
+        var owner = task.ParentTaskId is { } parentId
+            ? _snapshot?.Tasks.FirstOrDefault(candidate =>
+                candidate.Id == parentId && candidate.ParentTaskId is null)
+            : _snapshot?.Tasks.FirstOrDefault(candidate =>
+                candidate.Id == task.Id && candidate.ParentTaskId is null);
+        if (owner is null)
+        {
+            return;
+        }
+
         if (!string.Equals(_view, "board", StringComparison.Ordinal))
         {
             _view = "board";
             await ReplaceUrlAsync(ProjectId);
         }
 
-        _boardTab = "active";
-        if (task.ParentTaskId is { } parentId)
+        _boardTab = TabOf(owner);
+        if (task.ParentTaskId is { } goalId)
         {
-            _expandedGoalIds.Add(parentId);
+            _expandedGoalIds.Add(goalId);
         }
 
         await SelectTaskAsync(task);
@@ -2080,6 +2158,17 @@ else
             _taskMessage = UiText.Intake.Sent;
             await ReleaseIntakePasteAsync();
             await RefreshAsync();
+
+            // The supervisor may already have claimed the new goal, so place it by its persisted
+            // status and scroll once the tab's row is in the DOM.
+            if (result.TaskId is { } createdId &&
+                _snapshot?.Tasks.FirstOrDefault(candidate =>
+                    candidate.Id == createdId && candidate.ParentTaskId is null) is { } created)
+            {
+                _boardTab = TabOf(created);
+                StateHasChanged();
+                _pendingScrollTaskId = created.Id;
+            }
         }
         catch (Exception)
         {
@@ -2166,24 +2255,25 @@ else
     public Task ShowOfficeAsync() => SetViewAsync("office");
 
     /// <summary>
-    /// The approval desk's one navigation action. It opens the board's Active tab, where Review and
-    /// Blocked tasks already sort first, and deliberately does not select a task: with zero or
-    /// several review tasks any choice would be invented.
+    /// The approval desk's one navigation action. It opens the board on In progress, where Review
+    /// and Blocked tasks sort first, and deliberately does not select a task: with zero or several
+    /// review tasks any choice would be invented.
     /// </summary>
     public async Task OpenBoardReviewAsync()
     {
-        _boardTab = "active";
+        _boardTab = "progress";
         await SetViewAsync("board");
         StateHasChanged();
     }
 
     /// <summary>
-    /// Switches the board panel between Active and Done. Selection, run evidence and expanded goals
-    /// are component state, so they survive the switch; only the drawn list changes.
+    /// Switches the board panel between Queued, In progress and Done. Selection, run evidence and
+    /// expanded goals are component state, so they survive the switch; only the drawn list changes.
     /// </summary>
     public void SelectBoardTab(string tab)
     {
-        if (!string.Equals(tab, "active", StringComparison.OrdinalIgnoreCase) &&
+        if (!string.Equals(tab, "queued", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(tab, "progress", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(tab, "done", StringComparison.OrdinalIgnoreCase))
         {
             return;

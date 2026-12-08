@@ -236,14 +236,17 @@ public sealed class CzechBoardText : BoardText
     public override string Floor => "Patro 01 / Provoz";
     public override string Subtitle => "Živé provozní patro pro autonomní agenty. Nejprve nástěnka, potom kancelář, pod tím skutečné relace OpenCode.";
     public override string Search => "Hledat";
-    public override string SearchTitle => "Hledat aktivní úkoly · Ctrl/Cmd+K";
+    public override string SearchTitle => "Hledat úkoly ve frontě a v průběhu · Ctrl/Cmd+K";
     public override string NewTask => "Nový úkol";
-    public override string ActiveTab => "Aktivní";
+    public override string QueuedTab => "Ve frontě";
+    public override string ProgressTab => "V průběhu";
     public override string DoneTab => "Hotové";
-    public override string ActiveHint => "Vše, co ještě není hotové · nejprve revize a blokované";
+    public override string QueuedHint => "Backlog a připravené · nejprve priorita";
+    public override string ProgressHint => "Nejprve revize a blokované · potom běžící";
     public override string DoneHint => "Nejnovější první · dokončeno v tomto cyklu";
     public override string BoardTasksAria => "Úkoly nástěnky";
-    public override string EmptyActive => "Žádné aktivní úkoly.";
+    public override string EmptyQueued => "Zatím nic nečeká ve frontě.";
+    public override string EmptyProgress => "Nic není v průběhu.";
     public override string EmptyDone => "Zatím nic nebylo dokončeno.";
     public override string SelectedTask => "Vybraný úkol";
     public override string PartOfGoal => "Součást cíle · ";
@@ -378,20 +381,20 @@ public sealed class CzechPriorityText : PriorityText
 public sealed class CzechSearchText : SearchText
 {
     public override string FindWork => "Najít práci";
-    public override string Title => "Hledat aktivní úkoly";
+    public override string Title => "Hledat úkoly ve frontě a v průběhu";
     public override string Description => "Název, popis, kritéria přijetí, role, agent nebo nadřazený cíl. Hotová a zrušená práce se nezobrazuje.";
-    public override string Placeholder => "Hledat na aktivní nástěnce…";
-    public override string SuggestionsAria => "Návrhy aktivních úkolů";
+    public override string Placeholder => "Hledat úkoly ve frontě a v průběhu…";
+    public override string SuggestionsAria => "Návrhy úkolů ve frontě a v průběhu";
     public override string Results => "Výsledky";
     public override string Enter => "Enter";
     public override string Esc => "Esc";
     public override string TitlePrefix => "Začátek názvu";
     public override string MatchedField => "Nalezené pole";
-    public override string NoResults => "Žádný aktivní úkol neodpovídá.";
+    public override string NoResults => "Žádný úkol ve frontě ani v průběhu neodpovídá.";
     public override string Hint => "↑/↓ pohyb · Enter výběr · Esc zavřít";
     public override string ResultCount(int count) => count == 1 ? "1 výsledek" : $"{count} výsledků";
-    public override string EmptyHint => "Začněte psát a hledejte na aktivní nástěnce. Zkuste název úkolu, jméno agenta nebo slovo z kritérií přijetí.";
-    public override string NoResultsQuery => "Žádný aktivní úkol neodpovídá \"{0}\". Hotové a zrušené úkoly se nikdy neprohledávají.";
+    public override string EmptyHint => "Začněte psát a hledejte úkoly ve frontě a v průběhu. Zkuste název úkolu, jméno agenta nebo slovo z kritérií přijetí.";
+    public override string NoResultsQuery => "Žádný úkol ve frontě ani v průběhu neodpovídá \"{0}\". Hotové a zrušené úkoly se nikdy neprohledávají.";
     public override string Navigate => "pohyb";
     public override string Select => "výběr";
     public override string CloseHint => "zavřít";
