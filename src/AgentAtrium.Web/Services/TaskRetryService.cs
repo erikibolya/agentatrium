@@ -34,11 +34,14 @@ public interface ITaskRetryService
     /// next claim gets a new run attempt. An infrastructure block also clears the separate
     /// infrastructure budget. The blocked task keeps its prior stop reason in the emitted
     /// <c>task.retried</c> event; the row itself no longer shows a stop reason. A retry by a human
-    /// also restarts a loop that the repeated-failure gate stopped.
+    /// also restarts a loop that the repeated-failure gate stopped. An optional guidance note is
+    /// appended to the task description before the next attempt so the builder sees the human's
+    /// expected fix.
     /// </summary>
     Task<TaskRetryResult> RetryBlockedAsync(
         Guid taskId,
         string actor = TaskRetryActors.Human,
+        string? guidance = null,
         CancellationToken cancellationToken = default);
 }
 
@@ -78,13 +81,21 @@ public sealed class TaskRetryService(
     /// <summary>Run event emitted when a human retries a blocked task.</summary>
     public const string RetriedEventType = "task.retried";
 
+    /// <summary>The maximum guidance note appended to a task description by a retry.</summary>
+    public const int MaxGuidanceChars = 1000;
+
     public async Task<TaskRetryResult> RetryBlockedAsync(
         Guid taskId,
         string actor = TaskRetryActors.Human,
+        string? guidance = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(actor);
 
+        var guidanceText = NormalizeGuidance(guidance);
+        var descriptionSuffix = guidanceText is null
+            ? string.Empty
+            : "\n\nHuman guidance for the next attempt:\n" + guidanceText;
         var now = time.GetUtcNow();
         var blocked = WorkItemStatus.Blocked.ToString();
         var ready = WorkItemStatus.Ready.ToString();
@@ -165,6 +176,7 @@ public sealed class TaskRetryService(
                         WHEN "StopReason" = {infrastructureFailed} THEN 0
                         ELSE "InfrastructureAttempts"
                     END,
+                    "Description" = "Description" || {descriptionSuffix},
                     "AvailableAt" = {now},
                     "StartedAt" = NULL,
                     "CompletedAt" = NULL,
@@ -207,12 +219,7 @@ public sealed class TaskRetryService(
                         actor,
                         previousStopReason = previousStopReason?.ToString(),
                         previousStopDetail,
-                        previousAttempts,
-                        previousAgentAttempts,
-                        previousMaxAttempts,
-                        newAttempts = previousAttempts,
-                        newAgentAttempts = 0,
-                        newMaxAttempts,
+                        guidance = guidanceText,
                         loopRestarted,
                         retriedAt = now
                     },
@@ -241,6 +248,23 @@ public sealed class TaskRetryService(
             loopRestarted);
 
         return TaskRetryResult.Retried(taskId, loopRestarted);
+    }
+
+    /// <summary>
+    /// Trims a human guidance note and bounds it. Blank guidance is not stored and does not change
+    /// the task description.
+    /// </summary>
+    private static string? NormalizeGuidance(string? guidance)
+    {
+        if (string.IsNullOrWhiteSpace(guidance))
+        {
+            return null;
+        }
+
+        var trimmed = guidance.Trim();
+        return trimmed.Length <= MaxGuidanceChars
+            ? trimmed
+            : trimmed[..MaxGuidanceChars];
     }
 
     /// <summary>

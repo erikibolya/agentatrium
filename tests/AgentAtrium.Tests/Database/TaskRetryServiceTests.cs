@@ -90,6 +90,61 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task RetryBlocked_AppendsHumanGuidanceToTheDescriptionAndTheRetryEvent()
+    {
+        var graph = await SeedGraphAsync();
+        var run = (await AddFailedRunsAsync(graph, 1, 2, 3))[^1];
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                task.Status = WorkItemStatus.Blocked;
+                task.Attempts = 3;
+                task.AgentAttempts = 3;
+                task.StopReason = TaskStopReason.VerifyFailed;
+                task.StopDetail = "Attempt 3 of 3 ended Failed (VerifyFailed).";
+            });
+
+        var result = await CreateService().RetryBlockedAsync(
+            graph.Task.Id,
+            guidance: "Fix the parser test and keep the new null check.");
+
+        Assert.True(result.Succeeded);
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Contains("Human guidance for the next attempt:", task.Description, StringComparison.Ordinal);
+        Assert.Contains("Fix the parser test and keep the new null check.", task.Description, StringComparison.Ordinal);
+
+        await using var db = Database.CreateDbContext();
+        var retried = await db.RunEvents.AsNoTracking()
+            .SingleAsync(row => row.RunId == run.Id && row.Type == TaskRetryService.RetriedEventType);
+        using var payload = JsonDocument.Parse(retried.PayloadJson);
+        Assert.Equal(
+            "Fix the parser test and keep the new null check.",
+            payload.RootElement.GetProperty("guidance").GetString());
+    }
+
+    [Fact]
+    public async Task RetryBlocked_WithoutGuidance_LeavesTheDescriptionUnchanged()
+    {
+        var graph = await SeedGraphAsync();
+        await AddFailedRunsAsync(graph, 1, 2, 3);
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                task.Status = WorkItemStatus.Blocked;
+                task.Attempts = 3;
+                task.AgentAttempts = 3;
+                task.StopReason = TaskStopReason.Timeout;
+            });
+
+        var before = (await ReadTaskAsync(graph.Task.Id)).Description;
+        Assert.True((await CreateService().RetryBlockedAsync(graph.Task.Id, guidance: "   ")).Succeeded);
+
+        Assert.Equal(before, (await ReadTaskAsync(graph.Task.Id)).Description);
+    }
+
+    [Fact]
     public async Task RetryBlocked_MakesAnExhaustedTaskClaimableAtTheNextAttempt()
     {
         var graph = await SeedGraphAsync();

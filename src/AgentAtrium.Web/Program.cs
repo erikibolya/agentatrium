@@ -44,6 +44,10 @@ builder.Services.AddScoped<TemporaryBoostService>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
+builder.Services.AddScoped<TaskFailureExplanationService>();
+builder.Services.AddScoped<ITaskFailureExplanationService>(services =>
+    services.GetRequiredService<TaskFailureExplanationService>());
+builder.Services.AddSingleton<IFailureViewerAccess, LocalAdminFailureViewerAccess>();
 builder.Services.AddScoped<ITaskIntakeService, TaskIntakeService>();
 builder.Services.AddScoped<IProjectService, ProjectService>();
 builder.Services.AddScoped<WorkerRegistryService>();

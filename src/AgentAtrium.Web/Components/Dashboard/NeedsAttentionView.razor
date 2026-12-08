@@ -14,6 +14,13 @@
         <p class="text-[11px] text-[#fca5a5]/80">@UiText.Task.NeedsAttentionHint</p>
     </div>
 
+    @if (!string.IsNullOrWhiteSpace(ExplanationError))
+    {
+        <p data-testid="failure-explanation-error" class="mt-2 text-[11px] leading-5 text-[#fca5a5]">
+            @UiText.Failure.MissingExplanation @ExplanationError
+        </p>
+    }
+
     <ul class="mt-3 space-y-2">
         @foreach (var task in Tasks)
         {
@@ -49,6 +56,7 @@
                            data-stop-detail="@task.StopDetail"
                            class="mt-1 line-clamp-2 break-words text-[12px] leading-5 text-[#e2e8f0]">@UiText.Task.BlockedForReason</p>
                     }
+                    <FailureExplanationPanel Explanation="ExplanationFor(task.Id)" Task="task" />
                 </div>
                 <button type="button"
                         data-testid="needs-attention-retry"
@@ -68,5 +76,19 @@
     /// <summary>True while a retry request is in flight; avoids a second click racing the first.</summary>
     [Parameter] public bool Busy { get; set; }
 
+    /// <summary>
+    /// The typed failure explanations keyed by task id. A missing entry renders the honest
+    /// "no detailed explanation" fallback; it never blocks the retry action.
+    /// </summary>
+    [Parameter] public IReadOnlyDictionary<Guid, TaskFailureExplanation>? Explanations { get; set; }
+
+    /// <summary>The real read error when explanations could not be loaded; never a made-up cause.</summary>
+    [Parameter] public string? ExplanationError { get; set; }
+
     [Parameter] public EventCallback<TaskCard> OnRetry { get; set; }
+
+    private TaskFailureExplanation? ExplanationFor(Guid taskId) =>
+        Explanations is not null && Explanations.TryGetValue(taskId, out var explanation)
+            ? explanation
+            : null;
 }
