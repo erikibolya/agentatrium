@@ -51,6 +51,14 @@ public sealed class Project
     /// workspace artifact as read-only history. Restore clears it.
     /// </summary>
     public DateTimeOffset? ArchivedAt { get; set; }
+
+    /// <summary>
+    /// The first-party account that owns this project. Existing rows are backfilled to the
+    /// bootstrap admin on the first authenticated start; a null owner is a pre-auth row until then.
+    /// </summary>
+    public Guid? OwnerAccountId { get; set; }
+    public Account? OwnerAccount { get; set; }
+
     public List<AgentInstance> Agents { get; set; } = [];
     public List<TaskItem> Tasks { get; set; } = [];
     public ProjectLoop? Loop { get; set; }
@@ -233,6 +241,13 @@ public sealed class TaskItem
     /// next task. A null scope means the task is independent of every scope.
     /// </summary>
     public string? WorkScope { get; set; }
+
+    /// <summary>
+    /// The account that owns this task. It is backfilled together with its project to the
+    /// bootstrap admin; per-project permissions arrive in a later slice.
+    /// </summary>
+    public Guid? OwnerAccountId { get; set; }
+    public Account? OwnerAccount { get; set; }
 
     /// <summary>
     /// The autonomy session that created this task, when it came from an autonomy proposal. The

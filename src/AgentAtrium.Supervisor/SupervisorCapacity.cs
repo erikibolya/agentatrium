@@ -98,6 +98,38 @@ public sealed class RosterSupervisorCapacity(
 public sealed class HardwareAwareSupervisorCapacity(
     IDbContextFactory<AtriumDbContext> factory) : ISupervisorCapacity
 {
+    /// <summary>
+    /// The roster split per non-archived project, trimmed to the cluster's session room. The pool
+    /// sums the projects it schedules, so the per-project numbers must add up to no more than the
+    /// cluster total; the trim is proportional (largest remainder) and deterministic for equal
+    /// counts so two reads of the same roster report the same split.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<Guid, int>> GetProjectCapacitiesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        var projects = await db.Projects
+            .AsNoTracking()
+            .Where(project => project.ArchivedAt == null)
+            .Select(project => new
+            {
+                project.Id,
+                Count = project.Agents.Count(
+                    agent => agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+            })
+            .ToListAsync(cancellationToken);
+
+        var roster = projects.ToDictionary(row => row.Id, row => row.Count);
+        var clusterCapacity = await ReadClusterCapacityAsync(db, now, cancellationToken);
+        if (clusterCapacity is null)
+        {
+            return roster;
+        }
+
+        return TrimToClusterCapacity(roster, clusterCapacity.Value);
+    }
+
     public async Task<int> GetCapacityAsync(CancellationToken cancellationToken = default)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
@@ -111,6 +143,22 @@ public sealed class HardwareAwareSupervisorCapacity(
 
         roster = Math.Max(1, roster);
 
+        var clusterCapacity = await ReadClusterCapacityAsync(db, now, cancellationToken);
+        return clusterCapacity is null
+            ? roster
+            : (int)Math.Max(1, Math.Min(roster, clusterCapacity.Value));
+    }
+
+    /// <summary>
+    /// The summed effective session capacity of every online worker, or <c>null</c> when no worker
+    /// is online. A worker that has not reported hardware contributes the conservative default
+    /// instead of being dropped or treated as unbounded.
+    /// </summary>
+    private static async Task<long?> ReadClusterCapacityAsync(
+        AtriumDbContext db,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
         var onlineSince = now.AddSeconds(-WorkerTokens.OnlineSeconds);
         var workers = await db.Workers
             .AsNoTracking()
@@ -126,14 +174,73 @@ public sealed class HardwareAwareSupervisorCapacity(
 
         if (workers.Count == 0)
         {
-            return roster;
+            return null;
         }
 
-        var clusterCapacity = workers.Sum(worker =>
+        return workers.Sum(worker =>
             (long)WorkerHardwareCapacity.EffectiveOrDefault(
                 worker.EffectiveSessionCapacity,
                 worker.RecommendedSessionCapacity));
-        return (int)Math.Max(1, Math.Min(roster, clusterCapacity));
+    }
+
+    /// <summary>
+    /// Splits <paramref name="clusterCapacity"/> session slots across projects in proportion to
+    /// their rosters. When the roster fits, every project keeps all of its agents. The remainder is
+    /// handed to the largest fractional shares, with the project id as a stable tie-break.
+    /// </summary>
+    internal static IReadOnlyDictionary<Guid, int> TrimToClusterCapacity(
+        IReadOnlyDictionary<Guid, int> roster,
+        long clusterCapacity)
+    {
+        var total = roster.Values.Sum(count => (long)count);
+        if (total <= clusterCapacity)
+        {
+            return roster;
+        }
+
+        var budget = (int)Math.Clamp(clusterCapacity, 0, int.MaxValue);
+        var shares = roster
+            .Select(pair => new
+            {
+                pair.Key,
+                Count = pair.Value,
+                Quotient = total == 0 ? 0 : (int)((long)pair.Value * budget / total),
+                Remainder = total == 0 ? 0 : (long)pair.Value * budget % total
+            })
+            .ToList();
+
+        var allocated = shares.ToDictionary(share => share.Key, share => share.Quotient);
+        var leftover = budget - allocated.Values.Sum();
+        foreach (var share in shares
+            .OrderByDescending(share => share.Remainder)
+            .ThenBy(share => share.Key)
+            .Take(Math.Max(0, leftover)))
+        {
+            if (allocated[share.Key] < share.Count)
+            {
+                allocated[share.Key]++;
+            }
+        }
+
+        // Rounding can still leave a slot unassigned when the biggest remainder already owns its
+        // whole roster; hand out the rest one per project, largest roster first, and never more
+        // than the project actually has.
+        foreach (var share in shares
+            .OrderByDescending(share => share.Count)
+            .ThenBy(share => share.Key))
+        {
+            if (allocated.Values.Sum() >= budget)
+            {
+                break;
+            }
+
+            if (allocated[share.Key] < share.Count)
+            {
+                allocated[share.Key]++;
+            }
+        }
+
+        return allocated;
     }
 }
 

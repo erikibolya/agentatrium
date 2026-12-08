@@ -226,7 +226,7 @@ For a worker that runs on the same host as the server, leave the path mappings e
 - The worker token is created in `/workers`; it is shown once and stored only as a SHA-256 hash.
 - Worker endpoints require `Authorization: Bearer <token>`.
 - A revoked token is rejected immediately.
-- The registry API is an unauthenticated local/LAN surface until the M5 auth boundary, like the loop and review APIs. Do not expose it publicly before M5.
+- The registry API (`/api/workers`) follows the first-party cookie boundary; an anonymous call returns `401`. Worker-facing calls (`/api/worker/*`) keep their per-worker bearer token and return `401` without it.
 - The token identifies the machine, not a human. A worker can only report its own presence/repositories; it cannot create claims or read other workers.
 - Repositories are worker-local paths. The server stores them for display and future routing; the server never uses them as its own filesystem path.
 

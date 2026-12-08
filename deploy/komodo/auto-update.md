@@ -126,9 +126,18 @@ file, `appsettings.json` or the repository.
 3. Store the values for the manual run. Do not add them to the GitHub workflow:
 
    ```bash
+3. Store the values for the manual run. Do not add them to the GitHub workflow:
+
+   ```bash
    export KOMODO_AUTO_UPDATE_WEBHOOK_URL='<url>'
    export KOMODO_AUTO_UPDATE_WEBHOOK_SECRET='<secret>'
+   export ATRIUM_MAINTENANCE_URL='https://<atrium-host>'
+   export ATRIUM_MAINTENANCE_KEY='<same value as Maintenance__ApiKey>'
    ```
+
+   The maintenance API returns `401` without the deployment key, and
+   `atrium-maintenance.sh` fails closed before calling it when `ATRIUM_MAINTENANCE_KEY` is
+   missing.
 
 4. Run it through the gate (or with a drain already completed):
 

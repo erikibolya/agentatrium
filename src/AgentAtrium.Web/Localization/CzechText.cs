@@ -671,6 +671,7 @@ public sealed class CzechAutonomyText : AutonomyText
     public override string Active => "Aktivní";
     public override string PageTitle => "AgentAtrium — Zpráva autonomie";
     public override string ReportTitle => "Zpráva autonomie";
+    public override string SessionReview => "Revize relace";
     public override string BackToBoard => "Zpět na nástěnku";
     public override string ReadingSession => "Načítám uloženou relaci autonomie…";
     public override string NotFound => "Nenalezeno";

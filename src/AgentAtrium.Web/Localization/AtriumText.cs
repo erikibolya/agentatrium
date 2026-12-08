@@ -563,6 +563,7 @@ public class AutonomyText
     public virtual string Active => "Active";
     public virtual string PageTitle => "AgentAtrium — Autonomy report";
     public virtual string ReportTitle => "Autonomy report";
+    public virtual string SessionReview => "Session review";
     public virtual string BackToBoard => "Back to board";
     public virtual string ReadingSession => "Reading the persisted autonomy session…";
     public virtual string NotFound => "Not found";

@@ -131,6 +131,7 @@ case "$gate_enabled" in
       if ! ATRIUM_MAINTENANCE_URL="$maintenance_url" \
         ATRIUM_MAINTENANCE_TIMEOUT_SECONDS="${ATRIUM_MAINTENANCE_TIMEOUT_SECONDS:-300}" \
         ATRIUM_MAINTENANCE_ACTOR="${ATRIUM_MAINTENANCE_ACTOR:-ci-deploy}" \
+        ATRIUM_MAINTENANCE_KEY="${ATRIUM_MAINTENANCE_KEY:-}" \
         bash "$maintenance_script" drain; then
         echo "::error::Atrium drain was not ready; the Komodo deploy was aborted instead of restarting mid-run."
         exit 1
@@ -177,6 +178,7 @@ case "$http_status" in
       echo "Waiting for the new Atrium app to resume the loops paused for the deploy..."
       if ! ATRIUM_MAINTENANCE_URL="$maintenance_url" \
         ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS="${ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS:-180}" \
+        ATRIUM_MAINTENANCE_KEY="${ATRIUM_MAINTENANCE_KEY:-}" \
         bash "$maintenance_script" wait-resumed; then
         echo "::warning::The new Atrium process did not confirm the resume yet. Startup recovery should still resume the loops when it becomes healthy; check GET /api/maintenance/status. Do not start another deploy until it reports Resumed."
       fi

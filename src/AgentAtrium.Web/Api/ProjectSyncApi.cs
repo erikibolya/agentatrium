@@ -9,7 +9,8 @@ namespace AgentAtrium.Web.Api;
 /// Read-only checkout inspection and an explicit repair action for the shared project checkout.
 /// The review gate refuses a stale merge target on its own; this surface lets a human or the
 /// deployment watchdog see why and repair it (including replacing a stale auto-sync branch) before
-/// approving again. Local/LAN only until the M5 authentication boundary exists.
+/// approving again. Like every other human control surface it requires the first-party cookie;
+/// anonymous callers receive 401 (see <c>docs/AUTH.md</c>).
 /// </summary>
 public static class ProjectSyncApi
 {

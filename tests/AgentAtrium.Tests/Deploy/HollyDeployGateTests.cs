@@ -31,6 +31,7 @@ public sealed class HollyDeployGateTests
         foreach (var token in new[]
                  {
                      "ATRIUM_MAINTENANCE_URL",
+                     "ATRIUM_MAINTENANCE_KEY",
                      "ATRIUM_GATE_IMAGE",
                      "ATRIUM_GATE_DEPLOY_COMMAND",
                      "ATRIUM_GATE_STATE_FILE",

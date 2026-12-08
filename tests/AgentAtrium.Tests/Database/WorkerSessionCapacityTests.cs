@@ -236,6 +236,43 @@ public sealed class WorkerSessionCapacityTests(PostgresFixture fixture) : Databa
                 task.ProjectId == seed.Project.Id && task.Status == WorkItemStatus.Ready));
     }
 
+    [Fact]
+    public async Task ProjectCapacities_CapTheRosterWithTheClusterRoomAcrossProjects()
+    {
+        // Two projects share one worker with three session slots. The per-project breakdown the
+        // supervisor pool sums must add up to the cluster room, never to the whole roster.
+        var alpha = await SeedProjectAsync(agentCount: 4, workerCapacity: 3, namePrefix: "alpha");
+        var beta = await SeedProjectAsync(agentCount: 2, workerCapacity: 3, namePrefix: "beta");
+        // The second seeded worker represents a second machine, so the cluster has 6 slots here.
+        // Revoke it to keep the single three-slot worker as the only room.
+        await RevokeWorkerAsync(beta.WorkerId);
+
+        var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
+        var capacities = await provider.GetProjectCapacitiesAsync();
+
+        Assert.True(capacities.ContainsKey(alpha.Project.Id));
+        Assert.True(capacities.ContainsKey(beta.Project.Id));
+        Assert.Equal(3, capacities.Values.Sum());
+        Assert.InRange(capacities[alpha.Project.Id], 1, 4);
+        Assert.InRange(capacities[beta.Project.Id], 0, 2);
+        Assert.Equal(3, await provider.GetCapacityAsync());
+    }
+
+    [Fact]
+    public async Task ProjectCapacities_KeepTheWholeRosterWhenTheClusterHasRoom()
+    {
+        var alpha = await SeedProjectAsync(agentCount: 2, workerCapacity: 8, namePrefix: "roomy-alpha");
+        var beta = await SeedProjectAsync(agentCount: 1, workerCapacity: 8, namePrefix: "roomy-beta");
+
+        var provider = new HardwareAwareSupervisorCapacity(Database.CreateFactory());
+        var capacities = await provider.GetProjectCapacitiesAsync();
+
+        Assert.Equal(2, capacities[alpha.Project.Id]);
+        Assert.Equal(1, capacities[beta.Project.Id]);
+        // 2 + 1 agents fit in the 16-slot cluster; no project is trimmed.
+        Assert.Equal(3, await provider.GetCapacityAsync());
+    }
+
     private async Task<Seed> SeedProjectAsync(
         int agentCount,
         int? workerCapacity,

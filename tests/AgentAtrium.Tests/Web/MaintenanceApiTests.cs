@@ -201,6 +201,7 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
             {
                 EnvironmentName = "Development"
             });
+            builder.Configuration["Maintenance:ApiKey"] = "test-maintenance-key";
             builder.WebHost.UseUrls("http://127.0.0.1:0");
 
             var factory = database.CreateFactory();
@@ -246,6 +247,7 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
                 .Single();
 
             var client = new HttpClient { BaseAddress = new Uri(address) };
+            client.DefaultRequestHeaders.Add(MaintenanceApi.KeyHeader, "test-maintenance-key");
             return new MaintenanceApiHost(app, client);
         }
 

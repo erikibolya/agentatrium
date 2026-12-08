@@ -1,0 +1,21 @@
+@inherits LayoutComponentBase
+
+@* Authentication pages intentionally have no app navigation: an anonymous visitor can only reach
+   sign-in, registration and the static assets needed to render them. *@
+<div class="flex min-h-screen items-center justify-center bg-[#0b1120] px-4 py-10 text-[#e2e8f0] antialiased">
+    <div class="w-full max-w-md">
+        <a href="/login" data-testid="auth-brand" class="mb-6 flex items-center justify-center gap-3">
+            <div class="grid h-11 w-11 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
+            <div>
+                <p class="font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
+                <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">AI operations floor</p>
+            </div>
+        </a>
+
+        @Body
+
+        <p class="mt-6 text-center text-[10px] uppercase tracking-[0.18em] text-[#475569]">
+            First-party account · HttpOnly session cookie · anti-forgery protected
+        </p>
+    </div>
+</div>

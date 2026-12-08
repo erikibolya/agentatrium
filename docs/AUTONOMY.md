@@ -918,11 +918,11 @@ with the server key; it cannot override the target.
 
 ## 9. API surface
 
-All endpoints are under `/api/autonomy`, return JSON, use the app's existing error envelope and are
-unauthenticated local/LAN control surfaces until the M5 auth boundary, like `/api/loop` and
-`/api/runs/{id}/review`. They must not be exposed publicly before auth. Mutations require an
-explicit actor; the API always records `human` for these endpoints. An agent token, worker token or
-supervisor caller cannot call a decision endpoint.
+All endpoints are under `/api/autonomy`, return JSON, use the app's existing error envelope and
+follow the first-party cookie boundary like `/api/loop` and `/api/runs/{id}/review`: an anonymous
+API call returns `401`. See `docs/AUTH.md`. Mutations require an explicit actor; the API always
+records `human` for these endpoints. An agent token, worker token or supervisor caller cannot call
+a decision endpoint.
 
 ### 9.1 Endpoints
 
@@ -1381,8 +1381,8 @@ when at least one screenshot was read.
 
 ### 11.5 HTTP surface
 
-Both routes are on the existing local/LAN control surface; they have no authentication and must not
-be published publicly before the M5 auth boundary.
+Both routes follow the first-party cookie boundary; an anonymous API call returns `401`. See
+`docs/AUTH.md`.
 
 | Route | Result |
 |---|---|
@@ -1468,7 +1468,7 @@ later, optional fourth layer; the existing suite does not require a browser for 
 | **R-09** | Proposals only when the human queue is empty | `AutonomyProposalGateTests` — matrix of `Ready` (including backoff), `Running`, `Review`, `Blocked`, `Backlog`, autonomy-origin, mixed | `AutonomySessionPipelineTests` — human work → no proposal pass, `human_queue_not_empty`; empty → proposals; snapshot counts recorded | `AutonomySessionReportTests` — suppressed state with counts, no Approve buttons; “Proposals suppressed…” text |
 | **R-10** | Proposal creation, cap, approve/reject, task links (`AutonomySessionId`, `AutonomyProposalId`, `AutonomyScope`) | `AutonomyProposalParserTests` — 0/1/max/over-max, duplicate titles, invalid role/priority/length, malformed output; `AutonomyProposalServiceTests` — approve edits, reject feedback, idempotency, conflict | `AutonomyProposalStoreTests` — task + proposal state + decision in one transaction; unique task link; `TaskItem` links persisted; task claimable through the real queue; delegated children inherit the links | `AutonomySessionReportTests` — proposal card, approve dialog, error, link to the created task; board shows the new task |
 | **R-11** | `autonomy-report/v1` schema, determinism, ordering | `AutonomyReportServiceTests.SeededSession_ProducesTheExactSchemaAndPersistsIt` / `ContentHash_IgnoresGeneratedTimeAndChangesWithInputs` | `AutonomyReportServiceTests.WindowEndGeneration_IsIdempotentAndRegenerationCreatesNewVersions` / `OnDemandVersion_DoesNotSuppressTheWindowEndVersion` / `SessionWithOnlyTheDurableWindowEnd_IsReportedAtWindowEnd` — persisted versions, stable hash, ordering | `AutonomyReportApiTests` — persisted payload with 200/404/409 and regeneration |
-| **R-12** | API contract and typed errors | `AutonomyApiContractTests` — DTO validation, error mapping, actor rules, idempotency keys | `AutonomyApiTests` — CRUD, preview, enable/pause/resume/cancel, sessions, stop, report, proposals, 400/404/409, human-only, no auth (local/LAN) | `AutonomyPageRenderingTests` — handlers call the API; a failed save shows the exact error and re-reads the row |
+| **R-12** | API contract and typed errors | `AutonomyApiContractTests` — DTO validation, error mapping, actor rules, idempotency keys | `AutonomyApiTests` — CRUD, preview, enable/pause/resume/cancel, sessions, stop, report, proposals, 400/404/409, human-only, cookie boundary (401 anonymously) | `AutonomyPageRenderingTests` — handlers call the API; a failed save shows the exact error and re-reads the row |
 | **R-13** | UI surfaces, accessibility, no optimistic state, responsive layout | `AutonomyUiStateTests` — loading/double-click/no optimistic state; focus and aria helpers | `AutonomyPageTests` — navigation entry, empty state, schedule form, occurrence table, report, decision history, blocking banner | `AutonomyUiFlowTests` — create → preview → enable → stop → approve/reject through the renderer; rendered text/classes at 1024/1280/1440 |
 | **R-14** | Budgets: session cap, project/daily gates, zero, negative, decimal, overshoot, proposal spend in the hard stops | `AutonomyBudgetCalculatorTests` — min cap, equality, zero, negative, decimal, proposal cost, overshoot, missing limits | `AutonomySupervisorBudgetTests` — cap stops claims; project/daily gates include `ProposalSpendUsd`; spend from terminal runs; no cost double-count | `AutonomyScheduleFormTests` + `AutonomySessionReportTests` — cap validation and rendered spend/cap; `BudgetCap` reason |
 | **R-15** | Safety: never `main`, no merge/push, no bypassing review | `AutonomySafetyTests` — protected branch refusal, no merge method, prompt boundary, policy-violation mapping | `ReviewDecisionServiceTests` — autonomy-linked run cannot auto-merge; `WorktreeMergePruneTests` — `main`/`master` refused; push hook rejects | `AutonomySessionReportTests` — “Human review required” badge; no approve-by-system state; policy-violation message |

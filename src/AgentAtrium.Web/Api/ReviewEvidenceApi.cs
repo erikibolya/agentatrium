@@ -19,8 +19,8 @@ public sealed record ReviewEvidenceListResponse(
     IReadOnlyList<ReviewScreenshotResponse> Screenshots);
 
 /// <summary>
-/// The read-only visual evidence surface. It is local/LAN like the review API and must not be
-/// exposed publicly before the M5 auth boundary.
+/// The read-only visual evidence surface. It follows the review API's cookie boundary; an
+/// anonymous request returns 401.
 /// </summary>
 public static class ReviewEvidenceApi
 {

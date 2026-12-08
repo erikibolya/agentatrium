@@ -264,6 +264,7 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | The queue stops at a worker's effective session capacity, leaves the remaining task `Ready`, skips a full worker in favour of a free same-role agent, enforces the no-profile default, and concurrent claimants never exceed the cap | `WorkerSessionCapacityTests.TryClaim_StopsAtTheWorkersEffectiveCapacityAndLeavesTheRestReady` / `TryClaim_AnAgentOnAFreeWorkerCanStillRunWhenAnotherWorkerIsFull` / `TryClaim_UsesTheConservativeDefaultForAWorkerWithoutAHardwareProfile` / `TryClaim_ConcurrentClaimsNeverExceedTheWorkerCap` | ✅ |
 | A full worker makes the supervisor report `waiting for worker lane` and leave the task Ready across ticks without a createSession storm; the loop panel renders that status | `SupervisorLoopTests.ExecuteOnce_WithAReadyTaskOnAFullWorker_WaitsForTheWorkerLaneInsteadOfStartingASession` / `LoopPanelRenderingTests.RunningLoop_RendersTheWaitingForWorkerLaneStatus` | ✅ |
 | Two workers add capacity independently, a mixed fleet keeps an unprobed worker at the conservative default, the pool width is the roster capped by the sum, and a revoked worker stops contributing | `WorkerSessionCapacityTests.TryClaim_TwoWorkersAddCapacityIndependently` / `HardwareAwareCapacity_SumsIndependentWorkersAndCapsAtTheRoster` / `HardwareAwareCapacity_MixedFleetKeepsAnUnprobedWorkerAtTheConservativeDefault` / `HardwareAwareCapacity_FallsBackToTheRosterWhenNoWorkerIsOnline` | ✅ |
+| The hardware-aware pool also reports the roster per project, trimmed proportionally so the projects it schedules add up to the cluster's session room; with room to spare every project keeps its whole roster | `WorkerSessionCapacityTests.ProjectCapacities_CapTheRosterWithTheClusterRoomAcrossProjects` / `ProjectCapacities_KeepTheWholeRosterWhenTheClusterHasRoom` | ✅ |
 | A temporary boost is reduced to the worker's remaining session capacity across every project sharing it and is refused when the worker is already full | `TemporaryBoostServiceTests.Start_ReducesTheBoostToTheWorkersRemainingSessionCapacity` / `Start_CountsAgentsFromEveryProjectThatSharesTheWorker` / `Start_RefusesABoostWhenTheWorkerIsAlreadyFull` | ✅ |
 | A capacity-capped roster does not shrink the reserved reviewer lane; the reviewer keeps its configured consumers | `WorkerRuntimeLivenessTests.A_HardwareCapacityCappedRoster_DoesNotShrinkTheReservedReviewerLane` | ✅ |
 | Reviewer sessions keep a reserved worker lane: the router marks create-session and every later session command, a reviewer command runs while the only run slot is blocked, and an active run plus a completed run needing review both get sessions without the reviewer timing out | `WorkerOpenCodeRouterTests.ReviewSession_IsMarkedForTheReservedReviewerLane` / `WorkerRuntimeLivenessTests.ReviewerCommand_GetsASlotWhileEveryRunLaneSlotIsBusy` / `WorkerRuntimeLivenessTests.WorkerCommandLanes_ReserveReviewerCommandsForTheirOwnLane` / `ReviewGateTests.ActiveRunAndReviewerSession_BothGetSessionsWhenTheOnlyRunLaneIsBusy` | ✅ |
@@ -1278,6 +1279,14 @@ self-tests keep the workflow, the gate, the manual trigger and the runbooks alig
 claim, timeout, pause-without-claim, gate rollback on a failed drain write and new-process resume
 paths.
 
+The maintenance API is a machine surface with its own deployment key: every request needs
+`X-Atrium-Maintenance-Key` matching `Maintenance__ApiKey`, and with no configured key every request
+is `401`. `deploy/komodo/atrium-maintenance.sh` sends the key and stops with an explicit error when
+`ATRIUM_MAINTENANCE_URL` is set but `ATRIUM_MAINTENANCE_KEY` is missing, so the gate fails closed
+before it can drain. `MaintenanceDeployGateTests` keeps the fail-closed missing-key path and the key
+header on the real HTTP call from drifting, and the Holly gate runbook documents the key in the
+gate environment file.
+
 The generated CSS and JS are committed so a clean checkout runs without Node. CI only verifies that the built files exist and are non-empty; it does not diff them against the committed files.
 
 ## 6. Feature → test inventory
@@ -1362,7 +1371,7 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Review merge safety | A merge timeout/cancellation or a move of the source branch after the tip check | Non-cancellable merge/abort, clean checkout and no `MERGE_HEAD`; the verified commit SHA is merged; typed timeout/merge failure keeps the task in Review |
 | Review prune retry | A prune failed after a successful merge | Decision payload shows `worktreePruned=false`/`pruneError`; Retry prune (panel) or repeated approve retries with `CancellationToken.None`, emits `review.pruned` and keeps one decision row |
 | Review UI interaction | Approve/Reject/failed merge/pending/prune failure on the panel | Click-equivalent handlers persist the rows, a fresh render shows the decision/no controls, a failed merge shows the typed error and keeps the controls, pending hides them, prune failure shows Retry prune; the history Review column badge renders |
-| Review HTTP | GET/POST review endpoints | Persisted review/decision response, 404 unknown run, 409 invalid/stale/conflict/merge, 400 invalid decision, no auth (local/LAN only) |
+| Review HTTP | GET/POST review endpoints | Persisted review/decision response, 404 unknown run, 409 invalid/stale/conflict/merge, 400 invalid decision, cookie boundary (anonymous request redirects on a page and returns 401 on `/api`) |
 | Review UI | Board Review card, run detail and history, shared left project panel | Reviewer verdict, summary, findings (`file:line`, severity), verify/commit, human decision and merge/prune evidence; Approve/Reject/feedback controls only when decidable; no optimistic success and no invented state |
 | Verify command runner | Supervisor verify step | Runner returns exit code, streams, timeout and truncation; the executor runs the command line in the run worktree and persists the result |
 | Worktree isolation | Supervisor creates and retains a run worktree | `atrium/<task>` at `{WorktreeRoot}/<task>` from `origin/<default>` or the local default; the default `.atrium` root stays self-ignoring, so the main checkout remains clean; `CreateAsync` refuses an unrelated branch/path with git stderr; `EnsureWithResultAsync` finds registered worktrees (including an old root), prunes stale registrations, never adopts the main checkout or a foreign repository, adopts a checkout, recreates a kept branch or creates a new one and reports which happened; a clean task worktree left on another branch is switched back to the task branch instead of failing the retry, while a dirty one is kept for a human (`GitWorktreeServiceTests.Ensure_RepairsACleanWorktreeLeftOnAnotherBranch` / `Ensure_KeepsADirtyWorktreeOnAnotherBranchForAHuman`); a linked project path compares common dirs; the worktree is retained after success for the reviewer and the human decision; the approve path prunes it only after a successful merge |
@@ -1410,6 +1419,63 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Remediation chat stop, new and honest states | Close a conversation, start a new one, open a task without a run and let the session expire | Stop interrupts the session, records a notice and closes the row; New closes the old conversation and seeds a fresh one on the same task, which stays Blocked; a missing run renders an honest no-run state; a 404 session is reported as `session_expired`, clears the session id and the next send creates a fresh seeded session (`RemediationChatServiceTests.Stop_ClosesTheConversationAndNewStartsAFreshOneWithoutLosingTheTask`, `RemediationChatServiceTests.MissingRun_IsHonestAndAnExpiredSessionIsReportedThenReplaced`) |
 | Remediation chat authorization | Ask for a task in another project, for a project the viewer cannot see, and as a member/admin | A task from another project is NotFound with no chat; a viewer without the project is Forbidden with no chat; a granted member and the admin read the conversation (`RemediationChatServiceTests.Authorization_OtherProjectIsNotFoundAndAViewerWithoutTheProjectIsForbidden`) |
 | Remediation chat dialog | Open the retry dialog, open the chat, send, use the answer as retry guidance and confirm | The rendered panel shows the seeded context, read-only notice and message author/time; it exposes no edit, shell, task or retry control; the agreed agent answer fills the dialog guidance and the Retry receives it. While a send is in flight the panel renders `Waiting`, disables Send and shows the lane hint, then returns to Ready; Stop closes and New replaces the conversation, and a forbidden lookup renders the error without a conversation (`RemediationChatRenderingTests`) |
+
+## 7. Authentication and session foundation
+
+The real HTTP host is exercised with `Microsoft.AspNetCore.Mvc.Testing` in
+`AuthWebTests` and `CircuitAuthTests`. The test factory (`AtriumWebFactory`) keeps the
+migration/seed and bootstrap hosted services, points the host at the collection database and removes
+the supervisor, OpenCode and autonomy workers. The HTTP tests do not call component methods
+directly: they GET the rendered page, extract the real `__RequestVerificationToken` field, POST the
+form and use the cookie container. `CircuitAuthTests` also resolves the real scoped
+`AuthenticationStateProvider` to prove that a rotated stamp revokes the circuit's cached state, not
+only the cookie.
+
+| Feature | Test | Status |
+|---|---|---|
+| Anonymous pages redirect and anonymous APIs return 401 | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` | ✅ |
+| Every app route, including `/office/` and trailing-slash variants, redirects an anonymous client | `AuthWebTests.AnonymousRequests_ToEveryAppRouteIncludingTrailingSlash_AreRedirected` | ✅ |
+| Every `/api` and `/auth` endpoint is cookie-protected except the auth forms, health and the two machine surfaces that verify their own credential | `AuthWebTests.EveryApiEndpoint_IsCookieProtectedExceptTheAuthFormsAndMachineSurfaces` | ✅ |
+| The checkout inspection/repair API (`/api/projects/{id}/checkout`, `/sync`) rejects an anonymous caller with 401 | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` | ✅ |
+| Office and framework static files still load anonymously without a directory prefix rule | `AuthWebTests.AnonymousRequests_CanStillLoadOfficeAndFrameworkAssets` | ✅ |
+| Every page endpoint requires authorization; only `/login` and `/register` are anonymous | `AuthWebTests.EveryPageEndpoint_RequiresAuthorizationExceptTheTwoAuthPages` | ✅ |
+| The allowlist denies `/office/` and other page paths and allows only asset files | `AtriumAuthPathsTests.Allowlist_AllowsOnlyAuthHealthMachineRoutesAndStaticFiles` | ✅ |
+| A path ending in a static extension is anonymous only for GET/HEAD; POST/PUT/PATCH/DELETE still hit the cookie gate | `AtriumAuthPathsTests.StaticAssetExtension_DoesNotAdmitStateChangingMethods`, `AtriumAuthPathsTests.StaticAssetExtension_AllowsHead`, `AtriumAuthPathsTests.AuthAndMachinePrefixes_KeepTheirVerbs` and `AuthWebTests.AnonymousRequests_WithAStateChangingMethod_AreNotAdmittedByAStaticExtension` | ✅ |
+| The allowlist method is required; a missing/null method fails closed instead of acting as GET | `AtriumAuthPathsTests.MissingMethod_FailsClosedForStaticExtensions` | ✅ |
+| Registration renders, posts the real form and stores a user with a password hash | `AuthWebTests.Register_ThroughTheRealForm_HashesPasswordCreatesUserAndLogoutClearsTheCookie` | ✅ |
+| Registration signs the new account in and stamps `LastLoginAt`, so `/account` shows the recorded sign-in instead of the never-signed-in placeholder | `AuthWebTests.Register_ThroughTheRealForm_HashesPasswordCreatesUserAndLogoutClearsTheCookie` | ✅ |
+| A submitted `role=Admin` field is ignored; open registration stays `User` | `AuthWebTests.Registration_IgnoresASubmittedRoleAndCreatesANormalUser` | ✅ |
+| The expired-session login page explains why sign-in is required | `AuthWebTests.ExpiredLoginPage_ExplainsTheExpiredSession` | ✅ |
+| Duplicate email uses the generic validation path and weak passwords create no account | `AuthWebTests.DuplicateEmailAndWeakPassword_AreRejectedWithoutCreatingAnAccount` | ✅ |
+| Remember-me sets a persistent cookie; safe local return URLs only | `AuthWebTests.Login_HonoursRememberMeAndOnlyRedirectsToLocalReturnUrls` | ✅ |
+| The session cookie is HttpOnly, SameSite=Lax, Path=/ and session-scoped without remember-me | `AuthWebTests.Login_CookieIsHttpOnlySameSiteLaxAndSessionScopedByDefault` | ✅ |
+| Auth forms reject a request without an antiforgery token | `AuthWebTests.AuthForms_RequireAForgeryToken` | ✅ |
+| Auth form endpoints enforce the documented 20-per-minute fixed window; the 21st POST returns `429` (not a status-code-page redirect) and sets no cookie | `AuthWebTests.AuthForms_AreRateLimitedAfterTheDocumentedFixedWindow` | ✅ |
+| Password change rotates the stamp and signs out every other browser | `AuthWebTests.PasswordChange_SignsOutEveryOtherSessionAndRotatesTheStamp` | ✅ |
+| A rotated stamp terminates an already-open circuit's cached authentication state | `CircuitAuthTests.RotatedSecurityStamp_TerminatesAnOpenCircuitState` | ✅ |
+| The real sign-out-everywhere form terminates a live circuit and the HTTP cookie together | `CircuitAuthTests.SignOutEverywhereEndpoint_TerminatesTheLiveCircuitAndKeepsHttpRevocation` | ✅ |
+| Registration hashes the password and starts as `User` | `AccountManagerTests.Register_HashesPasswordAndCreatesANormalUser` | ✅ |
+| Duplicate normalized email and weak passwords are rejected | `AccountManagerTests.Register_RejectsDuplicateNormalizedEmailAndWeakPasswords` | ✅ |
+| Five failures persist a lockout and block the correct password | `AccountManagerTests.Authenticate_LocksTheAccountAfterRepeatedFailures` | ✅ |
+| Unknown email and wrong password return the same status | `AccountManagerTests.Authenticate_ReturnsTheSameStatusForAnUnknownEmailAndAWrongPassword` | ✅ |
+| Password change replaces the old password and rotates the stamp | `AccountManagerTests.ChangePassword_RotatesTheStampAndReplacesTheOldPassword` | ✅ |
+| Sign-out-everywhere rotates the stamp | `AccountManagerTests.RotateSecurityStamp_InvalidatesEveryExistingCookieStamp` | ✅ |
+| First boot creates one Admin and assigns existing project/task ownership | `AdminBootstrapTests.Bootstrap_CreatesExactlyOneAdminAndAssignsExistingProjectAndTask` | ✅ |
+| Bootstrap cannot create a second Admin; open registration stays `User` | `AdminBootstrapTests.Bootstrap_CannotCreateASecondAdminAndOpenRegistrationStaysAUser` | ✅ |
+| Recovery promotes/resets an existing account without creating another | `AdminBootstrapTests.Recovery_PromotesAnExistingAccountAndRotatesItsCredentialsWithoutCreatingAnother` | ✅ |
+| Disabled bootstrap leaves the account table empty | `AdminBootstrapTests.DisabledBootstrap_LeavesTheAccountTableEmpty` | ✅ |
+| Bootstrap fails startup instead of booting without an administrator when the database is unreachable | `AdminBootstrapTests.Bootstrap_StopsStartupWhenTheDatabaseIsUnavailable` | ✅ |
+| Account migration preserves old project/task rows and bootstrap assigns ownership | `AccountMigrationTests.AccountMigration_PreservesExistingProjectsAndTasksAndBootstrapAssignsOwnership` | ✅ |
+| The EF model still matches the latest merged migration snapshot, including the auth, localization, worker-hardware and remediation-chat changes, so the combined migration chain cannot drift | `AccountMigrationTests.Model_MatchesTheLatestMigrationSnapshot` | ✅ |
+| Machine maintenance surface returns 401 without its deployment key | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` and `MaintenanceApiTests` | ✅ |
+| The MCP machine surface returns its own 401 instead of a login redirect and accepts its bearer token without the app cookie | `AuthWebTests.McpMachineSurface_Returns401InsteadOfALoginRedirect_AndAcceptsItsOwnToken` | ✅ |
+| An MCP path that overlaps an app or framework route is rejected at startup | `AtriumMcpAuthTests.McpPathOverAnAppRoute_IsRejectedAtStartup` | ✅ |
+| Every real page route derived from the `@page` directives, including `/office-preview` and the board root, is reserved and rejected as the MCP path | `AtriumMcpAuthTests.McpPathOverEveryRealPageRoute_IsRejectedAtStartup` | ✅ |
+
+See `docs/AUTH.md` for the password policy, cookie settings, bootstrap/recovery runbook and the
+anonymous allowlist.
+
+## 8. Localization and generated assets
 
 The test assembly pins `CultureInfo.CurrentUICulture` to English in `TestCulture` (a module initializer), so a host whose OS or `DOTNET_CLI_UI_LANGUAGE` is Czech still gets deterministic English assertions. Localization tests set and restore the culture explicitly.
 

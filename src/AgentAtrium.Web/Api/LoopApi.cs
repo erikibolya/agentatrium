@@ -5,8 +5,8 @@ using AgentAtrium.Web.Services;
 namespace AgentAtrium.Web.Api;
 
 /// <summary>
-/// HTTP surface for the board's loop controls. There is no authentication in M2: the endpoints
-/// are intended for a local/LAN control surface only and must not be exposed publicly.
+/// HTTP surface for the board's loop controls. The HTTP gate protects every route here with the
+/// first-party cookie; an anonymous call returns 401 before the handler runs.
 /// </summary>
 public static class LoopApi
 {

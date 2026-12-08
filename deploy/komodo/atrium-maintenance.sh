@@ -26,6 +26,8 @@
 #   ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS wait for the new app, default 180
 #   ATRIUM_MAINTENANCE_POLL_SECONDS           status poll interval, default 5
 #   ATRIUM_MAINTENANCE_ACTOR                  actor recorded on the drain, default ci-deploy
+#   ATRIUM_MAINTENANCE_KEY                    deployment key sent in X-Atrium-Maintenance-Key
+#                                             (must match Maintenance:ApiKey in the app)
 #
 # Exit codes: 0 success, 2 unreachable/unconfigured, 3 drain denied/timed out.
 # The caller must fail closed: no restart unless this script exits 0.
@@ -140,6 +142,9 @@ request() {
   local args=()
   if [ -n "$body" ]; then
     args+=(--data-binary "$body")
+  fi
+  if [ -n "${ATRIUM_MAINTENANCE_KEY:-}" ]; then
+    args+=(--header "X-Atrium-Maintenance-Key: ${ATRIUM_MAINTENANCE_KEY}")
   fi
   code="$(curl \
     --silent --show-error \
@@ -457,6 +462,21 @@ case "$enabled" in
   false|FALSE|0|no|off)
     echo "Atrium maintenance gate is disabled (ATRIUM_MAINTENANCE_ENABLED=$enabled)."
     exit 0
+    ;;
+esac
+
+# The app returns 401 for every maintenance request without its key. Fail here with an actionable
+# message instead of letting the drain look like a network/auth mystery. Still fail closed: no
+# image is published without a matching key.
+case "${1:-}" in
+  drain|wait-resumed|abort|resume|finish|status)
+    # A missing URL is reported by base_url() with the URL message; only insist on the key once
+    # there is an endpoint to call.
+    if [ -n "${ATRIUM_MAINTENANCE_URL:-}" ] && [ -z "${ATRIUM_MAINTENANCE_KEY:-}" ]; then
+      echo "::error::ATRIUM_MAINTENANCE_KEY is not set; the maintenance API returns 401 without the deployment key." >&2
+      echo "::error::Set the GitHub secret ATRIUM_MAINTENANCE_KEY to the same value as the app's Maintenance__ApiKey. See docs/AUTH.md section 6." >&2
+      exit 2
+    fi
     ;;
 esac
 

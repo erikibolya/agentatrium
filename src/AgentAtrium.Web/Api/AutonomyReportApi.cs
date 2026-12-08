@@ -25,9 +25,8 @@ public sealed record AutonomyReportResponse(
 public sealed record AutonomyReportErrorResponse(string Error, string Message);
 
 /// <summary>
-/// The autonomy report surface. Like the loop and review APIs it is a local/LAN control surface:
-/// there is no authentication yet, so these routes must not be published publicly before the M5
-/// auth boundary.
+/// The autonomy report surface. Like the loop and review APIs it is protected by the first-party
+/// cookie gate; an anonymous call returns 401 before the handler runs.
 /// </summary>
 public static class AutonomyReportApi
 {
