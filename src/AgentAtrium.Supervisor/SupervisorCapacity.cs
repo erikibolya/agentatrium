@@ -29,9 +29,13 @@ public sealed class RosterSupervisorCapacity(
     public async Task<int> GetCapacityAsync(CancellationToken cancellationToken = default)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var now = DateTimeOffset.UtcNow;
         var count = await db.Agents
             .AsNoTracking()
-            .CountAsync(agent => agent.Project.ArchivedAt == null, cancellationToken);
+            .CountAsync(
+                agent => agent.Project.ArchivedAt == null
+                    && (agent.TemporaryUntil == null || agent.TemporaryUntil > now),
+                cancellationToken);
 
         return Math.Max(1, count);
     }
@@ -57,9 +61,11 @@ public static class ProjectRoleCapacity
         Guid projectId,
         CancellationToken cancellationToken = default)
     {
+        var activeAt = DateTimeOffset.UtcNow;
         var agents = await db.Agents
             .AsNoTracking()
-            .Where(agent => agent.ProjectId == projectId)
+            .Where(agent => agent.ProjectId == projectId
+                && (agent.TemporaryUntil == null || agent.TemporaryUntil > activeAt))
             .Select(agent => new { agent.Id, Role = agent.Role.Name })
             .ToListAsync(cancellationToken);
 

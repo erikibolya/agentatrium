@@ -3,6 +3,7 @@
 @using Microsoft.Extensions.DependencyInjection
 @using AgentAtrium.Core.OpenCode
 @using AgentAtrium.Web.Models
+@using AgentAtrium.Web.Services
 @inject IDashboardService Dashboard
 @inject IRunQueryService RunQuery
 @inject ITaskService Tasks
@@ -80,6 +81,7 @@ else
                               SelectedAgentId="_selectedAgentId"
                               OnSelectAgent="SelectAgentFromPanel"
                               OnHire="OpenHireAsync"
+                              OnBoost="OpenBoostAsync"
                               LiveState="@LiveState"
                               LiveText="@LiveText"
                               LiveTitle="@LiveTitle" />
@@ -578,6 +580,21 @@ else
             </div>
         }
 
+        @if (_showBoost && _boostSettings is not null)
+        {
+            <TemporaryBoostDialog ProjectName="@Snapshot.ProjectName"
+                                 Roles="_boostSettings.Roles"
+                                 Busy="@_boostBusy"
+                                 Error="@_boostError"
+                                 OnStart="StartBoostAsync"
+                                 OnClose="CloseBoostAsync" />
+        }
+
+        @if (_boostMessage is not null)
+        {
+            <p data-testid="boost-success" role="status" class="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-amber-300/35 bg-[#111827]/95 px-4 py-2 text-[12px] text-amber-100 shadow-2xl">@_boostMessage</p>
+        }
+
         @if (_hireMessage is not null)
         {
             <p data-testid="hire-success" role="status" class="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-lime-300/35 bg-[#111827]/95 px-4 py-2 text-[12px] text-lime-100 shadow-2xl">@_hireMessage</p>
@@ -631,6 +648,11 @@ else
     private bool _showSearch;
     private TaskSearchDialog? _searchDialog;
     private bool _showHire;
+    private bool _showBoost;
+    private bool _boostBusy;
+    private ProjectSettingsView? _boostSettings;
+    private string? _boostError;
+    private string? _boostMessage;
     private bool _hireLoading;
     private bool _hireBusy;
     private ProjectSettingsView? _hireSettings;
@@ -1337,6 +1359,82 @@ else
         _hireLoading = false;
         _hireError = null;
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Opens the short-lived externalist boost. It re-reads the project settings so the role list
+    /// and current roster are never stale.
+    /// </summary>
+    public async Task OpenBoostAsync()
+    {
+        _boostError = null;
+        _boostMessage = null;
+        _showBoost = true;
+        _boostBusy = false;
+        StateHasChanged();
+
+        try
+        {
+            var settings = Services.GetService<ProjectSettingsService>()
+                ?? throw new InvalidOperationException("Project settings are not registered.");
+            _boostSettings = Snapshot.ProjectId is { } projectId
+                ? await settings.GetAsync(projectId)
+                : await settings.GetAsync();
+        }
+        catch (Exception)
+        {
+            _boostError = "The roles could not be read.";
+            _boostSettings = null;
+        }
+        finally
+        {
+            StateHasChanged();
+        }
+    }
+
+    public Task CloseBoostAsync()
+    {
+        _showBoost = false;
+        _boostSettings = null;
+        _boostError = null;
+        return Task.CompletedTask;
+    }
+
+    public async Task StartBoostAsync(TemporaryBoostInput input)
+    {
+        if (_boostBusy || Snapshot.ProjectId is not { } projectId)
+        {
+            return;
+        }
+
+        _boostBusy = true;
+        _boostError = null;
+        StateHasChanged();
+
+        try
+        {
+            var service = Services.GetService<TemporaryBoostService>()
+                ?? throw new InvalidOperationException("Temporary boost is not registered.");
+            var result = await service.StartAsync(projectId, input.RoleId, input.Count, input.Minutes);
+            if (!result.Succeeded)
+            {
+                _boostError = result.Error;
+                return;
+            }
+
+            _showBoost = false;
+            _boostMessage = $"{result.Count} temporary externalist(s) started until {result.Until:HH:mm}.";
+            await RefreshAsync();
+        }
+        catch (Exception)
+        {
+            _boostError = "The temporary boost could not be started.";
+        }
+        finally
+        {
+            _boostBusy = false;
+            StateHasChanged();
+        }
     }
 
     /// <summary>

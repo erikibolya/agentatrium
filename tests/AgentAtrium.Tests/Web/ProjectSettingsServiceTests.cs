@@ -585,6 +585,12 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
             ReviewerRoleName = "Reviewer"
         }));
         services.AddSingleton<ProjectSettingsService>();
+        services.AddSingleton(new MetricsSettingsStore(factory, TimeProvider.System));
+        services.AddSingleton<AgentAtrium.Web.Services.IMetricsService>(provider =>
+            new MetricsService(
+                factory,
+                provider.GetRequiredService<MetricsSettingsStore>(),
+                TimeProvider.System));
         services.AddSingleton(ProjectLifecycleTestSupport.CreateService(factory, TimeProvider.System));
         services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(directory ?? new EmptyProjectDirectory());
         services.AddSingleton<AgentAtrium.Web.Services.IProjectLifecycleService>(new UnavailableLifecycleService());

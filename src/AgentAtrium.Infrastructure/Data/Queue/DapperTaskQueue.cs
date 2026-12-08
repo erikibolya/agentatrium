@@ -108,6 +108,7 @@ public sealed class DapperTaskQueue(
             JOIN "Agents" AS a
               ON a."ProjectId" = t."ProjectId"
              AND a."RoleId" = t."RoleId"
+             AND (a."TemporaryUntil" IS NULL OR a."TemporaryUntil" > @now)
             WHERE t."ProjectId" = @projectId
               AND t."AvailableAt" <= @now
               AND {ClaimablePredicateSql}
