@@ -134,6 +134,14 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
 
             entity.HasIndex(x => new { x.ProjectId, x.Status, x.Priority });
 
+            // The metrics page filters tasks by project and by their created/completed time. The
+            // completed index is partial because most rows are not finished yet.
+            entity.HasIndex(x => new { x.ProjectId, x.CreatedAt })
+                .HasDatabaseName("ix_tasks_project_created");
+            entity.HasIndex(x => new { x.ProjectId, x.CompletedAt })
+                .HasDatabaseName("ix_tasks_project_completed")
+                .HasFilter("\"CompletedAt\" IS NOT NULL");
+
             entity.HasOne(x => x.Project)
                 .WithMany(x => x.Tasks)
                 .HasForeignKey(x => x.ProjectId)
@@ -230,6 +238,10 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasIndex(x => x.OpenCodeSessionId);
             entity.HasIndex(x => x.WorkerId);
 
+            // Utilization and cost trends read runs by their start/end window.
+            entity.HasIndex(x => new { x.StartedAt, x.EndedAt })
+                .HasDatabaseName("ix_runs_started_ended");
+
             entity.HasOne(x => x.Task)
                 .WithMany(x => x.Runs)
                 .HasForeignKey(x => x.TaskId)
@@ -266,6 +278,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.PayloadJson).HasColumnType("jsonb");
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
             entity.HasIndex(x => new { x.RunId, x.Status });
+            entity.HasIndex(x => new { x.Kind, x.CreatedAt })
+                .HasDatabaseName("ix_approvals_kind_created");
 
             entity.HasOne(x => x.Run)
                 .WithMany(x => x.Approvals)
