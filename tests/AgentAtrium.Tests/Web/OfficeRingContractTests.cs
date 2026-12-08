@@ -1,5 +1,4 @@
 using AgentAtrium.Core.Domain;
-using AgentAtrium.Web.Components.Dashboard;
 using AgentAtrium.Web.Components.Office;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
@@ -73,11 +72,9 @@ public sealed class OfficeRingContractTests
     }
 
     [Fact]
-    public async Task RingLegend_RendersEveryStateAndTheLimeSelection()
+    public async Task RingLegendDialog_RendersEveryStateAndTheLimeSelection()
     {
-        var snapshot = OfficeTestSupport.CreateSnapshot();
         var services = new ServiceCollection();
-        OfficeTestSupport.AddLoopServices(services);
         services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
 
         await using var provider = services.BuildServiceProvider();
@@ -85,30 +82,27 @@ public sealed class OfficeRingContractTests
 
         var html = await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            var output = await renderer.RenderComponentAsync<ProjectPanel>(
-                ParameterView.FromDictionary(new Dictionary<string, object?>
-                {
-                    ["Snapshot"] = snapshot,
-                    ["ProjectId"] = snapshot.ProjectId,
-                    ["SelectedAgentId"] = snapshot.Agents[0].Id,
-                    ["LiveState"] = "live",
-                    ["LiveText"] = "Live"
-                }));
+            var output = await renderer.RenderComponentAsync<OfficeRingLegendDialog>(
+                ParameterView.FromDictionary(new Dictionary<string, object?>()));
             return output.ToHtmlString();
         });
 
-        Assert.Contains("data-testid=\"project-panel-rings\"", html);
-        Assert.Contains(">Status rings<", html);
-        Assert.Contains("The chip label is the state; the ring is a glance aid. The lime ring means selected.", html);
+        var text = System.Net.WebUtility.HtmlDecode(html);
+        Assert.Contains("data-testid=\"ring-legend-dialog\"", html);
+        Assert.Contains(">Status rings<", text);
+        Assert.Contains("The chip label is the state; the ring is a glance aid. The lime ring means selected.", text);
 
         foreach (var ring in OfficeDisplay.RingLegends)
         {
             Assert.Contains($"data-ring-state=\"{ring.State}\"", html);
-            Assert.Contains(ring.Label, html);
+            Assert.Contains(ring.Label, text);
             Assert.Contains(ring.Color, html);
+            Assert.Contains(ring.Glyph, text);
+            Assert.Contains(ring.Description, text);
         }
 
         Assert.Contains("data-ring-state=\"selection\"", html);
-        Assert.Contains(">Selected<", html);
+        Assert.Contains(">Selected<", text);
+        Assert.Contains(OfficeDisplay.SelectionRingDescription, text);
     }
 }
