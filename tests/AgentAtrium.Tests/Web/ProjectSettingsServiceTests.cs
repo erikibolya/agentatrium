@@ -394,25 +394,8 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
     public async Task SettingsPage_RendersThePersistedProjectAndSavesThroughTheRealFormMethod()
     {
         var seed = await SeedAsync();
-        var factory = Database.CreateFactory();
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
-        services.AddSingleton<TimeProvider>(TimeProvider.System);
-        services.AddSingleton(new SupervisorSignal(TimeProvider.System));
-        services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
-        services.AddSingleton<IOptions<SupervisorOptions>>(Options.Create(new SupervisorOptions
-        {
-            ReviewerRoleName = "Reviewer"
-        }));
-        services.AddSingleton<ProjectSettingsService>();
-        services.AddSingleton(ProjectLifecycleTestSupport.CreateService(factory, TimeProvider.System));
-        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
-        services.AddSingleton<AgentAtrium.Web.Services.IProjectLifecycleService>(new UnavailableLifecycleService());
-        services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(new FakeJSRuntime());
-        services.AddSingleton<NavigationManager>(new StubNavigationManager());
 
-        await using var provider = services.BuildServiceProvider();
+        await using var provider = CreateSettingsPageProvider();
         await using var renderer = new ComponentTestRenderer(provider);
         var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
         {
@@ -440,6 +423,69 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         var project = await db.Projects.AsNoTracking().SingleAsync(row => row.Id == seed.Graph.Project.Id);
         Assert.Equal("UI-renamed project", project.Name);
         Assert.Equal(ReviewMode.Autonomous, project.ReviewMode);
+    }
+
+    [Fact]
+    public async Task SettingsPage_RendersCzechChromeAndKeepsTheTestIds()
+    {
+        var seed = await SeedAsync();
+        await using var provider = CreateSettingsPageProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            ["ProjectId"] = seed.Graph.Project.Id
+        });
+
+        var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+        var previousUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        string html;
+        try
+        {
+            var czech = System.Globalization.CultureInfo.GetCultureInfo("cs");
+            System.Globalization.CultureInfo.CurrentCulture = czech;
+            System.Globalization.CultureInfo.CurrentUICulture = czech;
+
+            var component = await renderer.RenderAsync<ProjectSettings>(parameters);
+            html = renderer.GetHtml(component.ComponentId);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previousCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = previousUiCulture;
+        }
+
+        // The page copy is Czech; the automation hooks keep their English data-testid names.
+        Assert.Contains("Nastavení projektu", html);
+        Assert.Contains("Uložit projekt", html);
+        Assert.Contains("Knihovna rolí", html);
+        Assert.Contains("data-testid=\"project-settings-page\"", html);
+        Assert.Contains("data-testid=\"settings-project-name\"", html);
+        Assert.Contains("data-testid=\"settings-save-project\"", html);
+        Assert.Contains("data-testid=\"settings-agent\"", html);
+        Assert.DoesNotContain("Project settings", html);
+        Assert.DoesNotContain("Save project", html);
+    }
+
+    private ServiceProvider CreateSettingsPageProvider()
+    {
+        var factory = Database.CreateFactory();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
+        services.AddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddSingleton(new SupervisorSignal(TimeProvider.System));
+        services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+        services.AddSingleton<IOptions<SupervisorOptions>>(Options.Create(new SupervisorOptions
+        {
+            ReviewerRoleName = "Reviewer"
+        }));
+        services.AddSingleton<ProjectSettingsService>();
+        services.AddSingleton(ProjectLifecycleTestSupport.CreateService(factory, TimeProvider.System));
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectLifecycleService>(new UnavailableLifecycleService());
+        services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(new FakeJSRuntime());
+        services.AddSingleton<NavigationManager>(new StubNavigationManager());
+        return services.BuildServiceProvider();
     }
 
     private ProjectSettingsService CreateService() =>

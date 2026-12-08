@@ -414,8 +414,15 @@ public sealed class TaskPromptRendererTests
         Assert.Contains("## Output language", prompt);
         Assert.Contains("in Czech (čeština)", prompt);
         Assert.Contains("task title", prompt);
+        Assert.Contains("description", prompt);
+        Assert.Contains("acceptance criteria", prompt);
         Assert.Contains("run summary", prompt);
+        Assert.Contains("Write code, identifiers, log lines, commands and file paths unchanged.", prompt);
         Assert.DoesNotContain("in English.", prompt);
+        // The directive never touches the structured task contract around it.
+        Assert.Contains("## Task", prompt);
+        Assert.Contains("## Acceptance criteria", prompt);
+        Assert.Contains("## Verify command", prompt);
     }
 
     [Fact]

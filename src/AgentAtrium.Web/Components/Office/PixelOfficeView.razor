@@ -52,7 +52,7 @@
                         <span data-desk-task>@(desk.Task ?? UiText.Office.NoCurrentTask)</span>
                         @if (desk.Idle is { } idle)
                         {
-                            <span data-desk-idle>@string.Join(", ", idle.Slots.Select(slot => slot.Label))</span>
+                            <span data-desk-idle>@string.Join(", ", idle.Slots.Select(IdleLabel))</span>
                         }
                         <button type="button"
                                 data-desk-select
@@ -81,7 +81,11 @@
             <p data-testid="office-meeting-decoration"
                data-decoration="true"
                class="sr-only">
-                @UiText.Office.MeetingRoomLabel room: @UiText.Office.MeetingRoomNote
+                @string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.Office.MeetingRoomLegend,
+                    UiText.Office.MeetingRoomLabel,
+                    UiText.Office.MeetingRoomNote)
             </p>
             <p data-testid="office-approval-announcer"
                aria-live="polite"
@@ -259,6 +263,22 @@
         desk.Idle is null
             ? string.Empty
             : string.Join(",", desk.Idle.Slots.Select(slot => slot.Id));
+
+    /// <summary>
+    /// The accessible roster shows a full sentence per idle activity, so the label follows the
+    /// selected UI language. The canvas keeps its own short labels through the payload's
+    /// <c>idle_*</c> keys; <see cref="OfficeFloor.LabelFor"/> stays the English fallback.
+    /// </summary>
+    private static string IdleLabel(OfficeIdleSlot slot) => slot.Activity switch
+    {
+        OfficeIdleActivity.Coffee => UiText.Office.IdleCoffee,
+        OfficeIdleActivity.LoungeNewspaper => UiText.Office.IdleLounge,
+        OfficeIdleActivity.Fridge => UiText.Office.IdleFridge,
+        OfficeIdleActivity.TableTennis => UiText.Office.IdleTableTennis,
+        OfficeIdleActivity.WaterCooler => UiText.Office.IdleWaterCooler,
+        OfficeIdleActivity.WindowGaze => UiText.Office.IdleWindow,
+        _ => slot.Label
+    };
 
     protected override void OnParametersSet()
     {

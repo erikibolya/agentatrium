@@ -171,6 +171,7 @@ public sealed class CzechBoardText : BoardText
     public override string NoPerTaskCap => "Bez limitu na úkol";
     public override string BudgetHint => "Prázdné pole nechá úkol bez limitu; 0 znamená žádné výdaje.";
     public override string GoalPlanningHint => "Cíl dostane vlastní plánovací běh; každý podúkol získá worktree, recenzenta a merge.";
+    public override string GoalAcceptanceCriteria => "Plán orchestrátora pokrývá požadavek a vytváří jeden nebo více proveditelných úkolů.";
     public override string SendToAria => "Poslat Arii";
     public override string PreparingRecruitingDesk => "Připravuji náborový stůl…";
     public override string RecruitingDeskCouldNotOpen => "Náborový stůl se nepodařilo otevřít.";
@@ -610,6 +611,7 @@ public sealed class CzechOfficeText : OfficeText
     public override string Selected => "Vybráno";
     public override string MeetingRoomLabel => "SCHŮZKA";
     public override string MeetingRoomNote => "Dekorace. Zasedací místnost — pouze dekorace. AgentAtrium schůzky neplánuje ani nezaznamenává.";
+    public override string MeetingRoomLegend => "{0} — místnost: {1}";
     public override string Lounge => "ODPOČINEK";
     public override string Kitchen => "KUCHYŇKA";
     public override string Rec => "RELAX";
@@ -618,6 +620,12 @@ public sealed class CzechOfficeText : OfficeText
     public override string WaterCooler => "VODA";
     public override string Window => "OKNO";
     public override string TableTennis => "STOLNÍ TENIS";
+    public override string IdleCoffee => "Káva v kuchyni";
+    public override string IdleLounge => "Noviny v odpočívárně";
+    public override string IdleFridge => "Návštěva lednice";
+    public override string IdleTableTennis => "Stolní tenis";
+    public override string IdleWaterCooler => "Přestávka u vody";
+    public override string IdleWindow => "Pohled z okna";
     public override string PreviewTitle => "AgentAtrium — Pixelová kancelář";
     public override string OpeningFloor => "Otevírám patro";
     public override string BackToBoard => "Zpět na nástěnku";

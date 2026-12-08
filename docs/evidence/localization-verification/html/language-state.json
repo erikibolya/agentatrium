@@ -1,0 +1,36 @@
+{
+  "captured": "2026-12-08, Chrome via the browser automation relay, http://127.0.0.1:5051/",
+  "afterClickEn": {
+    "lang": "en",
+    "cookie": "oc_locale=cs; atrium-lang=en",
+    "nav": ["Board", "Office", "Runs", "Workers"],
+    "languageSwitcher": [
+      { "id": "language-en", "ariaCurrent": "true" },
+      { "id": "language-cs", "ariaCurrent": null }
+    ]
+  },
+  "afterEnReload": {
+    "lang": "en",
+    "cookie": "oc_locale=cs; atrium-lang=en"
+  },
+  "afterClickCs": {
+    "lang": "cs",
+    "cookie": "oc_locale=cs; atrium-lang=cs",
+    "nav": ["Nástěnka", "Kancelář", "Běhy", "Workeři"],
+    "languageSwitcher": [
+      { "id": "language-en", "ariaCurrent": null },
+      { "id": "language-cs", "ariaCurrent": "true" }
+    ]
+  },
+  "afterCsReload": {
+    "lang": "cs",
+    "cookie": "oc_locale=cs; atrium-lang=cs"
+  },
+  "projectSwitcher": {
+    "labelText": "PROJEKT",
+    "ariaLabelCs": "Projekt",
+    "ariaLabelEn": "Project",
+    "dataTestId": "project-switcher",
+    "options": ["AgentAtrium", "Czech browser check"]
+  }
+}

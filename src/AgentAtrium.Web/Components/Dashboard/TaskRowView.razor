@@ -44,7 +44,7 @@
                 {
                     <span data-testid="task-stop-badge"
                           data-stop-reason="@stopReason"
-                          title="@(Task.StopDetail ?? UiText.Task.PersistedStopReason)"
+                          title="@UiText.Task.PersistedStopReason"
                           class="inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] @StopTone">@StopLabel</span>
                 }
             </span>
@@ -82,12 +82,13 @@
             @if (Task.Status == WorkItemStatus.Blocked)
             {
                 <span data-testid="task-stop-reason"
-                      title="@(Task.StopDetail ?? StopReasonDisplay.Label(Task.StopReason))"
+                      data-stop-detail="@Task.StopDetail"
+                      title="@StopReasonDisplay.Label(Task.StopReason)"
                       class="mt-1 flex min-w-0 items-center gap-1.5 font-mono text-[9px] text-[#fca5a5]">
                     <span class="shrink-0 rounded-full border border-[#f87171]/25 bg-[#f87171]/10 px-1.5 py-0.5 uppercase tracking-[0.08em]">
                         @StopReasonDisplay.Label(Task.StopReason)
                     </span>
-                    <span class="truncate">@RunDisplay.Text(Task.StopDetail)</span>
+                    <span class="truncate">@UiText.Task.BlockedForReason</span>
                 </span>
             }
         </span>

@@ -79,6 +79,69 @@ public sealed class TaskIntakeServiceTests(PostgresFixture fixture) : DatabaseTe
     }
 
     [Fact]
+    public async Task CreateAsync_InCzech_PersistsTheCzechGoalAcceptanceCriteria()
+    {
+        Guid projectId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = TestData.NewProject("intake-czech-" + Guid.NewGuid().ToString("N"));
+            var role = new Role
+            {
+                Name = "Orchestrator",
+                AgentName = "build",
+                Model = "fake/fake-model",
+                SystemPrompt = "Decompose goals.",
+                PermissionsJson = "{}"
+            };
+            db.AddRange(project, role, new AgentInstance
+            {
+                Project = project,
+                Role = role,
+                DisplayName = "Aria",
+                Initials = "AR",
+                Color = "#38bdf8",
+                DeskIndex = 0
+            });
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+        }
+
+        var service = new TaskIntakeService(
+            Database.CreateFactory(),
+            new WorkerCommandService(Database.CreateFactory(), TimeProvider.System),
+            TimeProvider.System);
+
+        var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+        var previousUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        IntakeResult result;
+        try
+        {
+            var czech = System.Globalization.CultureInfo.GetCultureInfo("cs");
+            System.Globalization.CultureInfo.CurrentCulture = czech;
+            System.Globalization.CultureInfo.CurrentUICulture = czech;
+
+            result = await service.CreateAsync(
+                projectId,
+                "Přidej filtr podle priority",
+                []);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previousCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = previousUiCulture;
+        }
+
+        Assert.True(result.Succeeded, result.Error);
+
+        await using var verify = Database.CreateDbContext();
+        var goal = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == result.TaskId);
+        Assert.Equal("Přidej filtr podle priority", goal.Title);
+        Assert.Equal(
+            "Plán orchestrátora pokrývá požadavek a vytváří jeden nebo více proveditelných úkolů.",
+            goal.AcceptanceCriteria);
+    }
+
+    [Fact]
     public async Task CreateAsync_WithoutAnOrchestratorAgent_IsRejected()
     {
         Guid projectId;

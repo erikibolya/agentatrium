@@ -209,6 +209,7 @@ public class BoardText
     public virtual string NoPerTaskCap => "No per-task cap";
     public virtual string BudgetHint => "Blank leaves the task uncapped; 0 means no spend.";
     public virtual string GoalPlanningHint => "The goal gets its own planning run; every child task gets a worktree, reviewer and merge.";
+    public virtual string GoalAcceptanceCriteria => "The orchestrator plan covers the request and creates one or more executable tasks.";
     public virtual string SendToAria => "Send to Aria";
     public virtual string PreparingRecruitingDesk => "Preparing the recruiting desk…";
     public virtual string RecruitingDeskCouldNotOpen => "The recruiting desk could not open.";
@@ -649,6 +650,7 @@ public class OfficeText
     public virtual string Selected => "Selected";
     public virtual string MeetingRoomLabel => "MEETING";
     public virtual string MeetingRoomNote => "Decoration. Meeting room — decoration only. AgentAtrium does not schedule or record meetings.";
+    public virtual string MeetingRoomLegend => "{0} room: {1}";
     public virtual string Lounge => "LOUNGE";
     public virtual string Kitchen => "KITCHEN";
     public virtual string Rec => "REC";
@@ -657,6 +659,12 @@ public class OfficeText
     public virtual string WaterCooler => "WATER COOLER";
     public virtual string Window => "WINDOW";
     public virtual string TableTennis => "TABLE TENNIS";
+    public virtual string IdleCoffee => "Coffee in the kitchen";
+    public virtual string IdleLounge => "Newspaper in the lounge";
+    public virtual string IdleFridge => "Raiding the fridge";
+    public virtual string IdleTableTennis => "Table tennis";
+    public virtual string IdleWaterCooler => "Water cooler break";
+    public virtual string IdleWindow => "Watching the street";
     public virtual string PreviewTitle => "AgentAtrium — Pixel office";
     public virtual string OpeningFloor => "Opening the floor";
     public virtual string BackToBoard => "Back to board";

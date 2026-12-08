@@ -51,6 +51,14 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
         Assert.Contains(">Hotové</span>", czech);
         Assert.DoesNotContain(">Board</a>", czech);
 
+        // Localization changes visible text only: every automation hook keeps its English name.
+        Assert.Contains("data-testid=\"app-nav\"", czech);
+        Assert.Contains("data-testid=\"nav-board\"", czech);
+        Assert.Contains("data-testid=\"language-switcher\"", czech);
+        Assert.Contains("data-testid=\"new-task-button\"", czech);
+        Assert.Contains("data-testid=\"task-row\"", czech);
+        Assert.DoesNotContain("data-testid=\"nastenka\"", czech);
+
         var english = WebUtility.HtmlDecode(await RenderPageAsync(typeof(Home), directory, [], "en"));
         Assert.Contains(">Board</a>", english);
         Assert.Contains("Search", english);
@@ -161,6 +169,48 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
             Assert.Contains(">Běhy</a>", czech);
             Assert.Contains("aria-current=\"true\"", czech);
             Assert.DoesNotContain(">Board</a>", czech);
+        }
+
+        // 4. Switching back to English through the same header link and middleware persists the
+        // choice just like the forward switch; the round trip is not a one-way door.
+        using (CultureScope.Use("en"))
+        {
+            var back = new DefaultHttpContext
+            {
+                RequestServices = storeProvider,
+                Request =
+                {
+                    Scheme = "http",
+                    Host = new HostString("localhost"),
+                    Path = "/runs",
+                    QueryString = new QueryString("?filter=review&lang=en")
+                }
+            };
+            back.Response.Body = new MemoryStream();
+
+            await pipeline(back);
+
+            Assert.Equal(StatusCodes.Status302Found, back.Response.StatusCode);
+            Assert.Equal("/runs?filter=review", back.Response.Headers.Location.ToString());
+            Assert.Contains("atrium-lang=en", back.Response.Headers.SetCookie.ToString());
+            Assert.Equal("en", await store.GetLanguageAsync());
+
+            await using var db = Database.CreateDbContext();
+            var row = await db.LanguageSettings.SingleAsync(
+                setting => setting.Id == LanguageSetting.SingletonId);
+            Assert.Equal("en", row.Language);
+
+            // The same cookie now reloads the English document and chrome.
+            var englishReload = new DefaultHttpContext();
+            englishReload.Request.Headers.Cookie = "atrium-lang=en";
+            var englishChoice = await new AtriumRequestCultureProvider()
+                .DetermineProviderCultureResult(englishReload);
+            var englishLanguage = Assert.Single(englishChoice!.Cultures).Value;
+            Assert.Equal("en", AtriumCulture.HtmlLanguageCode);
+            var english = WebUtility.HtmlDecode(
+                await RenderPageAsync(typeof(Home), directory, [], englishLanguage));
+            Assert.Contains(">Board</a>", english);
+            Assert.DoesNotContain(">Nástěnka</a>", english);
         }
     }
 

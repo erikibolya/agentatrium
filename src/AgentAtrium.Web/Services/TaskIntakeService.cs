@@ -172,8 +172,7 @@ public sealed class TaskIntakeService(
             RoleId = orchestratorRoleId.Value,
             Title = title,
             Description = description,
-            AcceptanceCriteria =
-                "The orchestrator plan covers the request and creates one or more executable tasks.",
+            AcceptanceCriteria = UiText.Board.GoalAcceptanceCriteria,
             Status = WorkItemStatus.Ready,
             Priority = 2,
             Attempts = 0,

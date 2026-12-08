@@ -1,8 +1,9 @@
 using AgentAtrium.Core.Reviews;
+using Xunit.Abstractions;
 
 namespace AgentAtrium.Tests.Reviews;
 
-public sealed class ReviewPromptRendererTests
+public sealed class ReviewPromptRendererTests(ITestOutputHelper output)
 {
     [Fact]
     public void Render_IncludesTaskEvidenceSchemaAndReadOnlyConstraint()
@@ -72,10 +73,15 @@ public sealed class ReviewPromptRendererTests
     public void Render_CzechOutputLanguage_CarriesTheCzechDirective()
     {
         var prompt = ReviewPromptRenderer.Render(Input() with { OutputLanguage = "cs" });
+        output.WriteLine(prompt);
 
         Assert.Contains("## Output language", prompt);
         Assert.Contains("in Czech (čeština)", prompt);
         Assert.Contains("review summary", prompt);
+        Assert.Contains("findings", prompt);
+        Assert.Contains("task title", prompt);
+        Assert.Contains("Write code, identifiers, log lines, commands and file paths unchanged.", prompt);
+        Assert.Contains("## Verdict", prompt);
     }
 
     [Fact]

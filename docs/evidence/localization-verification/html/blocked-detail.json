@@ -1,0 +1,13 @@
+{
+  "captured": "2026-12-08, Chrome via the browser automation relay",
+  "selector": "[data-testid=needs-attention-detail]",
+  "czech": {
+    "visibleText": "Úkol je blokován z uloženého důvodu.",
+    "dataStopDetail": "Attempt 3 of 3 ended Failed (OpenCodeFailed); the task is blocked and needs a human. OpenCode could not create a session: OpenCode create session failed with HTTP 401 (Unauthorized). Response body: {\"_tag\":\"UnauthorizedError\",\"message\":\"Authentication required\"}"
+  },
+  "english": {
+    "visibleText": "This task is blocked for the persisted reason.",
+    "dataStopDetail": "Attempt 3 of 3 ended Failed (OpenCodeFailed); the task is blocked and needs a human. OpenCode could not create a session: OpenCode create session failed with HTTP 401 (Unauthorized). Response body: {\"_tag\":\"UnauthorizedError\",\"message\":\"Authentication required\"}"
+  },
+  "note": "The persisted supervisor diagnostic stays on the element as data-stop-detail; the visible copy follows the catalog so the board never renders an English sentence in the Czech UI."
+}

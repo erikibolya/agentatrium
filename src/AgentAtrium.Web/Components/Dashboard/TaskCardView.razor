@@ -25,11 +25,15 @@
             {
                 <span data-testid="task-stop-badge"
                       data-stop-reason="@stopReason"
-                      title="@StopDetail"
+                      title="@UiText.Task.PersistedStopReason"
                       class="mt-1.5 inline-flex max-w-full items-center gap-1 truncate rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] @StopTone">@StopLabel</span>
                 @if (!string.IsNullOrWhiteSpace(Task.StopDetail))
                 {
-                    <p data-testid="task-stop-detail" class="mt-1 break-words text-[11px] leading-4 text-[#fca5a5]">@Task.StopDetail</p>
+                    @* Diagnostic prose stays on the element for the run page and automation; the
+                       visible explanation is the catalog copy in the selected language. *@
+                    <p data-testid="task-stop-detail"
+                       data-stop-detail="@Task.StopDetail"
+                       class="mt-1 break-words text-[11px] leading-4 text-[#fca5a5]">@UiText.Task.BlockedForReason</p>
                 }
             }
         </div>
@@ -115,8 +119,6 @@
     private string CardClass => Selected
         ? "border-[#38bdf8]/55 bg-[#38bdf8]/[0.08] shadow-[0_0_0_1px_rgba(56,189,248,0.16)]"
         : "border-[#334155] bg-[#172033] hover:border-[#475569] hover:bg-[#1e293b]";
-
-    private string StopDetail => Task.StopDetail ?? UiText.Task.BlockedForReason;
 
     private string StopLabel => Task.StopReason switch
     {

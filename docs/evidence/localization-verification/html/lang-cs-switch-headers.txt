@@ -1,0 +1,7 @@
+HTTP/1.1 302 Found
+Content-Length: 0
+Date: Tue, 08 Dec 2026 03:32:23 GMT
+Server: Kestrel
+Location: /
+Set-Cookie: atrium-lang=cs; max-age=31536000; path=/; samesite=lax
+

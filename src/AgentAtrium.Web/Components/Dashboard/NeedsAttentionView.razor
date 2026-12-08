@@ -34,8 +34,12 @@
                     </p>
                     @if (!string.IsNullOrWhiteSpace(task.StopDetail))
                     {
+                        @* The persisted stop detail is diagnostic prose from the supervisor. Keep it
+                           on the element for automation and the run page; the visible copy is catalog
+                           Czech/English so the board never leaks an English sentence. *@
                         <p data-testid="needs-attention-detail"
-                           class="mt-1 line-clamp-2 break-words text-[12px] leading-5 text-[#e2e8f0]">@task.StopDetail</p>
+                           data-stop-detail="@task.StopDetail"
+                           class="mt-1 line-clamp-2 break-words text-[12px] leading-5 text-[#e2e8f0]">@UiText.Task.BlockedForReason</p>
                     }
                 </div>
                 <button type="button"
