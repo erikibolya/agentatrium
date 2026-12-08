@@ -120,6 +120,11 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         await host.ClickAsync("temporary-boost-start");
         await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-stop\"", StringComparison.Ordinal));
 
+        // With a single boost the control stays the singular "Stop now" and there is no
+        // multi-boost scope warning; the aggregate-only wording must not leak into this case.
+        Assert.Contains("Stop now", host.Html);
+        Assert.DoesNotContain("One Stop action ends all", host.Html);
+
         await host.ClickAsync("temporary-boost-stop");
         await host.WaitForAsync(html => html.Contains("Stopped 2 temporary externalist", StringComparison.Ordinal));
 
@@ -164,6 +169,7 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         Assert.Contains("4 temporary externalist(s) active", html);
         Assert.Contains("2 active boosts", html);
         Assert.Contains("One Stop action ends all 2 active boosts.", html);
+        Assert.Contains("Stop all", html);
 
         await host.ClickAsync("temporary-boost-stop");
         await host.WaitForAsync(html => html.Contains("Stopped 4 temporary externalist", StringComparison.Ordinal));
