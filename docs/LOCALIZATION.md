@@ -318,9 +318,14 @@ human action. The new table is `LanguageSettings` only; roster capacity stays th
 mechanism and no supervisor settings row returns.
 
 The `ILanguageSettingsStore` interface lives in Core
-(`src/AgentAtrium.Core/Localization/ILanguageSettingsStore.cs`) so the supervisor can depend on it
-without an Infrastructure reference. `src/AgentAtrium.Infrastructure/Data/LanguageSettingsStore.cs`
-implements it and provides:
+(`src/AgentAtrium.Core/Localization/ILanguageSettingsStore.cs`) because the selected language is a
+Core-level domain concern: `AppLanguage`, the `LanguageSettings` entity and the prompt renderers that
+consume the language all live in Core, and Web and Supervisor resolve the same abstraction. Core is
+the right home on its merits, not as a compile-time workaround: `AgentAtrium.Supervisor` already
+references `AgentAtrium.Infrastructure` (for `IDbContextFactory<AtriumDbContext>` and the store
+implementations). Keeping the contract beside the domain type also keeps `AgentAtrium.Core` free of
+infrastructure types, so no consumer depends on the concrete store class.
+`src/AgentAtrium.Infrastructure/Data/LanguageSettingsStore.cs` implements it and provides:
 
 - `Task<AppLanguage?> GetAsync(CancellationToken cancellationToken = default)`: reads row `Id = 1`;
   returns `null` when no row exists. The check constraints make an invalid stored value impossible,
