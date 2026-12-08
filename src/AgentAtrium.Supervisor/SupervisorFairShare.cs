@@ -21,6 +21,14 @@ public sealed record SupervisorProjectShare(
     /// as served. An ineligible project is never waiting; its in-flight run is simply draining.
     /// </summary>
     public bool Waiting => Eligible && Active < Math.Max(1, Slots);
+
+    /// <summary>
+    /// True when an eligible project is still finishing more pipelines than its current share (for
+    /// example it held every slot while it was the only ready project and a second project has just
+    /// become ready). The policy never starts another run for it until it drains back to its share;
+    /// the next freed slot goes to the project that is waiting.
+    /// </summary>
+    public bool OverShare => Eligible && Active > Slots;
 }
 
 /// <summary>
@@ -45,6 +53,11 @@ public sealed record SupervisorProjectShare(
 /// <item>A project that is no longer eligible but still has a pipeline in flight keeps that slot
 /// deducted from the capacity offered to the eligible projects. Otherwise the oldest ready project
 /// could take every remaining free slot while a newer ready project waited behind a draining run.
+/// </item>
+/// <item>A project that filled the pool before another project became ready can still hold more
+/// pipelines than its current share (<see cref="SupervisorProjectShare.OverShare"/>). Those runs
+/// are never killed and the project starts nothing new; the next freed slot is offered to the
+/// waiting project, so the monopoly drains away instead of renewing itself.
 /// </item>
 /// </list>
 /// <para>

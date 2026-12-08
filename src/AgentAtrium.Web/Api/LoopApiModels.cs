@@ -109,7 +109,14 @@ public sealed record LoopProjectShareResponse(
     int Active,
     bool Waiting,
     bool Eligible = true,
-    string? ProjectName = null);
+    string? ProjectName = null)
+{
+    /// <summary>
+    /// True when the project is still finishing more runs than its current share. It cannot start
+    /// another one; the next freed slot belongs to the project waiting behind it.
+    /// </summary>
+    public bool OverShare => Eligible && Active > Slots;
+}
 
 public sealed record LoopErrorResponse(string Error, string? Message);
 

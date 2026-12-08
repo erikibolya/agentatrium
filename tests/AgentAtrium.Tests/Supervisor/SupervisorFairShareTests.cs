@@ -159,6 +159,28 @@ public sealed class SupervisorFairShareTests
     }
 
     [Fact]
+    public void ChooseNext_WhenOneProjectAlreadyHoldsEverySlot_ReleasesTheNextFreedSlotToTheWaitingProject()
+    {
+        // The voice-pilot regression: the oldest project had filled both slots before the second
+        // project became ready. The policy cannot kill an in-flight run, but it must not let the
+        // monopolist take the slot back when one run ends; the waiting project receives it.
+        var inFlight = new Dictionary<Guid, int> { [Oldest] = 2 };
+
+        Assert.Null(SupervisorFairShare.ChooseNext([Oldest, Newest], inFlight, capacity: 2));
+
+        var overShare = SupervisorFairShare
+            .Allocate([Oldest, Newest], capacity: 2, inFlight)
+            .Select(share => share with { Active = inFlight.GetValueOrDefault(share.ProjectId) })
+            .ToArray();
+        Assert.Equal(1, overShare.Single(share => share.ProjectId == Oldest).Slots);
+        Assert.True(overShare.Single(share => share.ProjectId == Oldest).OverShare);
+        Assert.False(overShare.Single(share => share.ProjectId == Newest).OverShare);
+
+        inFlight[Oldest] = 1;
+        Assert.Equal(Newest, SupervisorFairShare.ChooseNext([Oldest, Newest], inFlight, capacity: 2));
+    }
+
+    [Fact]
     public void ChooseNext_WhenThePoolIsFull_ReturnsNull()
     {
         var next = SupervisorFairShare.ChooseNext(

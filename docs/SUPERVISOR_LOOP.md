@@ -99,16 +99,20 @@ The pool width is the persisted roster, not a setting:
   starts at the oldest project and advances on every completed pipeline, so a project that waited
   in one decision receives the guaranteed or spare slot in the next one instead of staying at zero
   forever; the same order and offset always produce the same shares, so the policy is deterministic
-  rather than random. A project may therefore never take every slot while another eligible project
-  waits, even when a paused project's long run occupies part of the pool. With more projects than
-  slots the first projects in rotation order receive the slots, and a project with zero slots is
-  reported as waiting; a lone project receives the whole capacity. A project that returns `NoWork`
-  or `Idle` (paused/stopped) is excluded for the rest of the pass and its share is released to the
-  remaining projects; a `RanTask` completion clears the exclusions because it may release a
-  dependency or the next same-scope task. When the draining project's run ends, its reserved slot
-  joins the next allocation. The policy is a pure function of the ordered project ids, the
-  in-flight counts, the capacity and the rotation offset, so it is deterministic and covered by
-  `SupervisorFairShareTests`.
+  rather than random. A scheduling decision therefore never hands every free slot to one project
+  while another eligible project waits, even when a paused project's long run occupies part of the
+  pool. With more projects than slots the first projects in rotation order receive the slots, and a
+  project with zero slots is reported as waiting; a lone project receives the whole capacity. A
+  project that already holds
+  more runs than its current share (it was alone and filled the pool before another project became
+  ready) is **over share**: it finishes those runs but starts nothing new, and the next freed slot
+  goes to the waiting project, so the monopoly drains instead of renewing itself. A project that
+  returns `NoWork` or `Idle` (paused/stopped) is excluded for the rest of the pass and its share is
+  released to the remaining projects; a `RanTask` completion clears the exclusions because it may
+  release a dependency or the next same-scope task. When the draining project's run ends, its
+  reserved slot joins the next allocation. The policy is a pure function of the ordered project
+  ids, the in-flight counts, the capacity and the rotation offset, so it is deterministic and
+  covered by `SupervisorFairShareTests`.
 - A capacity change (a hire raises the roster total) is re-read while the pool is busy on
   `SupervisorWorker.CapacityRefreshInterval` (1 s). The next scheduling decision allocates the new
   slot to the waiting project; runs already in flight are not cancelled or restarted. Pausing or
@@ -122,8 +126,10 @@ The pool width is the persisted roster, not a setting:
   that want a pipeline they do not hold, including a ready project that received zero slots
   because there are more ready projects than free slots. The loop panel renders the same plan under
   **Pool shares**, with the project names resolved in one query by `LoopControlService`, so a human
-  can see which project holds a slot, which one is `waiting · no slot` and which one is `draining`
-  after a pause/stop. The plan is the last scheduling decision, not a durable reservation.
+  can see which project holds a slot, which one is `waiting · no slot`, which one is still finishing
+  runs `over share` from a wider moment (and therefore starts nothing new) and which one is
+  `draining` after a pause/stop. The plan is the last scheduling decision, not a durable
+  reservation.
 - The queue enforces the stricter per-role and per-agent limit atomically. A role with N agents can
   run N tasks of that role concurrently, each claimed task reserves one idle agent
   (`TaskItems.ClaimedAgentId`), and an agent never holds two active runs (queue predicate plus

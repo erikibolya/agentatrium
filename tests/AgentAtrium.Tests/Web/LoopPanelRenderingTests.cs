@@ -481,6 +481,64 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task RunningLoop_RendersAProjectFinishingAboveItsShareAndTheWaitingProject()
+    {
+        // The voice-pilot regression as the board shows it: the older project still holds both
+        // pipelines from a wider moment, while this project has ready work and no slot. The plan
+        // is built by the real allocator, so the over-share row is a state the policy can produce;
+        // the label tells the human that the monopolist starts nothing new and this project gets
+        // the next free slot.
+        var graph = await SeedLoopAsync(LoopStatus.Running, readyTasks: 1);
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var monopolistName = $"voice-pilot-{suffix}";
+        Guid monopolistId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var monopolist = new Project
+            {
+                Name = monopolistName,
+                RepoPath = "/tmp/agentatrium-tests",
+                DefaultBranch = "dev",
+                CreatedAt = Now.AddMinutes(-5)
+            };
+            db.Projects.Add(monopolist);
+            await db.SaveChangesAsync();
+            monopolistId = monopolist.Id;
+        }
+
+        var eligible = new[] { monopolistId, graph.Project.Id };
+        var inFlight = new Dictionary<Guid, int>
+        {
+            [monopolistId] = 2,
+            [graph.Project.Id] = 0
+        };
+        var plan = SupervisorFairShare
+            .Allocate(eligible, capacity: 2, inFlightByProject: inFlight)
+            .Select(share => share with { Active = inFlight.GetValueOrDefault(share.ProjectId) })
+            .ToArray();
+
+        Assert.Equal(1, plan.Single(share => share.ProjectId == monopolistId).Slots);
+        Assert.True(plan.Single(share => share.ProjectId == monopolistId).OverShare);
+        Assert.True(plan.Single(share => share.ProjectId == graph.Project.Id).Waiting);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        state.MarkAlive("worker-1");
+        state.SetCapacity(2);
+        state.SetProjectLoads(plan);
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id, state, time);
+
+        Assert.Contains("data-over-share=\"true\"", host.Html);
+        Assert.Contains("over share · 2/1", host.Html);
+        Assert.Contains("waiting · 0/1", host.Html);
+        Assert.Contains("starts nothing new until those runs end", host.Html);
+        Assert.Contains(monopolistName, host.Html);
+    }
+
+    [Fact]
     public async Task MissingProject_RendersNoLoopControlsAndSaysWhy()
     {
         await using var host = await LoopPanelHost.StartAsync(Database, projectId: null);

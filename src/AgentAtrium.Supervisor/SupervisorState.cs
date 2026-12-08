@@ -238,8 +238,9 @@ public sealed record SupervisorSnapshot(
     /// <summary>
     /// The builder-share plan from the last scheduling decision. Empty for a snapshot built
     /// without pool evidence; an eligible project here with <c>Active &lt; Slots</c> (including a
-    /// zero-slot project behind the capacity) is waiting for a slot. An ineligible project with an
-    /// <c>Active</c> run shows a slot that is still draining.
+    /// zero-slot project behind the capacity) is waiting for a slot, an eligible project with
+    /// <c>Active &gt; Slots</c> is over share and starts nothing new, and an ineligible project
+    /// with an <c>Active</c> run shows a slot that is still draining.
     /// </summary>
     public IReadOnlyList<SupervisorProjectShare> Loads => ProjectLoads ?? [];
 

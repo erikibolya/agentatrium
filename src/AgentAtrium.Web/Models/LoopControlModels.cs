@@ -74,7 +74,15 @@ public sealed record ProjectShareView(
     int Active,
     bool Waiting,
     bool Eligible,
-    bool IsCurrentProject);
+    bool IsCurrentProject)
+{
+    /// <summary>
+    /// True when the project is still finishing more runs than its current share, so it cannot
+    /// start another run until it drains back to the share. The panel names this state instead of
+    /// showing it as if the project were simply at its share.
+    /// </summary>
+    public bool OverShare => Eligible && Active > Slots;
+}
 
 public sealed record LoopActiveTask(
     Guid TaskId,

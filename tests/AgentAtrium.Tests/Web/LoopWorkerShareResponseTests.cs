@@ -79,6 +79,53 @@ public sealed class LoopWorkerShareResponseTests
     }
 
     [Fact]
+    public void From_FlagsAProjectFinishingAboveItsCurrentShare()
+    {
+        var snapshot = new SupervisorSnapshot(
+            true,
+            "worker-1",
+            "running",
+            Now,
+            null,
+            ActiveTaskIds: [],
+            Capacity: 2,
+            ProjectLoads:
+            [
+                new SupervisorProjectShare(ProjectId, Slots: 1, Active: 2),
+                new SupervisorProjectShare(WaitingId, Slots: 1, Active: 0)
+            ]);
+
+        var view = new LoopStatusView(
+            ProjectId,
+            "alpha",
+            ReviewMode.Human,
+            LoopStatus.Running,
+            null,
+            null,
+            Now,
+            null,
+            Now,
+            ProjectLoopActors.Human,
+            Now,
+            ReadyCount: 0,
+            ActiveRunCount: 0,
+            ActiveTask: null,
+            ProjectCapacity: 1,
+            RoleCapacities: [],
+            Worker: snapshot);
+
+        var response = LoopStatusResponse.From(view);
+
+        var overShare = response.Worker.ProjectShares.Single(share => share.ProjectId == ProjectId);
+        Assert.True(overShare.OverShare);
+        Assert.False(overShare.Waiting);
+
+        var waiting = response.Worker.ProjectShares.Single(share => share.ProjectId == WaitingId);
+        Assert.False(waiting.OverShare);
+        Assert.True(waiting.Waiting);
+    }
+
+    [Fact]
     public void From_CarriesTheResolvedProjectNameFromTheStatusShares()
     {
         var snapshot = new SupervisorSnapshot(

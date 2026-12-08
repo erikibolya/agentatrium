@@ -210,6 +210,51 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
     }
 
     [Fact]
+    public async Task PreExistingMonopoly_WhenOneRunEnds_TheWaitingProjectGetsTheSlot()
+    {
+        // The exact regression: alpha filled both slots while it was the only Running project
+        // (two agents on alpha, so the pre-fix pool could claim both). Beta then becomes Running
+        // with ready work. Alpha's second run is not killed, but when the first one ends the freed
+        // slot must go to beta rather than back to the oldest project.
+        var alpha = await SeedProjectAsync("alpha", readyCount: 3, createdAt: Now.AddMinutes(-2), agentCount: 2);
+        var beta = await SeedProjectAsync("beta", readyCount: 2, createdAt: Now.AddMinutes(-1));
+
+        var loops = new ProjectLoopStore(Database.CreateFactory(), new ManualTimeProvider(Now));
+        var paused = await loops.PauseAsync(beta.Project.Id, ProjectLoopActors.Human, Now);
+        Assert.True(paused.Succeeded, paused.Outcome.ToString());
+
+        var (worker, state, executor, _) = CreatePool(capacity: 2);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.Equal(2, executor.Claims.Count(claim => claim.ProjectId == alpha.Project.Id));
+        Assert.DoesNotContain(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+
+        // Beta starts while alpha still holds every slot. No run is cancelled: the decision is
+        // deferred until a slot frees, then the waiting project receives it.
+        var resumed = await loops.ResumeAsync(beta.Project.Id, ProjectLoopActors.Human, Now);
+        Assert.True(resumed.Succeeded, resumed.Outcome.ToString());
+
+        Assert.True(executor.ReleaseProject(alpha.Project.Id));
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Equal(2, executor.Claims.Count(claim => claim.ProjectId == alpha.Project.Id));
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.Equal(2, executor.MaxConcurrent);
+
+        var snapshot = state.Snapshot();
+        var alphaLoad = snapshot.Loads.Single(load => load.ProjectId == alpha.Project.Id);
+        var betaLoad = snapshot.Loads.Single(load => load.ProjectId == beta.Project.Id);
+        Assert.False(alphaLoad.OverShare);
+        Assert.Equal(1, alphaLoad.Active);
+        Assert.Equal(1, betaLoad.Active);
+        Assert.False(betaLoad.Waiting);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
     public async Task CapacityIncrease_StartsTheWaitingProject_WithoutInterruptingTheActiveRun()
     {
         var alpha = await SeedProjectAsync("alpha", readyCount: 2, createdAt: Now.AddMinutes(-2));

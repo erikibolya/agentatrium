@@ -98,6 +98,7 @@
                             data-slots="@share.Slots"
                             data-share-active="@share.Active"
                             data-waiting="@(share.Waiting ? "true" : "false")"
+                            data-over-share="@(share.OverShare ? "true" : "false")"
                             data-eligible="@(share.Eligible ? "true" : "false")"
                             data-current-project="@(share.IsCurrentProject ? "true" : "false")"
                             title="@ShareTitle(share)"
@@ -110,7 +111,8 @@
                 <p class="mt-1.5 text-[10px] leading-4 text-slate-500">
                     Ready projects share the pool: a project takes a second slot only when every other ready project has one.
                     With more ready projects than slots the extra projects wait, and the spare slot rotates on each completion.
-                    A paused project's run keeps its slot until it ends.
+                    A project finishing runs above its current share starts nothing new until it drains, so the waiting project
+                    gets the next free slot. A paused project's run keeps its slot until it ends.
                 </p>
             </div>
         }
@@ -327,6 +329,7 @@
     private static string ShareLabel(ProjectShareView share) => share switch
     {
         { Eligible: false } => $"draining {share.Active}",
+        { OverShare: true } => $"over share · {share.Active}/{share.Slots}",
         { Waiting: true, Slots: 0 } => "waiting · no slot",
         { Waiting: true } => $"waiting · {share.Active}/{share.Slots}",
         _ => $"{share.Active}/{share.Slots} active"
@@ -336,6 +339,8 @@
     {
         { Eligible: false } =>
             "This project is paused, stopped or idle for this pass; its in-flight run keeps its slot until it ends.",
+        { OverShare: true } =>
+            "This project is finishing more runs than its current share; it starts nothing new until those runs end, and the waiting project gets the next freed slot.",
         { Waiting: true, Slots: 0 } =>
             "This project has claimable work but every builder slot is taken; it is first in line on the next rotation.",
         { Waiting: true } =>
@@ -346,6 +351,7 @@
     private static string ShareTone(ProjectShareView share) => share switch
     {
         { Eligible: false } => "text-slate-500",
+        { OverShare: true } => "text-sky-200",
         { Waiting: true } => "text-amber-200",
         _ => "text-lime-200"
     };
