@@ -2592,6 +2592,11 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("Verify failed", rendered);
         Assert.Contains("data-testid=\"needs-attention-detail\"", html);
         Assert.Contains("Attempt 2 of 3 ended Failed", rendered);
+        Assert.Contains("data-testid=\"needs-attention-attempts\"", html);
+        // The panel shows the normal agent budget, never the monotonic claim sequence.
+        Assert.Contains("data-agent-attempts=\"3\"", html);
+        Assert.Contains("data-max-attempts=\"3\"", html);
+        Assert.Contains("agent attempts 3 / 3", rendered);
         Assert.Contains("data-testid=\"needs-attention-retry\"", html);
         Assert.Contains("Retry", rendered);
         Assert.Contains("A blocked task needs a human", rendered);
@@ -2604,6 +2609,75 @@ public sealed class HomeLiveRenderingTests
         Assert.Equal([BlockedTaskId], retry.Calls);
         Assert.Contains("Retrying \"Blocked verify\"", WebUtility.HtmlDecode(host.Html));
         Assert.DoesNotContain("data-testid=\"board-error\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_BlockedTask_RendersWhyThisStoppedWithSummaryEvidenceAndActions()
+    {
+        var projectId = Guid.Parse("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+        var snapshot = BuildBlockedSnapshot() with { ProjectId = projectId };
+        var explanations = new FixedExplanationService();
+        explanations.Items[BlockedTaskId] = BuildVerifyFailureExplanation(projectId);
+
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            explanations: explanations);
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"failure-explanation\"", html);
+        Assert.Contains("data-cause=\"verify_failed\"", html);
+        Assert.Contains("data-classification=\"Code\"", html);
+        Assert.Contains("Why this stopped", rendered);
+        Assert.Contains("The run failed its verify command (exit 1)", rendered);
+        Assert.Contains("data-testid=\"failure-summary\"", html);
+        Assert.Contains("data-testid=\"failure-evidence-item\"", html);
+        Assert.Contains("dotnet test AgentAtrium.slnx", rendered);
+        Assert.Contains("data-testid=\"failure-next-step\"", html);
+        Assert.Contains("Fix the failing build or test, then retry.", rendered);
+        Assert.Contains("data-testid=\"failure-raw-diagnostics\"", html);
+        // Raw diagnostics stay collapsed: the wall of logs is not in the visible card.
+        Assert.Contains("<details", html);
+        Assert.DoesNotContain("<details open", html);
+    }
+
+    [Fact]
+    public async Task Home_RetryAction_OpensTheDialogWithTheExplanationAndPersistsGuidance()
+    {
+        var projectId = Guid.Parse("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+        var snapshot = BuildBlockedSnapshot() with { ProjectId = projectId };
+        var explanations = new FixedExplanationService();
+        explanations.Items[BlockedTaskId] = BuildVerifyFailureExplanation(projectId);
+        var retry = new RecordingTaskRetryService();
+
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            retry: retry,
+            explanations: explanations);
+
+        await host.ClickAsync("needs-attention-retry");
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+        Assert.Contains("data-testid=\"retry-dialog\"", html);
+        Assert.Contains("data-testid=\"failure-explanation\"", html);
+        Assert.Contains("The run failed its verify command (exit 1)", rendered);
+        Assert.Contains("data-testid=\"retry-guidance\"", html);
+        Assert.Contains("data-testid=\"retry-dialog-confirm\"", html);
+
+        await host.ChangeAsync("retry-guidance", "Fix the parser test and keep the new null check.");
+        await host.ClickAsync("retry-dialog-confirm");
+
+        Assert.Equal([BlockedTaskId], retry.Calls);
+        Assert.Equal(["Fix the parser test and keep the new null check."], retry.Guidance);
+        // A successful retry closes the dialog and reports the persisted result.
+        Assert.DoesNotContain("data-testid=\"retry-dialog\"", host.Html);
+        Assert.Contains("Retrying \"Blocked verify\"", WebUtility.HtmlDecode(host.Html));
     }
 
     [Fact]
@@ -2680,7 +2754,9 @@ public sealed class HomeLiveRenderingTests
             Now.AddHours(-2),
             LatestRun: null,
             StopReason: TaskStopReason.VerifyFailed,
-            StopDetail: "Attempt 2 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.");
+            StopDetail: "Attempt 2 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.",
+            AgentAttempts: 3,
+            MaxAttempts: 3);
 
         return BuildSnapshot(
             "Live project",
@@ -2690,6 +2766,70 @@ public sealed class HomeLiveRenderingTests
         {
             Tasks = BoardOrdering.Sort([blocked])
         };
+    }
+
+    private static TaskFailureExplanation BuildVerifyFailureExplanation(Guid projectId)
+    {
+        var run = new FailureLatestRunEvidence(
+            RunIdA,
+            RunStatus.Failed,
+            nameof(RunFailureReason.VerifyFailed),
+            3,
+            "Milo",
+            "worker-1",
+            "dotnet test AgentAtrium.slnx",
+            1,
+            "Passed! - Failed: 0",
+            "Failed! - Failed: 1, Passed: 10",
+            4321,
+            "atrium/blocked-verify",
+            "/tmp/worktrees/blocked-verify",
+            "0123456789abcdef0123456789abcdef01234567",
+            0.84m,
+            18400,
+            Now.AddMinutes(-12),
+            Now.AddMinutes(-2));
+        var facts = new TaskFailureFacts(
+            BlockedTaskId,
+            projectId,
+            "Blocked verify",
+            WorkItemStatus.Blocked,
+            TaskStopReason.VerifyFailed,
+            "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.",
+            3,
+            3,
+            0,
+            null,
+            25m,
+            null,
+            "dev",
+            null,
+            null,
+            1.2m,
+            run,
+            [],
+            Now);
+        var analysis = TaskFailureAnalyzer.Analyze(facts);
+        var branch = TaskFailureAnalyzer.DescribeBranch(facts);
+
+        return new TaskFailureExplanation(
+            BlockedTaskId,
+            projectId,
+            "Blocked verify",
+            WorkItemStatus.Blocked,
+            TaskStopReason.VerifyFailed,
+            facts.StopDetail,
+            analysis.Classification,
+            analysis.ClassificationLabel,
+            analysis.Cause,
+            analysis.Summary,
+            analysis.EvidenceBullets,
+            analysis.NextSteps,
+            run,
+            new FailureBudgetEvidence(null, 25m, null, 3, 3, 0, run.CostUsd, 1.2m, null, null),
+            branch,
+            [],
+            Now);
     }
 
     private static async Task<string> RenderHtmlAsync(
@@ -3164,11 +3304,15 @@ public sealed class HomeLiveRenderingTests
         public Task<TaskRetryResult> RetryBlockedAsync(
             Guid taskId,
             string actor = TaskRetryActors.Human,
+            string? guidance = null,
             CancellationToken cancellationToken = default)
         {
             Calls.Add(taskId);
+            Guidance.Add(guidance);
             return Task.FromResult(Next.Succeeded ? Next with { TaskId = taskId } : Next);
         }
+
+        public List<string?> Guidance { get; } = [];
     }
 
     private sealed class NoopTaskRetryService : ITaskRetryService
@@ -3176,6 +3320,7 @@ public sealed class HomeLiveRenderingTests
         public Task<TaskRetryResult> RetryBlockedAsync(
             Guid taskId,
             string actor = TaskRetryActors.Human,
+            string? guidance = null,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(TaskRetryResult.Retried(taskId));
     }
@@ -3260,6 +3405,20 @@ public sealed class HomeLiveRenderingTests
         public void Release() => _release.TrySetResult();
     }
 
+    private sealed class FixedExplanationService : ITaskFailureExplanationService
+    {
+        public Dictionary<Guid, TaskFailureExplanation> Items { get; } = [];
+
+        public Task<TaskFailureExplanationLookup> GetAsync(
+            Guid taskId,
+            Guid projectId,
+            FailureViewer viewer,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(Items.TryGetValue(taskId, out var explanation)
+                ? TaskFailureExplanationLookup.Found(explanation)
+                : TaskFailureExplanationLookup.NotFound());
+    }
+
     private sealed class FakeRunQueryService : IRunQueryService
     {
         private readonly Dictionary<Guid, RunDetail> _details = [];
@@ -3321,7 +3480,8 @@ public sealed class HomeLiveRenderingTests
             IRunQueryService runQuery,
             TimeSpan refreshInterval,
             ITaskIntakeService? intake = null,
-            ITaskRetryService? retry = null)
+            ITaskRetryService? retry = null,
+            ITaskFailureExplanationService? explanations = null)
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -3335,6 +3495,11 @@ public sealed class HomeLiveRenderingTests
             AddBoardServices(services);
             services.AddSingleton<ITaskIntakeService>(intake ?? new StubTaskIntakeService());
             services.AddSingleton(retry ?? new NoopTaskRetryService());
+            if (explanations is not null)
+            {
+                services.AddSingleton(explanations);
+            }
+
             services.AddRazorComponents();
 
             var provider = services.BuildServiceProvider();
@@ -3359,6 +3524,26 @@ public sealed class HomeLiveRenderingTests
                 testId,
                 "onchange",
                 new ChangeEventArgs { Value = value });
+
+        /// <summary>Dispatches the real <c>onclick</c> handler, including a nested dialog's button.</summary>
+        public async Task ClickAsync(string testId)
+        {
+            Task nextRender = Task.CompletedTask;
+
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                nextRender = _renderer.NextRenderAsync();
+                await _renderer.DispatchEventAsync(
+                    _home.ComponentId,
+                    "data-testid",
+                    testId,
+                    "onclick",
+                    new MouseEventArgs());
+                await _home.Component.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
+        }
 
         public async Task InvokeAsync(Func<Task> action)
         {

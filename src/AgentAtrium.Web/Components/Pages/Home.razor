@@ -154,7 +154,9 @@ else
                         <div class="mt-4">
                             <NeedsAttentionView Tasks="AttentionTasks"
                                                  Busy="_retryBusy"
-                                                 OnRetry="RetryBlockedTaskAsync" />
+                                                 Explanations="@_failureExplanations"
+                                                 ExplanationError="@_failureExplanationError"
+                                                 OnRetry="OpenRetryDialog" />
                         </div>
                     }
 
@@ -626,6 +628,16 @@ else
             </div>
         }
 
+        @if (_retryDialogTask is not null)
+        {
+            <RetryBlockedTaskDialog Task="_retryDialogTask"
+                                    Explanation="ExplanationFor(_retryDialogTask.Id)"
+                                    Busy="_retryBusy"
+                                    Error="@_boardError"
+                                    OnRetry="ConfirmRetryAsync"
+                                    OnClose="CloseRetryDialog" />
+        }
+
         @if (_boostMessage is not null)
         {
             <p data-testid="boost-success" role="status" class="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-xl border border-amber-300/35 bg-[#111827]/95 px-4 py-2 text-[12px] text-amber-100 shadow-2xl">@_boostMessage</p>
@@ -702,6 +714,10 @@ else
     private Guid? _priorityBusyTaskId;
     private string? _boardError;
     private bool _retryBusy;
+    private IReadOnlyDictionary<Guid, TaskFailureExplanation> _failureExplanations =
+        new Dictionary<Guid, TaskFailureExplanation>();
+    private string? _failureExplanationError;
+    private TaskCard? _retryDialogTask;
     private string _intakeText = string.Empty;
     private decimal? _intakeBudget;
     private readonly List<IntakeAttachment> _intakeAttachments = [];
@@ -932,7 +948,7 @@ else
             }
             else
             {
-                await ApplySnapshotAsync(snapshot);
+                await ApplySnapshotAsync(snapshot, cancellationToken);
                 _lastGoodAt = DateTimeOffset.Now;
             }
 
@@ -963,9 +979,12 @@ else
         }
     }
 
-    private async Task ApplySnapshotAsync(DashboardSnapshot snapshot)
+    private async Task ApplySnapshotAsync(
+        DashboardSnapshot snapshot,
+        CancellationToken cancellationToken = default)
     {
         _snapshot = snapshot;
+        await LoadFailureExplanationsAsync(snapshot, cancellationToken);
 
         // Preserve the user's selection across refreshes; prune it only when the id disappears.
         if (_selectedAgentId is not { } agentId || snapshot.Agents.All(agent => agent.Id != agentId))
@@ -988,6 +1007,11 @@ else
         {
             _selectedTaskId = null;
             ClearRunDetail();
+        }
+
+        if (_retryDialogTask is { } retryTask && snapshot.Tasks.All(task => task.Id != retryTask.Id))
+        {
+            _retryDialogTask = null;
         }
 
         if (_selectedTaskId is not { } selectedTaskId)
@@ -1026,6 +1050,72 @@ else
             ClearRunDetail();
         }
     }
+
+    /// <summary>
+    /// Reads the typed failure explanation for every blocked task. The read is scoped to the
+    /// rendered project and to the local admin viewer; a failed read leaves the persisted stop
+    /// reason in place and reports the real error instead of inventing a cause.
+    /// </summary>
+    private async Task LoadFailureExplanationsAsync(
+        DashboardSnapshot snapshot,
+        CancellationToken cancellationToken)
+    {
+        var blocked = snapshot.Tasks
+            .Where(task => task.Status == WorkItemStatus.Blocked)
+            .ToArray();
+
+        var explanations = new Dictionary<Guid, TaskFailureExplanation>();
+        if (blocked.Length == 0)
+        {
+            _failureExplanations = explanations;
+            _failureExplanationError = null;
+            return;
+        }
+
+        if (snapshot.ProjectId is not { } projectId ||
+            Services.GetService<ITaskFailureExplanationService>() is not { } failureExplanations)
+        {
+            // The enrichment is read-only. A host that renders the board without the service (unit
+            // tests, a partial host) keeps the persisted stop reason instead of failing the board.
+            _failureExplanations = explanations;
+            _failureExplanationError = null;
+            return;
+        }
+
+        var viewer = Services.GetService<IFailureViewerAccess>()?.Viewer ?? FailureViewer.LocalAdmin;
+
+        try
+        {
+            foreach (var task in blocked)
+            {
+                var lookup = await failureExplanations.GetAsync(
+                    task.Id,
+                    projectId,
+                    viewer,
+                    cancellationToken);
+
+                if (lookup.Explanation is { } explanation)
+                {
+                    explanations[task.Id] = explanation;
+                }
+            }
+
+            _failureExplanations = explanations;
+            _failureExplanationError = null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _failureExplanations = explanations;
+            _failureExplanationError = Describe(ex);
+        }
+    }
+
+    private TaskFailureExplanation? ExplanationFor(Guid taskId) =>
+        _failureExplanations.TryGetValue(taskId, out var explanation) ? explanation : null;
 
     private async Task LoadRunDetailAsync(Guid runId)
     {
@@ -2092,11 +2182,36 @@ else
     }
 
     /// <summary>
+    /// Opens the retry dialog with the same typed explanation the Needs Attention card shows.
+    /// </summary>
+    public void OpenRetryDialog(TaskCard task)
+    {
+        _retryDialogTask = task;
+        _boardError = null;
+    }
+
+    public void CloseRetryDialog()
+    {
+        _retryDialogTask = null;
+        _boardError = null;
+    }
+
+    /// <summary>
+    /// Confirms a retry from the dialog: the typed guidance, when present, is persisted with the
+    /// task so the next builder sees the expected fix.
+    /// </summary>
+    public Task ConfirmRetryAsync(RetryTaskRequest request) =>
+        RetryBlockedTaskAsync(request.Task, request.Guidance);
+
+    /// <summary>Retries a blocked task without guidance; kept for the direct board action and tests.</summary>
+    public Task RetryBlockedTaskAsync(TaskCard task) => RetryBlockedTaskAsync(task, guidance: null);
+
+    /// <summary>
     /// Retries one blocked task through the durable retry service, then re-reads the board. The
     /// message is only shown after the persisted update; a failure leaves the task untouched and
     /// reports the real reason.
     /// </summary>
-    public async Task RetryBlockedTaskAsync(TaskCard task)
+    public async Task RetryBlockedTaskAsync(TaskCard task, string? guidance)
     {
         if (_retryBusy)
         {
@@ -2109,7 +2224,7 @@ else
 
         try
         {
-            var result = await TaskRetry.RetryBlockedAsync(task.Id);
+            var result = await TaskRetry.RetryBlockedAsync(task.Id, guidance: guidance);
             if (!result.Succeeded)
             {
                 _boardError = result.Error ?? UiText.Messages.TaskRetryFailed;
@@ -2119,6 +2234,7 @@ else
             _taskMessage = result.LoopRestarted
                 ? string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskRetriedLoop, task.Title)
                 : string.Format(CultureInfo.CurrentCulture, UiText.Messages.TaskRetried, task.Title);
+            _retryDialogTask = null;
             await RefreshAsync();
         }
         catch (Exception ex)

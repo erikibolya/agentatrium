@@ -36,13 +36,15 @@ public sealed record SupervisorProjectShare(
 /// </summary>
 /// <remarks>
 /// <para>
-/// The pool width is the roster total (one pipeline per agent), and a single project could otherwise
-/// take every slot because every pipeline used to walk the same project list from the oldest project
-/// down. This policy gives each project that is eligible for a builder slot a guaranteed first slot
-/// before any project receives a second one, and distributes the spare slots oldest-first:
+/// The pool width is the usable roster of the projects eligible in the pass (one pipeline per
+/// agent), and a single project could otherwise take every slot because every pipeline used to walk
+/// the same project list from the oldest project down. This policy gives each project that is
+/// eligible for a builder slot a guaranteed first slot before any project receives a second one,
+/// never exceeds a project's own agents, and distributes the spare slots oldest-first:
 /// </para>
 /// <list type="bullet">
-/// <item>A project alone may use every slot (its share is the whole eligible capacity).</item>
+/// <item>A project alone may use every slot its own agents can staff; a slot no eligible project
+/// can claim stays unused instead of inflating another project's share.</item>
 /// <item>With more projects than slots, the guaranteed slots and the spare slots follow a rotating
 /// order: the caller passes a <c>rotationOffset</c> that points at the first project to serve, so a
 /// project that waited behind older projects in one pass is first in line in the next one. After a
@@ -86,7 +88,7 @@ public static class SupervisorFairShare
     /// stay waiting until a served project releases a slot.
     /// </summary>
     /// <param name="orderedProjectIds">Eligible projects, oldest first.</param>
-    /// <param name="capacity">The roster-derived total pool width.</param>
+    /// <param name="capacity">The usable pool width: the agents of the eligible projects plus any lane held by a draining ineligible project.</param>
     /// <param name="inFlightByProject">
     /// Builder pipelines currently held per project, including projects that are no longer eligible.
     /// Their slots are deducted from the capacity offered to the eligible projects and reported as
@@ -96,11 +98,18 @@ public static class SupervisorFairShare
     /// Position in <paramref name="orderedProjectIds"/> that receives the first guaranteed slot and
     /// the first spare slot. Zero is the plain oldest-first order; a negative value is normalised.
     /// </param>
+    /// <param name="projectCapacities">
+    /// Usable agents per project. When supplied, no project may receive more slots than its own
+    /// agents, even when the pool is wider; slots that no eligible project can claim are left
+    /// unused instead of being shown as phantom capacity. A missing or zero entry means the project
+    /// has no usable agent. Pass <c>null</c> when the caller has no per-project roster evidence.
+    /// </param>
     public static IReadOnlyList<SupervisorProjectShare> Allocate(
         IReadOnlyList<Guid> orderedProjectIds,
         int capacity,
         IReadOnlyDictionary<Guid, int>? inFlightByProject = null,
-        int rotationOffset = 0)
+        int rotationOffset = 0,
+        IReadOnlyDictionary<Guid, int>? projectCapacities = null)
     {
         var eligible = new HashSet<Guid>(orderedProjectIds);
         var heldByIneligible = 0;
@@ -138,23 +147,108 @@ public static class SupervisorFairShare
         var budget = Math.Max(0, capacity - heldByIneligible);
         var shares = new List<SupervisorProjectShare>(orderedProjectIds.Count + ineligibleRows.Count);
         var projectCount = orderedProjectIds.Count;
-        var baseSlots = budget / projectCount;
-        var remainder = budget % projectCount;
-
-        // The rotation moves the guaranteed/spare slots across the ordered projects. Normalising
-        // here keeps every caller from having to wrap the offset and makes the split repeatable.
-        var offset = ((rotationOffset % projectCount) + projectCount) % projectCount;
+        var slots = projectCapacities is null
+            ? SplitEvenly(budget, projectCount, rotationOffset)
+            : SplitWithinProjectCaps(
+                budget,
+                orderedProjectIds,
+                projectCapacities,
+                rotationOffset);
 
         for (var index = 0; index < projectCount; index++)
         {
-            var position = (index - offset + projectCount) % projectCount;
-            shares.Add(new SupervisorProjectShare(
-                orderedProjectIds[index],
-                baseSlots + (position < remainder ? 1 : 0)));
+            shares.Add(new SupervisorProjectShare(orderedProjectIds[index], slots[index]));
         }
 
         shares.AddRange(ineligibleRows);
         return shares;
+    }
+
+    /// <summary>
+    /// The original unlimited split: every eligible project gets <c>budget / count</c> slots and
+    /// the first <c>budget % count</c> projects in rotation order get one extra.
+    /// </summary>
+    private static int[] SplitEvenly(int budget, int projectCount, int rotationOffset)
+    {
+        var baseSlots = budget / projectCount;
+        var remainder = budget % projectCount;
+        var offset = ((rotationOffset % projectCount) + projectCount) % projectCount;
+        var slots = new int[projectCount];
+
+        for (var index = 0; index < projectCount; index++)
+        {
+            var position = (index - offset + projectCount) % projectCount;
+            slots[index] = baseSlots + (position < remainder ? 1 : 0);
+        }
+
+        return slots;
+    }
+
+    /// <summary>
+    /// Splits the budget across the eligible projects without ever exceeding a project's own usable
+    /// agents. The even split runs first; a project that reaches its cap drops out and its unused
+    /// slots are re-run through the remaining projects, so a wide pool still reaches every project
+    /// that can claim a slot. When no project can claim the remaining budget, the slots stay
+    /// unallocated rather than being shown as phantom capacity.
+    /// </summary>
+    private static int[] SplitWithinProjectCaps(
+        int budget,
+        IReadOnlyList<Guid> orderedProjectIds,
+        IReadOnlyDictionary<Guid, int> projectCapacities,
+        int rotationOffset)
+    {
+        var count = orderedProjectIds.Count;
+        var caps = new int[count];
+        var slots = new int[count];
+
+        for (var index = 0; index < count; index++)
+        {
+            caps[index] = Math.Max(0, projectCapacities.GetValueOrDefault(orderedProjectIds[index]));
+        }
+
+        var remaining = budget;
+        var active = Enumerable.Range(0, count).Where(index => caps[index] > slots[index]).ToList();
+        var offset = ((rotationOffset % count) + count) % count;
+
+        while (remaining > 0 && active.Count > 0)
+        {
+            var perProject = remaining / active.Count;
+            if (perProject > 0)
+            {
+                foreach (var index in active)
+                {
+                    var added = Math.Min(perProject, caps[index] - slots[index]);
+                    slots[index] += added;
+                    remaining -= added;
+                }
+            }
+
+            // Give the remainder (or the whole remaining budget when it is smaller than the active
+            // project count) one slot at a time in rotation order, never past a project's cap.
+            var singles = perProject == 0 ? remaining : remaining % active.Count;
+            var rotationOrder = active
+                .OrderBy(index => (index - offset + count) % count)
+                .ToArray();
+
+            foreach (var index in rotationOrder)
+            {
+                if (singles <= 0)
+                {
+                    break;
+                }
+
+                if (slots[index] < caps[index])
+                {
+                    slots[index]++;
+                    remaining--;
+                    singles--;
+                }
+            }
+
+            active.RemoveAll(index => slots[index] >= caps[index]);
+        }
+
+        return slots;
     }
 
     /// <summary>
@@ -210,11 +304,16 @@ public static class SupervisorFairShare
     /// Pass the same <paramref name="rotationOffset"/> used for the published plan so the choice and
     /// the status never disagree.
     /// </summary>
+    /// <param name="projectCapacities">
+    /// Usable agents per project. With caps, a project that already holds its own usable agents is
+    /// never chosen again, so the pool cannot overclaim another project's roster.
+    /// </param>
     public static Guid? ChooseNext(
         IReadOnlyList<Guid> orderedProjectIds,
         IReadOnlyDictionary<Guid, int> inFlightByProject,
         int capacity,
-        int rotationOffset = 0)
+        int rotationOffset = 0,
+        IReadOnlyDictionary<Guid, int>? projectCapacities = null)
     {
         if (orderedProjectIds.Count == 0 || capacity <= 0)
         {
@@ -227,7 +326,12 @@ public static class SupervisorFairShare
             return null;
         }
 
-        var shares = Allocate(orderedProjectIds, capacity, inFlightByProject, rotationOffset);
+        var shares = Allocate(
+            orderedProjectIds,
+            capacity,
+            inFlightByProject,
+            rotationOffset,
+            projectCapacities);
         var count = orderedProjectIds.Count;
         var offset = ((rotationOffset % count) + count) % count;
         Guid? best = null;
@@ -265,17 +369,22 @@ public static class SupervisorFairShare
 
         // Defensive fallback: every eligible project is at (or above) its effective share yet the
         // pool still has a free slot. The least busy eligible project gets the spare, in rotation
-        // order on a tie. With the effective-capacity split above this is normally unreachable.
+        // order on a tie. A project already holding its own agents is never overclaimed: when the
+        // whole roster is capped the spare stays unused until a project gains an agent.
         return orderedProjectIds
             .Select((projectId, index) => new
             {
                 ProjectId = projectId,
                 Position = (index - offset + count) % count,
-                Active = Math.Max(0, inFlightByProject.GetValueOrDefault(projectId))
+                Active = Math.Max(0, inFlightByProject.GetValueOrDefault(projectId)),
+                Cap = projectCapacities is null
+                    ? int.MaxValue
+                    : Math.Max(0, projectCapacities.GetValueOrDefault(projectId))
             })
+            .Where(row => row.Active < row.Cap)
             .OrderBy(row => row.Active)
             .ThenBy(row => row.Position)
             .Select(row => (Guid?)row.ProjectId)
-            .First();
+            .FirstOrDefault();
     }
 }

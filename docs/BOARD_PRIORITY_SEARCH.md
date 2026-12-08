@@ -57,7 +57,7 @@ rule if it is ever reused.
   `goal-toggle` button. Adding a priority button inside `TaskRowView` as it stands would nest a
   button inside a button, which is invalid. Section 3 fixes the markup.
 - The queue claims with
-  `Status = 'Ready' AND AvailableAt <= now AND Attempts < MaxAttempts ORDER BY Priority, CreatedAt`.
+  `Status = 'Ready' AND AvailableAt <= now AND AgentAttempts < MaxAttempts ORDER BY Priority, CreatedAt`.
   `AvailableAt` affects eligibility, not ordering.
 - The snapshot refreshes every 3 s. The search modal and the priority panel must survive a refresh
   without losing the query, the current result, focus or an open goal.
@@ -335,7 +335,7 @@ what its own status is. Its priority only reorders it against other incomplete g
 
 ### 4.4 Queue relationship
 
-- The queue claims only `Ready` tasks whose `AvailableAt <= now` and `Attempts < MaxAttempts`, in
+- The queue claims only `Ready` tasks whose `AvailableAt <= now` and `AgentAttempts < MaxAttempts`, in
   `Priority ASC, CreatedAt ASC` order. Re-prioritising a Ready task therefore changes the next
   claim; re-prioritising Running, Review or Blocked changes the board position (and any future
   requeue) but cannot pre-empt the run already in flight.

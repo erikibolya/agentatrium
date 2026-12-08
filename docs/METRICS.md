@@ -67,7 +67,7 @@ and the page shows the zone it actually used. `RangeLabel` displays the exact re
 - **Capacity**: `agentCount × elapsed range length`.
 - **Utilization**: `busy ÷ capacity × 100`, null when the role has no agents or no time has
   elapsed. Idle is `capacity − busy`, never negative.
-- **Current queue depth**: `Ready` tasks with `Attempts < MaxAttempts` for the role.
+- **Current queue depth**: `Ready` tasks with `AgentAttempts < MaxAttempts` for the role.
 - **Queue-depth trend**: for each bucket end, replay persisted `task.transitioned` events for each
   task and count rows whose status was `Ready`. Buckets that have not started yet are omitted and
   the current bucket is measured to `now`, so today's queue is not repeated into the future. Rows

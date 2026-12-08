@@ -457,6 +457,7 @@ public sealed class RunQueryService(
             workerName,
             run.TaskId,
             run.AgentInstanceId,
-            task?.ProjectId ?? Guid.Empty);
+            task?.ProjectId ?? Guid.Empty,
+            task?.AutonomySessionId);
     }
 }

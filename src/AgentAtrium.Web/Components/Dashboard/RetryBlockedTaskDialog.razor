@@ -1,0 +1,115 @@
+@using System.Globalization
+@using AgentAtrium.Web.Models
+
+@* The retry flow keeps the failure explanation next to the confirm button: a human can read why
+   the task stopped, add guidance for the next attempt and then put it back in the ready queue. *@
+<div class="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/70 p-4"
+     data-testid="retry-dialog">
+    <div role="dialog"
+         aria-modal="true"
+         aria-labelledby="retry-dialog-title"
+         class="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#334155] bg-[#111827] shadow-2xl">
+        <div class="flex items-start justify-between gap-4 border-b border-[#334155] px-5 py-4">
+            <div class="min-w-0">
+                <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-[#fca5a5]">@UiText.Task.NeedsAttention</p>
+                <h2 id="retry-dialog-title" class="mt-1 truncate text-[20px] font-semibold text-white" title="@Task.Title">@UiText.Failure.RetryDialogTitle</h2>
+                <p class="mt-0.5 truncate text-[12px] text-slate-400" title="@Task.Title">@Task.Title</p>
+            </div>
+            <button type="button"
+                    data-testid="retry-dialog-close"
+                    class="rounded-lg border border-[#334155] px-2 py-1 text-[12px] text-slate-300 hover:border-slate-400"
+                    @onclick="CloseAsync">×</button>
+        </div>
+
+        <div class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+            <p class="text-[11px] leading-5 text-slate-400">@UiText.Failure.RetryDialogHint</p>
+
+            <FailureExplanationPanel Explanation="Explanation" Task="Task" />
+
+            @if (Explanation is null)
+            {
+                <p data-testid="retry-dialog-no-explanation" class="mt-2 text-[11px] leading-5 text-slate-400">
+                    @UiText.Failure.DialogNoExplanation
+                </p>
+            }
+
+            <label class="mt-3 grid gap-1.5 text-[11px] font-medium text-slate-300">
+                @UiText.Failure.GuidanceLabel
+                <textarea data-testid="retry-guidance"
+                          rows="3"
+                          maxlength="@MaxGuidanceChars"
+                          placeholder="@UiText.Failure.GuidancePlaceholder"
+                          class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[12px] text-white placeholder:text-slate-500"
+                          @bind="_guidance"></textarea>
+            </label>
+
+            @if (_validationError is not null)
+            {
+                <p data-testid="retry-guidance-error" class="mt-2 text-[12px] text-red-300">@_validationError</p>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(Error))
+            {
+                <p data-testid="retry-dialog-error" role="alert" class="mt-2 text-[12px] text-red-300">@Error</p>
+            }
+        </div>
+
+        <div class="flex items-center justify-end gap-2 border-t border-[#334155] px-5 py-3">
+            <button type="button"
+                    data-testid="retry-dialog-cancel"
+                    class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-slate-300"
+                    @onclick="CloseAsync">@UiText.Common.Cancel</button>
+            <button type="button"
+                    data-testid="retry-dialog-confirm"
+                    disabled="@Busy"
+                    class="rounded-xl border border-[#f87171]/40 bg-[#f87171]/15 px-4 py-2 text-[12px] font-semibold uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/70 disabled:opacity-40"
+                    @onclick="ConfirmAsync">
+                @(Busy ? UiText.Common.Loading : UiText.Failure.ConfirmRetry)
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    public const int MaxGuidanceChars = 1000;
+
+    [Parameter, EditorRequired] public TaskCard Task { get; set; } = null!;
+
+    [Parameter] public TaskFailureExplanation? Explanation { get; set; }
+
+    [Parameter] public bool Busy { get; set; }
+
+    [Parameter] public string? Error { get; set; }
+
+    [Parameter] public EventCallback<RetryTaskRequest> OnRetry { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    /// <summary>Test seam for the typed guidance value.</summary>
+    public string Guidance
+    {
+        get => _guidance;
+        set => _guidance = value;
+    }
+
+    private string _guidance = string.Empty;
+    private string? _validationError;
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+
+    private Task ConfirmAsync()
+    {
+        _validationError = null;
+        if (_guidance.Length > MaxGuidanceChars)
+        {
+            _validationError = string.Format(
+                CultureInfo.CurrentCulture,
+                UiText.Failure.GuidanceTooLong,
+                MaxGuidanceChars);
+            return System.Threading.Tasks.Task.CompletedTask;
+        }
+
+        var guidance = string.IsNullOrWhiteSpace(_guidance) ? null : _guidance.Trim();
+        return OnRetry.InvokeAsync(new RetryTaskRequest(Task, guidance));
+    }
+}

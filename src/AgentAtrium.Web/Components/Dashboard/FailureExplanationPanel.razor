@@ -1,0 +1,166 @@
+@using System.Globalization
+@using AgentAtrium.Web.Models
+
+@* The compact "Why this stopped" panel. The cause sentence and a bounded evidence list explain a
+   blocked task without opening the run page; the raw diagnostics stay collapsed. *@
+<section data-testid="failure-explanation"
+         data-cause="@CauseCode"
+         data-classification="@Classification"
+         class="mt-2 rounded-xl border border-[#f87171]/25 bg-[#0b1120]/60 px-3 py-2.5">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+        <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fca5a5]">@UiText.Failure.WhyThisStopped</p>
+        @if (Explanation is not null)
+        {
+            <span data-testid="failure-classification"
+                  class="rounded-full border border-[#f87171]/30 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-[#fecaca]">@Explanation.ClassificationLabel</span>
+        }
+    </div>
+
+    @if (Explanation is null)
+    {
+        <p data-testid="failure-explanation-missing" class="mt-1.5 text-[12px] leading-5 text-[#e2e8f0]">
+            @UiText.Failure.MissingExplanation
+        </p>
+        @if (!string.IsNullOrWhiteSpace(Task?.StopDetail))
+        {
+            <p data-testid="failure-fallback-detail"
+               data-stop-detail="@Task.StopDetail"
+               class="mt-1 line-clamp-2 break-words text-[11px] leading-5 text-[#94a3b8]">@Task.StopDetail</p>
+        }
+    }
+    else
+    {
+        <p data-testid="failure-summary" class="mt-1.5 text-[12px] leading-5 text-[#f1f5f9]">
+            @Explanation.Summary
+        </p>
+
+        <div class="mt-2" data-testid="failure-evidence">
+            <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Failure.Evidence</p>
+            <ul class="mt-1 space-y-0.5">
+                @foreach (var line in Explanation.EvidenceBullets)
+                {
+                    <li data-testid="failure-evidence-item"
+                        class="break-words font-mono text-[10px] leading-4 text-[#cbd5e1]">@line</li>
+                }
+            </ul>
+        </div>
+
+        <div class="mt-2" data-testid="failure-next-steps">
+            <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Failure.NextSteps</p>
+            <ul class="mt-1 space-y-0.5">
+                @foreach (var step in Explanation.NextSteps)
+                {
+                    <li data-testid="failure-next-step"
+                        data-step="@step.Kind"
+                        class="break-words text-[11px] leading-4 text-[#fde68a]">@step.Label</li>
+                }
+            </ul>
+        </div>
+
+        <details data-testid="failure-raw-diagnostics" class="mt-2 rounded-lg border border-[#334155]/70 bg-[#020617]/40 px-2 py-1.5">
+            <summary class="cursor-pointer font-mono text-[9px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Failure.RawDiagnostics</summary>
+            <p class="mt-1 text-[10px] leading-4 text-[#64748b]">@UiText.Failure.RawHint</p>
+
+            <dl class="mt-2 grid gap-1 font-mono text-[10px] leading-4 text-[#cbd5e1]">
+                <div>
+                    <dt class="text-[#94a3b8]">@UiText.Task.PersistedStopReason</dt>
+                    <dd data-testid="failure-raw-stop-reason" class="break-words">@StopReasonCode</dd>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(Explanation.StopDetail))
+                {
+                    <div>
+                        <dt class="text-[#94a3b8]">@UiText.Failure.LabelStopDetail</dt>
+                        <dd data-testid="failure-raw-stop-detail" class="whitespace-pre-wrap break-words">@Explanation.StopDetail</dd>
+                    </div>
+                }
+                @if (Explanation.LatestRun is { } run)
+                {
+                    <div>
+                        <dt class="text-[#94a3b8]">@UiText.Failure.LabelLatestRun</dt>
+                        <dd data-testid="failure-raw-latest-run" class="break-words">@run.Status · @(run.FailureReason ?? RunDisplay.Missing) · @UiText.Common.Attempt @run.Attempt</dd>
+                    </div>
+                    <div>
+                        <dt class="text-[#94a3b8]">@UiText.Common.Started · @UiText.Common.Ended</dt>
+                        <dd class="break-words">@RunDisplay.Timestamp(run.StartedAt) · @RunDisplay.Timestamp(run.EndedAt)</dd>
+                    </div>
+                    <div>
+                        <dt class="text-[#94a3b8]">@UiText.Common.Command</dt>
+                        <dd data-testid="failure-raw-verify" class="break-words">@(run.VerifyCommand ?? RunDisplay.Missing) · @UiText.Common.ExitCode @(run.VerifyExitCode?.ToString() ?? RunDisplay.Missing)</dd>
+                    </div>
+                    <div>
+                        <dt class="text-[#94a3b8]">@UiText.Common.Branch</dt>
+                        <dd class="break-words">@(run.BranchName ?? RunDisplay.Missing) · @UiText.Common.Commit @(ReviewDisplay.ShortCommit(run.CommitSha) ?? RunDisplay.Missing)</dd>
+                    </div>
+                    <div>
+                        <dt class="text-[#94a3b8]">@UiText.Common.Worktree</dt>
+                        <dd class="break-words">@(run.WorktreePath ?? RunDisplay.Missing)</dd>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(run.VerifyStderr))
+                    {
+                        <div>
+                            <dt class="text-[#94a3b8]">stderr</dt>
+                            <dd data-testid="failure-raw-stderr" class="whitespace-pre-wrap break-words">@run.VerifyStderr</dd>
+                        </div>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(run.VerifyStdout))
+                    {
+                        <div>
+                            <dt class="text-[#94a3b8]">stdout</dt>
+                            <dd class="whitespace-pre-wrap break-words">@run.VerifyStdout</dd>
+                        </div>
+                    }
+                }
+                <div>
+                    <dt class="text-[#94a3b8]">@UiText.Failure.LabelBudget</dt>
+                    <dd data-testid="failure-raw-attempts" class="break-words">
+                        @string.Format(CultureInfo.CurrentCulture, UiText.Failure.EvidenceAttempts, Explanation.Budget.AgentAttempts, Explanation.Budget.MaxAttempts, Explanation.Budget.InfrastructureAttempts)
+                    </dd>
+                    <dd data-testid="failure-raw-spend" class="break-words">
+                        @string.Format(CultureInfo.CurrentCulture, UiText.Failure.EvidenceTaskSpend, Explanation.Budget.TotalTaskCostUsd.ToString("0.00", CultureInfo.InvariantCulture), Explanation.Budget.TaskBudgetUsd is { } cap ? cap.ToString("0.00", CultureInfo.InvariantCulture) : UiText.Failure.NoCap)
+                    </dd>
+                    <dd class="break-words">
+                        @UiText.Failure.LabelProjectBudget @Explanation.Budget.ProjectBudgetUsd.ToString("0.00", CultureInfo.InvariantCulture)
+                        · @UiText.Failure.LabelDailyBudget @(Explanation.Budget.DailyBudgetUsd is { } daily ? daily.ToString("0.00", CultureInfo.InvariantCulture) : UiText.Failure.NoCap)
+                    </dd>
+                    <dd data-testid="failure-raw-lease" class="break-words">
+                        @UiText.Failure.LabelLease @(Explanation.Budget.LeaseOwner is { Length: > 0 } leaseOwner ? leaseOwner : UiText.Failure.EvidenceLeaseNone)
+                        @(Explanation.Budget.LeaseUntil is { } leaseUntil ? " · " + RunDisplay.Timestamp(leaseUntil) : string.Empty)
+                    </dd>
+                </div>
+                <div>
+                    <dt class="text-[#94a3b8]">@UiText.Failure.LabelEvents</dt>
+                    <dd>
+                        @if (Explanation.RecentEvents.Count == 0)
+                        {
+                            <span data-testid="failure-raw-no-events">@UiText.Failure.EvidenceNoEvents</span>
+                        }
+                        else
+                        {
+                            <ul class="mt-0.5 space-y-0.5">
+                                @foreach (var line in Explanation.RecentEvents)
+                                {
+                                    <li data-testid="failure-raw-event" class="break-words">
+                                        @line.Type · @RunDisplay.Timestamp(line.CreatedAt) · @line.PayloadExcerpt
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </dd>
+                </div>
+            </dl>
+        </details>
+    }
+</section>
+
+@code {
+    [Parameter] public TaskFailureExplanation? Explanation { get; set; }
+
+    [Parameter] public TaskCard? Task { get; set; }
+
+    private string Classification => Explanation?.Classification.ToString() ?? "Unknown";
+
+    private string CauseCode => Explanation?.CauseCode ?? StopReasonCode;
+
+    private string StopReasonCode =>
+        Task?.StopReason?.ToString() ?? Explanation?.StopReason?.ToString() ?? "None";
+}

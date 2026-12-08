@@ -91,7 +91,11 @@ public sealed record AutonomySessionCard(
     int ReportCount,
     string TimeZoneId = "UTC")
 {
-    public string ReportUrl => $"/autonomy/{Id}";
+    /// <summary>
+    /// The session review page is the persisted report and the only human decision surface, so the
+    /// banner's Report action lands there. The raw report stays reachable from that page.
+    /// </summary>
+    public string ReportUrl => $"/autonomy/sessions/{Id}";
 }
 
 /// <summary>The persisted report page for one session.</summary>
