@@ -121,6 +121,50 @@ public sealed class RetryGuidanceBoardTests(PostgresFixture fixture) : DatabaseT
         Assert.DoesNotContain("data-testid=\"task-retry-guidance\"", host.Html);
     }
 
+    [Fact]
+    public async Task RetryWithAnUnreadableNote_IsRejectedAndSaysWhyInsteadOfDroppingIt()
+    {
+        var seed = await SeedBlockedTaskAsync();
+        await using var host = await BoardHost.StartAsync(Database, seed.ProjectId);
+
+        // A note made only of control characters is non-blank input that would normalize to
+        // nothing. The human must be told the note was not used instead of a silent no-note retry.
+        await host.InputAsync("needs-attention-guidance-input", "\u0000\u0001\u0002");
+        await host.ClickAsync("needs-attention-retry-with-guidance");
+        await host.WaitForAsync(
+            () => host.Html.Contains("data-testid=\"board-error\"", StringComparison.Ordinal),
+            "the rejected-note error");
+
+        var rendered = WebUtility.HtmlDecode(host.Html);
+        Assert.Contains("no readable text", rendered);
+        var blocked = await ReadTaskAsync(seed.TaskId);
+        Assert.Equal(WorkItemStatus.Blocked, blocked.Status);
+        Assert.Null(blocked.RetryGuidance);
+        await using var db = Database.CreateDbContext();
+        Assert.False(await db.RetryGuidanceAudits.AnyAsync(row => row.TaskId == seed.TaskId));
+    }
+
+    [Fact]
+    public async Task TypedNoteWithThePlainRetryButton_StillRetriesWithoutANote()
+    {
+        var seed = await SeedBlockedTaskAsync();
+        await using var host = await BoardHost.StartAsync(Database, seed.ProjectId);
+
+        // The plain Retry button is the unchanged no-note action. A note only reaches the next
+        // prompt through the explicit "Retry with guidance" action, so typing without using it
+        // must not silently attach advice.
+        await host.InputAsync("needs-attention-guidance-input", "Typed but not submitted.");
+        await host.ClickAsync("needs-attention-retry");
+        await host.WaitForAsync(
+            () => host.Html.Contains("data-testid=\"task-message\"", StringComparison.Ordinal),
+            "the retry status message");
+
+        var ready = await ReadTaskAsync(seed.TaskId);
+        Assert.Equal(WorkItemStatus.Ready, ready.Status);
+        Assert.Null(ready.RetryGuidance);
+        Assert.False(ready.RetryGuidancePending);
+    }
+
     private async Task<SeededRetry> SeedBlockedTaskAsync()
     {
         await using var db = Database.CreateDbContext();
