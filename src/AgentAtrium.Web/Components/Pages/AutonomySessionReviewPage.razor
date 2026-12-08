@@ -11,6 +11,14 @@
         <a href="/runs" class="inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">
             <span aria-hidden="true">←</span> Run history
         </a>
+        @if (_view is not null)
+        {
+            <a data-testid="autonomy-session-full-report"
+               href="/autonomy/@_view.SessionId"
+               class="ml-2 inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">
+                Full session report
+            </a>
+        }
 
         @if (_view is null)
         {

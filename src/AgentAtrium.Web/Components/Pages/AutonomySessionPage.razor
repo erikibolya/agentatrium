@@ -14,7 +14,15 @@
                 <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Autonomy report</p>
             </div>
         </a>
-        <a href="/" class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Back to board</a>
+        <div class="flex flex-wrap items-center gap-2">
+            @if (_detail is not null)
+            {
+                <a data-testid="autonomy-report-review-link"
+                   href="/autonomy/sessions/@_detail.Id"
+                   class="rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-2 text-[12px] font-semibold text-[#bae6fd] transition hover:border-[#38bdf8]/70 hover:text-white">Review and decide</a>
+            }
+            <a href="/" class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Back to board</a>
+        </div>
     </header>
 
     <main class="mx-auto max-w-5xl p-4 lg:p-6">

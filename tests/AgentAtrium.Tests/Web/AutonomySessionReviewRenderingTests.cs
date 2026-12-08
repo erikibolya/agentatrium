@@ -49,6 +49,10 @@ public sealed class AutonomySessionReviewRenderingTests(PostgresFixture fixture)
         Assert.Contains("data-testid=\"app-header-badge\"", html);
         Assert.Contains("Autonomy review", html);
 
+        // The review page is reachable from the banner; the raw persisted report stays one click away.
+        Assert.Contains("data-testid=\"autonomy-session-full-report\"", html);
+        Assert.Contains($"href=\"/autonomy/{scenario.Session.Id}\"", html);
+
         // Session header and persisted report.
         Assert.Contains("data-testid=\"autonomy-session-header\"", html);
         Assert.Contains("Ship the next reviewed feature slice.", html);

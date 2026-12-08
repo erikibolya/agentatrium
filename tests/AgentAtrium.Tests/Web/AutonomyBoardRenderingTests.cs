@@ -442,7 +442,7 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-testid=\"autonomy-banner-task\"", host.Html);
         Assert.Contains("Harden the login flow", host.Html);
         Assert.Contains($"data-task-id=\"{task.Id}\"", host.Html);
-        Assert.Contains($"href=\"/autonomy/{session.Id}\"", host.Html);
+        Assert.Contains($"href=\"/autonomy/sessions/{session.Id}\"", host.Html);
         Assert.Contains("data-testid=\"autonomy-banner-report-link\"", host.Html);
 
         if (hasStop)
@@ -627,7 +627,7 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-state=\"active\"", host.Html);
         Assert.Contains("data-remaining-minutes=\"50\"", host.Html);
         Assert.Contains("Harden the login flow", host.Html);
-        Assert.Contains($"href=\"/autonomy/{sessionId}\"", host.Html);
+        Assert.Contains($"href=\"/autonomy/sessions/{sessionId}\"", host.Html);
 
         clock.Advance(TimeSpan.FromMinutes(48));
         await host.RefreshAsync();
@@ -667,7 +667,7 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
 
         Assert.Contains("data-state=\"report-ready\"", host.Html);
         Assert.DoesNotContain("data-testid=\"autonomy-banner-stop\"", host.Html);
-        Assert.Contains($"href=\"/autonomy/{session.Id}\"", host.Html);
+        Assert.Contains($"href=\"/autonomy/sessions/{session.Id}\"", host.Html);
     }
 
     [Fact]
@@ -703,7 +703,7 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
-    public async Task ReportLink_OpensThePersistedSessionReport()
+    public async Task ReportLink_OpensTheSessionReviewAndTheFullReportStaysReachable()
     {
         var graph = await SeedProjectAsync();
         var session = await SeedSessionAsync(
@@ -719,7 +719,10 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
 
         await using (var banner = await BannerHost.StartAsync(Database, graph.Project.Id))
         {
-            Assert.Contains($"href=\"/autonomy/{session.Id}\"", banner.Html);
+            // The banner's Report action goes straight to the session review page, the only human
+            // decision surface; it never strands the human on a read-only report.
+            Assert.Contains($"href=\"/autonomy/sessions/{session.Id}\"", banner.Html);
+            Assert.Contains("data-testid=\"autonomy-banner-report-link\"", banner.Html);
         }
 
         await using var host = await ReportHost.StartAsync(Database, session.Id);
@@ -734,6 +737,9 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-testid=\"autonomy-report-body\"", host.Html);
         Assert.Contains("The login-flow change passed review.", host.Html);
         Assert.Contains($"data-proposal-status=\"{AutonomyProposalStatus.Submitted}\"", host.Html);
+        // The raw report is still reachable directly, and it links back to the decision surface.
+        Assert.Contains("data-testid=\"autonomy-report-review-link\"", host.Html);
+        Assert.Contains($"href=\"/autonomy/sessions/{session.Id}\"", host.Html);
         Assert.NotNull(proposal);
     }
 
@@ -832,7 +838,7 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
             "the live banner to show the persisted terminal state");
 
         Assert.DoesNotContain("data-testid=\"autonomy-banner-stop\"", host.Html);
-        Assert.Contains($"href=\"/autonomy/{session.Id}\"", host.Html);
+        Assert.Contains($"href=\"/autonomy/sessions/{session.Id}\"", host.Html);
     }
 
     private static DayOfWeek ToDayOfWeek(AutonomyWeekday days) => days switch

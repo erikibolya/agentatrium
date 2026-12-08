@@ -3,10 +3,12 @@
 Date: 2026-12-08. Worktree: `atrium/7b803156bb614292a204877c0c9dc2ae`.
 
 This is the verification report for the scheduled-autonomy feature on the **current** integration
-base. The task branch starts at `origin/dev` (`01f41a0`) and adds only two things:
+base. The task branch starts at `origin/dev` (`01f41a0`) and adds only three things:
 
 1. the **autonomy session review surface** (the human decision path for a session's features);
-2. the **independent verification suite** in `tests/AgentAtrium.Tests` that exercises the whole
+2. the **navigation fix** that sends the session banner's Report action to that review surface and
+   keeps the raw report one click away in both directions;
+3. the **independent verification suite** in `tests/AgentAtrium.Tests` that exercises the whole
    feature end to end against real PostgreSQL, real git worktrees, a scripted `FakeOpenCodeServer`
    and a `ManualTimeProvider` clock.
 
@@ -27,13 +29,17 @@ Nothing was pushed and nothing was merged into `dev` or `main`. All commits are 
 | Review HTTP surface (`GET` session, `POST` feature decision) | `src/AgentAtrium.Web/Api/AutonomySessionReviewApi.cs` |
 | Review page and feature card | `src/AgentAtrium.Web/Components/Pages/AutonomySessionReviewPage.razor`, `src/AgentAtrium.Web/Components/Autonomy/AutonomyFeatureCard.razor` |
 | Run surface refuses autonomy features and links to the session page | `Services/ReviewService.cs`, `Models/RunViews.cs`, `Services/RunQueryService.cs`, `Components/Runs/ReviewPanel.razor` |
+| Banner and report navigation | `Models/AutonomyModels.cs` (`ReportUrl`), `Components/Pages/AutonomySessionReviewPage.razor`, `Components/Pages/AutonomySessionPage.razor` |
 | Composition | `Program.cs` (service registration and `MapAutonomySessionReviewApi`) |
 | Tests | `AutonomyEndToEndTests`, `AutonomySessionReviewServiceTests`, `AutonomySessionReviewApiTests`, `AutonomySessionReviewRenderingTests`, `AutonomyReviewScenarioFactory`, plus additions to the existing autonomy test classes |
 | Docs | this report and `docs/TESTING.md` §3/§6 |
 
 No existing product behaviour was changed to make a test pass. The only adjustments to existing
 test files are new cases (the suite below) and the report-at-end row that now follows the shipped
-hosted sweep instead of the earlier eager tick write.
+hosted sweep instead of the earlier eager tick write. The single product change after attempt 11 is
+the reviewer-requested navigation fix: the banner's Report action now opens the session review page
+(the only decision surface), and the raw report links back to it. It changes a link target and adds
+one link per page; it changes no state, endpoint or decision path.
 
 ## Requirement → test matrix
 
@@ -51,7 +57,8 @@ hosted sweep instead of the earlier eager tick write.
 | Stop on end, human Stop, budget cap, repeated failures, supervisor pause or stop | `AutonomySessionRunnerTests.Tick_AfterTheEndTime_*`, `StopAsync_PersistsTheHumanStop_AndNoProposalIsCreatedAfterwards`, `Tick_WhenTheSessionBudgetIsExhausted_StopsAndCreatesNoProposal`, `Tick_AfterRepeatedFailures_StopsAndCreatesNoProposal`, `Tick_WhenTheSupervisorIsPausedOrStopped_StopsAndCreatesNoProposal` |
 | In-flight runs finish | `AutonomySessionRunnerTests.StopAsync_LetsAnInFlightRunFinishWithoutCancellingIt`, `AutonomyBoardRenderingTests.StopAction_PersistsStoppedByHumanAndRendersTheStoppedState` |
 | Restart and idempotency create no duplicates | `AutonomyEndToEndTests.Occurrence_StartsOnly...`, `AutonomySessionRunnerTests.Tick_CreatesOneSessionPerOccurrence_AndARestartDoesNotDuplicate`, `Tick_CreatesAtMostMaxProposals_AndNeverDuplicatesThemOnARestart`, `AutonomySessionReviewServiceTests.Decide_WhenANewerRunExists_IsAConflictAndNeverMergesTheStaleRun` |
-| The start dialog and session banner render persisted state | `AutonomyBoardRenderingTests.OpenButton_*`, `Submit_*`, `Banner_RendersEveryPersistedStateWithTheWindowTaskAndReportLink`, `Banner_AfterTheRealSchedulerTick_RendersThePersistedProposalAndBudget`, `StopAction_*`, `ReportLink_*` |
+| The start dialog and session banner render persisted state | `AutonomyBoardRenderingTests.OpenButton_*`, `Submit_*`, `Banner_RendersEveryPersistedStateWithTheWindowTaskAndReportLink`, `Banner_AfterTheRealSchedulerTick_RendersThePersistedProposalAndBudget`, `StopAction_*`, `ReportLink_OpensTheSessionReviewAndTheFullReportStaysReachable` |
+| The banner Report action reaches the only decision surface and the raw report links back | `AutonomyBoardRenderingTests.ReportLink_OpensTheSessionReviewAndTheFullReportStaysReachable`, `AutonomySessionReviewRenderingTests.Page_RendersThePersistedReportFeaturesEvidenceRiskAndEligibleControls` |
 | The review page, decisions and run-surface guard are fenced | `AutonomySessionReviewRenderingTests.*`, `AutonomySessionReviewServiceTests.*`, `AutonomySessionReviewApiTests.*` |
 | Every new endpoint/control/state is inventoried | `docs/TESTING.md` §3 and §6 |
 
@@ -87,6 +94,9 @@ hosted sweep instead of the earlier eager tick write.
   repeated decision is idempotent and a stale run is a typed conflict with no merge.
 - **Run-surface guard.** The run detail hides approve/reject/retry-prune for an autonomy feature and
   links to `/autonomy/sessions/{id}`; the run review endpoint refuses with a typed conflict.
+- **Navigation.** The banner renders `href="/autonomy/sessions/{id}"` for its Report action, and the
+  rendering test proves that page shows the decision controls. The raw `/autonomy/{id}` report links
+  back to the same page, and the review page links to the raw report.
 
 ## Commands and output
 
@@ -105,8 +115,8 @@ The suite uses a real `postgres:17` Testcontainers database, real git worktrees,
 
 ### Post-run output
 
-Exact output from attempt 11 on this tree. The filtered re-run reuses the full build's output and
-therefore passes `--no-build`.
+Exact output from attempt 12 on this tree. The filtered re-runs reuse the full build's output and
+therefore pass `--no-build`.
 
 ```text
 dotnet build AgentAtrium.slnx
@@ -117,7 +127,7 @@ Vytváření sestavení bylo úspěšně dokončeno.
     5 upozornění
     Počet chyb: 0
 
-Uplynulý čas 00:00:05.65
+Uplynulý čas 00:00:06.80
 ```
 
 All five warnings are pre-existing on `origin/dev`: four `EF1002` interpolated-SQL warnings in
@@ -131,7 +141,7 @@ dotnet test AgentAtrium.slnx
 ```
 
 ```text
-Úspěšné!    - Neúspěšné:     0, Úspěšné:  1511, Přeskočeno:     0, Celkem:  1511, Doba trvání: 6 m 37 s - AgentAtrium.Tests.dll (net10.0)
+Úspěšné!    - Neúspěšné:     0, Úspěšné:  1511, Přeskočeno:     0, Celkem:  1511, Doba trvání: 7 m 2 s - AgentAtrium.Tests.dll (net10.0)
 ```
 
 ```text
@@ -139,7 +149,15 @@ dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~Autonomy"
 ```
 
 ```text
-Úspěšné!    - Neúspěšné:     0, Úspěšné:   235, Přeskočeno:     0, Celkem:   235, Doba trvání: 1 m 15 s - AgentAtrium.Tests.dll (net10.0)
+Úspěšné!    - Neúspěšné:     0, Úspěšné:   235, Přeskočeno:     0, Celkem:   235, Doba trvání: 1 m 16 s - AgentAtrium.Tests.dll (net10.0)
+```
+
+```text
+dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~AutonomyBoardRenderingTests|FullyQualifiedName~AutonomySessionReview"
+```
+
+```text
+Úspěšné!    - Neúspěšné:     0, Úspěšné:    55, Přeskočeno:     0, Celkem:    55, Doba trvání: 1 m 36 s - AgentAtrium.Tests.dll (net10.0)
 ```
 
 ```text
@@ -155,14 +173,14 @@ npm run build --prefix web
 
 ≈ tailwindcss v4.3.5
 
-Done in 153ms
+Done in 191ms
 
 > agentatrium-web@0.1.0 build:js
 > esbuild src/office-pixel.ts --bundle --format=esm --outfile=../src/AgentAtrium.Web/wwwroot/js/office-pixel.js --minify
 
   ..\src\AgentAtrium.Web\wwwroot\js\office-pixel.js  630.1kb
 
-Done in 195ms
+Done in 334ms
 ```
 
 The build writes no diff in `wwwroot/app.css` or `wwwroot/js/office-pixel.js`, so the committed
@@ -180,17 +198,18 @@ npm test --prefix web
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 114.9622
+# duration_ms 227.4995
 ```
 
 ## Review evidence
 
-`./.agentatrium/evidence/manifest.json` points at four 1440×1000 captures taken from the real
+`./.agentatrium/evidence/manifest.json` points at five 1440×1000 captures taken from the real
 application against a freshly migrated PostgreSQL 17 database: the board with the persisted
 autonomy session banner, the Autonomous development dialog (which refuses a second start for the
-active session), the autonomy session review page with its persisted report and feature evidence,
-and the same page scrolled to the note box and the Approve and merge / Reject / Request changes
-controls with the "never merges main or master" copy. The folder is ignored by git.
+active session), the autonomy session review page with its persisted report, feature evidence and
+the new Full session report link, the same page scrolled to the note box and the Approve and merge /
+Reject / Request changes controls with the "never merges main or master" copy, and the raw report
+page with the new Review and decide link. The folder is ignored by git.
 
 ## Residual risk
 
@@ -217,4 +236,12 @@ branches into a pre-merge base. That branch's product code was superseded by the
 on `dev`. Attempt 10 re-based the review surface and the verification suite on `origin/dev` and
 adopted the shipped hosted window-end sweep. Attempt 11 re-ran the whole verification on that same
 base, fixed the review-page renderer harness so it supplies the shared app header's navigation
-manager and project directory, and recorded the exact build, test and asset output above.
+manager and project directory, and recorded the exact build, test and asset output.
+
+Attempt 12 addresses the attempt-11 review findings: the banner's Report action now opens the
+session review page instead of the read-only report, the raw report links back to the decision
+surface, the review page links to the raw report, `docs/AUTONOMY.md` D-1 and §10 now describe the
+shipped decision path, and `docs/TESTING.md` names the renamed navigation test. The whole suite and
+the filtered autonomy runs were re-executed on the resulting tree; the exact output is quoted above.
+There are eight `[Fact]`s in `AutonomySessionReviewRenderingTests` and 55 tests in the combined
+board/review rendering filter; no count in this report is larger than the tree.
