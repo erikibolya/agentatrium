@@ -113,6 +113,10 @@ app.MapLoopApi();
 // startup. It pauses every project loop app-wide and reports the work that is still live.
 app.MapMaintenanceApi();
 
+// Checkout preflight and explicit repair for the shared project checkout. The review gate refuses
+// a stale merge target; this surface lets a human or watchdog inspect and sync it.
+app.MapProjectSyncApi();
+
 // The review decision surface follows the same local/LAN rule: no app auth in M3, no public route.
 app.MapReviewApi();
 

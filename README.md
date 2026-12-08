@@ -113,6 +113,7 @@ docs/
   SPEC.md                      product and behaviour specification
   ARCHITECTURE.md              system design and decisions
   SUPERVISOR_LOOP.md           authoritative claim→run→verify→review loop, states, budgets and gates
+  CHECKOUT_SYNC.md             review preflight, shared-checkout sync/auto-sync repair and no-progress recovery
   TESTING.md                   test inventory and policy
   LOCALIZATION.md              EN/CS language modes, switcher, persistence and agent output
   UI_POLISH.md                 palette, type scale and office canvas contract
