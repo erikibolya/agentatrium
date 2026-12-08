@@ -1466,7 +1466,7 @@ only the cookie.
 | Disabled bootstrap leaves the account table empty | `AdminBootstrapTests.DisabledBootstrap_LeavesTheAccountTableEmpty` | ✅ |
 | Bootstrap fails startup instead of booting without an administrator when the database is unreachable | `AdminBootstrapTests.Bootstrap_StopsStartupWhenTheDatabaseIsUnavailable` | ✅ |
 | Account migration preserves old project/task rows and bootstrap assigns ownership | `AccountMigrationTests.AccountMigration_PreservesExistingProjectsAndTasksAndBootstrapAssignsOwnership` | ✅ |
-| The EF model still matches the latest migration snapshot, including the auth and localization changes | `AccountMigrationTests.Model_MatchesTheLatestMigrationSnapshot` | ✅ |
+| The EF model still matches the latest merged migration snapshot, including the auth, localization, worker-hardware and remediation-chat changes, so the combined migration chain cannot drift | `AccountMigrationTests.Model_MatchesTheLatestMigrationSnapshot` | ✅ |
 | Machine maintenance surface returns 401 without its deployment key | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` and `MaintenanceApiTests` | ✅ |
 | The MCP machine surface returns its own 401 instead of a login redirect and accepts its bearer token without the app cookie | `AuthWebTests.McpMachineSurface_Returns401InsteadOfALoginRedirect_AndAcceptsItsOwnToken` | ✅ |
 | An MCP path that overlaps an app or framework route is rejected at startup | `AtriumMcpAuthTests.McpPathOverAnAppRoute_IsRejectedAtStartup` | ✅ |
