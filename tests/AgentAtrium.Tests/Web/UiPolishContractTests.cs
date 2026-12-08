@@ -26,9 +26,8 @@ public sealed class UiPolishContractTests
 
         Assert.Contains("rounded-2xl", doc);
         Assert.Contains("1440x810", doc);
-        Assert.Contains("10/7 px", doc);
+        Assert.Contains("12–13", doc);
         Assert.Contains("ORIGINAL", doc, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Coppercrumb", doc);
     }
 
     [Fact]
@@ -148,7 +147,7 @@ public sealed class UiPolishContractTests
     }
 
     [Fact]
-    public void PixelCanvas_UsesTheShared1440x810GridAndDropsTheDecorativeClutter()
+    public void PixelCanvas_KeepsThe1440x810GridAndDropsTheDecorativeClutter()
     {
         var canvas = ReadRepoFile("web/src/office-pixel.ts");
         var geometry = ReadRepoFile("web/src/office-geometry.ts");
@@ -158,10 +157,12 @@ public sealed class UiPolishContractTests
         Assert.Contains("export const PIXEL = 2;", geometry);
         Assert.Contains("export const DESK_WIDTH = 300;", geometry);
         Assert.Contains("export const DESK_HEIGHT = 108;", geometry);
-        Assert.Contains("export const DESK_ROW_STEP = 200;", geometry);
-        Assert.Contains("from \"./office-geometry\"", canvas);
-        Assert.Contains("deskHitRectAt", canvas);
-        Assert.Contains("deskPosition", canvas);
+        Assert.Contains("export const DESK_COLUMNS = 4;", geometry);
+        Assert.Contains("export const APPROVAL_MIN_Y = 680;", geometry);
+        Assert.Contains("export function approvalHitRect", geometry);
+        Assert.Contains("export function worldHeight", geometry);
+        Assert.Contains("export const STATE_RINGS", geometry);
+        Assert.Contains("officeHitAreas", geometry);
         Assert.Contains("Assets.load", canvas);
         Assert.Contains("SPRITE_FILES", canvas);
         Assert.Contains("LOUNGE", canvas);
