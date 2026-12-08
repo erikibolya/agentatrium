@@ -227,14 +227,16 @@ this.
 
 `/api/maintenance/*` is a deployment surface, not a human one. It requires a key that matches
 `Maintenance:ApiKey` in the `X-Atrium-Maintenance-Key` header. With no configured key every request
-is `401`. The CI drain scripts send `ATRIUM_MAINTENANCE_KEY` from the repository secret
-`ATRIUM_MAINTENANCE_KEY`; configure the same value in the app environment as
-`Maintenance__ApiKey`.
+is `401`. The Holly deploy gate is the deployer today: set `ATRIUM_MAINTENANCE_KEY` in its
+environment file (`/etc/agentatrium/deploy-gate.env`) and the same value in the app environment as
+`Maintenance__ApiKey`. The manual `trigger-auto-update.sh` path and the preview compose file read
+the same variable.
 
-Because the gate fails closed, set **both** sides (app env and the GitHub secret) before the first
-publish of the image that requires the key. The drain script stops immediately with an explicit
-error when the key is missing, instead of waiting for a `401` from the app; no image is published
-until the two values match.
+Because the gate fails closed, set **both** sides (app env and the gate environment) before the
+first publish of the image that requires the key. `atrium-maintenance.sh` stops immediately with an
+explicit error when the URL is set but the key is missing, instead of waiting for a `401` from the
+app; no image is drained or deployed until the two values match. See
+[`../deploy/komodo/holly-deploy-gate.md`](../deploy/komodo/holly-deploy-gate.md).
 
 `/api/worker/*` keeps its per-worker bearer token; the registry endpoints under `/api/workers` are
 human-facing and follow the cookie gate. Worker tokens are stored only as hashes.
