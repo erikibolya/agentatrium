@@ -220,6 +220,8 @@ public static class ReviewApi
             new ReviewErrorResponse("conflict", result.Message ?? "Another decision already won.")),
         ReviewDecisionError.MergeFailed => Results.Conflict(
             new ReviewErrorResponse("merge_failed", result.Message ?? "The merge failed.")),
+        ReviewDecisionError.PreflightFailed => Results.Conflict(
+            new ReviewErrorResponse("preflight_failed", result.Message ?? "The project checkout is not ready for a merge.")),
         _ => Results.Problem(result.Message)
     };
 }

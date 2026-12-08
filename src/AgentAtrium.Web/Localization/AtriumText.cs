@@ -412,6 +412,7 @@ public class LoopText
     public virtual string PausedByHuman => "Paused by human";
     public virtual string StoppedByHuman => "Stopped by human";
     public virtual string PausedForDeploy => "Paused for deploy";
+    public virtual string NoProgress => "No progress";
     public virtual string HumansOnly => "Human approval";
     public virtual string FullAutonomy => "Full autonomy";
     public virtual string HumanModeHint => "Reviewer-approved runs wait for you. Rejects and reviewer errors retry automatically.";
@@ -1166,6 +1167,7 @@ public class StatusText
     public virtual string StopEmptyDiff => "Empty diff";
     public virtual string StopSessionDirectory => "Session directory";
     public virtual string StopReviewMergeFailed => "Merge failed";
+    public virtual string StopReviewCheckoutNotReady => "Checkout not ready";
     public virtual string StopNone => "Stopped";
     public virtual string StopOther => "Blocked";
     public virtual string Stopped => "Stopped";

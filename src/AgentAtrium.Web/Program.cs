@@ -300,6 +300,11 @@ app.MapAuthApi();
 // and checks its own deployment key; the worker API checks per-worker bearer tokens.
 app.MapLoopApi();
 app.MapMaintenanceApi();
+
+// Checkout preflight and explicit repair for the shared project checkout. The review gate refuses
+// a stale merge target; this surface lets a human or watchdog inspect and sync it.
+app.MapProjectSyncApi();
+
 app.MapReviewApi();
 app.MapReviewEvidenceApi();
 app.MapAutonomyReportApi();

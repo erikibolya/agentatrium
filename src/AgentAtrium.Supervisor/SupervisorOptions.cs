@@ -58,6 +58,21 @@ public sealed class SupervisorOptions
     public bool RequireNonEmptyDiff { get; set; } = true;
 
     /// <summary>
+    /// How many identical automatic merge or checkout-preflight failures may be recorded for the
+    /// same run commit and default-branch head before the review policy refuses another attempt.
+    /// A repaired default branch produces a new signature and is allowed again. Zero disables the
+    /// guard. Default 1: one failed automatic merge is evidence enough to wait for a repair.
+    /// </summary>
+    public int MaxRepeatedMergeFailures { get; set; } = 1;
+
+    /// <summary>
+    /// When work is waiting but no task has reached Done for this many minutes, the supervisor
+    /// stops the loop with <c>NoProgress</c> instead of retrying the same work forever. The stop
+    /// detail names the waiting work. Zero or negative disables the guard. Default 240 minutes.
+    /// </summary>
+    public int NoProgressWindowMinutes { get; set; } = 240;
+
+    /// <summary>
     /// Legacy M2 emergency policy: whether a successful, verified run moves its task from
     /// <c>Review</c> to <c>Done</c> without a reviewer or a human. Default false in M3; the
     /// reviewer gate and the human decision are the normal path. Set true only for an explicitly
