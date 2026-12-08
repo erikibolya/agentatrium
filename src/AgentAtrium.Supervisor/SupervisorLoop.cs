@@ -69,7 +69,8 @@ public sealed class SupervisorLoop(
     /// <summary>
     /// The shared claim/in-flight coordinator. The worker starts several
     /// <see cref="ExecuteOnceAsync"/> pipelines through this instance; a direct loop call without
-    /// DI still gets a usable coordinator with the documented default limit.
+    /// DI still gets a usable coordinator with the conservative one-slot default until the worker
+    /// applies the roster capacity.
     /// </summary>
     public SupervisorRunCoordinator Coordinator { get; } =
         coordinator ?? new SupervisorRunCoordinator(state);
@@ -172,18 +173,6 @@ public sealed class SupervisorLoop(
                 return LoopOutcome.Idle;
             }
 
-            // The worker never starts more pipelines than the limit, but a direct caller or a
-            // stale burst can. Returning NoWork here never mistakes a busy pool for an empty queue.
-            if (Coordinator.ActiveCount >= Coordinator.MaxConcurrentRuns)
-            {
-                logger.LogDebug(
-                    "Project {ProjectId} already has {ActiveCount} of {Limit} supervisor pipelines in flight; not claiming another.",
-                    projectId,
-                    Coordinator.ActiveCount,
-                    Coordinator.MaxConcurrentRuns);
-                return LoopOutcome.NoWork;
-            }
-
             // Stop gates run for a Running loop, before any work is claimed. A human who paused or
             // stopped the row is handled above; a gate stop is persisted exactly once below.
             var decision = await EvaluateStopConditionsAsync(
@@ -208,13 +197,13 @@ public sealed class SupervisorLoop(
                 reviewToAdvance = null;
             }
 
-            if (reviewToAdvance is null && Coordinator.ActiveCount >= Coordinator.MaxConcurrentRuns)
+            if (reviewToAdvance is null && Coordinator.ActiveCount >= Coordinator.Capacity)
             {
                 logger.LogDebug(
-                    "Project {ProjectId} already has {ActiveCount} of {Limit} supervisor pipelines in flight; not claiming another.",
+                    "Project {ProjectId} already has {ActiveCount} of {Capacity} supervisor pipelines in flight; not claiming another.",
                     projectId,
                     Coordinator.ActiveCount,
-                    Coordinator.MaxConcurrentRuns);
+                    Coordinator.Capacity);
                 return LoopOutcome.NoWork;
             }
 
@@ -277,54 +266,67 @@ public sealed class SupervisorLoop(
                 }
                 else
                 {
-                    // The claim source saw nothing. A Ready row only held back by AvailableAt is still
-                    // work: wait for the backoff instead of turning the retry into a queue-empty stop.
-                    var nextReadyAt = await queue.GetNextReadyAtAsync(projectId, cancellationToken);
-                    if (nextReadyAt is { } readyAt)
-                    {
-                        if (readyAt > now)
-                        {
-                            var waitDetail = $"Waiting for retry backoff until {FormatUtc(readyAt)}.";
-                            logger.LogDebug(
-                                "Project {ProjectId} has a ready task waiting for its retry backoff until {AvailableAt}; polling again.",
-                                projectId,
-                                readyAt);
-                            return LoopOutcome.WaitingForRetry(waitDetail);
-                        }
 
-                        // The row is due but was not claimed: another worker holds it or the claim
-                        // raced this read. That is not an empty queue, so the loop keeps running.
+                // A Ready row can also be unclaimable because its role has no agent at all. That
+                // is not an empty queue and not a claim race: say which role must be hired so the
+                // human can fix it instead of reading a misleading "another claimant" message.
+                var unstaffed = await queue.GetUnstaffedReadyAsync(projectId, cancellationToken);
+                if (unstaffed is { } waitingForRole)
+                {
+                    var roleDetail = waitingForRole.ReadyCount == 1
+                        ? $"1 ready task needs a '{waitingForRole.Role}' agent, but the project roster has none. Hire one to open the role."
+                        : $"{waitingForRole.ReadyCount} ready tasks need a '{waitingForRole.Role}' agent, but the project roster has none. Hire one to open the role.";
+                    logger.LogDebug(
+                        "Project {ProjectId} has unstaffed ready work for role {Role}; the loop stays running until an agent is hired.",
+                        projectId,
+                        waitingForRole.Role);
+                    return LoopOutcome.WaitingForRole(roleDetail);
+                }
+
+                // The claim source saw nothing. A Ready row only held back by AvailableAt is still
+                // work: wait for the backoff instead of turning the retry into a queue-empty stop.
+                var nextReadyAt = await queue.GetNextReadyAtAsync(projectId, cancellationToken);
+                if (nextReadyAt is { } readyAt)
+                {
+                    if (readyAt > now)
+                    {
+                        var waitDetail = $"Waiting for retry backoff until {FormatUtc(readyAt)}.";
                         logger.LogDebug(
-                            "Project {ProjectId} has a ready task due at {AvailableAt}, but the work source returned nothing (another claimant or a race); polling again.",
+                            "Project {ProjectId} has a ready task waiting for its retry backoff until {AvailableAt}; polling again.",
                             projectId,
                             readyAt);
-                        return LoopOutcome.NoWork;
+                        return LoopOutcome.WaitingForRetry(waitDetail);
                     }
 
-                    // A review may already be in flight on another tick (the reviewer slot is taken) or
-                    // backed off after an infrastructure failure. Either way this is not an empty
-                    // queue; the wait below keeps the loop Running.
-
-                    // What remains in Review is reviewer-approved work waiting for a human. Keeping
-                    // the loop Running lets a human decision wake it instead of silently stopping the
-                    // project.
-                    if (await HasReviewTaskAsync(projectId, cancellationToken))
-                    {
-                        logger.LogDebug(
-                            "Project {ProjectId} has a reviewer-approved task in Review; the loop stays Running for the human decision.",
-                            projectId);
-                        return LoopOutcome.WaitingForReview("Waiting for a human review decision.");
-                    }
-
-                    // The active count was checked under the claim gate above, so no pipeline can be
-                    // registered between that check and this stop. A QueueEmpty write is therefore
-                    // never recorded while one of this coordinator's pipelines is in flight.
-                    var detail = $"No ready task and no active run (worker '{workerId}').";
-                    return await StopAsync(
+                    // The row is due but was not claimed: another worker holds it or the claim
+                    // raced this read. That is not an empty queue, so the loop keeps running.
+                    logger.LogDebug(
+                        "Project {ProjectId} has a ready task due at {AvailableAt}, but the work source returned nothing (another claimant or a race); polling again.",
                         projectId,
-                        new StopDecision(LoopStopReason.QueueEmpty, detail),
-                        now,
-                        cancellationToken);
+                        readyAt);
+                    return LoopOutcome.NoWork;
+                }
+
+                // A review may already be in flight on another tick (the reviewer slot is taken) or
+                // backed off after an infrastructure failure. Either way this is not an empty
+                // queue; the wait below keeps the loop Running.
+                if (await HasReviewTaskAsync(projectId, cancellationToken))
+                {
+                    logger.LogDebug(
+                        "Project {ProjectId} has a reviewer-approved task in Review; the loop stays Running for the human decision.",
+                        projectId);
+                    return LoopOutcome.WaitingForReview("Waiting for a human review decision.");
+                }
+
+                // The active count was checked under the claim gate above, so no pipeline can be
+                // registered between that check and this stop. A QueueEmpty write is therefore
+                // never recorded while one of this coordinator's pipelines is in flight.
+                var detail = $"No ready task and no active run (worker '{workerId}').";
+                return await StopAsync(
+                    projectId,
+                    new StopDecision(LoopStopReason.QueueEmpty, detail),
+                    now,
+                    cancellationToken);
                 }
             }
         }

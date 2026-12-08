@@ -16,9 +16,10 @@ namespace AgentAtrium.Supervisor;
 /// same gate guarantees the active count cannot change underneath the decision.
 /// </para>
 /// <para>
-/// The limit is read from the durable settings row by the worker on each wake and written here via
-/// <see cref="SetLimit"/>. It is deliberately independent of the process-lifetime options value:
-/// changing it in the UI takes effect on the next worker wake without restarting the host.
+/// The pool width is the roster, not a global setting. The worker reads the agent count on each
+/// wake through <see cref="ISupervisorCapacity"/> and writes it here with
+/// <see cref="SetCapacity"/>. The queue itself enforces the stricter per-role and per-agent
+/// limits atomically at claim time, so this total is only how many pipelines the worker may open.
 /// </para>
 /// </remarks>
 public sealed class SupervisorRunCoordinator(
@@ -28,10 +29,11 @@ public sealed class SupervisorRunCoordinator(
     private readonly SemaphoreSlim _claimGate = new(1, 1);
     private readonly object _activeGate = new();
     private readonly HashSet<Guid> _active = [];
-    private int _limit = SupervisorConcurrencyLimits.Default;
+    private int _capacity = 1;
     private int _reviewInFlight;
 
-    public int MaxConcurrentRuns => Volatile.Read(ref _limit);
+    /// <summary>The roster-derived number of pipelines the worker may keep in flight.</summary>
+    public int Capacity => Volatile.Read(ref _capacity);
 
     public int ActiveCount
     {
@@ -101,25 +103,22 @@ public sealed class SupervisorRunCoordinator(
     }
 
     /// <summary>
-    /// Sets the effective limit. A value outside the documented range is clamped rather than
-    /// throwing: the store and options validation reject it first, but a direct test or a repaired
-    /// database row must never make the worker unusable.
+    /// Sets the effective roster capacity. A non-positive value is clamped to one: a directly
+    /// constructed worker or a database outage must not make the pool unusable.
     /// </summary>
-    public void SetLimit(int limit)
+    public void SetCapacity(int capacity)
     {
-        var normalized = SupervisorConcurrencyLimits.Normalize(limit);
-        if (limit != normalized)
+        var normalized = Math.Max(1, capacity);
+        if (capacity != normalized)
         {
             logger?.LogWarning(
-                "Supervisor concurrency limit {Limit} is outside {Min}..{Max}; using {Normalized}.",
-                limit,
-                SupervisorConcurrencyLimits.Min,
-                SupervisorConcurrencyLimits.Max,
+                "Supervisor capacity {Capacity} is not positive; using {Normalized}.",
+                capacity,
                 normalized);
         }
 
-        Volatile.Write(ref _limit, normalized);
-        state.SetConcurrencyLimit(normalized);
+        Volatile.Write(ref _capacity, normalized);
+        state.SetCapacity(normalized);
     }
 
     /// <summary>Waits for the claim gate. Every caller must release it in a finally block.</summary>

@@ -29,10 +29,21 @@ public sealed class WorkerCommandRuntimeOptions
     public Func<string, string, TimeSpan> DeadlineResolver { get; init; } =
         WorkerCommandTimeouts.ForCommand;
 
-    // A reviewer session must be able to start while the bounded supervisor pool has active
-    // runs. One OpenCode lane made the reviewer createSession wait behind a long run and time
-    // out, so the completed work stayed in Review forever.
-    public int OpenCodeConcurrency { get; init; } = 3;
+    /// <summary>
+    /// The minimum number of OpenCode commands the worker starts with. The supervisor runs up to
+    /// one task per roster agent, so a lane width of one would serialize every agent behind the
+    /// first wait. <see cref="WorkerRuntime"/> widens this lane to the roster total reported by a
+    /// heartbeat, so this value is a local floor rather than a ceiling.
+    /// </summary>
+    public int OpenCodeConcurrency { get; init; } = 8;
+
+    /// <summary>
+    /// The reserved OpenCode lane for reviewer/QA sessions. It is separate from the run lane, so a
+    /// completed run's review always gets a session even when every run slot is busy. Two slots let
+    /// two runs that finish together start their reviewers without one waiting on the other; the
+    /// supervisor's reviewer slot still keeps a single review pipeline for each project.
+    /// </summary>
+    public int OpenCodeReviewConcurrency { get; init; } = 2;
 
     /// <summary>
     /// Live state reads run beside the run's OpenCode commands. Keeping this lane separate is what
@@ -48,4 +59,18 @@ public sealed class WorkerCommandRuntimeOptions
 
     /// <summary>Maximum commands queued ahead of a lane's execution slots.</summary>
     public int LaneQueueCapacity { get; init; } = 16;
+
+    /// <summary>
+    /// Builds the runtime options a worker host should use for a saved configuration. The OpenCode
+    /// lane is the only knob the worker exposes today; it stays within 1..64 so a typo cannot
+    /// allocate an unbounded number of consumers.
+    /// </summary>
+    public static WorkerCommandRuntimeOptions FromConfig(WorkerConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return new WorkerCommandRuntimeOptions
+        {
+            OpenCodeConcurrency = Math.Clamp(config.OpenCodeConcurrency, 1, 64)
+        };
+    }
 }

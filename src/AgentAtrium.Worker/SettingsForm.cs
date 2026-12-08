@@ -16,6 +16,7 @@ public sealed class SettingsForm : Form
     private readonly TextBox _serverPathPrefix;
     private readonly TextBox _localPathPrefix;
     private readonly NumericUpDown _heartbeatSeconds;
+    private readonly NumericUpDown _openCodeConcurrency;
     private readonly Label _status;
     private readonly Label _detail;
     private readonly TextBox _log;
@@ -28,9 +29,9 @@ public sealed class SettingsForm : Form
 
         Text = "AgentAtrium Worker";
         Width = 620;
-        Height = 520;
+        Height = 560;
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(520, 460);
+        MinimumSize = new Size(520, 500);
 
         _server = Input(config.ServerUrl);
         _token = Input(config.Token);
@@ -48,6 +49,13 @@ public sealed class SettingsForm : Form
             Minimum = 5,
             Maximum = 3600,
             Value = Math.Clamp(config.HeartbeatSeconds, 5, 3600),
+            Dock = DockStyle.Fill
+        };
+        _openCodeConcurrency = new NumericUpDown
+        {
+            Minimum = 1,
+            Maximum = 64,
+            Value = Math.Clamp(config.OpenCodeConcurrency, 1, 64),
             Dock = DockStyle.Fill
         };
 
@@ -75,6 +83,7 @@ public sealed class SettingsForm : Form
         AddRow(layout, "Server path prefix", _serverPathPrefix);
         AddRow(layout, "Local path prefix", _localPathPrefix);
         AddRow(layout, "Heartbeat (s)", _heartbeatSeconds);
+        AddRow(layout, "OpenCode lanes (min)", _openCodeConcurrency);
 
         var save = new Button { Text = "Save & start", AutoSize = true };
         save.Click += async (_, _) => await SaveAndStartAsync();
@@ -172,6 +181,7 @@ public sealed class SettingsForm : Form
             OpenCodeUsername = _openCodeUsername.Text.Trim(),
             OpenCodePassword = _openCodePassword.Text,
             HeartbeatSeconds = (int)_heartbeatSeconds.Value,
+            OpenCodeConcurrency = (int)_openCodeConcurrency.Value,
             PathMappings =
                 !string.IsNullOrWhiteSpace(_serverPathPrefix.Text) &&
                 !string.IsNullOrWhiteSpace(_localPathPrefix.Text)

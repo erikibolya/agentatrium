@@ -116,6 +116,31 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_WhenTheReservedAgentIsIneligible_FallsBackToAnEligibleAgent()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+
+        // The claim points at an agent that is not in the eligible set (as if it went offline or
+        // was revoked after the queue reserved it). The executor must use the healthy same-role
+        // agent instead of failing a valid claim.
+        var seeded = await SeedAsync(
+            repo,
+            task: task => task.ClaimedAgentId = Guid.NewGuid());
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.True(outcome.Succeeded, outcome.Feedback);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(seeded.Agent.Id, stored.Run.AgentInstanceId);
+    }
+
+    [Fact]
     public async Task Execute_HappyPath_PersistsEveryCheckpointAndRetainsTheWorktree()
     {
         using var repo = new ToyRepoFixture();
@@ -2235,9 +2260,10 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public async Task<OpenCodeCreatedSession> CreateSessionAsync(
             string directory,
             string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
             CancellationToken cancellationToken = default)
         {
-            var created = await inner.CreateSessionAsync(directory, title, cancellationToken);
+            var created = await inner.CreateSessionAsync(directory, title, sessionKind, cancellationToken);
             return created with { Id = new string('x', 201) };
         }
 
@@ -2289,8 +2315,9 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public Task<OpenCodeCreatedSession> CreateSessionAsync(
             string directory,
             string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
             CancellationToken cancellationToken = default) =>
-            inner.CreateSessionAsync(directory, title, cancellationToken);
+            inner.CreateSessionAsync(directory, title, sessionKind, cancellationToken);
 
         public Task SetAgentAsync(
             string sessionId,
@@ -2352,8 +2379,9 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public Task<OpenCodeCreatedSession> CreateSessionAsync(
             string directory,
             string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
             CancellationToken cancellationToken = default) =>
-            inner.CreateSessionAsync(directory, title, cancellationToken);
+            inner.CreateSessionAsync(directory, title, sessionKind, cancellationToken);
 
         public Task SetAgentAsync(
             string sessionId,
@@ -2409,8 +2437,9 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public Task<OpenCodeCreatedSession> CreateSessionAsync(
             string directory,
             string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
             CancellationToken cancellationToken = default) =>
-            inner.CreateSessionAsync(directory, title, cancellationToken);
+            inner.CreateSessionAsync(directory, title, sessionKind, cancellationToken);
 
         public Task SetAgentAsync(
             string sessionId,
@@ -2634,6 +2663,11 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<UnstaffedReadyWork?> GetUnstaffedReadyAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<int> RecoverExpiredAsync(
             Guid projectId,
             DateTimeOffset now,
@@ -2647,6 +2681,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public Task<OpenCodeCreatedSession> CreateSessionAsync(
             string directory,
             string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
             CancellationToken cancellationToken = default) =>
             throw new OpenCodeUnavailableException(
                 "The worker did not finish 'opencode.createSession' in 120 seconds.");
@@ -2697,6 +2732,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public Task<OpenCodeCreatedSession> CreateSessionAsync(
             string directory,
             string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
             CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Unexpected fake failure.");
 
@@ -2746,6 +2782,7 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public Task<OpenCodeCreatedSession> CreateSessionAsync(
             string directory,
             string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
             CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("OpenCode was not expected to be called.");
 
@@ -2803,9 +2840,10 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         public async Task<OpenCodeCreatedSession> CreateSessionAsync(
             string directory,
             string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
             CancellationToken cancellationToken = default)
         {
-            var created = await inner.CreateSessionAsync(directory, title, cancellationToken);
+            var created = await inner.CreateSessionAsync(directory, title, sessionKind, cancellationToken);
             _directory = created.Directory;
             return created;
         }

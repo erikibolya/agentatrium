@@ -1123,10 +1123,44 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         return claim;
     }
 
+    /// <summary>
+    /// Seeds the project, one role and enough agents for every task. The queue reserves one agent
+    /// per claim, so a queue test that expects N simultaneous claims needs N roster agents.
+    /// </summary>
     private async Task SaveAsync(Project project, params TaskItem[] tasks)
     {
         await using var db = Database.CreateDbContext();
         db.Projects.Add(project);
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var role = new Role
+        {
+            Name = $"queue-role-{suffix}",
+            AgentName = "queue-agent",
+            SystemPrompt = "test",
+            PermissionsJson = "{}"
+        };
+        db.Roles.Add(role);
+
+        foreach (var task in tasks.Where(task => task.RoleId is null))
+        {
+            task.Role = role;
+        }
+
+        var agentCount = Math.Max(1, tasks.Length);
+        for (var index = 0; index < agentCount; index++)
+        {
+            db.Agents.Add(new AgentInstance
+            {
+                Project = project,
+                Role = role,
+                DisplayName = $"Queue Agent {index}",
+                Initials = $"Q{index}",
+                Color = "#ffffff",
+                DeskIndex = index
+            });
+        }
+
         db.TaskItems.AddRange(tasks);
         await db.SaveChangesAsync();
     }

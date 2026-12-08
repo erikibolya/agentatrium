@@ -81,11 +81,6 @@ internal sealed class AtriumMcpHost : IAsyncDisposable
         builder.Services.AddSingleton(new SupervisorState(time));
         builder.Services.AddSingleton<ITaskQueue>(new DapperTaskQueue(factory, time));
         builder.Services.AddSingleton(new ProjectLoopStore(factory, time));
-        builder.Services.AddSingleton(new SupervisorSettingsStore(
-            factory,
-            time,
-            Options.Create(new SupervisorOptions { WorkerId = "mcp-test" }),
-            NullLogger<SupervisorSettingsStore>.Instance));
         builder.Services.AddSingleton(new SupervisorSignal(time));
         builder.Services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
         builder.Services.AddScoped<DashboardService>();

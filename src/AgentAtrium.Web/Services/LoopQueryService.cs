@@ -15,8 +15,7 @@ public sealed class LoopQueryService(
     IDbContextFactory<AtriumDbContext> factory,
     ProjectLoopStore loops,
     AgentAtrium.Core.Queue.ITaskQueue queue,
-    SupervisorState supervisor,
-    SupervisorSettingsStore? settings = null)
+    SupervisorState supervisor)
 {
     private static readonly RunStatus[] ActiveRunStatuses =
     [
@@ -55,11 +54,8 @@ public sealed class LoopQueryService(
         var loop = await loops.GetAsync(projectId, cancellationToken);
         var readyCount = await queue.CountReadyAsync(projectId, cancellationToken);
         var activeTasks = await LoadActiveTasksAsync(projectId, cancellationToken);
-        var maxConcurrentRuns = settings is null
-            ? SupervisorConcurrencyLimits.Default
-            : (await settings.GetAsync(cancellationToken)).MaxConcurrentRuns;
-
         var snapshot = supervisor.Snapshot();
+        var maxConcurrentRuns = snapshot.Capacity;
         var active = activeTasks.FirstOrDefault();
 
         return new LoopRead(

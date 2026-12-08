@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure;
@@ -25,6 +26,8 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
     private readonly TimeSpan _commandTimeout;
     private readonly TimeSpan _serverTimeout;
     private readonly ConcurrentDictionary<string, Guid> _sessionWorkers = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, OpenCodeSessionKind> _sessionKinds =
+        new(StringComparer.Ordinal);
 
     public WorkerOpenCodeRouter(
         IDbContextFactory<AtriumDbContext> factory,
@@ -50,21 +53,35 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
     public async Task<OpenCodeCreatedSession> CreateSessionAsync(
         string directory,
         string title,
+        OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
         CancellationToken cancellationToken = default)
     {
         var workerId = await FindWorkerForDirectoryAsync(directory, cancellationToken);
         if (workerId is null)
         {
-            return await _local.CreateSessionAsync(directory, title, cancellationToken);
+            var local = await _local.CreateSessionAsync(
+                directory,
+                title,
+                sessionKind,
+                cancellationToken);
+            _sessionKinds[local.Id] = sessionKind;
+            return local;
         }
 
         var result = await SendAsync<OpenCodeCreatedSession>(
             workerId.Value,
             WorkerCommandKinds.OpenCodeCreateSession,
-            new { directory, title, timeoutMilliseconds = CommandTimeoutMilliseconds },
+            new
+            {
+                directory,
+                title,
+                timeoutMilliseconds = CommandTimeoutMilliseconds,
+                reviewer = sessionKind == OpenCodeSessionKind.Review
+            },
             _serverTimeout,
             cancellationToken);
         _sessionWorkers[result.Id] = workerId.Value;
+        _sessionKinds[result.Id] = sessionKind;
 
         // The caller asserts that the returned directory is its server worktree. The worker
         // created the session in its mapped local directory; the server path remains the record.
@@ -113,7 +130,7 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
             await SendRawAsync(
                 workerId.Value,
                 WorkerCommandKinds.OpenCodeWait,
-                new { sessionId, deadline },
+                MarkReviewer(sessionId, new { sessionId, deadline }),
                 timeout,
                 cancellationToken);
         }
@@ -181,7 +198,12 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
 
         try
         {
-            await SendRawAsync(workerId.Value, kind, payload, timeout, cancellationToken);
+            await SendRawAsync(
+                workerId.Value,
+                kind,
+                MarkReviewer(sessionId, payload),
+                timeout,
+                cancellationToken);
         }
         catch (WorkerCommandTimeoutException ex)
         {
@@ -202,7 +224,31 @@ public sealed class WorkerOpenCodeRouter : IOpenCodeRunApi
             return await InvokeLocalAsync<T>(sessionId, kind, payload, cancellationToken);
         }
 
-        return await SendAsync<T>(id, kind, payload, timeout, cancellationToken);
+        return await SendAsync<T>(
+            id,
+            kind,
+            MarkReviewer(sessionId, payload),
+            timeout,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Marks every command of a reviewer session so the worker keeps it on the reserved reviewer
+    /// lane. The create-session call already carries the flag; later calls learn the kind from the
+    /// session id the worker returned.
+    /// </summary>
+    private object MarkReviewer(string sessionId, object payload)
+    {
+        if (!_sessionKinds.TryGetValue(sessionId, out var kind) ||
+            kind != OpenCodeSessionKind.Review)
+        {
+            return payload;
+        }
+
+        var node = JsonSerializer.SerializeToNode(payload, JsonOptions) as JsonObject
+            ?? new JsonObject();
+        node["reviewer"] = true;
+        return node;
     }
 
     private async Task<T> SendAsync<T>(

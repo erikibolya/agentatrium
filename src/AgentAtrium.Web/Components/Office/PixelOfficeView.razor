@@ -36,6 +36,7 @@
                 {
                     <li data-testid="office-desk"
                         data-desk-index="@desk.DeskIndex"
+                        data-avatar="@desk.Avatar"
                         data-seat="@desk.Seat"
                         data-row="@desk.Row"
                         data-column="@desk.Column"
@@ -127,6 +128,13 @@
         </div>
 
         <div class="flex min-h-[58px] shrink-0 items-center gap-2 overflow-x-auto border-t border-[#334155] bg-[#111827] px-4 py-2">
+            @if (OnHire.HasDelegate)
+            {
+                <button type="button"
+                        data-office-action="hire"
+                        class="shrink-0 border border-lime-300/35 bg-lime-300/10 px-3 py-2 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-lime-200 transition hover:border-lime-300/60 hover:bg-lime-300/20"
+                        @onclick="HireAsync">+ Hire agent</button>
+            }
             <button type="button"
                     data-office-action="fit"
                     class="atrium-button shrink-0"
@@ -201,6 +209,7 @@
     /// gate so the office never drops the board return action.
     /// </summary>
     [Parameter] public EventCallback OnBackToBoard { get; set; }
+    [Parameter] public EventCallback OnHire { get; set; }
 
     /// <summary>
     /// Switches the page to the board's Active surface where Review tasks sort first. The approval
@@ -405,6 +414,7 @@
 
     public Task ZoomOutAsync() => InvokeModuleAsync("zoomOut");
 
+    public Task HireAsync() => OnHire.InvokeAsync();
     private bool NeedsUpdate() =>
         !ReferenceEquals(_drawnSnapshot, Snapshot) ||
         _drawnLiveState != EffectiveLiveState ||
@@ -457,6 +467,8 @@
                 task = agent.CurrentTask,
                 deskIndex = agent.DeskIndex,
                 color = agent.Color,
+                avatar = agent.Avatar,
+                characterRow = agent.CharacterRow,
                 initials = agent.Initials,
                 stateChangedAt = agent.StateChangedAt?.ToUniversalTime().ToString("O")
             }).ToArray(),
@@ -469,6 +481,8 @@
                 agentId = desk.AgentId.ToString(),
                 name = desk.Name,
                 role = desk.Role,
+                avatar = desk.Avatar,
+                characterRow = AgentAvatars.RowFor(desk.Avatar),
                 state = desk.State.ToString(),
                 atDesk = desk.AtDesk,
                 pose = desk.Pose,

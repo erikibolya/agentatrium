@@ -163,12 +163,22 @@ public sealed class WorkerRegistryService(
         worker.LastSeenAt = now;
         await db.SaveChangesAsync(cancellationToken);
 
+        // The roster total is the supervisor's pool width. Sending it lets the worker size its
+        // OpenCode lane to the floor instead of a fixed local default, so a hire immediately
+        // removes the last place where two same-role runs could serialize.
+        var agentCapacity = Math.Max(
+            1,
+            await db.Agents.CountAsync(
+                agent => agent.Project.ArchivedAt == null,
+                cancellationToken));
+
         return new WorkerHeartbeatResponse(
             worker.Id,
             worker.Name,
             now,
             WorkerTokens.OnlineSeconds,
-            ParseCapabilities(worker.CapabilitiesJson));
+            ParseCapabilities(worker.CapabilitiesJson),
+            agentCapacity);
     }
 
     private static WorkerView ToView(Core.Domain.WorkerNode worker, DateTimeOffset now) =>

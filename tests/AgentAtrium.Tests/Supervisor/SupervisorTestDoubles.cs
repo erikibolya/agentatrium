@@ -206,6 +206,18 @@ internal sealed class ManualTimeProvider : TimeProvider
 }
 
 /// <summary>
+/// Capacity seam for pool tests that do not seed a full roster. Production reads the persisted
+/// agents; these tests set the same number explicitly.
+/// </summary>
+internal sealed class FixedSupervisorCapacity(int capacity) : ISupervisorCapacity
+{
+    public int Capacity { get; set; } = Math.Max(1, capacity);
+
+    public Task<int> GetCapacityAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(Math.Max(1, Capacity));
+}
+
+/// <summary>
 /// Work source double that records every call and returns a fixed item. Set
 /// <see cref="Next"/> to prove the loop asked for work.
 /// </summary>
@@ -775,6 +787,11 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
         Guid projectId,
         CancellationToken cancellationToken = default) =>
         inner.GetNextReadyAtAsync(projectId, cancellationToken);
+
+    public Task<UnstaffedReadyWork?> GetUnstaffedReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        inner.GetUnstaffedReadyAsync(projectId, cancellationToken);
 
     public Task<int> RecoverExpiredAsync(
         Guid projectId,

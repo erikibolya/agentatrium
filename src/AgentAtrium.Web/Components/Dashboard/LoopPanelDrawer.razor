@@ -1,8 +1,8 @@
 @*
     The desktop project sidebar is hidden below lg, so the loop controls need a second doorway
     on narrow screens. The drawer embeds the same LoopPanel component and therefore reads the
-    same LoopControlService status and writes through the same Start/Pause/Stop, review-mode and
-    concurrency commands. It is rendered once per page and is available on both the Board and
+    same LoopControlService status and writes through the same Start/Pause/Stop and review-mode
+    commands; capacity is read-only roster evidence. It is rendered once per page and is available on both the Board and
     Office views. Nothing here is persisted locally; the durable project loop row stays the only
     source of truth.
 *@
@@ -39,7 +39,7 @@
                     <div class="min-w-0">
                         <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">Supervisor loop</p>
                         <h2 id="loop-drawer-title" class="mt-1 text-[16px] font-semibold text-white">Loop controls</h2>
-                        <p id="loop-drawer-description" class="mt-1 text-[11px] leading-5 text-[#94a3b8]">Start, pause, stop, review gate and the concurrent run limit. Press Escape to close.</p>
+                        <p id="loop-drawer-description" class="mt-1 text-[11px] leading-5 text-[#94a3b8]">Start, pause, stop, review gate and the roster capacity. Press Escape to close.</p>
                     </div>
                     <button type="button"
                             @ref="_closeButton"
@@ -53,7 +53,6 @@
                 <LoopPanel @ref="_panel"
                            ProjectId="ProjectId"
                            TestId="loop-panel-narrow"
-                           InputId="loop-limit-input-narrow"
                            IdPrefix="narrow-"
                            ActionPrefix="narrow-" />
             </div>

@@ -72,7 +72,8 @@ public sealed class UiPolishContractTests
         Assert.Contains("Press Escape to close", drawer);
         Assert.Contains("<LoopPanel @ref=\"_panel\"", drawer);
         Assert.Contains("TestId=\"loop-panel-narrow\"", drawer);
-        Assert.Contains("InputId=\"loop-limit-input-narrow\"", drawer);
+        Assert.DoesNotContain("InputId=", drawer);
+        Assert.DoesNotContain("loop-limit-input", drawer);
         Assert.Contains("IdPrefix=\"narrow-\"", drawer);
         Assert.Contains("ActionPrefix=\"narrow-\"", drawer);
 

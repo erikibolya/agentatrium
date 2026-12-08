@@ -4,6 +4,8 @@ using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
+using AgentAtrium.Web.Models;
+using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -11,12 +13,10 @@ using Microsoft.Extensions.Options;
 namespace AgentAtrium.Tests.Supervisor;
 
 /// <summary>
-/// The bounded supervisor pool. A blocking executor proves that limit 2 lets two distinct ready
-/// tasks into the pipeline at once, limit 1 serialises them, the in-flight count never exceeds the
-/// limit, each task is claimed once, and a QueueEmpty stop is never written while a pipeline is
-/// still in flight. Reviewer sessions are serialized by the reserved lane and the rest are drained
-/// by the review scheduler (covered in <see cref="SupervisorLoopTests"/>). The worker reads the
-/// durable limit on each pool pass.
+/// The bounded supervisor pool. A blocking executor proves that two roster agents let two distinct
+/// ready tasks into the pipeline at once, one agent serialises them, the in-flight count never
+/// exceeds the roster capacity, each task is claimed once with one review, and a QueueEmpty stop is
+/// never written while a pipeline is still in flight. The worker reads the roster on each pool pass.
 /// </summary>
 [Collection(DatabaseCollection.Name)]
 public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
@@ -26,7 +26,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(10);
 
     [Fact]
-    public async Task LimitTwo_StartsTwoDistinctTasksBeforeEitherReturns()
+    public async Task TwoAgents_StartTwoDistinctTasksBeforeEitherReturns()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);
         var source = new SwitchableWorkSource();
@@ -46,7 +46,8 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             executor,
             lifecycle,
             review,
-            new SupervisorOptions { WorkerId = WorkerId, MaxConcurrentRuns = 2 });
+            new SupervisorOptions { WorkerId = WorkerId },
+            capacity: 2);
 
         var pool = worker.RunPoolOnceAsync();
 
@@ -61,7 +62,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         var during = state.Snapshot();
         Assert.Equal(2, during.ActiveCount);
         Assert.Equal(2, during.ActiveTaskIds!.Count);
-        Assert.Equal(2, during.MaxConcurrentRuns);
+        Assert.Equal(2, during.Capacity);
         Assert.Equal("running", during.Status);
 
         await using (var db = Database.CreateDbContext())
@@ -84,14 +85,14 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
-    public async Task LimitTwo_WithTwoReadyTasks_ClaimsEachOnceBeforeEitherReturns()
+    public async Task TwoSameRoleIdleAgents_ClaimEachTaskOnceBeforeEitherReturns()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);
         var ready = await AddReadyTasksAsync(graph, count: 2);
 
         var time = new ManualTimeProvider(Now);
         var state = new SupervisorState(time);
-        var options = new SupervisorOptions { WorkerId = WorkerId, MaxConcurrentRuns = 2 };
+        var options = new SupervisorOptions { WorkerId = WorkerId };
         var factory = Database.CreateFactory();
         var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
         var executor = new GatedRunExecutor();
@@ -104,13 +105,18 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             executor,
             lifecycle,
             review,
-            options);
+            options,
+            capacity: 2);
 
         var pool = worker.RunPoolOnceAsync();
         await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
 
         Assert.Equal(2, executor.Claims.Count);
         Assert.Equal(2, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+
+        // Two tasks of the same role overlap only because they use two distinct idle agents.
+        Assert.Equal(2, executor.Claims.Select(claim => claim.ClaimedAgentId).Distinct().Count());
+        Assert.All(executor.Claims, claim => Assert.NotNull(claim.ClaimedAgentId));
         Assert.All(
             executor.Claims,
             claim => Assert.Contains(ready, task => task.Id == claim.TaskId));
@@ -142,7 +148,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
-    public async Task LimitTwo_WithAReviewCandidate_StartsTheReviewerWhileBothBuildersRun()
+    public async Task TwoAgents_WithAReviewCandidate_StartsTheReviewerWhileBothBuildersRun()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);
         await AddReadyTasksAsync(graph, count: 2);
@@ -150,7 +156,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
 
         var time = new ManualTimeProvider(Now);
         var state = new SupervisorState(time);
-        var options = new SupervisorOptions { WorkerId = WorkerId, MaxConcurrentRuns = 2 };
+        var options = new SupervisorOptions { WorkerId = WorkerId };
         var factory = Database.CreateFactory();
         var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
         var executor = new GatedRunExecutor();
@@ -163,7 +169,8 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             executor,
             lifecycle,
             review,
-            options);
+            options,
+            capacity: 2);
 
         var pool = worker.RunPoolOnceAsync();
         await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
@@ -178,7 +185,50 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
-    public async Task LimitOne_SerialisesTwoReadyTasks()
+    public async Task ReviewerInFlight_DoesNotStopAFreedBuilderSlotFromRefilling()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Running);
+        await AddReviewTaskAsync(graph);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var executor = new GatedRunExecutor();
+        var review = new BlockingReviewGate();
+        var source = new SwitchableWorkSource();
+        source.Add(WorkFor(graph, "one"), WorkFor(graph, "two"), WorkFor(graph, "three"));
+        var worker = CreateWorker(
+            state,
+            time,
+            source,
+            executor,
+            new RecordingRunLifecycle { Result = ReviewPending() },
+            review,
+            options,
+            capacity: 2);
+
+        var pool = worker.RunPoolOnceAsync();
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        await review.Started.WaitAsync(WaitTimeout);
+        Assert.Equal(1, review.Calls);
+
+        // The reviewer holds the reserved lane while both builder slots run. Releasing one builder
+        // must refill a builder slot, not stay idle because the reviewer counts as in flight.
+        executor.ReleaseNext();
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Equal(3, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+        Assert.Equal(1, review.Calls);
+
+        executor.ReleaseAll();
+        review.Complete();
+        await pool.WaitAsync(WaitTimeout);
+
+        Assert.Equal(3, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task SingleAgent_SerialisesTwoReadyTasks()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);
         var source = new SwitchableWorkSource();
@@ -194,7 +244,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             executor,
             new RecordingRunLifecycle { Result = ReviewPending() },
             new RecordingReviewGate(),
-            new SupervisorOptions { WorkerId = WorkerId, MaxConcurrentRuns = 1 });
+            new SupervisorOptions { WorkerId = WorkerId });
 
         var pool = worker.RunPoolOnceAsync();
 
@@ -218,7 +268,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
-    public async Task ThreeReadyTasks_NeverExceedTheLimit_AndEachRunsOnce()
+    public async Task ThreeReadyTasks_NeverExceedTheTwoAgentCapacity_AndEachRunsOnce()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);
         var source = new SwitchableWorkSource();
@@ -239,7 +289,8 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             executor,
             lifecycle,
             review,
-            new SupervisorOptions { WorkerId = WorkerId, MaxConcurrentRuns = 2 });
+            new SupervisorOptions { WorkerId = WorkerId },
+            capacity: 2);
 
         var pool = worker.RunPoolOnceAsync();
 
@@ -279,7 +330,8 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             executor,
             new RecordingRunLifecycle { Result = ReviewPending() },
             new RecordingReviewGate(),
-            new SupervisorOptions { WorkerId = WorkerId, MaxConcurrentRuns = 2 });
+            new SupervisorOptions { WorkerId = WorkerId },
+            capacity: 2);
 
         var pool = worker.RunPoolOnceAsync();
 
@@ -324,7 +376,8 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             executor,
             lifecycle,
             review,
-            new SupervisorOptions { WorkerId = WorkerId, MaxConcurrentRuns = 1 });
+            new SupervisorOptions { WorkerId = WorkerId },
+            capacity: 2);
 
         var pool = worker.RunPoolOnceAsync();
         await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
@@ -351,27 +404,15 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
-    public async Task Worker_ReadsTheDurableLimitOnTheNextPoolPass()
+    public async Task Worker_ReadsTheRosterCapacityOnEveryPoolPass_WithoutARestart()
     {
         var graph = await SeedGraphAsync(LoopStatus.Running);
-        var time = new ManualTimeProvider(Now);
-        var state = new SupervisorState(time);
-        var factory = Database.CreateFactory();
-        var options = Options.Create(new SupervisorOptions
-        {
-            WorkerId = WorkerId,
-            MaxConcurrentRuns = 2
-        });
-        var settings = new SupervisorSettingsStore(
-            factory,
-            time,
-            options,
-            NullLogger<SupervisorSettingsStore>.Instance);
-
-        Assert.True((await settings.SetMaxConcurrentRunsAsync(1, ProjectLoopActors.Human)).Succeeded);
-
         var source = new SwitchableWorkSource();
         source.Add(WorkFor(graph, "first"), WorkFor(graph, "second"));
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var capacity = new FixedSupervisorCapacity(1);
         var executor = new GatedRunExecutor();
         var worker = CreateWorker(
             state,
@@ -380,21 +421,19 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             executor,
             new RecordingRunLifecycle { Result = ReviewPending() },
             new RecordingReviewGate(),
-            options.Value,
-            settings);
+            new SupervisorOptions { WorkerId = WorkerId },
+            capacitySource: capacity);
 
         var firstPass = worker.RunPoolOnceAsync();
         await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
         await Task.Delay(100);
         Assert.Equal(1, executor.StartedCount);
-
         executor.ReleaseAll();
         await firstPass.WaitAsync(WaitTimeout);
 
-        // Change the durable value, restart the loop it drained, and run the next pool pass. No
-        // new worker, service provider or process is created.
-        Assert.True((await settings.SetMaxConcurrentRunsAsync(2, ProjectLoopActors.Human)).Succeeded);
-        var loopStore = new ProjectLoopStore(factory, time);
+        // Hire another agent: the same worker/provider reads the wider roster on the next wake.
+        capacity.Capacity = 2;
+        var loopStore = new ProjectLoopStore(Database.CreateFactory(), time);
         var restarted = await loopStore.StartAsync(graph.Project.Id, ProjectLoopActors.Human, time.GetUtcNow());
         Assert.True(restarted.Succeeded, restarted.Outcome.ToString());
 
@@ -406,10 +445,126 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         await executor.WaitForStartedAsync(4).WaitAsync(WaitTimeout);
 
         Assert.Equal(2, executor.MaxConcurrent);
+        Assert.Equal(2, state.Snapshot().Capacity);
         executor.ReleaseAll();
         await secondPass.WaitAsync(WaitTimeout);
+    }
 
-        Assert.Equal(2, state.Snapshot().MaxConcurrentRuns);
+    [Fact]
+    public async Task HireDuringAPass_StartsAThirdSameRoleClaimWhileTwoBuildersRun()
+    {
+        // Three same-role agents, but the pool starts with the two-agent width. The hire below
+        // widens the running pass; it must not wait for one of the two builders to finish.
+        var graph = await SeedGraphAsync(LoopStatus.Running, spareAgents: 2);
+        var ready = await AddReadyTasksAsync(graph, count: 3);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var factory = Database.CreateFactory();
+        var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
+        var executor = new GatedRunExecutor();
+        var capacity = new FixedSupervisorCapacity(2);
+        var worker = CreateWorker(
+            state,
+            time,
+            new QueueWorkSource(queue, Options.Create(options)),
+            executor,
+            new RecordingRunLifecycle { Result = ReviewPending() },
+            new RecordingReviewGate(),
+            options,
+            capacitySource: capacity);
+
+        var pool = worker.RunPoolOnceAsync();
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.Equal(2, executor.MaxConcurrent);
+        Assert.Equal(2, state.Snapshot().Capacity);
+
+        // The hire persists a third agent. While the pool is busy it re-reads the roster on the
+        // refresh interval, so the third slot opens in the same pass rather than after a builder
+        // finally returns.
+        capacity.Capacity = 3;
+        await time.WaitForTimersAsync(1).WaitAsync(WaitTimeout);
+        time.Advance(SupervisorWorker.CapacityRefreshInterval);
+
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Equal(3, executor.MaxConcurrent);
+        Assert.Equal(3, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+        Assert.Equal(3, executor.Claims.Select(claim => claim.ClaimedAgentId).Distinct().Count());
+        Assert.All(executor.Claims, claim => Assert.Contains(ready, task => task.Id == claim.TaskId));
+        Assert.Equal(3, state.Snapshot().Capacity);
+        Assert.Equal(3, state.Snapshot().ActiveCount);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task HireThroughTheSettingsService_WidensTheRunningPoolWithinTheSamePass()
+    {
+        // One agent, one running task. The hire below goes through the real settings service, so
+        // the persisted roster row and the signal are exactly what the UI produces.
+        var graph = await SeedGraphAsync(LoopStatus.Running, spareAgents: 0);
+        var ready = await AddReadyTasksAsync(graph, count: 2);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var factory = Database.CreateFactory();
+        var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
+        var executor = new GatedRunExecutor();
+        var signal = new SupervisorSignal(time);
+        var events = new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
+        var worker = CreateWorker(
+            state,
+            time,
+            new QueueWorkSource(queue, Options.Create(options)),
+            executor,
+            new RecordingRunLifecycle { Result = ReviewPending() },
+            new RecordingReviewGate(),
+            options,
+            capacitySource: new RosterSupervisorCapacity(factory),
+            signal: signal);
+
+        var pool = worker.RunPoolOnceAsync();
+        await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
+        Assert.Equal(1, executor.MaxConcurrent);
+        Assert.Equal(1, state.Snapshot().Capacity);
+
+        var settings = new ProjectSettingsService(
+            factory,
+            signal,
+            events,
+            Options.Create(options),
+            time);
+        var hired = await settings.HireAgentAsync(
+            graph.Project.Id,
+            new HireAgentInput
+            {
+                RoleId = graph.Role.Id,
+                DisplayName = "Second Builder",
+                Avatar = "ember"
+            });
+
+        Assert.True(hired.Succeeded, hired.Error);
+        Assert.Equal(2, hired.Settings!.Agents.Count);
+
+        // The same worker pass re-reads the roster on the refresh interval, claims the second task
+        // with the new agent and overlaps the two runs. Nothing restarts and no concurrency
+        // setting is written.
+        await time.WaitForTimersAsync(1).WaitAsync(WaitTimeout);
+        time.Advance(SupervisorWorker.CapacityRefreshInterval);
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+
+        Assert.Equal(2, executor.MaxConcurrent);
+        Assert.Equal(2, state.Snapshot().Capacity);
+        Assert.Equal(2, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+        Assert.Equal(2, executor.Claims.Select(claim => claim.ClaimedAgentId).Distinct().Count());
+        Assert.All(executor.Claims, claim => Assert.Contains(ready, task => task.Id == claim.TaskId));
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
     }
 
     private SupervisorWorker CreateWorker(
@@ -420,7 +575,9 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         IRunLifecycle lifecycle,
         IReviewGate reviewGate,
         SupervisorOptions options,
-        SupervisorSettingsStore? settings = null)
+        int capacity = 1,
+        ISupervisorCapacity? capacitySource = null,
+        SupervisorSignal? signal = null)
     {
         var factory = Database.CreateFactory();
         var supervisorOptions = Options.Create(options);
@@ -458,14 +615,14 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             recovery,
             keepAlive,
             state,
-            new SupervisorSignal(time),
+            signal ?? new SupervisorSignal(time),
             events,
             factory,
             new AgentStateReconciler(factory, time, NullLogger<AgentStateReconciler>.Instance),
             supervisorOptions,
             time,
             NullLogger<SupervisorWorker>.Instance,
-            settings);
+            capacitySource ?? new FixedSupervisorCapacity(capacity));
     }
 
     private static RunLifecycleResult ReviewPending() => new()
@@ -492,11 +649,27 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
             new TaskClaim(task, 1, WorkerId, Now.AddMinutes(10)));
     }
 
-    private async Task<TaskGraph> SeedGraphAsync(LoopStatus status)
+    private async Task<TaskGraph> SeedGraphAsync(LoopStatus status, int spareAgents = 1)
     {
         await using var db = Database.CreateDbContext();
         var graph = await TestData.SeedTaskGraphAsync(db);
         graph.Task.Status = WorkItemStatus.Done;
+
+        // Pool tests use several slots; the real queue reserves one agent per claim. The base
+        // graph already carries one agent, so the default gives the two-agent floor these tests
+        // expect. A hire test starts from one agent and grows the roster itself.
+        for (var index = 0; index < spareAgents; index++)
+        {
+            db.Agents.Add(new AgentInstance
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                DisplayName = $"Pool Spare {index + 1}",
+                Initials = $"P{index + 1}",
+                Color = "#ffffff",
+                DeskIndex = index + 1
+            });
+        }
 
         db.ProjectLoops.Add(new ProjectLoop
         {

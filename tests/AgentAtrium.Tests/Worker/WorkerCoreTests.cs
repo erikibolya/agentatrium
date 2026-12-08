@@ -40,7 +40,8 @@ public sealed class WorkerCoreTests
             Token = "secret-token",
             RepoRoot = @"D:\dev",
             OpenCodeUrl = "http://127.0.0.1:4096",
-            HeartbeatSeconds = 45
+            HeartbeatSeconds = 45,
+            OpenCodeConcurrency = 12
         };
 
         store.Save(config);
@@ -51,9 +52,28 @@ public sealed class WorkerCoreTests
         Assert.Equal(config.RepoRoot, loaded.RepoRoot);
         Assert.Equal(config.OpenCodeUrl, loaded.OpenCodeUrl);
         Assert.Equal(45, loaded.HeartbeatSeconds);
+        Assert.Equal(12, loaded.OpenCodeConcurrency);
 
         File.WriteAllText(path, "not-json");
         Assert.False(store.Load().IsConfigured);
+    }
+
+    [Theory]
+    [InlineData(3, 3)]
+    [InlineData(1, 1)]
+    [InlineData(0, 1)]
+    [InlineData(-4, 1)]
+    [InlineData(100, 64)]
+    public void WorkerRuntimeOptions_FromConfig_CarriesAndClampsTheOpenCodeLaneWidth(
+        int configured,
+        int expected)
+    {
+        var options = WorkerCommandRuntimeOptions.FromConfig(new WorkerConfig
+        {
+            OpenCodeConcurrency = configured
+        });
+
+        Assert.Equal(expected, options.OpenCodeConcurrency);
     }
 
     [Fact]

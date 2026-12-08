@@ -302,6 +302,7 @@ internal sealed class RecordingOpenCodeRunApi : IOpenCodeRunApi
     public Task<OpenCodeCreatedSession> CreateSessionAsync(
         string directory,
         string title,
+        OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
         CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 

@@ -112,6 +112,16 @@ public interface ITaskQueue
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Returns the first otherwise-claimable <see cref="WorkItemStatus.Ready"/> task whose role has
+    /// no agent on the project roster, or <c>null</c> when every Ready task has a same-role agent.
+    /// The supervisor uses this to keep the loop Running with an explicit "hire an agent" reason
+    /// instead of reporting a generic claim race for work that can never start.
+    /// </summary>
+    Task<UnstaffedReadyWork?> GetUnstaffedReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Reclaims tasks whose lease expired before <paramref name="now"/>. Only tasks that are still
     /// <see cref="WorkItemStatus.Running"/> and hold a lease are considered, so rows that never had
     /// one (for example demo seed data) are untouched. The orphaned active run is marked
@@ -131,3 +141,11 @@ public interface ITaskQueue
         DateTimeOffset now,
         CancellationToken cancellationToken = default);
 }
+
+/// <summary>
+/// A Ready task that cannot be claimed because its role has no agent. The role name is the
+/// persisted role, or <c>unassigned</c> when the task has no <c>RoleId</c>.
+/// </summary>
+/// <param name="Role">The role the queued work needs.</param>
+/// <param name="ReadyCount">How many otherwise-claimable tasks are waiting on that role.</param>
+public sealed record UnstaffedReadyWork(string Role, int ReadyCount);

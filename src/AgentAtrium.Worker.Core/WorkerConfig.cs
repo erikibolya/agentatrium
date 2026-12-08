@@ -14,6 +14,14 @@ public sealed class WorkerConfig
     public string OpenCodePassword { get; set; } = string.Empty;
     public int HeartbeatSeconds { get; set; } = 30;
 
+    /// <summary>
+    /// The minimum number of OpenCode commands this worker may execute at once. The worker widens
+    /// this lane to the server's roster total on every heartbeat (up to
+    /// <see cref="WorkerRuntime.MaxOpenCodeLaneWidth"/>), so a hire on a larger floor does not
+    /// serialize behind this local default. Lower it only for a small OpenCode box.
+    /// </summary>
+    public int OpenCodeConcurrency { get; set; } = 8;
+
     /// <summary>Server-to-worker path mappings for shared worktrees (e.g. /mnt/user -> Z:\).</summary>
     public List<WorkerPathMapping> PathMappings { get; set; } = [];
 
@@ -32,6 +40,7 @@ public sealed class WorkerConfig
         OpenCodeUsername = OpenCodeUsername,
         OpenCodePassword = OpenCodePassword,
         HeartbeatSeconds = HeartbeatSeconds,
+        OpenCodeConcurrency = OpenCodeConcurrency,
         PathMappings = PathMappings.Select(mapping => new WorkerPathMapping(
             mapping.ServerPrefix,
             mapping.LocalPrefix)).ToList()

@@ -27,7 +27,7 @@ public static class McpReadMapping
             snapshot.Status,
             snapshot.LastTick,
             snapshot.ActiveTasks,
-            snapshot.MaxConcurrentRuns,
+            snapshot.Capacity,
             snapshot.LastRecoveryAt,
             snapshot.LastRecoveredCount,
             McpRedaction.Text(snapshot.LastRecoveryError));

@@ -158,7 +158,7 @@ public sealed class OpenCodeBasicAuthTests
         Assert.True(health.IsOnline);
 
         var api = provider.GetRequiredService<IOpenCodeRunApi>();
-        var created = await api.CreateSessionAsync(Path.GetTempPath(), "Auth session", timeout.Token);
+        var created = await api.CreateSessionAsync(Path.GetTempPath(), "Auth session", cancellationToken: timeout.Token);
         await api.PromptAsync(created.Id, "Work", timeout.Token);
 
         Assert.NotEmpty(server.Requests);
@@ -193,7 +193,7 @@ public sealed class OpenCodeBasicAuthTests
         var api = provider.GetRequiredService<IOpenCodeRunApi>();
 
         var error = await Assert.ThrowsAsync<OpenCodeProtocolException>(
-            () => api.CreateSessionAsync(Path.GetTempPath(), "Rejected auth", timeout.Token));
+            () => api.CreateSessionAsync(Path.GetTempPath(), "Rejected auth", cancellationToken: timeout.Token));
 
         Assert.Equal(HttpStatusCode.Unauthorized, error.StatusCode);
         Assert.Contains("HTTP 401", error.Message);

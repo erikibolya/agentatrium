@@ -21,6 +21,24 @@ public enum LoopOutcomeKind
     Stopped
 }
 
+/// <summary>
+/// Why a <see cref="LoopOutcomeKind.NoWork"/> tick is waiting. It is a status hint, not durable
+/// state; the project loop stays Running for every value.
+/// </summary>
+public enum LoopWaitKind
+{
+    None,
+
+    /// <summary>A Ready task is held back by its retry backoff.</summary>
+    Retry,
+
+    /// <summary>A reviewer-approved task is waiting for the human decision.</summary>
+    Review,
+
+    /// <summary>A Ready task needs a same-role agent that the project roster does not have.</summary>
+    RoleStaffing
+}
+
 /// <summary>Result of one <see cref="SupervisorLoop.ExecuteOnceAsync"/> tick.</summary>
 /// <remarks>
 /// The outcome is a pure value: the loop has already persisted any project-loop transition it
@@ -37,7 +55,8 @@ public sealed record LoopOutcome
         LoopStopReason? stopReason,
         string? stopDetail,
         string? noWorkDetail,
-        ReviewGateResult? review = null)
+        ReviewGateResult? review = null,
+        LoopWaitKind waitKind = LoopWaitKind.None)
     {
         Kind = kind;
         Work = work;
@@ -47,6 +66,7 @@ public sealed record LoopOutcome
         StopDetail = stopDetail;
         NoWorkDetail = noWorkDetail;
         Review = review;
+        WaitKind = waitKind;
     }
 
     public LoopOutcomeKind Kind { get; }
@@ -78,6 +98,12 @@ public sealed record LoopOutcome
     /// </summary>
     public string? NoWorkDetail { get; }
 
+    /// <summary>
+    /// Classifies a <see cref="LoopOutcomeKind.NoWork"/> tick so the worker can show a precise
+    /// status (retry backoff, human review or a missing role) instead of one generic "waiting".
+    /// </summary>
+    public LoopWaitKind WaitKind { get; }
+
     public static LoopOutcome Idle { get; } = new(LoopOutcomeKind.Idle, null, null, null, null, null, null);
 
     public static LoopOutcome NoWork { get; } = new(LoopOutcomeKind.NoWork, null, null, null, null, null, null);
@@ -87,14 +113,45 @@ public sealed record LoopOutcome
     /// stays Running; the worker only projects the detail into its in-memory status.
     /// </summary>
     public static LoopOutcome WaitingForRetry(string detail) =>
-        new(LoopOutcomeKind.NoWork, null, null, null, null, null, detail);
+        new(
+            LoopOutcomeKind.NoWork,
+            null,
+            null,
+            null,
+            null,
+            null,
+            detail,
+            waitKind: LoopWaitKind.Retry);
 
     /// <summary>
     /// A <see cref="LoopOutcomeKind.NoWork"/> tick that is waiting for a human review decision.
     /// Review is not an empty queue: the loop stays Running so a reject can wake it into the retry.
     /// </summary>
     public static LoopOutcome WaitingForReview(string detail) =>
-        new(LoopOutcomeKind.NoWork, null, null, null, null, null, detail);
+        new(
+            LoopOutcomeKind.NoWork,
+            null,
+            null,
+            null,
+            null,
+            null,
+            detail,
+            waitKind: LoopWaitKind.Review);
+
+    /// <summary>
+    /// A <see cref="LoopOutcomeKind.NoWork"/> tick whose Ready work needs a role with no agent.
+    /// The loop stays Running so hiring an agent (which raises the signal) can pick it up.
+    /// </summary>
+    public static LoopOutcome WaitingForRole(string detail) =>
+        new(
+            LoopOutcomeKind.NoWork,
+            null,
+            null,
+            null,
+            null,
+            null,
+            detail,
+            waitKind: LoopWaitKind.RoleStaffing);
 
     public static LoopOutcome RanTask(
         WorkItem work,

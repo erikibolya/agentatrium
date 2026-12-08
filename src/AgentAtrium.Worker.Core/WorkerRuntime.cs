@@ -22,7 +22,8 @@ public sealed record WorkerRuntimeStatus(
     IReadOnlyList<WorkerRepositoryInfo>? Repositories = null,
     DateTimeOffset? LastHeartbeatAt = null,
     string? LastError = null,
-    string? ActiveCommand = null)
+    string? ActiveCommand = null,
+    int OpenCodeConcurrency = 0)
 {
     public bool IsOnline => State == WorkerRuntimeState.Online;
 }
@@ -35,20 +36,39 @@ public sealed record WorkerRuntimeStatus(
 /// </summary>
 public sealed class WorkerRuntime : IAsyncDisposable
 {
-    private sealed record LaneRuntime(
-        WorkerCommandLane Lane,
-        Channel<WorkerCommandView> Queue,
-        int Concurrency);
+    /// <summary>
+    /// One command family and its consumers. The OpenCode lane can grow when the server reports a
+    /// larger roster; the other lanes keep their fixed width.
+    /// </summary>
+    private sealed class LaneRuntime(
+        WorkerCommandLane lane,
+        Channel<WorkerCommandView> queue,
+        int minimumConcurrency)
+    {
+        public WorkerCommandLane Lane { get; } = lane;
+
+        public Channel<WorkerCommandView> Queue { get; } = queue;
+
+        public int MinimumConcurrency { get; } = minimumConcurrency;
+
+        /// <summary>Consumers started so far. Never decreases, so a hire only ever adds slots.</summary>
+        public int Consumers { get; set; }
+    }
+
+    /// <summary>The upper bound on OpenCode consumers a roster can add to one worker.</summary>
+    public const int MaxOpenCodeLaneWidth = 64;
 
     private static readonly TimeSpan MaximumCommandDeadline =
         TimeSpan.FromMilliseconds(int.MaxValue);
 
     private readonly Func<WorkerConfig, IWorkerApiClient> _clientFactory;
     private readonly Func<WorkerConfig, IWorkerCommandExecutor>? _executorFactory;
-    private readonly WorkerCommandRuntimeOptions _options;
+    private readonly WorkerCommandRuntimeOptions _defaultOptions;
+    private WorkerCommandRuntimeOptions _options;
     private readonly SemaphoreSlim _beatGate = new(1, 1);
     private readonly object _statusGate = new();
     private readonly object _activeGate = new();
+    private readonly object _laneGate = new();
     private CancellationTokenSource? _cts;
     private Task? _loop;
     private Task? _commandLoop;
@@ -68,7 +88,8 @@ public sealed class WorkerRuntime : IAsyncDisposable
     {
         _clientFactory = clientFactory ?? WorkerApiClient.Create;
         _executorFactory = executorFactory;
-        _options = options ?? WorkerCommandRuntimeOptions.Default;
+        _defaultOptions = options ?? WorkerCommandRuntimeOptions.Default;
+        _options = _defaultOptions;
         Status = new WorkerRuntimeStatus(WorkerRuntimeState.Stopped, "Not connected.");
     }
 
@@ -76,10 +97,16 @@ public sealed class WorkerRuntime : IAsyncDisposable
 
     public WorkerRuntimeStatus Status { get; private set; }
 
-    public async Task StartAsync(WorkerConfig config, CancellationToken cancellationToken = default)
+    public async Task StartAsync(
+        WorkerConfig config,
+        WorkerCommandRuntimeOptions? runtimeOptions = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(config);
         await StopAsync();
+        // A host can hand over per-start options (for example the saved lane width); the
+        // constructor options remain the fallback for tests and embedded runtimes.
+        _options = runtimeOptions ?? _defaultOptions;
         _acceptStatus = true;
         _config = config.Clone();
 
@@ -127,21 +154,19 @@ public sealed class WorkerRuntime : IAsyncDisposable
         }
 
         _lanes = lanes;
+        var token = _cts.Token;
+        foreach (var lane in lanes)
+        {
+            StartLaneConsumers(lane, lane.MinimumConcurrency, _client, _executor, token);
+        }
+
         SetStatus(new WorkerRuntimeStatus(
             WorkerRuntimeState.Starting,
             "Connecting to the Atrium server…",
-            Repositories: RepoScanner.Scan(_config.RepoRoot)));
+            Repositories: RepoScanner.Scan(_config.RepoRoot),
+            OpenCodeConcurrency: OpenCodeLaneWidth));
 
-        var token = _cts.Token;
         _loop = RunAsync(token);
-        foreach (var lane in lanes)
-        {
-            for (var index = 0; index < lane.Concurrency; index++)
-            {
-                _laneTasks.Add(RunLaneAsync(lane, _client, _executor, token));
-            }
-        }
-
         _commandLoop = RunCommandsAsync(_client, lanes, token);
     }
 
@@ -150,14 +175,19 @@ public sealed class WorkerRuntime : IAsyncDisposable
         var cts = _cts;
         var loop = _loop;
         var commandLoop = _commandLoop;
-        var laneTasks = _laneTasks;
+        List<Task> laneTasks;
+        lock (_laneGate)
+        {
+            laneTasks = _laneTasks;
+            _laneTasks = [];
+        }
+
         var client = _client;
         var executor = _executor;
 
         _cts = null;
         _loop = null;
         _commandLoop = null;
-        _laneTasks = [];
         _lanes = null;
         _client = null;
         _executor = null;
@@ -303,7 +333,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
                     continue;
                 }
 
-                var family = WorkerCommandLanes.Resolve(command.Kind);
+                var family = WorkerCommandLanes.Resolve(command.Kind, command.PayloadJson);
                 var lane = lanes.First(candidate => candidate.Lane == family);
                 try
                 {
@@ -716,9 +746,10 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 config.PathMappings);
 
             var response = await client.HeartbeatAsync(request, cancellationToken);
+            ApplyRosterCapacity(response.AgentCapacity);
             SetStatus(new WorkerRuntimeStatus(
                 WorkerRuntimeState.Online,
-                $"Connected as {response.Name}.",
+                $"Connected as {response.Name} · {OpenCodeLaneWidth} OpenCode lanes + {OpenCodeReviewLaneWidth} reviewer.",
                 response.WorkerId,
                 response.Name,
                 repositories,
@@ -760,6 +791,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
         var definitions = new (WorkerCommandLane Lane, int Concurrency)[]
         {
             (WorkerCommandLane.OpenCode, options.OpenCodeConcurrency),
+            (WorkerCommandLane.OpenCodeReview, options.OpenCodeReviewConcurrency),
             (WorkerCommandLane.OpenCodeLive, options.OpenCodeLiveConcurrency),
             (WorkerCommandLane.Git, options.GitConcurrency),
             (WorkerCommandLane.CommandRun, options.CommandRunConcurrency),
@@ -781,7 +813,9 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 new BoundedChannelOptions(options.LaneQueueCapacity)
                 {
                     FullMode = BoundedChannelFullMode.Wait,
-                    SingleReader = concurrency == 1,
+                    // The OpenCode lane can grow after a heartbeat reports a larger roster, so a
+                    // lane is never a single-reader channel even when it starts with one consumer.
+                    SingleReader = false,
                     SingleWriter = true,
                     AllowSynchronousContinuations = false
                 });
@@ -789,6 +823,83 @@ public sealed class WorkerRuntime : IAsyncDisposable
         }
 
         return lanes;
+    }
+
+    /// <summary>The number of consumers currently running on the OpenCode run lane.</summary>
+    public int OpenCodeLaneWidth
+    {
+        get
+        {
+            var lanes = _lanes;
+            return lanes?.FirstOrDefault(lane => lane.Lane == WorkerCommandLane.OpenCode)?.Consumers ?? 0;
+        }
+    }
+
+    /// <summary>The reserved reviewer/QA consumers. They never run builder commands.</summary>
+    public int OpenCodeReviewLaneWidth
+    {
+        get
+        {
+            var lanes = _lanes;
+            return lanes?.FirstOrDefault(lane => lane.Lane == WorkerCommandLane.OpenCodeReview)?.Consumers ?? 0;
+        }
+    }
+
+    /// <summary>Starts consumers until the lane has <paramref name="target"/> of them.</summary>
+    private void StartLaneConsumers(
+        LaneRuntime lane,
+        int target,
+        IWorkerApiClient client,
+        IWorkerCommandExecutor executor,
+        CancellationToken cancellationToken)
+    {
+        lock (_laneGate)
+        {
+            while (lane.Consumers < target && !cancellationToken.IsCancellationRequested)
+            {
+                lane.Consumers++;
+                _laneTasks.Add(RunLaneAsync(lane, client, executor, cancellationToken));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Widens the OpenCode lane to the server's roster total. The configured width is a floor: a
+    /// worker may run more sessions than a small roster, but never fewer than the number of agents
+    /// that may be in flight. Widening happens on heartbeat, so a hire does not need a restart.
+    /// </summary>
+    private void ApplyRosterCapacity(int agentCapacity)
+    {
+        var cts = _cts;
+        var client = _client;
+        var executor = _executor;
+        var lanes = _lanes;
+        if (cts is null || cts.IsCancellationRequested || client is null || executor is null || lanes is null)
+        {
+            return;
+        }
+
+        var lane = lanes.FirstOrDefault(candidate => candidate.Lane == WorkerCommandLane.OpenCode);
+        if (lane is null)
+        {
+            return;
+        }
+
+        var target = Math.Clamp(
+            Math.Max(lane.MinimumConcurrency, agentCapacity),
+            1,
+            MaxOpenCodeLaneWidth);
+        if (target <= lane.Consumers)
+        {
+            return;
+        }
+
+        StartLaneConsumers(lane, target, client, executor, cts.Token);
+        SetStatus(Status with
+        {
+            Message = $"Widened the OpenCode lane to {lane.Consumers} for the {agentCapacity}-agent roster.",
+            OpenCodeConcurrency = lane.Consumers
+        });
     }
 
     private static async Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
@@ -821,6 +932,15 @@ public sealed class WorkerRuntime : IAsyncDisposable
 
     private void SetStatus(WorkerRuntimeStatus status, bool force = false)
     {
+        if (status.OpenCodeConcurrency == 0)
+        {
+            var width = OpenCodeLaneWidth;
+            if (width > 0)
+            {
+                status = status with { OpenCodeConcurrency = width };
+            }
+        }
+
         Action<WorkerRuntimeStatus>? handler;
         lock (_statusGate)
         {

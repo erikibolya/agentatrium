@@ -19,7 +19,9 @@ public sealed record LoopStatusResponse(
     int ReadyCount,
     int ActiveRunCount,
     LoopActiveTaskResponse? ActiveTask,
-    int MaxConcurrentRuns,
+    int Capacity,
+    int ProjectCapacity,
+    IReadOnlyList<RoleCapacityResponse> Roles,
     LoopWorkerResponse Worker)
 {
     public static LoopStatusResponse From(LoopStatusView status) => new(
@@ -39,7 +41,11 @@ public sealed record LoopStatusResponse(
         status.ActiveTask is { } task
             ? new LoopActiveTaskResponse(task.TaskId, task.Title, task.RunStatus.ToString(), task.StartedAt)
             : null,
-        status.MaxConcurrentRuns,
+        status.Worker.Capacity,
+        status.ProjectCapacity,
+        status.RoleCapacities
+            .Select(role => new RoleCapacityResponse(role.Role, role.Agents, role.Busy, role.Available))
+            .ToArray(),
         new LoopWorkerResponse(
             status.Worker.IsAlive,
             status.Worker.WorkerId,
@@ -48,7 +54,7 @@ public sealed record LoopStatusResponse(
             status.Worker.ActiveTaskId,
             status.Worker.ActiveTasks,
             status.Worker.ActiveCount,
-            status.Worker.MaxConcurrentRuns));
+            status.Worker.Capacity));
 }
 
 public sealed record LoopActiveTaskResponse(
@@ -56,6 +62,9 @@ public sealed record LoopActiveTaskResponse(
     string Title,
     string RunStatus,
     DateTimeOffset StartedAt);
+
+/// <summary>Read-only per-role capacity derived from the persisted roster.</summary>
+public sealed record RoleCapacityResponse(string Role, int Agents, int Busy, int Available);
 
 public sealed record LoopWorkerResponse(
     bool IsAlive,
@@ -65,25 +74,7 @@ public sealed record LoopWorkerResponse(
     Guid? ActiveTaskId,
     IReadOnlyList<Guid> ActiveTaskIds,
     int ActiveCount,
-    int MaxConcurrentRuns);
-
-/// <summary>Global supervisor settings exposed by the loop API.</summary>
-public sealed record SupervisorSettingsResponse(
-    int MaxConcurrentRuns,
-    DateTimeOffset? UpdatedAt,
-    string? UpdatedBy)
-{
-    public static SupervisorSettingsResponse From(SupervisorSettingsView settings) => new(
-        settings.MaxConcurrentRuns,
-        settings.UpdatedAt,
-        settings.UpdatedBy);
-
-    public static SupervisorSettingsResponse From(SupervisorSettingsResult result) =>
-        From(result.Settings!);
-}
-
-/// <summary>Request body for <c>PUT /api/loop/settings</c>.</summary>
-public sealed record SupervisorSettingsRequest(int MaxConcurrentRuns);
+    int Capacity);
 
 public sealed record LoopErrorResponse(string Error, string? Message);
 

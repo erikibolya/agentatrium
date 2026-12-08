@@ -14,29 +14,8 @@ public static class LoopApi
     {
         var group = app.MapGroup("/api/loop");
 
-        group.MapGet("/settings", async (
-            LoopControlService loops,
-            CancellationToken cancellationToken) =>
-        {
-            var settings = await loops.GetSettingsAsync(cancellationToken);
-            return Results.Ok(SupervisorSettingsResponse.From(settings));
-        });
-
-        group.MapPut("/settings", async (
-            SupervisorSettingsRequest request,
-            LoopControlService loops,
-            CancellationToken cancellationToken) =>
-        {
-            var result = await loops.SetMaxConcurrentRunsAsync(
-                request.MaxConcurrentRuns,
-                ProjectLoopActors.Human,
-                cancellationToken);
-
-            return result.Succeeded
-                ? Results.Ok(SupervisorSettingsResponse.From(result))
-                : Results.BadRequest(new LoopErrorResponse("invalid_limit", result.Message));
-        });
-
+        // There is deliberately no concurrency endpoint: capacity is the persisted roster. Hire
+        // an agent through the project settings surface to widen a role.
         group.MapGet("/{projectId:guid}", async (
             Guid projectId,
             LoopControlService loops,

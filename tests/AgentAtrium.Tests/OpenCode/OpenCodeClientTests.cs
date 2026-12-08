@@ -84,7 +84,7 @@ public sealed class OpenCodeClientTests
         {
             Assert.Empty(await observer.GetActiveSessionsAsync(timeout.Token));
 
-            var created = await api.CreateSessionAsync(directory, "Live session", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Live session", cancellationToken: timeout.Token);
             await api.PromptAsync(created.Id, "Work", timeout.Token);
 
             var active = await observer.GetActiveSessionsAsync(timeout.Token);
@@ -120,7 +120,7 @@ public sealed class OpenCodeClientTests
             var health = await observer.GetHealthAsync(timeout.Token);
             Assert.True(health.IsOnline);
 
-            var created = await api.CreateSessionAsync(directory, "Prefixed", timeout.Token);
+            var created = await api.CreateSessionAsync(directory, "Prefixed", cancellationToken: timeout.Token);
             await api.PromptAsync(created.Id, "Work", timeout.Token);
 
             var active = Assert.Single(await observer.GetActiveSessionsAsync(timeout.Token));

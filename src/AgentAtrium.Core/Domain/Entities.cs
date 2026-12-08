@@ -130,6 +130,13 @@ public sealed class AgentInstance
     public string DisplayName { get; set; } = string.Empty;
     public string Initials { get; set; } = string.Empty;
     public string Color { get; set; } = "#b8f36b";
+
+    /// <summary>
+    /// The persisted pixel character id from <see cref="AgentAvatars"/>. The office canvas uses the
+    /// matching sprite row; an unknown legacy value resolves to the default look.
+    /// </summary>
+    public string Avatar { get; set; } = AgentAvatars.Default.Id;
+
     public int DeskIndex { get; set; }
     public AgentState State { get; set; } = AgentState.Idle;
     public string? CurrentTask { get; set; }
@@ -178,6 +185,15 @@ public sealed class TaskItem
     public DateTimeOffset? CompletedAt { get; set; }
     public string? LeaseOwner { get; set; }
     public DateTimeOffset? LeaseUntil { get; set; }
+
+    /// <summary>
+    /// The agent the queue reserved for this attempt. The claim chooses an idle agent of the
+    /// task's role and reserves it here atomically; the executor runs as exactly that agent, so
+    /// two tasks of one role use distinct agents until every roster agent is busy. It is cleared
+    /// when the task leaves the claim (requeue, release or block).
+    /// </summary>
+    public Guid? ClaimedAgentId { get; set; }
+
     public TaskStopReason? StopReason { get; set; }
     public string? StopDetail { get; set; }
 

@@ -9,8 +9,8 @@ namespace AgentAtrium.Supervisor;
 /// <remarks>
 /// A bounded supervisor can execute several pipelines at once, so the state keeps every active task
 /// id, not just the newest one. <see cref="SupervisorSnapshot.ActiveTaskId"/> remains the first
-/// active id for callers that still expect one task. The concurrency limit is mirrored here so the
-/// board can render <c>active / limit</c> without reading the durable settings row itself.
+/// active id for callers that still expect one task. The roster-derived capacity is mirrored here
+/// so the board can render <c>active / capacity</c> without inventing a limit.
 /// </remarks>
 public sealed class SupervisorState(TimeProvider time)
 {
@@ -24,7 +24,7 @@ public sealed class SupervisorState(TimeProvider time)
     private int? _lastRecoveredCount;
     private string? _lastRecoveryError;
     private string? _statusBeforeRecovery;
-    private int _maxConcurrentRuns = SupervisorConcurrencyLimits.Default;
+    private int _capacity = 1;
 
     public SupervisorSnapshot Snapshot()
     {
@@ -41,7 +41,7 @@ public sealed class SupervisorState(TimeProvider time)
                 _lastRecoveredCount,
                 _lastRecoveryError,
                 activeTaskIds,
-                _maxConcurrentRuns);
+                _capacity);
         }
     }
 
@@ -125,12 +125,12 @@ public sealed class SupervisorState(TimeProvider time)
         }
     }
 
-    /// <summary>Records the effective concurrency limit for the board.</summary>
-    public void SetConcurrencyLimit(int limit)
+    /// <summary>Records the roster-derived capacity for the board.</summary>
+    public void SetCapacity(int capacity)
     {
         lock (_gate)
         {
-            _maxConcurrentRuns = SupervisorConcurrencyLimits.Normalize(limit);
+            _capacity = Math.Max(1, capacity);
         }
     }
 
@@ -207,7 +207,7 @@ public sealed record SupervisorSnapshot(
     int? LastRecoveredCount = null,
     string? LastRecoveryError = null,
     IReadOnlyList<Guid>? ActiveTaskIds = null,
-    int MaxConcurrentRuns = SupervisorConcurrencyLimits.Default)
+    int Capacity = 1)
 {
     /// <summary>
     /// Every in-flight task. A snapshot built by older test code with only

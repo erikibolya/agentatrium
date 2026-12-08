@@ -870,6 +870,7 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         public Task<OpenCodeCreatedSession> CreateSessionAsync(
             string directory,
             string title,
+            OpenCodeSessionKind sessionKind = OpenCodeSessionKind.Run,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException("UI tests do not create sessions.");
 

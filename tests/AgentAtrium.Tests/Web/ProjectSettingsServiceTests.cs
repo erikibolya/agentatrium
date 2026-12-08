@@ -1,7 +1,9 @@
 using System.Net;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Web.Components.Pages;
@@ -126,6 +128,111 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         var removed = await service.RemoveAgentAsync(seed.Graph.Project.Id, nova.Id);
         Assert.True(removed.Succeeded, removed.Error);
         Assert.Single(removed.Settings!.Agents);
+    }
+
+    [Fact]
+    public async Task HireAgent_PersistsLookModelAndNextDeskAndRaisesTheRoleCapacity()
+    {
+        var seed = await SeedAsync();
+        var service = CreateService();
+
+        var hired = await service.HireAgentAsync(
+            seed.Graph.Project.Id,
+            new HireAgentInput
+            {
+                RoleId = seed.Graph.Role.Id,
+                DisplayName = "Nova Reed",
+                Avatar = "tide",
+                Model = "deepseek/deepseek-flash"
+            });
+
+        Assert.True(hired.Succeeded, hired.Error);
+        Assert.Equal(2, hired.Settings!.Agents.Count);
+        var nova = Assert.Single(hired.Settings.Agents, agent => agent.DisplayName == "Nova Reed");
+        Assert.Equal("NR", nova.Initials);
+        Assert.Equal(1, nova.DeskIndex);
+        Assert.Equal("tide", nova.Avatar);
+        Assert.Equal("#67e8f9", nova.Color);
+        Assert.Equal("deepseek/deepseek-flash", nova.Model);
+        Assert.Equal(
+            2,
+            hired.Settings.Roles.Single(role => role.Id == seed.Graph.Role.Id).AgentsInProject);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var persisted = await db.Agents.AsNoTracking().SingleAsync(agent => agent.Id == nova.Id);
+            Assert.Equal("Nova Reed", persisted.DisplayName);
+            Assert.Equal(1, persisted.DeskIndex);
+            Assert.Equal("tide", persisted.Avatar);
+            Assert.Equal(AgentState.Idle, persisted.State);
+        }
+
+        var duplicate = await service.HireAgentAsync(
+            seed.Graph.Project.Id,
+            new HireAgentInput
+            {
+                RoleId = seed.Graph.Role.Id,
+                DisplayName = "nova reed",
+                Avatar = "ember"
+            });
+
+        Assert.False(duplicate.Succeeded);
+        Assert.Contains("already has an agent named", duplicate.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task HiringASecondSameRoleAgent_RaisesTheLiveCapacityAndClaimsTwoTasksWithDistinctAgents()
+    {
+        var seed = await SeedAsync();
+        var service = CreateService();
+        var capacity = new RosterSupervisorCapacity(Database.CreateFactory());
+
+        Assert.Equal(1, await capacity.GetCapacityAsync());
+
+        var hired = await service.HireAgentAsync(
+            seed.Graph.Project.Id,
+            new HireAgentInput
+            {
+                RoleId = seed.Graph.Role.Id,
+                DisplayName = "Second " + seed.Graph.Role.Name,
+                Avatar = "ember"
+            });
+        Assert.True(hired.Succeeded, hired.Error);
+
+        // The same provider instance is the live supervisor: the persisted hire raises the pool
+        // on the next read, with no restart and no global concurrency row or appsettings value.
+        Assert.Equal(2, await capacity.GetCapacityAsync());
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var now = DateTimeOffset.UtcNow;
+            db.TaskItems.Add(new TaskItem
+            {
+                ProjectId = seed.Graph.Project.Id,
+                RoleId = seed.Graph.Role.Id,
+                Title = $"second-{Guid.NewGuid():N}",
+                Description = "hire capacity test",
+                AcceptanceCriteria = "hire capacity test",
+                Status = WorkItemStatus.Ready,
+                Priority = 3,
+                CreatedAt = now.AddMinutes(-1),
+                AvailableAt = now.AddMinutes(-1)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var first = Assert.IsType<TaskClaim>(
+            await queue.TryClaimAsync(seed.Graph.Project.Id, "worker-a", TimeSpan.FromMinutes(10)));
+        var secondClaim = Assert.IsType<TaskClaim>(
+            await queue.TryClaimAsync(seed.Graph.Project.Id, "worker-b", TimeSpan.FromMinutes(10)));
+
+        Assert.NotEqual(first.TaskId, secondClaim.TaskId);
+        Assert.NotEqual(first.ClaimedAgentId, secondClaim.ClaimedAgentId);
+        Assert.Null(await queue.TryClaimAsync(
+            seed.Graph.Project.Id,
+            "worker-c",
+            TimeSpan.FromMinutes(10)));
     }
 
     [Fact]

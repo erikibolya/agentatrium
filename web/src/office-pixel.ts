@@ -72,6 +72,8 @@ type OfficeAgent = {
   task?: string | null;
   deskIndex: number;
   color: string;
+  avatar: string;
+  characterRow?: number;
   initials: string;
   stateChangedAt?: string | null;
 };
@@ -84,6 +86,8 @@ type OfficeDesk = {
   agentId: string;
   name: string;
   role: string;
+  avatar: string;
+  characterRow?: number;
   state: OfficeAgentState;
   atDesk: boolean;
   pose: string;
@@ -813,7 +817,7 @@ function drawIdleAgents(scene: Container, current: Session): void {
     }
 
     const agent = current.state.agents.find((candidate) => candidate.id === desk.agentId);
-    const variant = agent ? variantFor(agent.id) : 0;
+    const variant = agent ? variantFor(agent) : 0;
     const sprite = addCharacter(scene, current, variant, spot.frame, spot.x, spot.y, spot.flip);
     const tag = new Graphics();
     tag.rect(-46, -118, 92, 14).fill(PALETTE.paper, 0.9);
@@ -952,7 +956,7 @@ function drawDeskBody(
   addSprite(scene, current, "chair", x + 134, y - 22);
 
   if (desk.atDesk && agent) {
-    const variant = variantFor(agent.id);
+    const variant = variantFor(agent);
     const frames = stateFrames(desk.state);
     const sprite = addCharacter(
       scene,
@@ -1517,8 +1521,13 @@ function stateLabel(state: OfficeAgentState): string {
   }
 }
 
-function variantFor(id: string): number {
-  return hash(id) % 3;
+/**
+ * Uses the row the server derived from the persisted look, so a new look never needs a matching
+ * client-side table. A legacy payload without the row keeps the old id hash, so no agent suddenly
+ * changes character after an upgrade.
+ */
+function variantFor(agent: OfficeAgent): number {
+  return agent.characterRow ?? hash(agent.id) % 3;
 }
 
 function snapshotClock(value?: string | null): string | null {

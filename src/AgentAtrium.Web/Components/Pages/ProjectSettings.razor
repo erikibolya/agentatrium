@@ -198,11 +198,20 @@
                                     <span class="@LabelClass">Desk</span>
                                     <input class="@InputClass" type="number" min="0" @bind="draft.Input.DeskIndex" />
                                 </label>
-                                <label class="md:col-span-2">
+                                <label class="md:col-span-1">
                                     <span class="@LabelClass">Colour</span>
                                     <input class="@InputClass" @bind="draft.Input.Color" />
                                 </label>
-                                <label class="md:col-span-6">
+                                <label class="md:col-span-1">
+                                    <span class="@LabelClass">Look</span>
+                                    <select class="@InputClass" @bind="draft.Input.Avatar">
+                                        @foreach (var look in AgentAvatars.All)
+                                        {
+                                            <option value="@look.Id">@look.Name</option>
+                                        }
+                                    </select>
+                                </label>
+                                <label class="md:col-span-5">
                                     <span class="@LabelClass">Worker</span>
                                     <select class="@InputClass" @bind="draft.Input.WorkerId">
                                         <option value="">Project default</option>
@@ -259,11 +268,20 @@
                             <span class="@LabelClass">Desk</span>
                             <input class="@InputClass" type="number" min="0" @bind="_newAgent.DeskIndex" />
                         </label>
-                        <label class="md:col-span-2">
+                        <label class="md:col-span-1">
                             <span class="@LabelClass">Colour</span>
                             <input class="@InputClass" @bind="_newAgent.Color" />
                         </label>
-                        <label class="md:col-span-6">
+                        <label class="md:col-span-1">
+                            <span class="@LabelClass">Look</span>
+                            <select class="@InputClass" @bind="_newAgent.Avatar">
+                                @foreach (var look in AgentAvatars.All)
+                                {
+                                    <option value="@look.Id">@look.Name</option>
+                                }
+                            </select>
+                        </label>
+                        <label class="md:col-span-5">
                             <span class="@LabelClass">Worker</span>
                             <select class="@InputClass" @bind="_newAgent.WorkerId">
                                 <option value="">Project default</option>
@@ -623,7 +641,8 @@
             DeskIndex = nextDesk,
             DisplayName = string.Empty,
             Initials = string.Empty,
-            Color = "#b8f36b",
+            Color = AgentAvatars.Default.Color,
+            Avatar = AgentAvatars.Default.Id,
             WorkerId = null
         };
     }
@@ -880,6 +899,7 @@
                 DisplayName = view.DisplayName,
                 Initials = view.Initials,
                 Color = view.Color,
+                Avatar = view.Avatar,
                 DeskIndex = view.DeskIndex,
                 Model = view.Model,
                 WorkerId = view.WorkerId

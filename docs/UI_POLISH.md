@@ -91,14 +91,15 @@ for both Board and Office:
 - A `lg:hidden` "Loop controls" pill sits at the bottom-right of the page and opens a bottom sheet
   (`sm` and up: a 420 px right-side drawer). `lg` is 1024 px, so the doorway is present from 360 px
   up to 1023 px and disappears when the desktop sidebar appears.
-- The drawer embeds the real `LoopPanel`, so Start/Pause/Stop, the review gate and the concurrency
-  input are the same controls and the same `LoopControlService` commands as the desktop panel.
+- The drawer embeds the real `LoopPanel`, so Start/Pause/Stop and the review gate are the same
+  controls and the same `LoopControlService` commands as the desktop panel. The roster capacity is
+  read-only evidence; there is no concurrency input on either surface.
 - The dialog moves focus to its Close button when it opens, returns focus to the pill when it
   closes, and Escape closes it. It is `role="dialog"` with `aria-modal` and a description, so a
   keyboard or screen-reader user never has to tab through the page behind the overlay.
-- The narrow surface uses `loop-panel-narrow` / `loop-limit-input-narrow` ids and passes
-  `IdPrefix="narrow-"` and `ActionPrefix="narrow-"`. Every inner `data-testid` and
-  `data-loop-action` therefore reads `narrow-loop-concurrency`, `narrow-pause`, and so on while the
+- The narrow surface uses the `loop-panel-narrow` id and passes `IdPrefix="narrow-"` and
+  `ActionPrefix="narrow-"`. Every inner `data-testid` and `data-loop-action` therefore reads
+  `narrow-loop-concurrency` (the read-only capacity value), `narrow-pause`, and so on while the
   desktop keeps the unprefixed values, so a page that still has the CSS-hidden desktop panel in the
   DOM never has a duplicate selector.
 - The desktop 320 px left project panel and its loop card are the same on Board and Office at `lg`

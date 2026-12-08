@@ -87,6 +87,77 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task ReviewSession_IsMarkedForTheReservedReviewerLane()
+    {
+        var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
+        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System);
+        var created = await registry.CreateAsync("review-lane-worker");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token!,
+            new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
+
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Succeeded,
+            Attempt = 1,
+            WorktreePath = "/server/review-worktree",
+            BranchName = "atrium/review",
+            WorkerId = created.Worker!.Id,
+            StartedAt = DateTimeOffset.UtcNow
+        };
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+
+        var router = new WorkerOpenCodeRouter(
+            Database.CreateFactory(),
+            commands,
+            new StubHttpClientFactory(),
+            NullLogger<OpenCodeRunApi>.Instance);
+
+        var create = router.CreateSessionAsync(
+            "/server/review-worktree",
+            "Review: a completed run",
+            OpenCodeSessionKind.Review);
+        var createCommand = await NextAsync(commands, created.Worker.Id);
+        Assert.Equal(WorkerCommandKinds.OpenCodeCreateSession, createCommand.Kind);
+        using (var payload = JsonDocument.Parse(createCommand.PayloadJson))
+        {
+            Assert.True(payload.RootElement.GetProperty("reviewer").GetBoolean());
+        }
+
+        Assert.True(await commands.CompleteAsync(
+            created.Worker.Id,
+            createCommand.Id,
+            new WorkerCommandResultRequest(
+                true,
+                JsonSerializer.Serialize(
+                    new OpenCodeCreatedSession("ses_review", "/server/review-worktree", "Review"),
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                null)));
+        await create;
+
+        // The kind is remembered per session, so the rest of the review commands stay on the
+        // reserved lane even though only create-session carries the caller's explicit kind.
+        var setAgent = router.SetAgentAsync("ses_review", "reviewer", null);
+        var agentCommand = await NextAsync(commands, created.Worker.Id);
+        using (var payload = JsonDocument.Parse(agentCommand.PayloadJson))
+        {
+            Assert.True(payload.RootElement.GetProperty("reviewer").GetBoolean());
+        }
+
+        Assert.True(await commands.CompleteAsync(
+            created.Worker.Id,
+            agentCommand.Id,
+            new WorkerCommandResultRequest(true, "null", null)));
+        await setAgent;
+    }
+
+    [Fact]
     public async Task CreateSession_WithoutAWorker_FallsBackToTheLocalOpenCode()
     {
         await using var server = await AgentAtrium.Tests.Fixtures.FakeOpenCodeServer.StartAsync(
