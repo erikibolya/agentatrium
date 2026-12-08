@@ -27,9 +27,16 @@ and the navigation/theme rules in `docs/UI_POLISH.md`.
 | Historical data | existing English task/review/run text is never rewritten |
 | New agent output | follows the selected language, with the JSON schema and identifiers unchanged |
 
-The English mode is the compatibility mode: with `en` selected the UI reads as it does today apart
-from the new language control. Czech is a complete translation of product copy, not a partial skin;
-the only exception is the decorative canvas label listed in §8.7.
+English is the default and the compatibility mode for **wording and layout**: navigation, labels,
+empty and error states, help text and page structure keep their current English copy. It is **not**
+a byte-for-byte formatting freeze. This change routes every human-readable date, time, duration,
+number and currency value through the culture formatters in §6, so some English surfaces render
+differently on purpose: `RunDisplay.Timestamp` stops emitting
+`2026-12-07 14:05:07` and renders `7 Dec 2026 14:05:07`; `RunDisplay.Cost` stops emitting `$12.34`
+and renders `12.34 USD`; the Workers and autonomy timestamps follow the same `en-GB` patterns. Those
+changes are part of this contract, not a regression, and must not be "fixed" back to a legacy
+invariant format. Czech is a complete translation of product copy, not a partial skin; the only
+exception is the decorative canvas label listed in §8.7.
 
 ## 2. Modes, codes and culture names
 
@@ -96,12 +103,21 @@ Details:
 3. the standard `AcceptLanguageHeaderRequestCultureProvider`;
 4. `DefaultRequestCulture = en-GB` and supported cultures `en-GB`, `cs-CZ`.
 
+Replace the provider list; do not append to the defaults. The default
+`QueryStringRequestCultureProvider` (`?culture=`) and `CookieRequestCultureProvider`
+(`.AspNetCore.Culture`) must not stay enabled, or they could outrank the cookie and saved row.
+`SupportedCultures` and `SupportedUICultures` are exactly `en-GB` and `cs-CZ`.
+
 The middleware must set both `CurrentCulture` and `CurrentUICulture`. `App.razor` renders
 `lang="@CultureInfo.CurrentUICulture.Name"` and `data-language="@LanguageCodes.FromCulture(...)"`
-instead of the current hardcoded `lang="en"`. The cookie is written by the browser (the same pattern
-as the theme toggle), so it is **not** `HttpOnly`; it contains no secret and its value is validated
-on read. A failed settings read must be logged and treated as absent so a database hiccup cannot
-break page rendering.
+instead of the current hardcoded `lang="en"`. The cookie is written by a small browser helper
+(`atriumSetLanguageCookie(code)`), not by a Blazor component, because the server has to see the
+choice before the first render, so it is **not** `HttpOnly`; it contains no secret and its value is
+validated on read. Do **not** copy the theme toggle: `src/AgentAtrium.Web/wwwroot/js/theme.js`
+stores the theme in `localStorage` because the theme is applied client-side before first paint and
+is never read by the server. A `localStorage` language value would never reach the resolver and
+would break step 1. A failed settings read must be logged and treated as absent so a database
+hiccup cannot break page rendering.
 
 Do not call `CultureInfo.DefaultThreadCurrentCulture` or `DefaultThreadCurrentUICulture`: they are
 process-wide and would leak one request's language into another. Do not store the selected
@@ -122,7 +138,7 @@ in its right-hand cluster. The control lives inside `AppNavigation.razor`'s
 </nav>
 ```
 
-This resolves placement on every surface that uses the shared header:
+This resolves placement on every surface that renders the shared navigation:
 
 - Board and Office (`Home.razor`, both views; the header is the same),
 - Runs (`RunHistory.razor`),
@@ -296,15 +312,27 @@ a hardcoded pattern. Machine-readable output is the opposite: see §6.3.
   (fractional) and `other` (0, 5+); English has `one` and `other`.
 - Currency stays USD in both modes; only the separators and the `USD` label position are
   culture-formatted. The stored amount and its precision do not change.
-- The **office timezone label** is the clock label used by the office toolbar
+- The **office timezone label** names the clock's actual zone. The office clock
   (`PixelOfficeView.razor` and `DeskView.razor`, `LiveTime`, backed by `OfficeDisplay.Timestamp`)
-  and the schedule label used by `AutonomySessionBanner.razor` and `AutonomySessionPage.razor`
-  (which currently append the raw `zone.Id`). It renders the zone's localized
-  `TimeZoneInfo.DisplayName` under the selected culture, plus the translated `Local time` /
-  `Místní čas` where the office clock uses the browser's zone (`Clock.LocalTimeZone`). The persisted
-  IANA id (`Europe/Prague`, `UTC`) is never translated and stays verbatim in `data-timezone`, in
-  the schedule label and in the database. If the platform has no localized display name, show the
-  raw id with the translated surrounding label; never invent a zone.
+  and the board task timing (`TaskTimingView.razor`, which passes `Clock.LocalTimeZone` to
+  `TaskTiming`) use the injected `TimeProvider.LocalTimeZone`; with the default
+  `TimeProvider.System` that is the **app server's** zone, and `OfficeDisplay.Timestamp`
+  additionally calls `ToLocalTime()`. The office does not know the browser's zone. Render the zone
+  name through one `UiFormat.ZoneLabel` helper. The catalog carries the zones the product offers
+  in the autonomy picker (`Europe/Prague`, `UTC`, `Europe/London`, `Europe/Berlin`,
+  `America/New_York`, `America/Los_Angeles`, `Asia/Tokyo`, `Australia/Sydney`); any other zone
+  uses the platform's `TimeZoneInfo.DisplayName`, then the raw id. Caption it `Server time` /
+  `Čas serveru` when a caption is needed; never label it `Local time` / `Místní čas`, because that
+  would claim the viewer's zone. A real browser-zone display needs a new client-side mechanism and
+  is out of scope (§12).
+- The **autonomy schedule label** (`AutonomySessionBanner.razor` and `AutonomySessionPage.razor`)
+  formats the persisted instants in `session.TimeZoneId` and appends the same
+  `UiFormat.ZoneLabel(session.TimeZoneId)` result. It never substitutes the server zone or the
+  browser zone.
+- In both cases the persisted IANA id (`Europe/Prague`, `UTC`) is never translated and stays
+  verbatim in `data-timezone`, in the schedule label and in the database. If the platform has no
+  localized display name, show the raw id; never invent a zone. The §6.2 table's zone names are
+  the catalog values; tests pin `UiFormat.ZoneLabel` rather than an OS-specific `DisplayName`.
 - A user-entered date/time in the autonomy form keeps its machine value format
   (`yyyy-MM-ddTHH:mm`); only the label and surrounding copy are localized.
 - Sorting, grouping and comparisons are unchanged. Never compare localized strings; compare the
@@ -393,6 +421,19 @@ Placement and file ownership:
 | `src/AgentAtrium.Core/Prompts/OrchestratorPromptRenderer.cs` | orchestrator | before `## Output contract` | `summary`, child `title`, `description`, `acceptanceCriteria` |
 | `src/AgentAtrium.Core/Prompts/AutonomyPrompt.cs` | autonomy | in `RenderGoalDescription`, plus localized `BuildTitle` prefix and `AcceptanceCriteria` | proposal title, wrapper prose, acceptance criteria |
 
+Renderer API, so the implementation has one shape:
+
+- add `public AppLanguage Language { get; init; } = AppLanguage.En;` to `TaskPromptInput`,
+  `OrchestratorPromptInput` and `ReviewPromptInput`; the existing `Render(input)` signature stays
+  and reads `input.Language`, so old fixtures keep compiling and default to English;
+- `AutonomyPrompt` takes explicit parameters: `RenderGoalDescription(string objective,
+  AppLanguage language)`, `BuildTitle(string objective, AppLanguage language)`,
+  `AcceptanceCriteria(AppLanguage language)` (replace the `const`) and
+  `ReviewModeAutonomousMessage(AppLanguage language)` (replace the `const` for new rows);
+  `Rules` stays a `const string`;
+- every supervisor call site sets the resolved language explicitly; do not leave the default as a
+  hidden fallback in production code.
+
 The prompt skeleton, headings and safety policy stay in English; the directive controls the
 **model's output**, not the prompt's own language. `AutonomyPrompt.Rules` is canonical English
 policy appended to the prompt and stays English; it must not be weakened by translation.
@@ -445,12 +486,14 @@ The following are stable identifiers and must remain byte-identical in both mode
 
 1. **`data-testid` names and `data-*` values.** The project-lifecycle names (`project-card`,
    `project-archive-dialog`, `danger-delete-project`, …) are listed in
-   `docs/PROJECT_LIFECYCLE.md` §10.3; the shared chrome IDs (`app-nav`, `nav-board`, `nav-office`,
-   `nav-runs`, `theme-toggle`, `task-run-evidence`) are pinned by the components and
-   `docs/UI_POLISH.md`. This feature adds exactly two new names, `language-toggle` and
-   `language-error`; neither is translated. A translated `data-testid` breaks every automation and
-   is a defect. Add both new names to the `docs/TESTING.md` inventory, not to the
-   project-lifecycle table.
+   `docs/PROJECT_LIFECYCLE.md` §10.3. The shared chrome IDs are owned by the components, not by
+   `docs/UI_POLISH.md` (which governs the 64 px header geometry, navigation placement and
+   responsive rules): `app-nav`, `nav-board`, `nav-office`, `nav-runs`, `nav-projects`,
+   `nav-settings` and `nav-workers` in `AppNavigation.razor`; `theme-toggle` in
+   `ThemeToggle.razor`; `task-run-evidence` in `TaskCardView.razor` and `TaskRowView.razor`. This
+   feature adds exactly two new names, `language-toggle` and `language-error`; neither is
+   translated. A translated `data-testid` breaks every automation and is a defect. Add both new
+   names to the `docs/TESTING.md` inventory, not to the project-lifecycle table.
 2. **API routes, JSON field names, query parameters, enum names and enum values.** This includes
    `status`, `disposition`, `verdict`, `severity`, `stopReason`, `failureReason`, event types,
    loop actors and the `/api/*` payloads. API `message` text is not translated per request; it is
@@ -610,7 +653,8 @@ All tests below are required before this feature is merged. Add a row for each t
 - Both modes render the same `data-testid` set and the same `data-*` values; only text differs
   (snapshot the attributes, not just the text).
 - Czech Board: nav, tabs, row labels, run-evidence labels, `No run yet`, priority/search/dialog
-  copy and the supervisor panel are Czech; English Board is unchanged apart from the switcher.
+  copy and the supervisor panel are Czech. English Board keeps its current English copy and layout;
+  its date, time, duration and cost values follow the §6.2 `en-GB` formats.
 - Czech Office: sidebar counts, state labels, desk roster, transcript headings, toolbar and the
   office timezone label are Czech; the persisted `data-timezone` id and canvas decoration label are
   unchanged.
