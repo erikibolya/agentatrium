@@ -215,12 +215,16 @@ work. The gate is the only thing that needs to reach it.
 
 ### systemd timer
 
-The units in [`systemd/`](systemd/) run the gate every five minutes:
+The units in [`systemd/`](systemd/) run the gate every five minutes. Enable the timer only after
+`--assert-single-deployer` passes: the gate's guard, not the timer, is what keeps the Komodo
+schedule off, and the first pass applies it.
 
 ```bash
 sudo cp deploy/komodo/systemd/agentatrium-deploy-gate.service /etc/systemd/system/
 sudo cp deploy/komodo/systemd/agentatrium-deploy-gate.timer /etc/systemd/system/
 sudo systemctl daemon-reload
+# Preflight: the guard must be able to disable and verify the Komodo schedule.
+bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --assert-single-deployer
 sudo systemctl enable --now agentatrium-deploy-gate.timer
 ```
 
