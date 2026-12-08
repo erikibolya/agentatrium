@@ -1,6 +1,10 @@
+using AgentAtrium.Core.Autonomy;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Prompts;
+using AgentAtrium.Core.Reviews;
+using AgentAtrium.Infrastructure.Autonomy;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using Microsoft.EntityFrameworkCore;
@@ -234,6 +238,43 @@ public sealed class AutonomySessionRunnerTests(PostgresFixture fixture) : Databa
 
         await CreateRunner(new ManualTimeProvider(Now)).TickAsync();
         Assert.Equal(0, await CountProposalsAsync(session.Id));
+    }
+
+    [Fact]
+    public async Task Tick_AtTheEndTime_FinalizesTheSession_AndTheDueSweepWritesOneWindowEndReport()
+    {
+        var graph = await SeedProjectAsync();
+        var session = await AddSessionAsync(
+            graph.Project.Id,
+            maxProposals: 2,
+            scheduledFor: Now.AddMinutes(-10),
+            endsAt: Now.AddMinutes(-1),
+            status: AutonomySessionStatus.Running,
+            startedAt: Now.AddMinutes(-10));
+
+        await CreateRunner(new ManualTimeProvider(Now)).TickAsync();
+
+        await using var db = Database.CreateDbContext();
+        var saved = await db.AutonomySessions.AsNoTracking().SingleAsync(row => row.Id == session.Id);
+        Assert.Equal(AutonomySessionStatus.Completed, saved.Status);
+        Assert.NotNull(saved.EndedAt);
+
+        // The hosted window sweep is what writes the end-of-window report; the runner only
+        // finalizes the session. The sweep must find the just-ended session.
+        var reports = CreateReportService(new ManualTimeProvider(Now));
+        Assert.Equal(1, await reports.GenerateDueWindowEndReportsAsync());
+
+        var report = await db.AutonomyReports.AsNoTracking().SingleAsync(row => row.SessionId == session.Id);
+        Assert.Equal(AutonomyReportSchema.Version, report.SchemaVersion);
+        Assert.Equal(1, report.Version);
+        Assert.Equal("window_end", report.Trigger);
+        Assert.Equal(Now, report.GeneratedAt);
+        Assert.Equal(Now, report.WindowEnd);
+
+        // A repeated tick and a repeated sweep are idempotent: no second version, no second row.
+        await CreateRunner(new ManualTimeProvider(Now)).TickAsync();
+        Assert.Equal(0, await reports.GenerateDueWindowEndReportsAsync());
+        Assert.Equal(1, await db.AutonomyReports.AsNoTracking().CountAsync(row => row.SessionId == session.Id));
     }
 
     [Fact]
@@ -504,6 +545,22 @@ public sealed class AutonomySessionRunnerTests(PostgresFixture fixture) : Databa
         Assert.Equal(AutonomySessionStatus.Failed, saved.Status);
         Assert.Equal(AutonomyStopReason.OrchestratorMissing, saved.StopReason);
         Assert.Equal(0, await CountProposalsAsync(session.Id));
+    }
+
+    private AutonomyReportService CreateReportService(TimeProvider clock)
+    {
+        var evidence = new ReviewEvidenceStore(
+            NullLogger<ReviewEvidenceStore>.Instance,
+            Options.Create(new ReviewEvidenceOptions
+            {
+                RootPath = Path.Combine(Path.GetTempPath(), "atrium-autonomy-report-" + Guid.NewGuid().ToString("N"))
+            }));
+
+        return new AutonomyReportService(
+            Database.CreateFactory(),
+            evidence,
+            clock,
+            NullLogger<AutonomyReportService>.Instance);
     }
 
     private AutonomySessionRunner CreateRunner(

@@ -36,6 +36,9 @@ builder.Services.AddScoped<AutonomySessionService>();
 builder.Services.AddScoped<IAutonomySessionService>(services => services.GetRequiredService<AutonomySessionService>());
 builder.Services.AddScoped<ReviewService>();
 builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());
+builder.Services.AddScoped<AutonomySessionReviewService>();
+builder.Services.AddScoped<IAutonomySessionReviewService>(
+    services => services.GetRequiredService<AutonomySessionReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
 builder.Services.AddScoped<TemporaryBoostService>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
@@ -119,6 +122,11 @@ app.MapReviewEvidenceApi();
 // Autonomy reports are generated and regenerated on the same local/LAN control surface. Public
 // exposure waits for the M5 auth boundary.
 app.MapAutonomyReportApi();
+
+// The autonomy session review page is the only human decision surface: it reads the persisted
+// report and posts approve / request changes / reject for one feature at a time. Same local/LAN
+// rule as the other autonomy routes.
+app.MapAutonomySessionReviewApi();
 
 // Worker registration and heartbeat. Tokens are per worker; the registry UI is local/LAN only
 // until the M5 auth boundary.
