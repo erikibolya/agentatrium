@@ -340,7 +340,7 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | An empty or text-only paste adds no attachments and leaves the typed message untouched | `HomeLiveRenderingTests.Home_NewTask_EmptyOrTextOnlyPasteAddsNoAttachments` | ✅ |
 | Send forwards pasted attachments to `ITaskIntakeService` with their names, content types and bytes | `HomeLiveRenderingTests.Home_NewTask_SendForwardsPastedAttachments` / `TaskIntakeServiceTests.CreateAsync_PersistsAnOrchestratorGoalAndStoresTheAttachment` | ✅ |
 | Closing the intake modal destroys the paste bridge and releases its reference | `HomeLiveRenderingTests.Home_NewTask_ClosingTheModalDestroysThePasteBridge` | ✅ |
-| A file paste anywhere in the open intake dialog (not only inside the composer) attaches with name/content type/base64, a text-only paste keeps the browser default, and `destroy()` removes the document listener | `web/test/intake-paste.test.mjs` | ✅ |
+| The browser paste bridge attaches a file pasted anywhere in the open dialog (not only inside the composer) with name/content type/base64, leaves a text-only paste to the browser default, attaches when the paste target is outside the composer, and `destroy()` removes the document listener | `web/test/intake-paste.test.mjs` (4 cases; `node --test web/test/intake-paste.test.mjs` or `npm test --prefix web`) | ✅ |
 | The Blazor circuit accepts the base64 size of a real screenshot or a file above the 5 MB prompt, and the 10 MB total budget, instead of the 32 KB SignalR default | `BlazorCircuitTransportTests.InteractiveServerHub_AcceptsPayloadsLargerThanTheSignalRDefault` / `InteractiveServerHub_AcceptsTheBase64OfTheTotalAttachmentBudgetAndOneOverLimitFile` / `Configuration_IsIdempotent` | ✅ |
 | The board maps a goal's child count and a child's parent title from persisted rows | `DashboardServiceTests.GetSnapshot_MapsTheGoalChildCountAndTheParentTitle` | ✅ |
 | The read model maps a task's acceptance criteria onto the card so search can rank it | `DashboardServiceTests.GetSnapshot_MapsAcceptanceCriteriaOntoTheTaskCard` | ✅ |
@@ -837,18 +837,35 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 The paste handler itself (`wwwroot/js/intake-paste.js`) and the native clipboard event are not
 reachable from the renderer tests. They call the public `OnPasteAttachmentsAsync` entry point with
 base64 payloads, which is what the script sends, and assert the rendered attachments, limits and
-the recorder passed to `ITaskIntakeService`. Use this path for the browser half:
+the recorder passed to `ITaskIntakeService`. `web/test/intake-paste.test.mjs` covers the script
+itself; use this path for the browser half:
+
+The listener lives on `document` while the dialog is open, so a file paste works wherever focus is
+in the dialog — the first Ctrl+V does **not** need a click on the composer. A paste crosses the
+circuit as one base64 JS-interop call, and the circuit accepts up to 32 MB per message
+(`BlazorCircuitTransport.MaximumReceiveMessageSize`), so a normal screenshot or an over-limit file
+reaches the component instead of closing the circuit.
 
 1. `dotnet run --project src/AgentAtrium.Web`, open the board and click **New request**.
-2. Screenshot a window, focus the composer textarea and press Ctrl+V. An image preview chip and
-   the `1/5 · max 10 MB` counter appear; the pasted bytes never touch the textarea.
-3. Copy a file in Explorer, paste it into the composer. A `FILE` chip with the file name appears.
+2. Put a screenshot on the clipboard (a normal window capture is fine) and press Ctrl+V **without
+   clicking the composer first**. An image chip (`image.png`, with a thumbnail) and the
+   `1/5 · max 10 MB` counter appear; the textarea stays empty.
+3. Copy a file in Explorer and press Ctrl+V with the dialog open, focus anywhere (the composer is
+   not required). A `FILE` chip with the file name appears and the counter increments.
 4. Type a sentence, copy plain text from another app and press Ctrl+V. The text lands at the caret
    in the textarea, the message is otherwise unchanged, no attachment appears and the counter stays
    unchanged. This is the JS text-paste fallthrough that no renderer test can exercise.
-5. Paste five files, then a sixth. The sixth is refused with `At most 5 attachments are allowed.`;
-   paste a file over 5 MB and a total over 10 MB and check the matching error text. Remove a chip
-   with × and watch the counter fall back.
+5. Paste five files, then a sixth: the sixth is refused with `At most 5 attachments are allowed.`
+   and the counter stays `5/5 · max 10 MB`. Paste a file over 5 MB and expect
+   `<name> is larger than the 5 MB limit.`; paste files whose total passes 10 MB and expect
+   `Attachments exceed the 10 MB total limit.` with only the files under the limit attached. Remove
+   a chip with × and watch the counter fall back (`5/5` → `4/5`).
+6. Close the dialog, reopen **New request** and paste again: the counter is `0/5` on reopen, the
+   listener is re-registered and the new paste attaches at `1/5 · max 10 MB`. The browser console
+   stays free of errors through every step.
+
+`docs/INTAKE-PASTE-VERIFICATION.md` records the verified run, the exact chips, counters and error
+texts, and how the console was captured.
 
 ### Runs view manual path (M2.15)
 
