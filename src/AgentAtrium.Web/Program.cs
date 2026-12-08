@@ -20,6 +20,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.SignalR;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -157,6 +158,11 @@ builder.Services.AddRateLimiter(options =>
                 AutoReplenishment = true
             }));
 });
+ 
+// Pasted attachments cross the circuit as base64 interop messages; the 32 KB default would tear
+// the circuit down before the intake could attach the file or show its limit prompt. SignalR
+// copies the global hub options into every hub, including the Blazor component hub.
+builder.Services.Configure<HubOptions>(BlazorCircuitTransport.ConfigureHubOptions);
 
 builder.Services.AddAtriumHttpsRedirection();
 builder.Services.AddAtriumInfrastructure(builder.Configuration);

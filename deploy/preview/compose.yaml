@@ -14,6 +14,11 @@
 #
 # The real Holly deployment is a Komodo stack. This file is a reviewable preview template and
 # a rollback reference, not the long-lived operating configuration.
+#
+# The live stack layers compose.komodo.yaml on top: it drops `build` and runs the merged GHCR dev
+# image (${ATRIUM_APP_IMAGE:-ghcr.io/erikibolya/agentatrium:dev}). The local default below keeps a
+# source build possible for review. Never point the live stack at a local-only tag: the Holly gate
+# verifies the running GHCR digest before it records a deploy.
 # =============================================================================
 name: agentatrium-preview
 
@@ -22,7 +27,7 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile
-    image: agentatrium-preview:local
+    image: ${ATRIUM_APP_IMAGE:-agentatrium-preview:local}
     restart: unless-stopped
     depends_on:
       postgres:
