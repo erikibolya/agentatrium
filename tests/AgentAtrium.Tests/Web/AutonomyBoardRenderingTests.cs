@@ -1,9 +1,12 @@
 #pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+using AgentAtrium.Core.Autonomy;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Queue;
+using AgentAtrium.Infrastructure.Autonomy;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Evidence;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Supervisor;
@@ -112,6 +115,55 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-testid=\"autonomy-error-end\"", host.Html);
         Assert.Contains("End must be after start.", host.Html);
         Assert.Equal(0, await CountSchedulesAsync());
+    }
+
+    [Fact]
+    public async Task Submit_ByTypingIntoTheRenderedFields_PersistsTheTypedSchedule()
+    {
+        var graph = await SeedProjectAsync();
+        await using var host = await DialogHost.StartAsync(Database, graph.Project.Id, graph.Project.Name);
+        await host.ClickAsync("autonomy-open");
+
+        // Type through every rendered control instead of assigning the component properties, so
+        // the test covers the markup value, the @bind handler and the wall-clock parse path.
+        await host.SetInputAsync("autonomy-start", "2026-12-07T08:55");
+        await host.SetInputAsync("autonomy-end", "2026-12-07T11:00");
+        await host.SetInputAsync("autonomy-cadence", "interval-30");
+        await host.SetInputAsync("autonomy-timezone", "UTC");
+        await host.SetInputAsync("autonomy-budget", "12");
+        await host.SetInputAsync("autonomy-max-proposals", "2");
+        await host.SetInputAsync("autonomy-objective", "Typed through the rendered objective field.");
+
+        Assert.Equal(new DateTime(2026, 12, 7, 8, 55, 0), host.Dialog.Component.Start);
+        Assert.Equal(new DateTime(2026, 12, 7, 11, 0, 0), host.Dialog.Component.End);
+        Assert.Equal("interval-30", host.Dialog.Component.Cadence);
+        Assert.Equal("UTC", host.Dialog.Component.TimeZoneId);
+        Assert.Equal(12m, host.Dialog.Component.BudgetCapUsd);
+        Assert.Equal(2, host.Dialog.Component.MaxProposals);
+        Assert.Equal("Typed through the rendered objective field.", host.Dialog.Component.Objective);
+        Assert.Contains("value=\"2026-12-07T08:55\"", host.Html);
+        Assert.Contains("value=\"2026-12-07T11:00\"", host.Html);
+        Assert.Contains("Typed through the rendered objective field.", host.Html);
+
+        await host.ClickAsync("autonomy-submit");
+
+        Assert.Contains("Autonomy session started.", host.Html);
+
+        await using var db = Database.CreateDbContext();
+        var schedule = await db.AutonomySchedules.AsNoTracking().SingleAsync();
+        Assert.Equal(AutonomyRecurrence.Interval, schedule.Recurrence);
+        Assert.Equal(30, schedule.IntervalMinutes);
+        Assert.Equal("UTC", schedule.TimeZoneId);
+        Assert.Equal(new DateTimeOffset(2026, 12, 7, 8, 55, 0, TimeSpan.Zero), schedule.StartAt);
+        Assert.Equal(new DateTimeOffset(2026, 12, 7, 11, 0, 0, TimeSpan.Zero), schedule.EndAt);
+        Assert.Equal(12m, schedule.BudgetCapUsd);
+        Assert.Equal(2, schedule.MaxProposals);
+        Assert.Contains("Typed through the rendered objective field.", schedule.Objective);
+
+        var session = await db.AutonomySessions.AsNoTracking().SingleAsync();
+        Assert.Equal(schedule.Id, session.ScheduleId);
+        Assert.Equal(new DateTimeOffset(2026, 12, 7, 8, 55, 0, TimeSpan.Zero), session.ScheduledFor);
+        Assert.Equal(AutonomySessionStatus.WaitingForDecision, session.Status);
     }
 
     [Fact]
@@ -1031,6 +1083,11 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
             DefaultMaxProposals = 1,
             DefaultBudgetCapUsd = 25m
         }));
+        services.AddSingleton<IAutonomyReportService>(provider => new AutonomyReportService(
+            factory,
+            new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            clock,
+            NullLogger<AutonomyReportService>.Instance));
         services.AddSingleton<AutonomySessionRunner>();
         services.AddSingleton<AutonomySessionService>();
         services.AddSingleton<IAutonomySessionService>(provider => provider.GetRequiredService<AutonomySessionService>());
@@ -1038,6 +1095,70 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
     }
 
     private sealed record ProjectGraph(Project Project, Role Role, AgentInstance Agent);
+
+    /// <summary>
+    /// Reads the open-element chain that contains an offset of the rendered markup. The chain is
+    /// what the browser uses when it resolves a fixed overlay's containing block, so it is the
+    /// only honest input for a clipping fence in a renderer test that has no layout engine.
+    /// </summary>
+    private static class HtmlAncestors
+    {
+        private static readonly HashSet<string> VoidElements = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"
+        };
+
+        private static readonly System.Text.RegularExpressions.Regex TagPattern = new(
+            "<(?<close>/?)(?<name>[a-zA-Z][a-zA-Z0-9:-]*)(?:\"[^\"]*\"|'[^']*'|[^>\"'])*>",
+            System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        public static readonly System.Text.RegularExpressions.Regex ClassAttribute = new(
+            "class=\"(?<class>[^\"]*)\"",
+            System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        public static IReadOnlyList<Element> Of(string html, int index)
+        {
+            var stack = new List<Element>();
+            foreach (System.Text.RegularExpressions.Match match in TagPattern.Matches(html[..index]))
+            {
+                var name = match.Groups["name"].Value;
+                var tag = match.Value;
+                if (VoidElements.Contains(name) || tag.TrimEnd().EndsWith("/>", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (match.Groups["close"].Value == "/")
+                {
+                    var last = stack.FindLastIndex(element => string.Equals(element.Name, name, StringComparison.OrdinalIgnoreCase));
+                    if (last >= 0)
+                    {
+                        stack.RemoveRange(last, stack.Count - last);
+                    }
+
+                    continue;
+                }
+
+                stack.Add(new Element(name.ToLowerInvariant(), tag));
+            }
+
+            return stack;
+        }
+    }
+
+    private sealed record Element(string Name, string TagText)
+    {
+        public IReadOnlyList<string> ClassTokens
+        {
+            get
+            {
+                var match = HtmlAncestors.ClassAttribute.Match(TagText);
+                return match.Success
+                    ? match.Groups["class"].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    : [];
+            }
+        }
+    }
 
     private sealed class DialogHost : IAsyncDisposable
     {
@@ -1367,7 +1488,12 @@ public sealed class AutonomyBoardRenderingTests(PostgresFixture fixture) : Datab
             }));
             services.AddSingleton<ITaskQueue>(new DapperTaskQueue(factory));
             services.AddSingleton<LoopControlService>();
-            services.AddSingleton<AutonomySessionRunner>();
+            services.AddSingleton<IAutonomyReportService>(provider => new AutonomyReportService(
+            factory,
+            new ReviewEvidenceStore(NullLogger<ReviewEvidenceStore>.Instance),
+            clock,
+            NullLogger<AutonomyReportService>.Instance));
+        services.AddSingleton<AutonomySessionRunner>();
             services.AddSingleton<AutonomySessionService>();
             services.AddSingleton<IAutonomySessionService>(provider => provider.GetRequiredService<AutonomySessionService>());
             services.AddRazorComponents();
