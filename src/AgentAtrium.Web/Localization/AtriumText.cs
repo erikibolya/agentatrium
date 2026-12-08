@@ -272,6 +272,7 @@ public class TaskText
     public virtual string NeedsAttention => "Needs attention";
     public virtual string NeedsAttentionHint => "A blocked task needs a human. Retry it to put it back in the ready list.";
     public virtual string Retry => "Retry";
+    public virtual string AgentAttemptsUsed => "agent attempts {0} / {1}";
     public virtual string GoalBadge => "Goal {0}/{1}";
     public virtual string GoalDone => "Goal · {0}/{1} done";
     public virtual string RunBadge => "run {0}";

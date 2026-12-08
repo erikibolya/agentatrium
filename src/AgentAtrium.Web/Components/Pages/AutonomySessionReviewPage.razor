@@ -1,0 +1,176 @@
+@page "/autonomy/sessions/{SessionId:guid}"
+@using AgentAtrium.Web.Components.Autonomy
+@inject IAutonomySessionReviewService Reviews
+
+<PageTitle>AgentAtrium — Autonomy session review</PageTitle>
+
+<div class="flex h-screen flex-col overflow-hidden bg-[#0b1120]">
+    <AppHeader Current="runs" ProjectId="@_view?.ProjectId" Badge="Autonomy review" />
+
+    <main class="mx-auto w-full max-w-[1200px] flex-1 overflow-y-auto px-4 py-6 scrollbar-thin lg:px-6">
+        <a href="/runs" class="inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">
+            <span aria-hidden="true">←</span> Run history
+        </a>
+        @if (_view is not null)
+        {
+            <a data-testid="autonomy-session-full-report"
+               href="/autonomy/@_view.SessionId"
+               class="ml-2 inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">
+                Full session report
+            </a>
+        }
+
+        @if (_view is null)
+        {
+            <section class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-6">
+                @if (_notFound)
+                {
+                    <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-amber-300">Session not found</p>
+                    <h1 class="mt-3 text-[22px] font-semibold text-white">No autonomy session has that id.</h1>
+                    <p class="mt-2 text-[14px] leading-6 text-[#94a3b8]">The review page only lists persisted autonomy sessions. The record may have been removed with its project.</p>
+                }
+                else
+                {
+                    <p class="text-[14px] text-[#94a3b8]">Loading autonomy session…</p>
+                }
+            </section>
+        }
+        else
+        {
+            <section data-testid="autonomy-session-header" class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-5 lg:p-6">
+                <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                    <div class="min-w-0">
+                        <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">Autonomy session review</p>
+                        <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">@_view.ProjectName</h1>
+                        <p data-testid="autonomy-session-objective" class="mt-2 whitespace-pre-wrap break-words text-[14px] leading-6 text-[#cbd5e1]">@_view.Objective</p>
+                    </div>
+                    <div class="flex shrink-0 flex-wrap items-center gap-2">
+                        <span data-testid="autonomy-session-status"
+                              data-status="@_view.Status"
+                              class="rounded-full border px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] @AutonomyReviewDisplay.SessionStatusTone(_view.Status)">@_view.StatusLabel</span>
+                        <span data-testid="autonomy-session-merge-target"
+                              data-branch="@_view.DefaultBranch"
+                              class="rounded-full border border-[#334155] bg-[#172033] px-3 py-1.5 font-mono text-[10px] text-[#94a3b8]">merge into @_view.DefaultBranch</span>
+                    </div>
+                </div>
+
+                <dl class="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                    <div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2">
+                        <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#64748b]">Schedule</dt>
+                        <dd data-testid="autonomy-session-schedule" class="mt-1 truncate text-[12px] text-[#e2e8f0]">@RunDisplay.Text(_view.ScheduleName)</dd>
+                    </div>
+                    <div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2">
+                        <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#64748b]">Scheduled for</dt>
+                        <dd class="mt-1 font-mono text-[12px] text-[#e2e8f0]">@RunDisplay.Timestamp(_view.ScheduledFor)</dd>
+                    </div>
+                    <div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2">
+                        <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#64748b]">Started</dt>
+                        <dd class="mt-1 font-mono text-[12px] text-[#e2e8f0]">@RunDisplay.Timestamp(_view.StartedAt)</dd>
+                    </div>
+                    <div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2">
+                        <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#64748b]">Ended</dt>
+                        <dd class="mt-1 font-mono text-[12px] text-[#e2e8f0]">@RunDisplay.Timestamp(_view.EndedAt)</dd>
+                    </div>
+                    <div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2">
+                        <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#64748b]">Features</dt>
+                        <dd data-testid="autonomy-session-feature-count" class="mt-1 font-mono text-[12px] text-[#e2e8f0]">@_view.Features.Count</dd>
+                    </div>
+                    <div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2">
+                        <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#64748b]">Session</dt>
+                        <dd class="mt-1 truncate font-mono text-[12px] text-[#e2e8f0]" title="@_view.SessionId">@RunDisplay.ShortId(_view.SessionId)</dd>
+                    </div>
+                </dl>
+
+                @if (!string.IsNullOrWhiteSpace(_view.Summary))
+                {
+                    <p data-testid="autonomy-session-summary" class="mt-4 whitespace-pre-wrap break-words text-[13px] leading-6 text-[#cbd5e1]">@_view.Summary</p>
+                }
+                @if (!string.IsNullOrWhiteSpace(_view.Error))
+                {
+                    <p data-testid="autonomy-session-error" role="alert" class="mt-3 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-3 py-2 text-[12px] leading-5 text-amber-100">@_view.Error</p>
+                }
+            </section>
+
+            <section data-testid="autonomy-session-report" class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Persisted report</h2>
+                    <span data-testid="autonomy-report-count" class="rounded-full border border-[#334155] bg-[#172033] px-2.5 py-1 font-mono text-[9px] text-[#94a3b8]">@_view.Reports.Count</span>
+                </div>
+                @if (_view.Reports.Count == 0)
+                {
+                    <p class="mt-3 text-[13px] text-[#64748b]">The session has not written a report yet.</p>
+                }
+                else
+                {
+                    <div class="mt-3 space-y-3">
+                        @foreach (var report in _view.Reports)
+                        {
+                            <article data-testid="autonomy-report" data-kind="@report.Kind" class="rounded-xl border border-[#334155] bg-[#172033] p-3">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <h3 data-testid="autonomy-report-title" class="text-[14px] font-semibold text-white">@report.Title</h3>
+                                    <span class="rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-[#bae6fd]">@report.KindLabel</span>
+                                </div>
+                                <p data-testid="autonomy-report-body" class="mt-2 whitespace-pre-wrap break-words text-[13px] leading-6 text-[#cbd5e1]">@report.Body</p>
+                                <p class="mt-2 font-mono text-[9px] text-[#64748b]">@RunDisplay.Timestamp(report.CreatedAt)</p>
+                            </article>
+                        }
+                    </div>
+                }
+            </section>
+
+            <section class="mt-4">
+                <div class="flex flex-wrap items-end justify-between gap-2">
+                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Features</h2>
+                    <p class="text-[11px] text-[#64748b]">Decide each feature on its card. This page is the only human decision surface for the session.</p>
+                </div>
+
+                @if (_view.Features.Count == 0)
+                {
+                    <p data-testid="autonomy-features-empty" class="mt-3 rounded-2xl border border-[#334155] bg-[#111827] p-5 text-[13px] text-[#64748b]">The session has no features yet.</p>
+                }
+                @foreach (var feature in _view.Features)
+                {
+                    <AutonomyFeatureCard @key="feature.TaskId" Feature="feature" OnDecided="ReloadAsync" />
+                }
+            </section>
+        }
+    </main>
+</div>
+
+@code {
+    [Parameter] public Guid SessionId { get; set; }
+
+    private AutonomySessionReviewView? _view;
+    private bool _notFound;
+    private Guid? _loadedSessionId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedSessionId != SessionId)
+        {
+            await LoadAsync();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        _loadedSessionId = SessionId;
+        _view = await Reviews.GetAsync(SessionId);
+        _notFound = _view is null;
+    }
+
+    /// <summary>
+    /// Re-reads the persisted session after every card action. A conflict or failure also lands
+    /// here, so the page never keeps an optimistic state.
+    /// </summary>
+    private async Task ReloadAsync()
+    {
+        await LoadAsync();
+        StateHasChanged();
+    }
+}

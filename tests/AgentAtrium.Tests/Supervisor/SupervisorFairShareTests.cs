@@ -399,4 +399,111 @@ public sealed class SupervisorFairShareTests
     {
         Assert.Empty(SupervisorFairShare.Allocate([], capacity: 2));
     }
+
+    [Fact]
+    public void Allocate_WithProjectCaps_NeverGivesAProjectMoreSlotsThanItsOwnAgents()
+    {
+        // The real profile: Atrium has 6 agents and voice-pilot 5, while the old global pool was
+        // 16 because a stopped project's 5 agents were counted. The eligible projects may claim 11
+        // slots, never the 16 the phantom roster suggested.
+        var projectCapacities = new Dictionary<Guid, int>
+        {
+            [Oldest] = 6,
+            [Newest] = 5
+        };
+
+        var shares = SupervisorFairShare.Allocate(
+            [Oldest, Newest],
+            capacity: 16,
+            projectCapacities: projectCapacities);
+
+        Assert.Equal(6, shares.Single(share => share.ProjectId == Oldest).Slots);
+        Assert.Equal(5, shares.Single(share => share.ProjectId == Newest).Slots);
+        Assert.Equal(11, shares.Sum(share => share.Slots));
+    }
+
+    [Fact]
+    public void Allocate_WithProjectCaps_LeavesUnclaimableSlotsUnused()
+    {
+        var shares = SupervisorFairShare.Allocate(
+            [Oldest, Newest],
+            capacity: 5,
+            projectCapacities: new Dictionary<Guid, int>
+            {
+                [Oldest] = 1,
+                [Newest] = 1
+            });
+
+        Assert.All(shares, share => Assert.Equal(1, share.Slots));
+        Assert.Equal(2, shares.Sum(share => share.Slots));
+    }
+
+    [Fact]
+    public void Allocate_WithProjectCaps_RedistributesASpareSlotToAProjectWithHeadroom()
+    {
+        // The newest project can claim only one slot, so the older project's six agents still get
+        // the spare capacity instead of the pool leaving it unused behind an even split.
+        var shares = SupervisorFairShare.Allocate(
+            [Oldest, Newest],
+            capacity: 5,
+            projectCapacities: new Dictionary<Guid, int>
+            {
+                [Oldest] = 6,
+                [Newest] = 1
+            });
+
+        Assert.Equal(4, shares.Single(share => share.ProjectId == Oldest).Slots);
+        Assert.Equal(1, shares.Single(share => share.ProjectId == Newest).Slots);
+        Assert.Equal(5, shares.Sum(share => share.Slots));
+    }
+
+    [Fact]
+    public void ChooseNext_WithProjectCaps_FillsEveryUsableAgentAndThenStops()
+    {
+        var inFlight = new Dictionary<Guid, int>();
+        var projectCapacities = new Dictionary<Guid, int>
+        {
+            [Oldest] = 2,
+            [Newest] = 1
+        };
+
+        var chosen = new List<Guid?>();
+        for (var slot = 0; slot < 4; slot++)
+        {
+            var next = SupervisorFairShare.ChooseNext(
+                [Oldest, Newest],
+                inFlight,
+                capacity: 3,
+                projectCapacities: projectCapacities);
+            chosen.Add(next);
+            if (next is { } projectId)
+            {
+                inFlight[projectId] = inFlight.GetValueOrDefault(projectId) + 1;
+            }
+        }
+
+        Assert.Equal(2, chosen.Count(projectId => projectId == Oldest));
+        Assert.Equal(1, chosen.Count(projectId => projectId == Newest));
+        Assert.Null(chosen[3]);
+    }
+
+    [Fact]
+    public void ChooseNext_WithProjectCaps_DoesNotOverclaimAProjectAlreadyAtItsOwnCapacity()
+    {
+        var inFlight = new Dictionary<Guid, int>
+        {
+            [Oldest] = 1,
+            [Newest] = 1
+        };
+
+        Assert.Null(SupervisorFairShare.ChooseNext(
+            [Oldest, Newest],
+            inFlight,
+            capacity: 3,
+            projectCapacities: new Dictionary<Guid, int>
+            {
+                [Oldest] = 1,
+                [Newest] = 1
+            }));
+    }
 }

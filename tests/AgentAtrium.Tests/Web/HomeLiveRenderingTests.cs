@@ -2133,6 +2133,11 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("Verify failed", rendered);
         Assert.Contains("data-testid=\"needs-attention-detail\"", html);
         Assert.Contains("Attempt 2 of 3 ended Failed", rendered);
+        Assert.Contains("data-testid=\"needs-attention-attempts\"", html);
+        // The panel shows the normal agent budget, never the monotonic claim sequence.
+        Assert.Contains("data-agent-attempts=\"3\"", html);
+        Assert.Contains("data-max-attempts=\"3\"", html);
+        Assert.Contains("agent attempts 3 / 3", rendered);
         Assert.Contains("data-testid=\"needs-attention-retry\"", html);
         Assert.Contains("Retry", rendered);
         Assert.Contains("A blocked task needs a human", rendered);
@@ -2290,7 +2295,9 @@ public sealed class HomeLiveRenderingTests
             Now.AddHours(-2),
             LatestRun: null,
             StopReason: TaskStopReason.VerifyFailed,
-            StopDetail: "Attempt 2 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.");
+            StopDetail: "Attempt 2 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.",
+            AgentAttempts: 3,
+            MaxAttempts: 3);
 
         return BuildSnapshot(
             "Live project",

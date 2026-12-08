@@ -1101,6 +1101,85 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Equal(newer.Id, stored.Single(task => task.Status == WorkItemStatus.Ready).Id);
     }
 
+    [Fact]
+    public async Task EnforceAttemptBudget_BlocksAnExhaustedReadyRowAndNeverUsesTheClaimSequence()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var project = TestData.NewProject($"queue-{Guid.NewGuid():N}");
+        // The incident shape: Attempts is low, but the normal agent budget is spent.
+        var exhausted = TestData.NewTask(project, "exhausted", attempts: 1, maxAttempts: 3);
+        exhausted.AgentAttempts = 3;
+        // The opposite shape: infrastructure retries inflated the claim sequence, but the agent
+        // still has attempts left. It must stay claimable.
+        var retried = TestData.NewTask(project, "retried", attempts: 9, maxAttempts: 3);
+        retried.AgentAttempts = 1;
+        await SaveAsync(project, exhausted, retried);
+
+        var blocked = await Queue.EnforceAttemptBudgetAsync(project.Id, now);
+
+        Assert.Equal(1, blocked);
+        var storedExhausted = await ReadTaskAsync(exhausted.Id);
+        Assert.Equal(WorkItemStatus.Blocked, storedExhausted.Status);
+        Assert.Equal(TaskStopReason.MaxAttempts, storedExhausted.StopReason);
+        Assert.Contains("3 of 3", storedExhausted.StopDetail, StringComparison.Ordinal);
+        Assert.Contains("claim sequence 1", storedExhausted.StopDetail, StringComparison.Ordinal);
+        Assert.Null(storedExhausted.LeaseOwner);
+        Assert.Null(storedExhausted.ClaimedAgentId);
+        // The monotonic sequence is never rewound by the watchdog.
+        Assert.Equal(1, storedExhausted.Attempts);
+        Assert.Equal(3, storedExhausted.AgentAttempts);
+
+        var storedRetried = await ReadTaskAsync(retried.Id);
+        Assert.Equal(WorkItemStatus.Ready, storedRetried.Status);
+        Assert.Null(storedRetried.StopReason);
+
+        var claim = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
+        Assert.NotNull(claim);
+        Assert.Equal(retried.Id, claim.TaskId);
+        Assert.Equal(10, claim.Attempt);
+        Assert.Equal(2, claim.Task.AgentAttempts);
+    }
+
+    [Fact]
+    public async Task EnforceAttemptBudget_BlocksAStaleExhaustedRunningRowButLeavesALiveFinalAttempt()
+    {
+        var graph = await SeedGraphAsync(attempts: 2, maxAttempts: 3);
+        var claim = await ClaimAsync(graph);
+        Assert.Equal(3, claim.Task.AgentAttempts);
+
+        // The final allowed attempt holds a live lease and is allowed to finish; its own failure
+        // is what applies the block with the mapped reason.
+        Assert.Equal(0, await Queue.EnforceAttemptBudgetAsync(graph.Project.Id, DateTimeOffset.UtcNow));
+        Assert.Equal(WorkItemStatus.Running, (await ReadTaskAsync(graph.Task.Id)).Status);
+
+        // Once the lease and any active run are gone, the row is the stale Running variant and must
+        // not stay invisible forever. It becomes a Needs Attention row with MaxAttempts.
+        await ExpireLeaseAsync(graph.Task.Id);
+        Assert.Equal(1, await Queue.EnforceAttemptBudgetAsync(graph.Project.Id, DateTimeOffset.UtcNow));
+
+        var stored = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, stored.Status);
+        Assert.Equal(TaskStopReason.MaxAttempts, stored.StopReason);
+        Assert.Contains("Running", stored.StopDetail, StringComparison.Ordinal);
+        Assert.Null(stored.LeaseOwner);
+        Assert.Equal(3, stored.Attempts);
+        Assert.Equal(3, stored.AgentAttempts);
+    }
+
+    [Fact]
+    public async Task EnforceAttemptBudget_IsIdempotentAndLeavesAnActiveRunAlone()
+    {
+        var graph = await SeedGraphAsync(attempts: 2, maxAttempts: 3);
+        var claim = await ClaimAsync(graph);
+        await ExpireLeaseAsync(graph.Task.Id);
+        await AddActiveRunAsync(graph, claim.Attempt);
+
+        // A live run still owns the last attempt even if the lease clock expired; lease recovery,
+        // not the attempt watchdog, is the path that decides its fate.
+        Assert.Equal(0, await Queue.EnforceAttemptBudgetAsync(graph.Project.Id, DateTimeOffset.UtcNow));
+        Assert.Equal(WorkItemStatus.Running, (await ReadTaskAsync(graph.Task.Id)).Status);
+    }
+
     private async Task<TaskGraph> SeedGraphAsync(
         int attempts = 0,
         int maxAttempts = 3,

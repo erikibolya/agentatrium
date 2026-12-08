@@ -1,4 +1,5 @@
 ﻿using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
@@ -105,6 +106,10 @@ public sealed class TaskRetryService(
         TaskStopReason? previousStopReason = null;
         string? previousStopDetail = null;
         string? title = null;
+        int? previousAttempts = null;
+        int? previousAgentAttempts = null;
+        int? previousMaxAttempts = null;
+        var newMaxAttempts = TaskAttemptBudget.DefaultMaxAttempts;
 
         await using (var db = await factory.CreateDbContextAsync(cancellationToken))
         {
@@ -119,6 +124,9 @@ public sealed class TaskRetryService(
                     candidate.Title,
                     candidate.StopReason,
                     candidate.StopDetail,
+                    candidate.Attempts,
+                    candidate.AgentAttempts,
+                    candidate.MaxAttempts,
                     LatestRunId = candidate.Runs
                         .OrderByDescending(run => run.StartedAt)
                         .ThenByDescending(run => run.Id)
@@ -151,12 +159,19 @@ public sealed class TaskRetryService(
             previousStopReason = task.StopReason;
             previousStopDetail = task.StopDetail;
             title = task.Title;
+            previousAttempts = task.Attempts;
+            previousAgentAttempts = task.AgentAttempts;
+            previousMaxAttempts = task.MaxAttempts;
+            // A hand-repaired non-positive maximum would still make AgentAttempts = 0 unclaimable
+            // (0 >= 0). Repair it here so a direct retry always produces a claimable row.
+            newMaxAttempts = TaskAttemptBudget.NormalizeMaxAttempts(task.MaxAttempts);
 
             var rows = await db.Database.ExecuteSqlInterpolatedAsync(
                 $"""
                 UPDATE "TaskItems"
                 SET "Status" = {ready},
                     "AgentAttempts" = 0,
+                    "MaxAttempts" = {newMaxAttempts},
                     "InfrastructureAttempts" = CASE
                         WHEN "StopReason" = {infrastructureFailed} THEN 0
                         ELSE "InfrastructureAttempts"

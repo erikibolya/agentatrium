@@ -37,6 +37,14 @@
                         {
                             <span class="rounded-full border border-[#f87171]/25 px-1.5 py-0.5 text-[#fecaca]">@reasonCode</span>
                         }
+                        @if (task.MaxAttempts > 0)
+                        {
+                            @* Always show the normal agent budget, never the monotonic claim sequence:
+                               infrastructure retries can raise the claim number without spending it. *@
+                            <span data-testid="needs-attention-attempts"
+                                  data-agent-attempts="@task.AgentAttempts"
+                                  data-max-attempts="@task.MaxAttempts">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Task.AgentAttemptsUsed, task.AgentAttempts, task.MaxAttempts)</span>
+                        }
                         <span>@(task.AgentName ?? UiText.Task.Unassigned)</span>
                     </p>
                     @if (!string.IsNullOrWhiteSpace(task.StopDetail))

@@ -112,6 +112,7 @@ public static class DependencyInjection
         services.AddSingleton<SupervisorRunCoordinator>();
         services.AddSingleton<ISupervisorCapacity, RosterSupervisorCapacity>();
         services.AddSingleton<SupervisorRecovery>();
+        services.AddSingleton<AttemptBudgetWatchdog>();
         services.AddSingleton<AgentStateReconciler>();
         services.AddSingleton<SupervisorKeepAlive>();
         services.AddSingleton<SupervisorLoop>();
