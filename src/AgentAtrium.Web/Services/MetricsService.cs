@@ -79,9 +79,13 @@ public sealed class MetricsService(
             .Select(role => new MetricsRoleOption(role.Id, role.Name))
             .ToListAsync(cancellationToken);
 
+        // Hiring evidence is the permanent roster only. A temporary boost is a burst, not a hire,
+        // and must never raise the agent count that the hiring projection scales from.
         var agentRows = await db.Agents
             .AsNoTracking()
-            .Where(agent => agent.ProjectId == project.Id)
+            .Where(agent => agent.ProjectId == project.Id
+                && agent.TemporaryBoostId == null
+                && agent.TemporaryUntil == null)
             .Select(agent => new { agent.RoleId })
             .ToListAsync(cancellationToken);
 

@@ -479,14 +479,18 @@ public sealed class ProjectSettingsService(
         return null;
     }
 
-    private static async Task<int> NextFreeDeskAsync(
+    private async Task<int> NextFreeDeskAsync(
         AtriumDbContext db,
         Guid projectId,
         CancellationToken cancellationToken)
     {
+        var now = time.GetUtcNow();
         var occupied = (await db.Agents
             .AsNoTracking()
-            .Where(row => row.ProjectId == projectId)
+            .Where(row => row.ProjectId == projectId
+                && (row.TemporaryUntil == null || row.TemporaryUntil > now)
+                && (row.TemporaryBoostId == null
+                    || row.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
             .Select(row => row.DeskIndex)
             .ToListAsync(cancellationToken))
             .ToHashSet();
@@ -552,7 +556,9 @@ public sealed class ProjectSettingsService(
             .Include(agent => agent.Role)
             .Include(agent => agent.Worker)
             .Where(agent => agent.ProjectId == project.Id
-                && (agent.TemporaryUntil == null || agent.TemporaryUntil > activeAt))
+                && (agent.TemporaryUntil == null || agent.TemporaryUntil > activeAt)
+                && (agent.TemporaryBoostId == null
+                    || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
             .OrderBy(agent => agent.DeskIndex)
             .ThenBy(agent => agent.Id)
             .ToListAsync(cancellationToken);
@@ -582,7 +588,9 @@ public sealed class ProjectSettingsService(
             worker.LastSeenAt is { } seen &&
             now - seen <= TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))).ToArray();
 
+        // The permanent hiring projection and role counts are not inflated by a temporary boost.
         var agentCounts = agents
+            .Where(agent => agent.TemporaryBoostId == null)
             .GroupBy(agent => agent.RoleId)
             .ToDictionary(group => group.Key, group => group.Count());
 
@@ -613,7 +621,9 @@ public sealed class ProjectSettingsService(
                 string.IsNullOrWhiteSpace(agent.Model) ? agent.Role.Model ?? string.Empty : agent.Model,
                 runCounts.GetValueOrDefault(agent.Id),
                 agent.WorkerId,
-                agent.Worker?.Name)).ToArray(),
+                agent.Worker?.Name,
+                agent.TemporaryBoostId != null,
+                agent.TemporaryBoostId)).ToArray(),
             roles.Select(role => new RoleSettingsView(
                 role.Id,
                 role.Name,

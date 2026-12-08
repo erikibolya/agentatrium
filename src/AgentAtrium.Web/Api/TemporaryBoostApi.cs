@@ -1,0 +1,274 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Web.Services;
+
+namespace AgentAtrium.Web.Api;
+
+/// <summary>
+/// HTTP surface for temporary capacity boosts and their estimate.
+/// </summary>
+/// <remarks>
+/// There is no authentication layer yet (M2/M5). Like the loop endpoints this is a local/LAN
+/// human control surface; when auth lands these routes belong in the admin policy. The estimate is
+/// read-only and never creates agents.
+/// </remarks>
+public static class TemporaryBoostApi
+{
+    public static IEndpointRouteBuilder MapTemporaryBoostApi(this IEndpointRouteBuilder app)
+    {
+        var group = app.MapGroup("/api/boost");
+
+        group.MapGet("/{projectId:guid}", async (
+            Guid projectId,
+            TemporaryBoostService boosts,
+            CancellationToken cancellationToken) =>
+        {
+            var views = await boosts.GetBoostsAsync(projectId, cancellationToken);
+            var active = views.Where(view => view.IsActive).ToArray();
+            return Results.Ok(new TemporaryBoostListResponse(
+                projectId,
+                active.Sum(view => view.GrantedAgents),
+                active.Select(TemporaryBoostStatusResponse.From).ToArray(),
+                views.Select(TemporaryBoostStatusResponse.From).ToArray()));
+        });
+
+        group.MapGet("/{projectId:guid}/preview", async (
+            Guid projectId,
+            string? mode,
+            Guid? roleId,
+            int? count,
+            int? minutes,
+            Guid[]? taskId,
+            bool? snapshot,
+            TemporaryBoostService boosts,
+            CancellationToken cancellationToken) =>
+        {
+            if (!TryParseMode(mode, out var parsedMode))
+            {
+                return Results.BadRequest(new TemporaryBoostErrorResponse(
+                    "validation",
+                    "mode must be 'duration' or 'taskset'."));
+            }
+
+            if (roleId is not { } selectedRole || count is not { } selectedCount)
+            {
+                return Results.BadRequest(new TemporaryBoostErrorResponse(
+                    "validation",
+                    "roleId and count are required."));
+            }
+
+            var request = new TemporaryBoostStartRequest(
+                parsedMode,
+                [new TemporaryBoostRoleRequest(selectedRole, selectedCount)],
+                minutes ?? 30,
+                taskId is { Length: > 0 } ? taskId : null,
+                snapshot ?? (taskId is not { Length: > 0 }));
+            var preview = await boosts.PreviewAsync(projectId, request, cancellationToken);
+            return preview.Error is null && preview.CanStart
+                ? Results.Ok(TemporaryBoostPreviewResponse.From(preview))
+                : Results.BadRequest(TemporaryBoostPreviewResponse.From(preview));
+        });
+
+        group.MapPost("/{projectId:guid}", async (
+            Guid projectId,
+            TemporaryBoostApiRequest request,
+            TemporaryBoostService boosts,
+            CancellationToken cancellationToken) =>
+        {
+            if (!TryParseMode(request.Mode, out var mode))
+            {
+                return Results.BadRequest(new TemporaryBoostErrorResponse(
+                    "validation",
+                    "mode must be 'duration' or 'taskset'."));
+            }
+
+            if (request.Roles is not { Count: > 0 })
+            {
+                return Results.BadRequest(new TemporaryBoostErrorResponse(
+                    "validation",
+                    "At least one role is required."));
+            }
+
+            var start = new TemporaryBoostStartRequest(
+                mode,
+                request.Roles
+                    .Select(role => new TemporaryBoostRoleRequest(role.RoleId, role.Count))
+                    .ToArray(),
+                request.Minutes ?? 30,
+                request.TaskIds,
+                request.SnapshotClaimableTasks ?? request.TaskIds is not { Count: > 0 },
+                string.IsNullOrWhiteSpace(request.Actor) ? TemporaryBoostActors.Human : request.Actor);
+            var result = await boosts.StartAsync(projectId, start, cancellationToken);
+            return result.Succeeded
+                ? Results.Ok(new TemporaryBoostStartResponse(
+                    TemporaryBoostStatusResponse.From(result.Boost!),
+                    TemporaryBoostPreviewResponse.From(result.Preview)))
+                : Results.BadRequest(new TemporaryBoostErrorResponse(
+                    "boost_rejected",
+                    result.Error ?? result.Preview.Error ?? "The boost could not be started.",
+                    TemporaryBoostPreviewResponse.From(result.Preview)));
+        });
+
+        group.MapPost("/{projectId:guid}/stop", async (
+            Guid projectId,
+            Guid? boostId,
+            TemporaryBoostService boosts,
+            CancellationToken cancellationToken) =>
+        {
+            var result = await boosts.StopAsync(
+                projectId,
+                boostId,
+                TemporaryBoostActors.Human,
+                cancellationToken);
+            return result.Succeeded
+                ? Results.Ok(new TemporaryBoostStopResponse(
+                    result.Boosts.Sum(view => view.GrantedAgents),
+                    result.Boosts.Select(TemporaryBoostStatusResponse.From).ToArray()))
+                : Results.BadRequest(new TemporaryBoostErrorResponse(
+                    "stop_failed",
+                    result.Error ?? "No active boost was stopped."));
+        });
+
+        return app;
+    }
+
+    private static bool TryParseMode(string? value, out TemporaryBoostMode mode)
+    {
+        mode = TemporaryBoostMode.Duration;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        switch (value.Trim().ToLowerInvariant())
+        {
+            case "duration":
+            case "time":
+                mode = TemporaryBoostMode.Duration;
+                return true;
+            case "taskset":
+            case "task-set":
+            case "tasks":
+                mode = TemporaryBoostMode.TaskSet;
+                return true;
+            default:
+                return false;
+        }
+    }
+}
+
+public sealed record TemporaryBoostApiRequest(
+    string? Mode,
+    IReadOnlyList<TemporaryBoostRoleApiRequest> Roles,
+    int? Minutes = null,
+    IReadOnlyList<Guid>? TaskIds = null,
+    bool? SnapshotClaimableTasks = null,
+    string? Actor = null);
+
+public sealed record TemporaryBoostRoleApiRequest(Guid RoleId, int Count);
+
+public sealed record TemporaryBoostRoleResponse(string Role, int Agents, Guid RoleId)
+{
+    public static TemporaryBoostRoleResponse From(TemporaryBoostRole role) =>
+        new(role.Role, role.Agents, role.RoleId);
+}
+
+public sealed record TemporaryBoostPreviewResponse(
+    string Mode,
+    int RequestedAgents,
+    int GrantedAgents,
+    int ExtraSlots,
+    IReadOnlyList<TemporaryBoostRoleResponse> RoleMix,
+    int WorkerLaneCapacity,
+    string WorkerSource,
+    int ReviewerReservedLanes,
+    int WorkerAvailableSlots,
+    int FairShareLimit,
+    int OtherReadyProjects,
+    int PermanentAgents,
+    int ActiveTemporaryAgents,
+    int TaskSetSize,
+    int RemainingTaskSetTasks,
+    DateTimeOffset? ExpiresAt,
+    int EstimatedMinutes,
+    decimal EstimatedCostUsd,
+    bool Capped,
+    string? Warning)
+{
+    public static TemporaryBoostPreviewResponse From(TemporaryBoostPreviewResult preview) =>
+        new(
+            preview.Mode.ToString(),
+            preview.RequestedAgents,
+            preview.GrantedAgents,
+            preview.ExtraSlots,
+            preview.RoleMix.Select(TemporaryBoostRoleResponse.From).ToArray(),
+            preview.WorkerLaneCapacity,
+            preview.WorkerSource,
+            preview.ReviewerReservedLanes,
+            preview.WorkerAvailableSlots,
+            preview.FairShareLimit,
+            preview.OtherReadyProjects,
+            preview.PermanentAgents,
+            preview.ActiveTemporaryAgents,
+            preview.TaskSetSize,
+            preview.RemainingTaskSetTasks,
+            preview.ExpiresAt,
+            preview.EstimatedMinutes,
+            preview.EstimatedCostUsd,
+            preview.Capped,
+            preview.Warning);
+}
+
+public sealed record TemporaryBoostStatusResponse(
+    Guid Id,
+    string Mode,
+    string Status,
+    int RequestedAgents,
+    int GrantedAgents,
+    IReadOnlyList<TemporaryBoostRoleResponse> Roles,
+    int TaskSetSize,
+    int? RemainingTaskSetTasks,
+    DateTimeOffset? ExpiresAt,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? CompletedAt,
+    DateTimeOffset? StoppedAt,
+    bool IsActive,
+    string? Warning,
+    string CreatedBy)
+{
+    public static TemporaryBoostStatusResponse From(TemporaryBoostView view) =>
+        new(
+            view.Id,
+            view.Mode.ToString(),
+            view.Status.ToString(),
+            view.RequestedAgents,
+            view.GrantedAgents,
+            view.Roles.Select(TemporaryBoostRoleResponse.From).ToArray(),
+            view.TaskSetSize,
+            view.RemainingTaskSetTasks,
+            view.ExpiresAt,
+            view.CreatedAt,
+            view.CompletedAt,
+            view.StoppedAt,
+            view.IsActive,
+            view.Warning,
+            view.CreatedBy);
+}
+
+public sealed record TemporaryBoostListResponse(
+    Guid ProjectId,
+    int ActiveAgents,
+    IReadOnlyList<TemporaryBoostStatusResponse> Active,
+    IReadOnlyList<TemporaryBoostStatusResponse> All);
+
+public sealed record TemporaryBoostStartResponse(
+    TemporaryBoostStatusResponse Boost,
+    TemporaryBoostPreviewResponse Preview);
+
+public sealed record TemporaryBoostStopResponse(
+    int StoppedAgents,
+    IReadOnlyList<TemporaryBoostStatusResponse> Boosts);
+
+public sealed record TemporaryBoostErrorResponse(
+    string Error,
+    string Message,
+    TemporaryBoostPreviewResponse? Preview = null);

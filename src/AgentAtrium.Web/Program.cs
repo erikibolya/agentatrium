@@ -38,6 +38,7 @@ builder.Services.AddScoped<ReviewService>();
 builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
 builder.Services.AddScoped<TemporaryBoostService>();
+builder.Services.AddHostedService<TemporaryBoostReaper>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
@@ -105,6 +106,7 @@ app.MapGet("/api/health", () => Results.Ok(new { status = "ok", service = "agent
 // Loop control is a local/LAN control surface in M2. There is no authentication yet, so do not
 // publish these endpoints to the internet before the M5 auth boundary exists.
 app.MapLoopApi();
+app.MapTemporaryBoostApi();
 
 // The deployment drain is called by the image deployer before a restart and by a new process at
 // startup. It pauses every project loop app-wide and reports the work that is still live.

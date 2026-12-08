@@ -27,6 +27,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<AutonomyDecision> AutonomyDecisions => Set<AutonomyDecision>();
     public DbSet<MaintenanceDrain> MaintenanceDrains => Set<MaintenanceDrain>();
     public DbSet<LanguageSetting> LanguageSettings => Set<LanguageSetting>();
+    public DbSet<TemporaryBoost> TemporaryBoosts => Set<TemporaryBoost>();
+    public DbSet<TemporaryBoostEvent> TemporaryBoostEvents => Set<TemporaryBoostEvent>();
 
     private static readonly JsonSerializerOptions DependsOnJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -85,6 +87,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasIndex(x => new { x.ProjectId, x.DeskIndex }).IsUnique();
             entity.HasIndex(x => x.RoleId);
             entity.HasIndex(x => x.WorkerId);
+            entity.HasIndex(x => x.TemporaryBoostId);
 
             entity.HasOne(x => x.Project)
                 .WithMany(x => x.Agents)
@@ -99,6 +102,14 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasOne(x => x.Worker)
                 .WithMany()
                 .HasForeignKey(x => x.WorkerId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            // A temporary externalist points at the boost that created it. Deleting the boost is not
+            // part of the product flow, but SetNull keeps a hand-repaired row from cascading into an
+            // agent that may still own run history.
+            entity.HasOne(x => x.TemporaryBoost)
+                .WithMany(x => x.Agents)
+                .HasForeignKey(x => x.TemporaryBoostId)
                 .OnDelete(DeleteBehavior.SetNull);
         });
 
@@ -172,6 +183,72 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Tasks)
                 .HasForeignKey(x => x.AutonomyProposalId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<TemporaryBoost>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Mode).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Warning).HasMaxLength(2048);
+            entity.Property(x => x.CreatedBy).HasMaxLength(64).IsRequired();
+            entity.HasIndex(x => new { x.ProjectId, x.Status });
+            entity.HasIndex(x => new { x.Status, x.ExpiresAt });
+
+            entity.HasOne(x => x.Project)
+                .WithMany(x => x.TemporaryBoosts)
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            var roleMix = new ValueConverter<List<TemporaryBoostRoleAllocation>, string>(
+                allocations => JsonSerializer.Serialize(allocations, DependsOnJsonOptions),
+                json => JsonSerializer.Deserialize<List<TemporaryBoostRoleAllocation>>(json, DependsOnJsonOptions)
+                    ?? new List<TemporaryBoostRoleAllocation>());
+            var roleMixComparer = new ValueComparer<List<TemporaryBoostRoleAllocation>>(
+                (left, right) => left!.SequenceEqual(right!),
+                allocations => allocations.Aggregate(
+                    0,
+                    (hash, allocation) => HashCode.Combine(
+                        hash,
+                        allocation.RoleId,
+                        allocation.RoleName,
+                        allocation.Agents)),
+                allocations => allocations.ToList());
+
+            entity.Property(x => x.Roles)
+                .HasColumnType("jsonb")
+                .HasConversion(roleMix, roleMixComparer)
+                .IsRequired()
+                .HasDefaultValueSql("'[]'::jsonb");
+
+            var taskSet = new ValueConverter<List<Guid>, string>(
+                ids => JsonSerializer.Serialize(ids, DependsOnJsonOptions),
+                json => JsonSerializer.Deserialize<List<Guid>>(json, DependsOnJsonOptions) ?? new List<Guid>());
+            var taskSetComparer = new ValueComparer<List<Guid>>(
+                (left, right) => left!.SequenceEqual(right!),
+                ids => ids.Aggregate(0, (hash, id) => HashCode.Combine(hash, id)),
+                ids => ids.ToList());
+
+            entity.Property(x => x.TaskSetTaskIds)
+                .HasColumnType("jsonb")
+                .HasConversion(taskSet, taskSetComparer)
+                .IsRequired()
+                .HasDefaultValueSql("'[]'::jsonb");
+        });
+
+        modelBuilder.Entity<TemporaryBoostEvent>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Type).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Actor).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Detail).HasMaxLength(2048);
+            entity.Property(x => x.PayloadJson).HasColumnType("jsonb").IsRequired();
+            entity.HasIndex(x => new { x.BoostId, x.CreatedAt });
+
+            entity.HasOne(x => x.Boost)
+                .WithMany(x => x.Events)
+                .HasForeignKey(x => x.BoostId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<WorkerNode>(entity =>

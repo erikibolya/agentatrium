@@ -154,6 +154,31 @@ The board controls the loop through one scoped `LoopControlService`, which owns 
 
 The HTTP surface mirrors the service: `GET /api/loop/{projectId}` and `POST /api/loop/{projectId}/start|pause|resume|stop`, with 404 for an unknown project and 409 for an invalid or conflicting transition. The status payload reports the process-wide `capacity`, the rendered project's `projectCapacity`, and a `roles` array (`role`, `agents`, `busy`, `available`) read from the roster. The old `/api/loop/settings` endpoint is removed. M2/M3 have no authentication; these endpoints and the board are a local/LAN control surface until the M5 auth boundary.
 
+### 3.6b Temporary capacity boosts
+
+A boost is project-scoped and never edits the permanent roster. `TemporaryBoost` has two modes:
+`Duration` ends at `ExpiresAt`; `TaskSet` stores an immutable task-id snapshot and ends when every
+snapshot task is `Done`, `Blocked` or `Cancelled`, or when a human stops it. Temporary externalists
+are ordinary `AgentInstances` with `TemporaryBoostId`, `TemporaryUntil` and a role/avatar/desk;
+every permanent-roster read (hiring projection, metrics, project directory, desk allocation)
+excludes them, while the queue still counts active ones as real capacity.
+
+`TemporaryBoostPlanner` is the pure capacity policy. It reserves the reviewer lane, subtracts the
+worker's reported `OpenCodeLaneCapacity` (run + review + live) and the permanent/active temporary
+agents from the remaining work lanes, applies the per-boost and per-project caps, and applies a fair
+share when another project has claimable work. The preview API and the start path use the same plan;
+a capped request starts the safe maximum with a visible warning instead of opening more sessions
+than the worker can serve. The PostgreSQL claim and `RunExecutor` both reject a temporary agent for a
+task outside its task-set snapshot, and the claim also checks the boost status/`ExpiresAt`, so a
+stopped or expired boost stops new claims immediately while in-flight runs finish.
+
+`TemporaryBoostReaper` evaluates persisted rows at startup and every 15 seconds. Ending a boost
+writes its status and audit events, deletes temporary agents with no run history (releasing desks),
+and retains agents with run history by deactivating them and moving them to a reserved high desk
+range. `docs/TEMPORARY_BOOSTS.md` is the design note; `GET /api/boost/{projectId}/preview`,
+`POST /api/boost/{projectId}` and `POST /api/boost/{projectId}/stop` are the local/LAN surface until
+the auth boundary lands.
+
 ### 3.6a Deployment drain (app restart safety)
 
 `MaintenanceCoordinator` implements `POST /api/maintenance/drain`, `GET /api/maintenance/status`, `POST /api/maintenance/resume` and `POST /api/maintenance/abort`. The drain is app-wide: it closes an in-memory `MaintenanceGate` before writing rows, pauses every Running project loop with `LoopStopReason.PausedForDeploy`, and waits for three live-work counts — runs in `Starting/ Running/ WaitingForApproval`, in-memory supervisor claims registered before their Run row exists, and `Review` tasks whose latest run succeeded with no reviewer verdict yet (the reviewer session in flight or lost before its verdict). A reviewer-approved run waiting for a human decision is durable and does not hold the deploy. `BeginDrainAsync` takes the supervisor claim gate around the count read, so a claim cannot register between the read and the gate close. `Ready` requires every count to be zero; the deadline records `TimedOut` with the remaining work and keeps the loops paused. `MaintenanceDrains` persists the instance id, paused project ids and the report, so the next app process resumes exactly the deploy-paused loops at startup and marks the row `Resumed`; a human pause is never overridden. The supervisor loop, worker tick and autonomy scheduler consult the gate, so no claim, review advance or proposal is created while a drain is active. The CI deployer drains BEFORE it builds and publishes the image — a denied drain publishes no new digest for the scheduled Komodo Global Auto Update — and only aborts/resumes a drain when the push step never started; a failed or cancelled push keeps the drain paused because the tag may already be new. `deploy/komodo/drain-before-deploy.md` documents the wiring and the first-deploy bootstrap.

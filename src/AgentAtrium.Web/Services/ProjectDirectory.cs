@@ -177,7 +177,9 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
 
         var agentCounts = await db.Agents
             .AsNoTracking()
-            .Where(agent => projectIds.Contains(agent.ProjectId))
+            .Where(agent => projectIds.Contains(agent.ProjectId)
+                && agent.TemporaryBoostId == null
+                && agent.TemporaryUntil == null)
             .GroupBy(agent => agent.ProjectId)
             .Select(group => new { ProjectId = group.Key, Count = group.Count() })
             .ToDictionaryAsync(row => row.ProjectId, row => row.Count, cancellationToken);

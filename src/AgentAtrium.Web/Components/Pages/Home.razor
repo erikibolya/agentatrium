@@ -594,9 +594,15 @@ else
         {
             <TemporaryBoostDialog ProjectName="@Snapshot.ProjectName"
                                  Roles="_boostSettings.Roles"
+                                 ReadyTasks="ReadyTasks"
+                                 ActiveBoost="@_boostActive"
+                                 Preview="@_boostPreview"
+                                 PreviewBusy="@_boostPreviewBusy"
                                  Busy="@_boostBusy"
                                  Error="@_boostError"
+                                 OnPreview="PreviewBoostAsync"
                                  OnStart="StartBoostAsync"
+                                 OnStop="StopBoostAsync"
                                  OnClose="CloseBoostAsync" />
         }
         else if (_showBoost)
@@ -671,7 +677,10 @@ else
     private bool _showBoost;
     private bool _boostBusy;
     private bool _boostLoading;
+    private bool _boostPreviewBusy;
     private ProjectSettingsView? _boostSettings;
+    private TemporaryBoostActiveStatus? _boostActive;
+    private TemporaryBoostPreviewResult? _boostPreview;
     private string? _boostError;
     private string? _boostMessage;
     private bool _hireLoading;
@@ -724,6 +733,10 @@ else
 
     private int InFlight => _snapshot?.Tasks.Count(t =>
         t.Status is WorkItemStatus.Running or WorkItemStatus.Review) ?? 0;
+
+    /// <summary>The Ready tasks a TaskSet boost can snapshot or a human can select.</summary>
+    private IReadOnlyList<TaskCard> ReadyTasks =>
+        _snapshot?.Tasks.Where(task => task.Status == WorkItemStatus.Ready).ToArray() ?? [];
 
     private int NeedsYou => _snapshot?.Tasks.Count(t =>
         t.Status is WorkItemStatus.Review or WorkItemStatus.Blocked) ?? 0;
@@ -1391,8 +1404,11 @@ else
         _boostError = null;
         _boostMessage = null;
         _boostSettings = null;
+        _boostActive = null;
+        _boostPreview = null;
         _showBoost = true;
         _boostBusy = false;
+        _boostPreviewBusy = false;
         _boostLoading = true;
         StateHasChanged();
 
@@ -1406,6 +1422,19 @@ else
             if (_boostSettings is null)
             {
                 _boostError = "The roles could not be read.";
+                return;
+            }
+
+            if (Snapshot.ProjectId is { } id && _boostSettings.Roles.Count > 0)
+            {
+                var service = Services.GetService<TemporaryBoostService>()
+                    ?? throw new InvalidOperationException("Temporary boost is not registered.");
+                _boostActive = await service.GetActiveAsync(id);
+                var role = _boostSettings.Roles[0];
+                await LoadBoostPreviewAsync(
+                    id,
+                    service,
+                    new TemporaryBoostInput(role.Id, 2, 30));
             }
         }
         catch (Exception)
@@ -1426,9 +1455,54 @@ else
     {
         _showBoost = false;
         _boostLoading = false;
+        _boostPreviewBusy = false;
         _boostSettings = null;
         _boostError = null;
+        _boostActive = null;
+        _boostPreview = null;
         return Task.CompletedTask;
+    }
+
+    /// <summary>Reads one estimate without creating agents; every input change refreshes it.</summary>
+    public async Task PreviewBoostAsync(TemporaryBoostInput input)
+    {
+        if (Snapshot.ProjectId is not { } projectId || _boostPreviewBusy)
+        {
+            return;
+        }
+
+        var service = Services.GetService<TemporaryBoostService>();
+        if (service is null)
+        {
+            _boostError = "Temporary boost is not registered.";
+            return;
+        }
+
+        _boostPreviewBusy = true;
+        StateHasChanged();
+        try
+        {
+            await LoadBoostPreviewAsync(projectId, service, input);
+        }
+        catch (Exception)
+        {
+            _boostError = "The estimate could not be read.";
+        }
+        finally
+        {
+            _boostPreviewBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadBoostPreviewAsync(
+        Guid projectId,
+        TemporaryBoostService service,
+        TemporaryBoostInput input)
+    {
+        var preview = await service.PreviewAsync(projectId, input.ToRequest());
+        _boostPreview = preview;
+        _boostError = preview.CanStart ? null : preview.Error;
     }
 
     public async Task StartBoostAsync(TemporaryBoostInput input)
@@ -1446,20 +1520,80 @@ else
         {
             var service = Services.GetService<TemporaryBoostService>()
                 ?? throw new InvalidOperationException("Temporary boost is not registered.");
-            var result = await service.StartAsync(projectId, input.RoleId, input.Count, input.Minutes);
+            var result = await service.StartAsync(projectId, input.ToRequest());
+            if (!result.Succeeded || result.Boost is null)
+            {
+                _boostError = result.Error ?? result.Preview.Error;
+                _boostPreview = result.Preview;
+                return;
+            }
+
+            _boostPreview = result.Preview;
+            _boostActive = await service.GetActiveAsync(projectId);
+            var until = result.Boost.ExpiresAt is { } expires
+                ? $" until {expires.ToLocalTime():HH:mm}"
+                : $" for {result.Boost.TaskSetSize} snapshotted task(s)";
+            _boostMessage = $"{result.Boost.GrantedAgents} temporary externalist(s) started{until}.";
+            if (result.Boost.Warning is { } warning)
+            {
+                _boostMessage += $" {warning}";
+            }
+
+            await RefreshAsync();
+        }
+        catch (Exception)
+        {
+            _boostError = "The temporary boost could not be started.";
+        }
+        finally
+        {
+            _boostBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>Stops the active boost immediately; in-flight runs keep their sessions.</summary>
+    public async Task StopBoostAsync()
+    {
+        if (_boostBusy || Snapshot.ProjectId is not { } projectId)
+        {
+            return;
+        }
+
+        _boostBusy = true;
+        _boostError = null;
+        StateHasChanged();
+        try
+        {
+            var service = Services.GetService<TemporaryBoostService>()
+                ?? throw new InvalidOperationException("Temporary boost is not registered.");
+            var result = await service.StopAsync(
+                projectId,
+                _boostActive?.Id,
+                AgentAtrium.Core.Domain.TemporaryBoostActors.Human);
             if (!result.Succeeded)
             {
                 _boostError = result.Error;
                 return;
             }
 
-            _showBoost = false;
-            _boostMessage = $"{result.Count} temporary externalist(s) started until {result.Until:HH:mm}.";
+            _boostActive = null;
+            _boostMessage = result.Boosts.Count == 0
+                ? "No active boost was running."
+                : $"Stopped {result.Boosts.Sum(boost => boost.GrantedAgents)} temporary externalist(s).";
             await RefreshAsync();
+
+            if (_boostSettings is { Roles.Count: > 0 } settings)
+            {
+                await LoadBoostPreviewAsync(
+                    projectId,
+                    service,
+                    new TemporaryBoostInput(settings.Roles[0].Id, 2, 30));
+            }
         }
         catch (Exception)
         {
-            _boostError = "The temporary boost could not be started.";
+            _boostError = "The temporary boost could not be stopped.";
         }
         finally
         {

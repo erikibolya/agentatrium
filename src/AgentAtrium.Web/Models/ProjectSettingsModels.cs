@@ -38,7 +38,9 @@ public sealed record AgentSettingsView(
     string EffectiveModel,
     int RunCount,
     Guid? WorkerId = null,
-    string? WorkerName = null)
+    string? WorkerName = null,
+    bool IsTemporary = false,
+    Guid? TemporaryBoostId = null)
 {
     public bool CanDelete => RunCount == 0;
 }

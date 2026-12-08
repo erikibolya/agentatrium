@@ -79,6 +79,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<DateTimeOffset?>("StateChangedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("TemporaryBoostId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTimeOffset?>("TemporaryUntil")
                         .HasColumnType("timestamp with time zone");
 
@@ -88,6 +91,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("RoleId");
+
+                    b.HasIndex("TemporaryBoostId");
 
                     b.HasIndex("WorkerId");
 
@@ -967,6 +972,116 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("TaskItems");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.TemporaryBoost", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("GrantedAgents")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("LastEvaluatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("RequestedAgents")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Roles")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValueSql("'[]'::jsonb");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset>("StatusChangedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("StoppedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("TaskSetTaskIds")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValueSql("'[]'::jsonb");
+
+                    b.Property<string>("Warning")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProjectId", "Status");
+
+                    b.HasIndex("Status", "ExpiresAt");
+
+                    b.ToTable("TemporaryBoosts");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.TemporaryBoostEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("BoostId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Detail")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BoostId", "CreatedAt");
+
+                    b.ToTable("TemporaryBoostEvents");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.WorkerCommand", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1045,6 +1160,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)");
 
+                    b.Property<int>("OpenCodeLaneCapacity")
+                        .HasColumnType("integer");
+
                     b.Property<string>("OperatingSystem")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -1110,6 +1228,11 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("AgentAtrium.Core.Domain.TemporaryBoost", "TemporaryBoost")
+                        .WithMany("Agents")
+                        .HasForeignKey("TemporaryBoostId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("AgentAtrium.Core.Domain.WorkerNode", "Worker")
                         .WithMany()
                         .HasForeignKey("WorkerId")
@@ -1118,6 +1241,8 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Project");
 
                     b.Navigation("Role");
+
+                    b.Navigation("TemporaryBoost");
 
                     b.Navigation("Worker");
                 });
@@ -1299,6 +1424,28 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Navigation("Role");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.TemporaryBoost", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.Project", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Project");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.TemporaryBoostEvent", b =>
+                {
+                    b.HasOne("AgentAtrium.Core.Domain.TemporaryBoost", "Boost")
+                        .WithMany("Events")
+                        .HasForeignKey("BoostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Boost");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.WorkerCommand", b =>
                 {
                     b.HasOne("AgentAtrium.Core.Domain.WorkerNode", "Worker")
@@ -1362,6 +1509,13 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
             modelBuilder.Entity("AgentAtrium.Core.Domain.TaskItem", b =>
                 {
                     b.Navigation("Runs");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Domain.TemporaryBoost", b =>
+                {
+                    b.Navigation("Agents");
+
+                    b.Navigation("Events");
                 });
 #pragma warning restore 612, 618
         }

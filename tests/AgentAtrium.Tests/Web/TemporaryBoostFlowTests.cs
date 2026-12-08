@@ -70,7 +70,70 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         Assert.All(agents, agent => Assert.Equal("Externist", agent.DisplayName.Split(' ')[0]));
     }
 
-    private async Task<(Project Project, Role Role)> SeedProjectAsync(TimeProvider time)
+    [Fact]
+    public async Task TaskSetMode_RevealsTheSnapshotControls_AndStartsASnapshotBoost()
+    {
+        var time = TimeProvider.System;
+        var (project, role) = await SeedProjectAsync(time, readyTasks: 2);
+        await using var host = await BoostHost.StartAsync(Database.CreateFactory(), time, project.Id);
+
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-header\"", StringComparison.Ordinal));
+        await host.ClickAsync("boost-button-header");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-dialog\"", StringComparison.Ordinal));
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-preview\"", StringComparison.Ordinal));
+
+        Assert.Contains("data-testid=\"temporary-boost-mode-task-set\"", host.Html);
+        Assert.Contains("data-testid=\"temporary-boost-worker-cap\"", host.Html);
+        Assert.Contains("reserved", host.Html);
+
+        await host.ChangeAsync("temporary-boost-mode-task-set", new ChangeEventArgs { Value = true });
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-task-set\"", StringComparison.Ordinal));
+
+        await host.ClickAsync("temporary-boost-start");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-success\"", StringComparison.Ordinal));
+
+        await using var verify = Database.CreateDbContext();
+        var boost = await verify.TemporaryBoosts.AsNoTracking().SingleAsync(row => row.ProjectId == project.Id);
+        Assert.Equal(TemporaryBoostMode.TaskSet, boost.Mode);
+        Assert.Equal(TemporaryBoostStatus.Active, boost.Status);
+        Assert.Equal(2, boost.TaskSetTaskIds.Count);
+        Assert.Equal(
+            2,
+            await verify.TaskItems.CountAsync(task =>
+                boost.TaskSetTaskIds.Contains(task.Id) && task.ProjectId == project.Id));
+        var agents = await verify.Agents.AsNoTracking()
+            .Where(agent => agent.TemporaryBoostId == boost.Id)
+            .ToListAsync();
+        Assert.Equal(2, agents.Count);
+    }
+
+    [Fact]
+    public async Task StoppingTheBoostFromTheDialog_RemovesTheTemporaryAgents()
+    {
+        var time = TimeProvider.System;
+        var (project, _) = await SeedProjectAsync(time);
+        await using var host = await BoostHost.StartAsync(Database.CreateFactory(), time, project.Id);
+
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-header\"", StringComparison.Ordinal));
+        await host.ClickAsync("boost-button-header");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-dialog\"", StringComparison.Ordinal));
+        await host.ClickAsync("temporary-boost-start");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-stop\"", StringComparison.Ordinal));
+
+        await host.ClickAsync("temporary-boost-stop");
+        await host.WaitForAsync(html => html.Contains("Stopped 2 temporary externalist", StringComparison.Ordinal));
+
+        await using var verify = Database.CreateDbContext();
+        Assert.False(await verify.Agents.AnyAsync(agent =>
+            agent.ProjectId == project.Id && agent.TemporaryBoostId != null));
+        Assert.Equal(
+            TemporaryBoostStatus.Stopped,
+            (await verify.TemporaryBoosts.AsNoTracking().SingleAsync(row => row.ProjectId == project.Id)).Status);
+    }
+
+    private async Task<(Project Project, Role Role)> SeedProjectAsync(
+        TimeProvider time,
+        int readyTasks = 0)
     {
         await using var db = Database.CreateDbContext();
         var suffix = Guid.NewGuid().ToString("N");
@@ -91,6 +154,24 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
         };
         db.Add(project);
         db.Add(role);
+        await db.SaveChangesAsync();
+
+        for (var index = 0; index < readyTasks; index++)
+        {
+            db.TaskItems.Add(new TaskItem
+            {
+                ProjectId = project.Id,
+                RoleId = role.Id,
+                Title = $"Board boost task {index + 1}",
+                Description = "Do it.",
+                AcceptanceCriteria = "Done.",
+                Status = WorkItemStatus.Ready,
+                Priority = 1,
+                CreatedAt = time.GetUtcNow().AddSeconds(index),
+                AvailableAt = time.GetUtcNow()
+            });
+        }
+
         await db.SaveChangesAsync();
         return (project, role);
     }
@@ -131,6 +212,25 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
                     testId,
                     "onclick",
                     new MouseEventArgs());
+                await _home.Component.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        public async Task ChangeAsync(string testId, ChangeEventArgs args)
+        {
+            Task nextRender = Task.CompletedTask;
+
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                nextRender = _renderer.NextRenderAsync();
+                await _renderer.DispatchEventAsync(
+                    _home.ComponentId,
+                    "data-testid",
+                    testId,
+                    "onchange",
+                    args);
                 await _home.Component.SetParametersAsync(_parameters);
             });
 

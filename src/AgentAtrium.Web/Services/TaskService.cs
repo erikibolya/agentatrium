@@ -184,8 +184,13 @@ public sealed class TaskService(
             return TaskCreateResult.Failed(UiText.Messages.RoleGone);
         }
 
+        var activeAt = DateTimeOffset.UtcNow;
         var hasAgent = await db.Agents.AsNoTracking().AnyAsync(
-            agent => agent.ProjectId == projectId && agent.RoleId == role.Id,
+            agent => agent.ProjectId == projectId
+                && agent.RoleId == role.Id
+                && (agent.TemporaryUntil == null || agent.TemporaryUntil > activeAt)
+                && (agent.TemporaryBoostId == null
+                    || agent.TemporaryBoost!.Status == TemporaryBoostStatus.Active),
             cancellationToken);
         if (!hasAgent)
         {

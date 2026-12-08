@@ -1,0 +1,106 @@
+# Temporary capacity boosts — design note
+
+Status: accepted for the current milestone. This note is the ADR-style durable record for
+time-boxed and task-set temporary capacity.
+
+## Context
+
+The roster-derived pool is permanent by design: a hire changes the long-lived roster, its hiring
+projection and its fixed cost baseline. A human still needs a short burst for a deadline or a known
+batch of tasks without pretending those workers are permanent employees. The physical worker also
+has a finite number of OpenCode lanes (run + review + live), so a boost that over-opens sessions
+would recreate the old `createSession` timeout instead of adding capacity.
+
+## Decision
+
+Add a project-scoped `TemporaryBoost` aggregate with two modes:
+
+- **Duration** — ends at a chosen instant. The board offers 15/30/60/120 minutes; the API accepts
+  any minute value in the configured range.
+- **TaskSet** — stores an immutable snapshot of task ids at start. The boost ends when every task in
+  the snapshot is `Done`, `Blocked` or `Cancelled`, or when a human stops it. Tasks created after the
+  snapshot are never inserted into it and cannot be claimed by its temporary agents.
+
+A boost creates ordinary `AgentInstance` rows with `TemporaryBoostId` set (named externalists, with
+the chosen role, avatar and a desk) and never edits a permanent agent. Every permanent-roster read
+excludes rows with a non-null `TemporaryBoostId`:
+
+- the hiring projection and metrics agent counts,
+- the project directory agent count,
+- role capacity evidence used by hiring,
+- desk allocation for permanent hires.
+
+The actual scheduler still counts active temporary agents, so a boost is additive capacity.
+
+## Capacity policy
+
+The pure `TemporaryBoostPlanner` is the single source of the decision:
+
+1. Take the worker's reported OpenCode lane capacity (`Workers.OpenCodeLaneCapacity`, run + review +
+   live). When no worker has reported it, use the conservative documented default (8).
+2. Reserve the reviewer/QA lane first. A boost can never take that lane.
+3. Subtract every permanent agent and every active temporary agent from the remaining work lanes.
+4. Cap the request by the per-boost limit, the project's active-temporary limit and the worker's
+   remaining lanes.
+5. If another project has claimable Ready work, also cap the boost at this project's fair share of
+   the worker's work lanes after its permanent agents. A boosted project can grow, but it cannot
+   take another ready project's guaranteed share.
+6. Return the granted count and a human-readable warning. The board shows the warning; the service
+   does not open sessions the worker cannot serve.
+
+The same plan feeds the preview/estimate API and the start path, so the visible constraints and the
+created rows cannot disagree.
+
+## Queue guard
+
+The PostgreSQL claim joins the temporary agent to its boost:
+
+- the boost must be `Active` and not past `ExpiresAt`,
+- a `TaskSet` boost's agent may claim only a task id in its jsonb snapshot.
+
+`RunExecutor` applies the same rule when it chooses the run's agent, so a second selection path
+cannot hand a temporary agent work outside the snapshot. A stopped/expired/completed boost therefore
+stops new claims immediately; in-flight runs keep their session and may finish.
+
+## Lifecycle and cleanup
+
+`TemporaryBoostReaper` evaluates all active boosts at startup and every 15 seconds. It uses only the
+persisted row:
+
+- a duration boost past `ExpiresAt` becomes `Expired`,
+- a task-set boost whose snapshot is entirely terminal becomes `Completed`,
+- a human stop writes `Stopped` first.
+
+Ending a boost writes an audit event and deactivates its agents. Agents with no run history are
+deleted, which releases the desk. Agents with run history are retained (the run rows need them),
+moved to a reserved high desk range and given `TemporaryUntil = now`; they no longer contribute
+capacity or appear in the office. Restart recovery is the same evaluation over the same rows, not
+process memory.
+
+## Audit and API
+
+`TemporaryBoosts` records mode, status, requested/granted counts, role mix, snapshot, warning,
+boundary and timestamps. `TemporaryBoostEvents` is an append-only UUIDv7 ledger (`boost.created`,
+`boost.capped`, `boost.started`, `boost.stopped`, `boost.expired`, `boost.completed`,
+`boost.cleaned`).
+
+The local/LAN HTTP surface is:
+
+- `GET /api/boost/{projectId}` — active and recent boosts,
+- `GET /api/boost/{projectId}/preview` — extra slots, role mix, worker cap, reviewer reserve, fair
+  share, task-set size and estimated duration/cost,
+- `POST /api/boost/{projectId}` — start,
+- `POST /api/boost/{projectId}/stop` — stop one boost or every active boost.
+
+There is no authentication layer yet (M2/M5). These routes are a human control surface and belong in
+the admin policy when auth lands; the read-only estimate would be safe for any board reader.
+
+## Consequences
+
+- The permanent roster, hiring projection and fixed cost baseline are unchanged by a boost.
+- A boost is bounded by the physical worker and the reviewer lane rather than a compiled-in global
+  concurrency number.
+- Fair share still distributes the whole pool; a boost raises the pool additively instead of giving
+  one project an unbounded monopoly.
+- A very small lane (one or two sessions) leaves no room for a boost after the reviewer reserve and
+  the permanent roster; the preview says so instead of queueing a session that would time out.

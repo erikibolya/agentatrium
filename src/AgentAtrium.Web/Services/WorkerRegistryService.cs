@@ -164,16 +164,28 @@ public sealed class WorkerRegistryService(
         worker.RepositoriesJson = JsonSerializer.Serialize(NormalizeRepositories(request.Repositories));
         worker.PathMappingsJson = JsonSerializer.Serialize(NormalizePathMappings(request.PathMappings));
         worker.CapabilitiesJson = """["worker"]""";
+
+        // The worker reports its physical run + review + live lane width. A temporary boost uses it
+        // so a human cannot ask for more sessions than this worker can actually serve.
+        if (request.OpenCodeLaneCapacity > 0)
+        {
+            worker.OpenCodeLaneCapacity = Math.Clamp(request.OpenCodeLaneCapacity, 1, 256);
+        }
+
         worker.LastSeenAt = now;
         await db.SaveChangesAsync(cancellationToken);
 
-        // The roster total is the supervisor's pool width. Sending it lets the worker size its
-        // OpenCode lane to the floor instead of a fixed local default, so a hire immediately
-        // removes the last place where two same-role runs could serialize.
+        // The active roster total is the supervisor's pool width. Sending it lets the worker size
+        // its OpenCode lane to the floor instead of a fixed local default, so a hire immediately
+        // removes the last place where two same-role runs could serialize. Expired temporary agents
+        // are history and must not widen the live lane.
         var agentCapacity = Math.Max(
             1,
             await db.Agents.CountAsync(
-                agent => agent.Project.ArchivedAt == null,
+                agent => agent.Project.ArchivedAt == null
+                    && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+                    && (agent.TemporaryBoostId == null
+                        || agent.TemporaryBoost!.Status == AgentAtrium.Core.Domain.TemporaryBoostStatus.Active),
                 cancellationToken));
 
         return new WorkerHeartbeatResponse(
