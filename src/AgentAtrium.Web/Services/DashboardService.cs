@@ -222,10 +222,12 @@ public sealed class DashboardService(
             .Select(p => new ProjectSummary(p.Id, p.Name))
             .ToListAsync(cancellationToken);
 
+        var activeAt = DateTimeOffset.UtcNow;
         var agents = await db.Agents
             .AsNoTracking()
             .Include(a => a.Role)
-            .Where(a => a.ProjectId == project.Id)
+            .Where(a => a.ProjectId == project.Id
+                && (a.TemporaryUntil == null || a.TemporaryUntil > activeAt))
             .OrderBy(a => a.DeskIndex)
             .ToListAsync(cancellationToken);
 

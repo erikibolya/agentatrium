@@ -142,6 +142,13 @@ public sealed class AgentInstance
     public string? CurrentTask { get; set; }
     public DateTimeOffset? StateChangedAt { get; set; }
     public decimal CostToday { get; set; }
+
+    /// <summary>
+    /// When set, this is a temporary externalist: the agent contributes capacity and appears in the
+    /// office only until this instant. The row is retained because its runs are history; every
+    /// capacity, claim and display read filters expired temporary agents.
+    /// </summary>
+    public DateTimeOffset? TemporaryUntil { get; set; }
     public List<Run> Runs { get; set; } = [];
 }
 

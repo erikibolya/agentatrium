@@ -49,7 +49,7 @@ public sealed class OfficeRingLegendDialogTests
         var triggerAt = html.IndexOf($"id=\"{TriggerId}\"", StringComparison.Ordinal);
         Assert.True(triggerAt >= 0, "The office chrome must render the status-ring info button.");
         Assert.Contains("data-testid=\"ring-legend-trigger\"", html);
-        Assert.Contains("aria-label=\"Status ring legend\"", html);
+        Assert.Contains("aria-label=\"Status rings\"", html);
         Assert.Contains("aria-haspopup=\"dialog\"", html);
         Assert.Contains("aria-expanded=\"false\"", html[triggerAt..]);
         Assert.True(

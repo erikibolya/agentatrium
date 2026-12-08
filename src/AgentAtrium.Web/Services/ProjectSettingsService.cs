@@ -546,11 +546,13 @@ public sealed class ProjectSettingsService(
         string defaultReviewerRole,
         CancellationToken cancellationToken)
     {
+        var activeAt = time.GetUtcNow();
         var agents = await db.Agents
             .AsNoTracking()
             .Include(agent => agent.Role)
             .Include(agent => agent.Worker)
-            .Where(agent => agent.ProjectId == project.Id)
+            .Where(agent => agent.ProjectId == project.Id
+                && (agent.TemporaryUntil == null || agent.TemporaryUntil > activeAt))
             .OrderBy(agent => agent.DeskIndex)
             .ThenBy(agent => agent.Id)
             .ToListAsync(cancellationToken);
