@@ -142,6 +142,78 @@ public sealed class TaskIntakeServiceTests(PostgresFixture fixture) : DatabaseTe
     }
 
     [Fact]
+    public async Task CreateAsync_InCzech_WritesTheCzechAttachmentHeading()
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "atrium-intake-cs-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        Guid projectId;
+
+        try
+        {
+            await using (var db = Database.CreateDbContext())
+            {
+                var project = TestData.NewProject("intake-cs-" + Guid.NewGuid().ToString("N"));
+                project.RepoPath = temp;
+                var role = new Role
+                {
+                    Name = "Orchestrator",
+                    AgentName = "build",
+                    Model = "fake/fake-model",
+                    SystemPrompt = "Decompose goals.",
+                    PermissionsJson = "{}"
+                };
+                db.AddRange(project, role, new AgentInstance
+                {
+                    Project = project,
+                    Role = role,
+                    DisplayName = "Aria",
+                    Initials = "AR",
+                    Color = "#38bdf8",
+                    DeskIndex = 0
+                });
+                await db.SaveChangesAsync();
+                projectId = project.Id;
+            }
+
+            var service = new TaskIntakeService(
+                Database.CreateFactory(),
+                new WorkerCommandService(Database.CreateFactory(), TimeProvider.System),
+                TimeProvider.System);
+
+            var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+            var previousUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+            IntakeResult result;
+            try
+            {
+                var czech = System.Globalization.CultureInfo.GetCultureInfo("cs");
+                System.Globalization.CultureInfo.CurrentCulture = czech;
+                System.Globalization.CultureInfo.CurrentUICulture = czech;
+
+                result = await service.CreateAsync(
+                    projectId,
+                    "Přidej filtr podle priority",
+                    [new IntakeAttachment("snímek.png", "image/png", [1, 2, 3])]);
+            }
+            finally
+            {
+                System.Globalization.CultureInfo.CurrentCulture = previousCulture;
+                System.Globalization.CultureInfo.CurrentUICulture = previousUiCulture;
+            }
+
+            Assert.True(result.Succeeded, result.Error);
+
+            await using var verify = Database.CreateDbContext();
+            var goal = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == result.TaskId);
+            Assert.Contains("Přílohy (vzhledem k repozitáři):", goal.Description);
+            Assert.DoesNotContain("Attachments (relative to the repository):", goal.Description);
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task CreateAsync_WithoutAnOrchestratorAgent_IsRejected()
     {
         Guid projectId;

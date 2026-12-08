@@ -36,20 +36,33 @@
 
     @if (Detail.Review is { } review)
     {
-        <p class="mt-2 whitespace-pre-wrap break-words text-[11px] leading-5 text-slate-300">@review.Summary</p>
+        @if (review.IsError)
+        {
+            @* The service fallback summary is diagnostic English; the visible line is catalog copy. *@
+            <p data-testid="review-summary"
+               data-review-summary="@review.Summary"
+               class="mt-2 whitespace-pre-wrap break-words text-[11px] leading-5 text-slate-300">@UiText.Review.ReviewerCouldNotVerdict</p>
+        }
+        else
+        {
+            <p data-testid="review-summary" class="mt-2 whitespace-pre-wrap break-words text-[11px] leading-5 text-slate-300">@review.Summary</p>
+        }
 
         @if (!string.IsNullOrWhiteSpace(review.EvidenceNotice))
         {
-            <p data-testid="review-evidence-notice" class="mt-2 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-2 text-[10px] leading-4 text-amber-100/90">@review.EvidenceNotice</p>
+            @* The capture warning is diagnostic (it embeds the exception); the visible line is catalog copy. *@
+            <p data-testid="review-evidence-notice"
+               data-evidence-notice="@review.EvidenceNotice"
+               class="mt-2 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-2 text-[10px] leading-4 text-amber-100/90">@UiText.Review.EvidenceNotice</p>
         }
 
         @if (review.IsError)
         {
-            <p data-testid="review-error" role="alert" class="mt-2 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-2 text-[10px] leading-4 text-amber-100">
+            <p data-testid="review-error" data-review-error="@review.Error" role="alert" class="mt-2 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-2 text-[10px] leading-4 text-amber-100">
                 <span class="font-mono font-semibold uppercase tracking-[0.1em]">@review.ErrorCode</span>
                 @if (!string.IsNullOrWhiteSpace(review.Error))
                 {
-                    <span> — @review.Error</span>
+                    <span class="mt-1 block">@UiText.Review.ErrorDetailRecorded</span>
                 }
                 <span class="mt-1 block text-amber-100/70">@UiText.Review.NoApproval</span>
             </p>

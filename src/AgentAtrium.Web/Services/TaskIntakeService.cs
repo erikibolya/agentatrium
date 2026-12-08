@@ -161,7 +161,7 @@ public sealed class TaskIntakeService(
         var title = BuildTitle(text);
         var description = relativePaths.Count == 0
             ? text
-            : text + "\n\nAttachments (relative to the repository):\n" +
+            : text + "\n\n" + UiText.Messages.IntakeAttachmentHeading + "\n" +
                 string.Join("\n", relativePaths.Select(path => "- " + path));
 
         var now = time.GetUtcNow();

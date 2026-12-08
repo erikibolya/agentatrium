@@ -1,36 +1,7 @@
 {
-  "captured": "2026-12-08, Chrome via the browser automation relay, http://127.0.0.1:5051/",
-  "afterClickEn": {
-    "lang": "en",
-    "cookie": "oc_locale=cs; atrium-lang=en",
-    "nav": ["Board", "Office", "Runs", "Workers"],
-    "languageSwitcher": [
-      { "id": "language-en", "ariaCurrent": "true" },
-      { "id": "language-cs", "ariaCurrent": null }
-    ]
-  },
-  "afterEnReload": {
-    "lang": "en",
-    "cookie": "oc_locale=cs; atrium-lang=en"
-  },
-  "afterClickCs": {
-    "lang": "cs",
-    "cookie": "oc_locale=cs; atrium-lang=cs",
-    "nav": ["Nástěnka", "Kancelář", "Běhy", "Workeři"],
-    "languageSwitcher": [
-      { "id": "language-en", "ariaCurrent": null },
-      { "id": "language-cs", "ariaCurrent": "true" }
-    ]
-  },
-  "afterCsReload": {
-    "lang": "cs",
-    "cookie": "oc_locale=cs; atrium-lang=cs"
-  },
-  "projectSwitcher": {
-    "labelText": "PROJEKT",
-    "ariaLabelCs": "Projekt",
-    "ariaLabelEn": "Project",
-    "dataTestId": "project-switcher",
-    "options": ["AgentAtrium", "Czech browser check"]
-  }
+  "start": {"lang": "cs", "cookie": "atrium-lang=cs", "title": "AgentAtrium — Nástěnka", "nav": ["Nástěnka", "Kancelář", "Běhy", "Projekty", "Nastavení", "Workeři"], "active": [{"id": "language-en", "ariaCurrent": null}, {"id": "language-cs", "ariaCurrent": "true"}]},
+  "clickEn": {"lang": "en", "cookie": "atrium-lang=en", "title": "AgentAtrium — Board", "nav": ["Board", "Office", "Runs", "Projects", "Settings", "Workers"], "tabs": ["Active 8", "Done 3"], "active": [{"id": "language-en", "ariaCurrent": "true"}, {"id": "language-cs", "ariaCurrent": null}], "navigated": true, "redirects": 1, "status": 200},
+  "reloadEn": {"lang": "en", "cookie": "atrium-lang=en", "nav": ["Board", "Office", "Runs", "Projects", "Settings", "Workers"], "title": "AgentAtrium — Board"},
+  "clickCs": {"lang": "cs", "cookie": "atrium-lang=cs", "title": "AgentAtrium — Nástěnka", "nav": ["Nástěnka", "Kancelář", "Běhy", "Projekty", "Nastavení", "Workeři"], "tabs": ["Aktivní 7", "Hotové 3"], "navigated": true, "redirects": 1, "status": 200},
+  "reloadCs": {"lang": "cs", "cookie": "atrium-lang=cs", "title": "AgentAtrium — Nástěnka", "switcher": "EN CS", "tabs": ["Aktivní 7", "Hotové 3"]}
 }

@@ -131,7 +131,7 @@
                             <option value="">@UiText.Settings.LocalOpenCode</option>
                             @foreach (var worker in _settings.Workers ?? [])
                             {
-                                <option value="@worker.Id">@worker.Name @(worker.Online ? "· online" : "· offline")</option>
+                                <option value="@worker.Id">@worker.Name @(worker.Online ? UiText.Settings.Online : UiText.Settings.OfflineSuffix)</option>
                             }
                         </select>
                     </label>
@@ -625,7 +625,7 @@
         catch (Exception ex)
         {
             Logger.LogError(ex, "Project lifecycle options could not be read.");
-            _error = "The project lifecycle options could not be read from the database.";
+            _error = UiText.Settings.LifecycleCouldNotReadDb;
         }
     }
 

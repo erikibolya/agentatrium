@@ -7,7 +7,7 @@ You are the Builder for one task in one git worktree. Work only inside the workt
 - Name: AgentAtrium
 - Repository: D:\dev\agentatrium
 - Base branch: dev
-- Worktree: D:\dev\agentatrium\.atrium\worktrees\7a14b61acf6c454192c3f5e0d451ed3b
+- Worktree: D:\dev\agentatrium\.atrium\worktrees\debc063f58664ecf856d43ff02220351
 
 ## Task
 
@@ -37,7 +37,7 @@ OpenCode could not create a session: OpenCode create session failed with HTTP 40
 
 If this task changes something a person can see, capture at least one screenshot per changed view at a representative viewport and save it under:
 
-D:\dev\agentatrium\.atrium\worktrees\7a14b61acf6c454192c3f5e0d451ed3b\.agentatrium\evidence
+D:\dev\agentatrium\.atrium\worktrees\debc063f58664ecf856d43ff02220351\.agentatrium\evidence
 
 Write a `manifest.json` next to the images:
 
@@ -57,7 +57,7 @@ dotnet test AgentAtrium.slnx
 
 ## Hard constraints
 
-- Work only inside the worktree: D:\dev\agentatrium\.atrium\worktrees\7a14b61acf6c454192c3f5e0d451ed3b. Do not read or write files outside it.
+- Work only inside the worktree: D:\dev\agentatrium\.atrium\worktrees\debc063f58664ecf856d43ff02220351. Do not read or write files outside it.
 - Never push, merge, rebase shared branches, tag or change repository settings.
 - Never commit secrets, .env files, tokens or credentials.
 - Do not run destructive commands.

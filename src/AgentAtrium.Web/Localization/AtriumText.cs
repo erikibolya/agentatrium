@@ -790,6 +790,7 @@ public class RunsText
     public virtual string Command => "Command";
     public virtual string ExitCode => "Exit code";
     public virtual string BudgetStop => "Budget stop";
+    public virtual string BudgetStopBody => "This run reached a task, project or daily budget limit. The session was interrupted once, the accrued cost was persisted, and the task is blocked as BudgetExhausted rather than retried, because another attempt would keep spending.";
     public virtual string Feedback => "Feedback";
     public virtual string ReviewGate => "Review gate";
     public virtual string ReviewGateHint => "The reviewer verdict and the human decision are persisted above.";
@@ -815,6 +816,9 @@ public class ReviewText
     public virtual string NoApproval => "No approval was recorded. The supervisor returns this run to the queue automatically; a human decision is not needed.";
     public virtual string RejectedAutomatically => "The reviewer rejected this run; it never waits for a human approval.";
     public virtual string ReviewerFailed => "The reviewer failed on this run; it never waits for a human approval.";
+    public virtual string EvidenceNotice => "Visual evidence for this run was not refreshed. The review continues with the evidence that was already stored; the capture detail is kept as diagnostic evidence.";
+    public virtual string ReviewerCouldNotVerdict => "The reviewer did not produce a verdict for this run. The stored reviewer detail is kept as diagnostic evidence.";
+    public virtual string ErrorDetailRecorded => "The reviewer error detail is recorded as diagnostic evidence.";
     public virtual string ReturnedToQueue => "The task was returned to the queue automatically.";
     public virtual string ReturnedNextTick => "The supervisor will return it to the queue on the next tick.";
     public virtual string Findings => "Findings";
@@ -1011,6 +1015,7 @@ public class LifecycleText
     public virtual string DeleteKeptOpenCode => "OpenCode session history on the OpenCode server. AgentAtrium removes only its stored session ids.";
     public virtual string DeleteKeptOther => "Every other project and every path outside this project's recorded worktrees, evidence and intake folders.";
     public virtual string Replacement => "Replacement project";
+    public virtual string ReplacementArchivedSuffix => " (archived — will be restored)";
     public virtual string NameCaseSensitive => "The project name is case-sensitive.";
     public virtual string ArchiveQuestion => "Archive \"{0}\"?";
     public virtual string DeleteQuestion => "Delete \"{0}\" permanently?";
@@ -1302,6 +1307,7 @@ public class MessagesText
     public virtual string RoleMissingAgent => "The selected role has no agent in this project. Add an agent for the role first.";
     public virtual string IntakeMessageInvalid => "A request is required and must be at most {0} characters.";
     public virtual string IntakeAttachmentTotal => "Attachments exceed the 10 MB total / 5 MB per-file limit.";
+    public virtual string IntakeAttachmentHeading => "Attachments (relative to the repository):";
     public virtual string NoOrchestrator => "This project has no Orchestrator agent. Add an agent for the Orchestrator role first.";
     public virtual string AttachmentPathEscaped => "An attachment path escaped the project checkout.";
     public virtual string WorkerOffline => "The project worker is offline: {0}";

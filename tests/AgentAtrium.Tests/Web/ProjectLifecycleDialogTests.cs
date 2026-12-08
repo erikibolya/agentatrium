@@ -540,6 +540,9 @@ public sealed class ProjectLifecycleDialogTests
             Assert.Contains("Co zůstane", html);
             Assert.Contains("Název projektu rozlišuje velká a malá písmena.", html);
             Assert.Contains("Před smazáním vyberte náhradní projekt.", html);
+            Assert.Contains("Beta (archivováno — bude obnoveno)", html);
+            Assert.Contains("Gamma (archivováno — bude obnoveno)", html);
+            Assert.DoesNotContain("will be restored", html);
             Assert.DoesNotContain("What will be kept", html);
             Assert.DoesNotContain("The project name is case-sensitive.", html);
 

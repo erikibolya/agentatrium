@@ -466,7 +466,33 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         Assert.DoesNotContain("Save project", html);
     }
 
-    private ServiceProvider CreateSettingsPageProvider()
+    [Fact]
+    public async Task SettingsPage_CzechCulture_RendersTheLifecycleLoadFailureInCzech()
+    {
+        var seed = await SeedAsync();
+        await using var provider = CreateSettingsPageProvider(new ThrowingArchivedDirectory());
+        await using var renderer = new ComponentTestRenderer(provider);
+        var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            ["ProjectId"] = seed.Graph.Project.Id
+        });
+
+        string html;
+        using (new CultureScope("cs"))
+        {
+            var component = await renderer.RenderAsync<ProjectSettings>(parameters);
+            await renderer.Dispatcher.InvokeAsync(component.Component.OpenDeleteAsync);
+            await renderer.Dispatcher.InvokeAsync(component.Component.RefreshUiAsync);
+            html = renderer.GetHtml(component.ComponentId);
+        }
+
+        // The lifecycle load failure renders the catalog sentence under the English test id.
+        Assert.Contains("data-testid=\"settings-error\"", html);
+        Assert.Contains("Možnosti životního cyklu projektu se nepodařilo načíst z databáze.", html);
+        Assert.DoesNotContain("The project lifecycle options could not be read from the database.", html);
+    }
+
+    private ServiceProvider CreateSettingsPageProvider(IProjectDirectory? directory = null)
     {
         var factory = Database.CreateFactory();
         var services = new ServiceCollection();
@@ -481,7 +507,7 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         }));
         services.AddSingleton<ProjectSettingsService>();
         services.AddSingleton(ProjectLifecycleTestSupport.CreateService(factory, TimeProvider.System));
-        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(directory ?? new EmptyProjectDirectory());
         services.AddSingleton<AgentAtrium.Web.Services.IProjectLifecycleService>(new UnavailableLifecycleService());
         services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(new FakeJSRuntime());
         services.AddSingleton<NavigationManager>(new StubNavigationManager());
@@ -517,4 +543,40 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
     }
 
     private sealed record SettingsSeed(TaskGraph Graph, Role Reviewer);
+
+    /// <summary>Active projects load; the archived half of the lifecycle options fails.</summary>
+    private sealed class ThrowingArchivedDirectory : IProjectDirectory
+    {
+        public Task<IReadOnlyList<ProjectOption>> ListAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<ProjectOption>>(
+            [
+                new ProjectOption(Guid.NewGuid(), "Alpha", "D:/repos/Alpha", "dev", "D:/worktrees")
+            ]);
+
+        public Task<IReadOnlyList<ProjectOption>> ListArchivedAsync(CancellationToken cancellationToken = default) =>
+            Task.FromException<IReadOnlyList<ProjectOption>>(
+                new InvalidOperationException("archived projects are unavailable"));
+    }
+
+    /// <summary>Applies one UI culture for the duration of the call and restores the previous one.</summary>
+    private sealed class CultureScope : IDisposable
+    {
+        private readonly System.Globalization.CultureInfo _previousCulture;
+        private readonly System.Globalization.CultureInfo _previousUiCulture;
+
+        public CultureScope(string culture)
+        {
+            var resolved = System.Globalization.CultureInfo.GetCultureInfo(culture);
+            _previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+            _previousUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+            System.Globalization.CultureInfo.CurrentCulture = resolved;
+            System.Globalization.CultureInfo.CurrentUICulture = resolved;
+        }
+
+        public void Dispose()
+        {
+            System.Globalization.CultureInfo.CurrentCulture = _previousCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = _previousUiCulture;
+        }
+    }
 }

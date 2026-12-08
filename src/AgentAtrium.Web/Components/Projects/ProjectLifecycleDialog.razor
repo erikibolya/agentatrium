@@ -856,7 +856,7 @@
         string.Equals(args.Key, "Enter", StringComparison.Ordinal) ? ConfirmAsync() : Task.CompletedTask;
 
     private static string ReplacementLabel(ProjectOption option) =>
-        $"{option.Name} (archived — will be restored)";
+        $"{option.Name}{UiText.Lifecycle.ReplacementArchivedSuffix}";
 
     public async ValueTask DisposeAsync()
     {

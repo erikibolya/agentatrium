@@ -751,6 +751,7 @@ public sealed class CzechRunsText : RunsText
     public override string Command => "Příkaz";
     public override string ExitCode => "Návratový kód";
     public override string BudgetStop => "Zastaveno rozpočtem";
+    public override string BudgetStopBody => "Tento běh narazil na limit rozpočtu úkolu, projektu nebo dne. Relace byla jednou přerušena, vzniklá cena byla uložena a úkol je zablokován jako BudgetExhausted místo opakování, protože další pokus by dál utrácel.";
     public override string Feedback => "Zpětná vazba";
     public override string ReviewGate => "Schvalovací brána";
     public override string ReviewGateHint => "Verdikt recenzenta a rozhodnutí člověka jsou uloženy výše.";
@@ -776,6 +777,9 @@ public sealed class CzechReviewText : ReviewText
     public override string NoApproval => "Nebylo zaznamenáno žádné schválení. Supervizor vrátí běh automaticky do fronty; lidské rozhodnutí není potřeba.";
     public override string RejectedAutomatically => "Recenzent tento běh zamítl; nikdy nečeká na lidské schválení.";
     public override string ReviewerFailed => "Recenzent u tohoto běhu selhal; nikdy nečeká na lidské schválení.";
+    public override string EvidenceNotice => "Vizuální důkazy tohoto běhu se nepodařilo obnovit. Revize pokračuje s již uloženými důkazy; podrobnosti zachycení jsou ponechány jako diagnostický důkaz.";
+    public override string ReviewerCouldNotVerdict => "Recenzent pro tento běh nevydal verdikt. Uložené podrobnosti recenzenta jsou ponechány jako diagnostický důkaz.";
+    public override string ErrorDetailRecorded => "Podrobnosti chyby recenzenta jsou zaznamenány jako diagnostický důkaz.";
     public override string ReturnedToQueue => "Úkol byl automaticky vrácen do fronty.";
     public override string ReturnedNextTick => "Supervizor ho vrátí do fronty při dalším tiku.";
     public override string Findings => "Zjištění";
@@ -972,6 +976,7 @@ public sealed class CzechLifecycleText : LifecycleText
     public override string DeleteKeptOpenCode => "Historie relací OpenCode na serveru OpenCode. AgentAtrium odstraní jen své uložené identifikátory relací.";
     public override string DeleteKeptOther => "Každý jiný projekt a každá cesta mimo zaznamenané worktree, důkazy a vstupní složky tohoto projektu.";
     public override string Replacement => "Náhradní projekt";
+    public override string ReplacementArchivedSuffix => " (archivováno — bude obnoveno)";
     public override string NameCaseSensitive => "Název projektu rozlišuje velká a malá písmena.";
     public override string ArchiveQuestion => "Archivovat \"{0}\"?";
     public override string DeleteQuestion => "Trvale smazat \"{0}\"?";
@@ -1254,6 +1259,7 @@ public sealed class CzechMessagesText : MessagesText
     public override string RoleMissingAgent => "Vybraná role nemá v tomto projektu agenta. Nejprve přidejte agenta pro roli.";
     public override string IntakeMessageInvalid => "Požadavek je povinný a může mít nejvýše {0} znaků.";
     public override string IntakeAttachmentTotal => "Přílohy překračují limit 10 MB celkem / 5 MB na soubor.";
+    public override string IntakeAttachmentHeading => "Přílohy (vzhledem k repozitáři):";
     public override string NoOrchestrator => "Tento projekt nemá agenta Orchestrátor. Nejprve přidejte agenta pro roli Orchestrátor.";
     public override string AttachmentPathEscaped => "Cesta přílohy unikla mimo repozitář projektu.";
     public override string WorkerOffline => "Worker projektu je offline: {0}";

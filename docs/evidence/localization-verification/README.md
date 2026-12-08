@@ -1,317 +1,347 @@
 # Verification: EN/CS language switching, Czech UI and Czech agent output
 
-Independent browser and suite verification of the localization slice on `dev` after it was
-integrated into this worktree. The app was served against a fresh, isolated PostgreSQL database,
+Independent browser and suite verification of the localization slice on `dev`, revised after the
+first review. The previous pass proved the switch, the Czech pages and the prompt directive but left
+English copy in three places: the settings lifecycle load failure, the run detail's review evidence
+notice and the reviewer error fallbacks. This pass fixes those, audits the remaining service-origin
+strings one by one, and adds a rendering test for each fixed surface.
+
+The app was served against an isolated PostgreSQL database in the local `agentatrium-db` container,
 driven through the real Chrome automation relay, and the rendered pages, cookies and prompts were
-captured as evidence. Bugs found in the manual pass were fixed and covered by tests; the remaining
-English strings are listed below with their file and text and are diagnostic data, not UI catalog
-copy.
+captured as evidence.
 
 ## Environment and starting point
 
 - Worktree: `D:\dev\AgentAtrium\.atrium\worktrees\a354fc2aeca54d11b53a45b18319509e`
-- The localization slice was `atrium/f013f6fdfb89424684896314bdc424a3`, two commits on top of the
-  same base as this worktree. It was integrated first so the verification runs against the real
-  localized tree:
-
-  ```
-  $ git merge --ff-only atrium/f013f6fdfb89424684896314bdc424a3
-  Updating 01f41a0..d2ff5d8
-  Fast-forward
-  ...
-  $ git log --oneline -2
-  d2ff5d8 fix: make the language switch load end to end and localize service copy
-  e279560 feat: localize the atrium in English and Czech
-  ```
-
-- Runtime: `.NET SDK 10.0.403`, `postgres:17` in the existing `agentatrium-db` container on port
-  5433. The shared `agentatrium` database has a pre-existing migration-history defect
-  (`ArchivedAt` already exists), so this run used a fresh database in the same container:
+- Branch: `atrium/a354fc2aeca54d11b53a45b18319509e`, three commits on top of `origin/dev`
+  (`e279560` localization, `d2ff5d8` switch + service copy, `494b622` first verification pass).
+- Runtime: .NET SDK 10.0.403, PostgreSQL 17 in `agentatrium-db` on port 5433. The verification used
+  a fresh database so the demo seed and the captured runs are reproducible:
 
   ```
   $ docker exec agentatrium-db psql -U agentatrium -d postgres \
-      -c "drop database if exists atrium_localization_verify" \
-      -c "create database atrium_localization_verify"
-  DROP DATABASE
+      -c "create database atrium_localization_verify2"
   CREATE DATABASE
   ```
 
-- The web host applied all 18 migrations and seeded the starter team:
+- The web host applied every migration and seeded the starter team:
 
   ```
   $ ASPNETCORE_ENVIRONMENT=Development \
-    ConnectionStrings__Atrium='Host=localhost;Port=5433;Database=atrium_localization_verify;Username=agentatrium;Password=agentatrium;Timeout=3' \
+    ConnectionStrings__Atrium='Host=localhost;Port=5433;Database=atrium_localization_verify2;Username=agentatrium;Password=agentatrium;Timeout=3' \
     dotnet run --project src/AgentAtrium.Web --no-build --no-launch-profile \
     --urls http://127.0.0.1:5051
-  ...
-  Applying migration '20261207213911_AddLanguageSetting'.
   AgentAtrium database is ready.
   $ curl -fsS http://127.0.0.1:5051/api/health
   {"status":"ok","service":"agentatrium"}
   ```
 
-- OpenCode was intentionally offline. Its 401/HTML response is shown honestly in the health
-  panel; no transcript or plan output was fabricated. The prompt path was still exercised: a real
-  builder run was persisted with `PromptText`, and the orchestrator prompt was rendered and
-  asserted by the suite (see "Prompt directive evidence").
+- OpenCode answered `401` on this machine (`OpenCode create session failed with HTTP 401`), so no
+  model output could be generated. The prompt and plan path was still exercised live: the
+  orchestrator and builder prompts were persisted in `Runs.PromptText` by the real executor, and
+  the reviewer prompt was printed by its real renderer (see "Czech New request and the prompts").
+
+## What this pass changed
+
+| Gap found in the previous review | Fix |
+|---|---|
+| `ProjectSettings.razor:628` assigned the hardcoded English sentence to `_error`, rendered under `data-testid="settings-error"` on the Czech page | `_error = UiText.Settings.LifecycleCouldNotReadDb` (`AtriumText.cs:921`, `CzechText.cs:882`) |
+| `ReviewPanel.razor` rendered the persisted evidence notice verbatim, so `ReviewEvidenceStore` warnings (`The run's visual evidence could not be read`, `The worker could not provide visual evidence`, `Only the first {n} …`) were English on the Czech run detail | The visible line is the new `UiText.Review.EvidenceNotice`; the service text stays on `data-evidence-notice` |
+| The review panel rendered the service fallback `Summary = "The reviewer could not produce a verdict."` and `Error = "The reviewer failed without a message."` verbatim | Visible lines are `UiText.Review.ReviewerCouldNotVerdict` and `UiText.Review.ErrorDetailRecorded`; the service text stays on `data-review-summary` and `data-review-error` |
+| `RunDetailPage.razor:223` had a hardcoded English budget-stop paragraph | `UiText.Runs.BudgetStopBody` (`AtriumText.cs`, `CzechText.cs`) |
+| `ProjectLifecycleDialog.razor:859` hardcoded `(archived — will be restored)` in the replacement picker | `UiText.Lifecycle.ReplacementArchivedSuffix` |
+| `ProjectSettings.razor` hardcoded `· online` / `· offline` | `UiText.Settings.Online` / `OfflineSuffix` |
+| `TaskIntakeService.cs:164` appended the English heading `Attachments (relative to the repository):` to a Czech goal description | `UiText.Messages.IntakeAttachmentHeading` (`Přílohy (vzhledem k repozitáři):`) |
+
+The catalog-audit sweep (`scan_english.py`, below) now reports no hardcoded English sentence left in
+a Razor page or in a Web service result message that the UI renders.
 
 ## Language switch: EN → CS → EN with a full reload
 
-The shared header was driven through the real `data-testid="language-en"` and
-`data-testid="language-cs"` anchors in Chrome at a 1440 × 900 viewport. Each click forces a full
-page load through `UseAtriumLanguageSelection`, so the request middleware runs.
+The header was driven through the real `data-testid="language-en"` and `data-testid="language-cs"`
+anchors in Chrome at a 1440 × 900 viewport. Each click forces a full page load through
+`UseAtriumLanguageSelection`, so the request middleware runs.
 
 | Step | `document.documentElement.lang` | `atrium-lang` cookie | Header/nav |
 |---|---|---|---|
-| Start on `/` (persisted CS) | `cs` | `cs` | `Nástěnka`, `Kancelář`, `Běhy`, `Workeři` |
-| Click **EN** | `en` | `en` | `Board`, `Office`, `Runs`, `Workers` |
-| Reload `/` | `en` | `en` | `Board`, `Office` (choice survived) |
-| Click **CS** | `cs` | `cs` | `Nástěnka`, `Kancelář`, `Běhy`, `Workeři` |
-| Reload `/` | `cs` | `cs` | `Nástěnka`, `Kancelář` (choice survived) |
+| Start on `/` (persisted CS) | `cs` | `cs` | `Nástěnka`, `Kancelář`, `Běhy`, `Projekty`, `Nastavení`, `Workeři` |
+| Click **EN** | `en` | `en` | `Board`, `Office`, `Runs`, `Projects`, `Settings`, `Workers` |
+| Reload `/` | `en` | `en` | `Board`, `Office` (choice survived; `aria-current="true"` on `language-en`) |
+| Click **CS** | `cs` | `cs` | `Nástěnka`, `Kancelář`, `Běhy`, `Projekty`, `Nastavení`, `Workeři` |
+| Reload `/` | `cs` | `cs` | `Aktivní 7`, `Hotové 3` (choice survived) |
 
-The browser observations were:
-
-```json
-{"lang":"en","cookie":"oc_locale=cs; atrium-lang=en",
- "nav":["Board","Office","Runs","Workers"],
- "active":[{"id":"language-en","current":"true"},{"id":"language-cs","current":null}]}
-
-{"lang":"cs","cookie":"oc_locale=cs; atrium-lang=cs",
- "nav":["Nástěnka","Kancelář","Běhy","Workeři"],
- "active":[{"id":"language-en","current":null},{"id":"language-cs","current":"true"}]}
-```
-
-The full observation, including the project switcher and the blocked-row copy, is saved as
-`html/language-state.json` and `html/blocked-detail.json`. In Czech the project switcher is a
-labelled group (`aria-label="Projekt"`, visible `PROJEKT`) with `data-testid="project-switcher"`;
-in English the same control reads `Project`. The blocked board row rendered the visible Czech
-sentence `Úkol je blokován z uloženého důvodu.` while the persisted supervisor diagnostic stayed
-on `data-stop-detail`; in English the visible sentence became `This task is blocked for the
-persisted reason.`
-
-The same round trip was captured over HTTP with a cookie jar. The server answers the explicit
-choice with a 302, sets the cookie, removes the query key and persists the singleton row:
+The full observation is saved as `html/language-state.json`. The same round trip was captured over
+HTTP with a cookie jar; the server answers the explicit choice with a 302, sets the cookie, drops
+the query and persists the singleton row:
 
 ```
-$ curl -s -D headers -c jar -o /dev/null 'http://127.0.0.1:5051/?lang=en'
-HTTP/1.1 302 Found
-Location: /
-Set-Cookie: atrium-lang=en; max-age=31536000; path=/; samesite=lax
-
-$ curl -s -D headers -c jar -o /dev/null 'http://127.0.0.1:5051/?lang=cs'
+$ curl -s -D lang-cs-switch-headers.txt -c jar -o /dev/null 'http://127.0.0.1:5051/?lang=cs'
 HTTP/1.1 302 Found
 Location: /
 Set-Cookie: atrium-lang=cs; max-age=31536000; path=/; samesite=lax
 
 $ curl -s -b jar http://127.0.0.1:5051/ | grep -o '<html lang="[a-z]*"'
 <html lang="cs"
+
+$ curl -s -D lang-en-switch-headers.txt -c jar -o /dev/null 'http://127.0.0.1:5051/?lang=en'
+Set-Cookie: atrium-lang=en; max-age=31536000; path=/; samesite=lax
 ```
 
-Captured headers are in `html/lang-en-switch-headers.txt` and `html/lang-cs-switch-headers.txt`;
-the rendered documents are `html/board-cs.html`, `html/office-cs.html`, `html/runs-cs.html`,
-`html/settings-cs.html`, `html/projects-cs.html`, `html/workers-cs.html`,
-`html/not-found-cs.html` and `html/run-detail-cs.html`.
+`html/board-cs.html` and `html/board-en.html` were fetched with that jar and carry
+`<html lang="cs"` and `<html lang="en"` respectively.
 
 ## Pages checked in the browser
 
 | View | Evidence | Result |
 |---|---|---|
-| Board `/` (CS) | `board-cs-1440.png`, `html/board-cs.html` | Czech tabs (`Aktivní`, `Hotové`), search, intake, project panel, loop panel and agent/role labels; persisted English task titles remain English data |
-| Board `/` (EN) | `board-en-1440.png` | English chrome after the switch and after reload; no Czech chrome left |
-| Office `/office` | `office-cs-1440.png`, `html/office-cs.html` | Czech room names, floor label, states, roles, hire/fit/zoom and live badge; accessible idle activities are Czech sentences; the meeting legend reads `SCHŮZKA — místnost: …` |
-| Runs `/runs` | `runs-cs-1440.png`, `html/runs-cs.html` | Czech heading, read-only chip, table columns, status labels and cost/duration; failure codes stay English identifiers (`OpenCodeFailed`) |
-| Run detail `/runs/{id}` | `run-detail-cs-1440.png`, `html/run-detail-cs.html` | Czech headings, task evidence, timeline and review copy; the persisted prompt is shown unchanged with the Czech output-language directive |
-| Project settings `/settings` | `settings-cs-1440.png`, `html/settings-cs.html` | Czech project form, review mode, role picker, danger zone and lifecycle copy; role names remain English identifiers by contract |
-| Projects `/projects` | `projects-cs-1440.png`, `html/projects-cs.html` | Czech workspace, status, counts and actions; branch/model/path data unchanged |
+| Board `/` (CS) | `board-cs-1440.png`, `html/board-cs.html`, `html/board-cs-testids.txt` | Czech tabs (`Aktivní`, `Hotové`), search, intake, project panel, loop panel, agent and role labels; blocked rows show `Úkol je blokován z uloženého důvodu.` |
+| Board `/` (EN) | `board-en-1440.png`, `html/board-en.html` | English chrome after the switch and after reload; `This task is blocked for the persisted reason.` |
+| Office `/office` | `office-cs-1440.png`, `html/office-cs.html` | Czech room names (`KNIHOVNA`, `KUCHYŇKA`, `TERASA`, `ZASEDACÍ MÍSTNOST`), states, roles, idle sentences; the only English is the seeded task title in the tooltip, which is data |
+| Runs `/runs` | `runs-cs-1440.png`, `html/runs-cs.html`, `html/runs-cs-testids.txt` | Czech heading, chip, columns and status labels; failure codes stay `OpenCodeFailed` |
+| Run detail `/runs/{id}` | `run-detail-cs-1440.png`, `run-budget-stop-cs.png`, `run-review-panel-cs.png`, `html/run-detail-cs.html` | Czech headings, timeline, prompt block, budget-stop body and review panel; identifiers stay English |
+| Project settings `/settings` | `settings-cs-1440.png`, `html/settings-cs.html`, `html/settings-cs-testids.txt` | Czech form, review mode, role picker (`Recenzent`), worker picker (`Místní OpenCode (server)`), danger zone |
+| Delete dialog (last active project) | `delete-dialog-cs-1440.png`, `html/delete-dialog-state.json` | `Trvale smazat "AgentAtrium"?`, replacement `Alpha archiv (archivováno — bude obnoveno)`, `Zrušit` / `Trvale smazat projekt` |
+| Projects `/projects` | `projects-cs-1440.png`, `html/projects-cs.html` | Czech workspace, status, counts and actions |
 | Workers `/workers` | `workers-cs-1440.png`, `html/workers-cs.html` | Czech cluster copy and empty state |
-| New request dialog | `intake-cs-1440.png` | Czech title, description, placeholder, attach/paste hints, budget hint, cancel and send |
+| New request dialog | `intake-cs-1440.png`, `html/intake-state.json` | `Nový požadavek`, `Napište Arii`, Czech placeholder and hints, `Zrušit` / `Poslat Arii` |
 | Not found | `not-found-cs-1440.png`, `html/not-found-cs.html` | `Nenalezeno` / `Omlouváme se, hledaný obsah neexistuje.` |
 | Error `/Error` | `error-cs-1440.png`, `html/error-cs.html` | Czech generic error page and development hint |
 
-The office accessible roster was checked in the rendered HTML after the fix:
+The office accessible roster and the meeting legend are unchanged from the previous pass and stay
+covered by `PixelOfficeViewRenderingTests.RosterAndMeetingLegend_FollowTheUiCulture`.
 
-```
-$ grep -o 'data-desk-idle>[^<]*' html/office-cs.html
-data-desk-idle>Stoln&#xED; tenis, Noviny v odpo&#x10D;&#xED;v&#xE1;rn&#x11B;, ...
-data-testid="office-meeting-decoration" ...>SCH&#x16E;ZKA &#x2014; m&#xED;stnost: Dekorace. ...
-```
+## Czech New request and the prompts
 
-Decoded, the first desk reads `Stolní tenis, Noviny v odpočívárně, Návštěva lednice, Přestávka u
-vody, Pohled z okna, Káva v kuchyni` and the meeting legend reads `SCHŮZKA — místnost: Dekorace. …`.
-Before the fix the same roster rendered `Coffee in the kitchen, Newspaper in the lounge, …` and
-`SCHŮZKA room: …`; that is the gap now covered by
-`PixelOfficeViewRenderingTests.RosterAndMeetingLegend_FollowTheUiCulture`.
-
-## Czech New request and the orchestrator prompt
-
-The original complaint was reproduced through the real UI: the **Nový úkol** dialog was opened and
-a Czech request was submitted:
+The original complaint was reproduced through the real UI: the **Nový požadavek** dialog was opened
+and a Czech request was submitted while the persisted language row was `cs`:
 
 ```
 Ověř české plánování: přidej test pro filtr podle priority.
 ```
 
-The board acknowledged it in Czech (`Odesláno Arii · orchestrátor plánuje úkoly.`) and persisted
-the goal with its title unchanged and Czech generated acceptance criteria:
+The board acknowledged it in Czech (`Odesláno Arii · orchestrátor plánuje úkoly.`, saved in
+`html/intake-state.json`) and persisted the goal with its title unchanged and Czech generated
+acceptance criteria:
 
 ```
-$ docker exec agentatrium-db psql -U agentatrium -d atrium_localization_verify -Atc \
-    "select \"Title\",\"AcceptanceCriteria\" from \"TaskItems\" where \"Title\" like 'Ověř české%'"
-Ověř české plánování: přidej test pro filtr podle priority.|Plán orchestrátora pokrývá požadavek a vytváří jeden nebo více proveditelných úkolů.
+$ docker exec agentatrium-db psql -U agentatrium -d atrium_localization_verify2 -Atc \
+    "select \"Title\" || E'\n' || \"AcceptanceCriteria\" from \"TaskItems\" where \"Title\" like 'Ověř české%'"
+Ověř české plánování: přidej test pro filtr podle priority.
+Plán orchestrátora pokrývá požadavek a vytváří jeden nebo více proveditelných úkolů.
 ```
 
-The live OpenCode model was not available. The same rendered prompt path was therefore asserted
-through the suite and captured from a real persisted run. `run-builder-prompt-cs.txt` is the
-`Runs.PromptText` of a real builder run created after the language row was set to Czech:
+The real supervisor then claimed the goal, rendered the orchestrator prompt and persisted it before
+the OpenCode call failed. `orchestrator-prompt-live.txt` is that `Runs.PromptText`:
 
 ```
+# Goal: Ověř české plánování: přidej test pro filtr podle priority.
+...
+## Output language
+
+- Write every task title, description, acceptance criteria, review summary, findings and run summary in Czech (čeština). Write code, identifiers, log lines, commands and file paths unchanged.
+
+## Output contract
+
+Return exactly one fenced json block and nothing after it:
+
+{"disposition":"work","summary":"One short sentence about the split.","evidence":"","tasks":[{"role":"Programmer","title":"Actionable title","description":"What to do and which files or areas matter.","acceptanceCriteria":"How the reviewer proves it is done.","priority":2,"maxAttempts":3}]}
+```
+
+The plan JSON keys (`disposition`, `summary`, `evidence`, `tasks`, `role`, `title`, `description`,
+`acceptanceCriteria`, `priority`, `maxAttempts`), the disposition values
+(`work`/`already_done`/`duplicate`/`blocked`) and the role identifiers (`Designer`, `Programmer`,
+`QA`, and the rule that `Orchestrator`/`Reviewer` are never task roles) stay English. The directive
+names prose fields only.
+
+The builder prompt came from a real persisted builder run (`run-builder-prompt-cs.txt`):
+
+```
+$ docker exec agentatrium-db psql -U agentatrium -d atrium_localization_verify2 -Atc \
+    "select \"PromptText\" from \"Runs\" where \"Id\"='01a253ed-cf81-722e-ae18-517d69ab7826'"
+# Task: Design the office view
+...
 ## Output language
 
 - Write every task title, description, acceptance criteria, review summary, findings and run summary in Czech (čeština). Write code, identifiers, log lines, commands and file paths unchanged.
 ```
 
-The orchestrator prompt was rendered by the real `OrchestratorPromptRenderer` and printed by the
-focused test (`orchestrator-prompt-cs-test-output.txt`). Its directive names task titles,
-descriptions, acceptance criteria, review summaries, findings and run summaries, while the output
-contract remains untouched English JSON:
+The reviewer prompt was rendered by the real `ReviewPromptRenderer` and captured with the focused
+test run (`prompt-tests-output.txt`): it carries the same Czech directive and keeps the `## Verdict`
+contract (`verdict`, `summary`, `findings`, `file`, `line`, `severity`, `message`, `feedback`).
 
-```json
-{"disposition":"work","summary":"One short sentence about the split.","evidence":"","tasks":[{"role":"Programmer","title":"Actionable title","description":"What to do and which files or areas matter.","acceptanceCriteria":"How the reviewer proves it is done.","priority":2,"maxAttempts":3}]}
+## Review panel and budget-stop evidence
+
+A persisted run with `FailureReason = BudgetExhausted` and an errored `review` approval
+(`verdict = error`, `errorCode = ReviewOpenCodeFailed`, plus an `evidenceNotice`) was added to the
+evidence database so the two fixed surfaces could be observed in the browser. The Czech run detail
+renders:
+
+```
+Zastaveno rozpočtem Tento běh narazil na limit rozpočtu úkolu, projektu nebo dne. Relace byla
+jednou přerušena, vzniklá cena byla uložena a úkol je zablokován jako BudgetExhausted místo
+opakování, protože další pokus by dál utrácel.
+
+Recenzent pro tento běh nevydal verdikt. Uložené podrobnosti recenzenta jsou ponechány jako
+diagnostický důkaz.
+Vizuální důkazy tohoto běhu se nepodařilo obnovit. Revize pokračuje s již uloženými důkazy;
+podrobnosti zachycení jsou ponechány jako diagnostický důkaz.
+ReviewOpenCodeFailed
+Podrobnosti chyby recenzenta jsou zaznamenány jako diagnostický důkaz.
 ```
 
-`RunExecutorTests.Execute_Orchestrator_WritesThePlanProseInThePersistedLanguage` additionally runs
-the executor against a fake OpenCode server with a Czech plan, persists the prompt, and accepts a
-Czech child title (`Implementovat značku`) while the role identifier stays `Programmer`.
+The English service text is still on the element for automation and diagnosis:
+
+```
+data-review-summary="The reviewer could not produce a verdict."
+data-evidence-notice="The worker could not provide visual evidence for this run: worker evidence path is unavailable."
+data-review-error="The worker or OpenCode lane could not create the reviewer session: connection refused."
+```
+
+The settings load failure was not reproducible against the live database without breaking the
+server, so it is covered by its rendering test
+(`ProjectSettingsServiceTests.SettingsPage_CzechCulture_RendersTheLifecycleLoadFailureInCzech`),
+which drives `OpenDeleteAsync` against a directory whose archived half throws and asserts the
+`settings-error` banner text.
 
 ## Identifiers that were not localized
 
-- `data-testid` names in Czech HTML stay English: `app-nav`, `nav-board`, `nav-office`, `nav-runs`,
-  `language-switcher`, `language-en`, `language-cs`, `new-task-button`, `new-task-modal`,
-  `task-row`, `task-stop-reason`, `task-stop-detail`, `settings-project-name`,
-  `settings-save-project`, `office-live`, `office-floor-roster`, and so on.
-- API and JSON field names are untouched: `/api/health` still returns `status` and `service`; the
-  plan contract keeps `disposition`, `tasks`, `role`, `title`, `description`,
-  `acceptanceCriteria`, `priority` and `maxAttempts`; disposition values stay
-  `work`/`already_done`/`duplicate`/`blocked`.
+- `data-testid` names in Czech HTML stay English: 66 hooks on the board, 53 on the office, 33 on the
+  settings page, 24 on the run detail and 17 on the run history (see `html/*-testids.txt`), including
+  `language-switcher`, `language-en`, `language-cs`, `nav-board`, `project-switcher`,
+  `board-tab-active`, `task-row`, `task-stop-reason`, `settings-project-name`,
+  `settings-error`, `review-evidence-notice`, `review-summary`, `review-error`.
+- API and JSON field names are untouched: `/api/health` still returns `status` and `service`;
+  `/api/loop/{projectId}` still returns `projectId`, `projectName`, `reviewMode`, `status`,
+  `stopReason`, `stopDetail`, `startedAt`, `deadlineAt`, `updatedAt`, `updatedBy` with the values
+  `Human` and `Stopped` (`html/api-loop-status.json`).
 - Role identifiers stay `Orchestrator`, `Programmer`, `Designer`, `Reviewer` and `QA` in the
-  database, prompts and APIs. The UI translates only the display name.
+  database, prompts and APIs. The UI translates only the display name (`Programátor`,
+  `Designér`, `Recenzent`, `Orchestrátor`).
 - Persisted task titles, descriptions and acceptance criteria are displayed as stored. The seeded
-  English titles (`Plan the supervisor loop`, `Design the office view`, …) were not rewritten.
-
-Captured from the Czech HTML and API:
-
-```
-$ grep -o 'data-testid="[^"]*"' html/board-cs.html | sort -u | wc -l
-67
-$ grep -E 'language|nav-|new-task|task-row|project-switcher' html/board-cs-testids.txt
-data-testid="language-cs"
-data-testid="language-en"
-data-testid="language-switcher"
-data-testid="nav-board"
-data-testid="nav-office"
-data-testid="nav-projects"
-data-testid="nav-runs"
-data-testid="nav-settings"
-data-testid="nav-workers"
-data-testid="new-task-button"
-data-testid="project-switcher"
-data-testid="task-row"
-data-testid="task-row-select"
-
-$ cat html/api-health.json
-{"status":"ok","service":"agentatrium"}
-
-$ cat html/api-loop-status.json | head -c 120
-{"projectId":"1ca33e3a-ac73-4f04-87e6-19c759c6a5df","projectName":"AgentAtrium","reviewMode":"Human","status":"Running",...
-```
-
-Office and settings captured 54 and 33 unique test IDs respectively (`office-cs-testids.txt`,
-`settings-cs-testids.txt`). All remain the English automation contract.
+  English titles (`Plan the supervisor loop`, `Design the office view`, …) and their English
+  acceptance criteria are not rewritten; `run-detail-cs-1440.png` shows the English seeded
+  acceptance criteria next to the Czech chrome.
 
 ## Leftover English strings and their disposition
 
+Visible English in the captured Czech pages, found by the audit below:
+
 | File | String | Disposition |
 |---|---|---|
-| `src/AgentAtrium.Supervisor/RunLifecycle.cs:1715` | `Attempt {n} of {m} ended {status} ({reason}); the task is blocked and needs a human.` | Diagnostic prose persisted on `StopDetail`. The board now renders the catalog sentence (`Úkol je blokován z uloženého důvodu.`) as the visible copy and keeps the raw text only in `data-stop-detail`; the run detail still shows it under feedback as diagnostic evidence. Covered by `TaskCardViewRenderingTests.BlockedTask_CzechCulture_RendersTheCatalogSummaryAndKeepsTheDiagnostic`. |
-| `src/AgentAtrium.Supervisor/RunExecutor.cs:1665` | `OpenCode could not create a session: {message}` | Upstream diagnostic persisted in `StopDetail`/feedback; not UI copy. Same data-attribute/run-detail treatment as above. |
-| `src/AgentAtrium.Supervisor/ReviewDecisionCoordinator.cs:1278-1279` | `Review did not pass/rejected at attempt …; the task is blocked and needs a human.` | Review feedback diagnostic; shown on the run detail only. It is structured reviewer data, not a catalog label. |
-| `src/AgentAtrium.Supervisor/SupervisorLoop.cs:533` | `The last {n} terminal runs for the project all failed.` | Loop stop detail diagnostic; the loop panel already renders the Czech `Opakovaná selhání` label next to it. Listed here rather than translated because it is a supervisor status record, not UI chrome. |
-| OpenCode client health | `'<' is an invalid start of a value. Path: $ …` | Exception text from the OpenCode HTTP client when the local server returns HTML. It is an honest diagnostic of an offline/misconfigured server, not a localized label. |
-| `src/AgentAtrium.Web/Components/Pages/ProjectSettings.razor` role library | `Designer`, `Orchestrator`, `Programmer`, `QA`, `Reviewer` | Intentional role identifiers; the agent cards and pickers show `Designér`/`Orchestrátor`/`Programátor`/`Recenzent`/`QA` through `UiText.Roles.Display`. |
-| Run history / run detail | `OpenCodeFailed`, `VerifyFailed`, `Failed`, `Running`, `run.started`, `prompt.rendered` | Status, failure-reason and event identifiers; the surrounding labels and headings are Czech. |
+| `src/AgentAtrium.Supervisor/RunLifecycle.cs:1715` | `Attempt {n} of {m} ended {status} ({reason}); the task is blocked and needs a human.` | Diagnostic `StopDetail`. The board renders `Úkol je blokován z uloženého důvodu.` and keeps the raw text on `data-stop-detail`; covered by `TaskCardViewRenderingTests.BlockedTask_CzechCulture_RendersTheCatalogSummaryAndKeepsTheDiagnostic` |
+| `src/AgentAtrium.Supervisor/RunExecutor.cs:1665` | `OpenCode could not create a session: {message}` | Diagnostic persisted in `StopDetail`; not rendered as UI copy |
+| `src/AgentAtrium.Supervisor/ReviewDecisionCoordinator.cs:1278` | `Review did not pass at attempt …` | Review feedback diagnostic, shown only on the run evidence surface |
+| `src/AgentAtrium.Supervisor/SupervisorLoop.cs:533` | `The last {n} terminal runs for the project all failed.` | Loop stop detail. The loop panel shows the Czech label next to the diagnostic; captured live in `board-cs.html` and `api-loop-status.json` |
+| `src/AgentAtrium.Supervisor/ReviewGate.cs:197` | `The run's visual evidence could not be captured: {exception}` | **Fixed for the UI this pass:** the Czech panel shows `Vizuální důkazy tohoto běhu se nepodařilo obnovit. …` and keeps the text on `data-evidence-notice` (`ReviewPanelRenderingTests.CzechReview_EvidenceNotice_RendersCatalogCopyAndKeepsTheDiagnostic`) |
+| `src/AgentAtrium.Supervisor/ReviewGate.cs:680` | `The reviewer failed without a message.` | **Fixed for the UI this pass:** the Czech panel shows `Podrobnosti chyby recenzenta jsou zaznamenány jako diagnostický důkaz.` and keeps the text on `data-review-error` (`ReviewPanelRenderingTests.CzechReview_ErrorVerdict_RendersCatalogCopyAndKeepsTheDiagnostic`) |
+| `src/AgentAtrium.Supervisor/ReviewGate.cs:688` | `The reviewer could not produce a verdict.` | **Fixed for the UI this pass:** `Recenzent pro tento běh nevydal verdikt. …` with the text on `data-review-summary` (same test) |
+| `src/AgentAtrium.Infrastructure/Evidence/ReviewEvidenceStore.cs:125,234,432` | `The run's visual evidence could not be read`, `The worker could not provide visual evidence for this run`, `Only the first {n} visual evidence files were stored.` | Persisted `EvidenceNotice` diagnostics, surfaced through the localized notice above |
+| `src/AgentAtrium.Web/Services/ProjectLifecycleService.cs:969` | `The project was deleted before this command ran.` | Stored on the expired `WorkerCommands.Error`. No Web component renders worker command errors; it is returned only through the worker API, so it is machine data, not UI copy |
+| `src/AgentAtrium.Web/Services/ProjectLifecycleService.cs:913` | `The project row and its dependent rows were deleted, but some workspace artifacts could not be removed: …` | Parsed by `ProjectLifecycleDialog.CleanupFailureCopy`; the rendered copy is the Czech `UiText.Lifecycle.CleanupFailed` sentence |
+| `src/AgentAtrium.Web/Services/TaskIntakeService.cs:164` | `Attachments (relative to the repository):` | **Fixed this pass:** a Czech intake persists `Přílohy (vzhledem k repozitáři):` (`TaskIntakeServiceTests.CreateAsync_InCzech_WritesTheCzechAttachmentHeading`); the English string stays for an English intake |
+| `src/AgentAtrium.Web/Services/WorkerCommandService.cs:73-235` | `The worker command timed out.`, `The worker command failed.`, … | Worker transport result stored on the command row and returned through the worker API; not rendered on a page |
+| OpenCode client health | `'<' is an invalid start of a value. Path: $ …` | Exception text from the OpenCode HTTP client when the local server answers HTML/401. It is an honest diagnostic of a misconfigured server |
+| Settings role library | The seeded role system prompt `Write and run tests. Reproduce failures before fixes. …` | Persisted agent data shown in the role editor, not UI chrome |
+| Run detail task data | `Hard-stop a run when task, project or daily budget is exhausted.`, `The supervisor records the stop reason and surfaces it in the UI.` | Seeded English task description and acceptance criteria, displayed as stored (by design) |
+| Run status, failure reason and event names | `OpenCodeFailed`, `BudgetExhausted`, `Succeeded`, `Failed`, `Running`, `Review`, `run.started`, `prompt.rendered` | Status and event identifiers; the surrounding labels are Czech |
+| Role identifiers | `Designer`, `Orchestrator`, `Programmer`, `QA`, `Reviewer` | Intentional identifiers; the UI shows `Designér`/`Orchestrátor`/`Programátor`/`Recenzent`/`QA` |
 
-No UI catalog copy is left in English. The remaining English is diagnostic/identifier data and is
-either rendered as a localized summary on the board or only visible on the run evidence surface.
+No UI catalog copy is left in English. The audit that produced this table:
+
+```
+$ python .agentatrium/scan_english.py
+src/AgentAtrium.Web/Api/AutonomyApi.cs:61: A schedule request is required.
+...                                        # API error bodies: machine contract, not page copy
+src/AgentAtrium.Web/Components/Office/OfficeFloor.cs:197: Coffee in the kitchen
+...                                        # English fallback labels; the view passes catalog labels
+src/AgentAtrium.Web/Services/LoopControlService.cs:180: Stopped by {actor} from the board.
+...                                        # log/audit records, not rendered
+
+$ python .agentatrium/scan_czech_html.py
+## board-cs.html
+  - The last 3 terminal runs for the project all failed.
+  - '<' is an invalid start of a value. Path: $ | LineNumber: 0 | BytePositionInLine: 0.
+## office-cs.html
+  - The last 3 terminal runs for the project all failed.
+  - '<' is an invalid start of a value. Path: $ | LineNumber: 0 | BytePositionInLine: 0.
+## run-detail-cs.html
+  - The supervisor records the stop reason and surfaces it in the UI.
+  - ## Output language\n\n- Write every task title, description, ... in Czech (čeština).
+## settings-cs.html
+  - Write and run tests. Reproduce failures before fixes. Report exact commands and output.
+## error-cs.html, not-found-cs.html, projects-cs.html, runs-cs.html, workers-cs.html
+   no English sentence found
+```
+
+`scan_english.py` reports every English string literal with four or more words in a Razor page or a
+Web service, skipping comments and log statements; `scan_czech_html.py` strips tags, scripts,
+comments and attributes from the captured Czech documents and prints every visible segment with an
+English function word. After the fixes above, the first scan has no hit in a Razor page or in a
+rendered service result: the remaining hits are API error bodies (`src/AgentAtrium.Web/Api/*.cs`),
+log/audit records (`LoopControlService`, `TaskRetryService`, `ProjectLifecycleService`) and the
+English fallback labels in `OfficeFloor`. The second scan's hits are the supervisor stop detail, the
+OpenCode 401 exception, the persisted orchestrator/build prompt, the seeded task acceptance
+criteria and the seeded role system prompt — all captured data or listed diagnostics. The audit
+scripts live under `.agentatrium/` (not committed, like the screenshots); the output is quoted
+verbatim above, trimmed only where marked with `...`.
 
 ## Automated coverage added or extended
 
 | Area | Test |
 |---|---|
-| Office accessible idle activities and meeting legend, CS/EN | `PixelOfficeViewRenderingTests.RosterAndMeetingLegend_FollowTheUiCulture` |
-| Czech generated goal acceptance criteria from the intake path | `TaskIntakeServiceTests.CreateAsync_InCzech_PersistsTheCzechGoalAcceptanceCriteria` |
-| CS → EN round trip persists and reloads both ways | `LocalizationRenderingTests.ClickingTheLanguageLink_ForcesAFullLoad_PersistsTheChoice_AndRendersCzech` |
-| Czech board keeps every English `data-testid` | `LocalizationRenderingTests.Board_RendersCzechAndEnglishChrome` |
-| Czech settings page keeps its test IDs | `ProjectSettingsServiceTests.SettingsPage_RendersCzechChromeAndKeepsTheTestIds` |
-| Orchestrator directive names prose fields and keeps JSON/role identifiers | `OrchestratorPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective` |
-| Builder/reviewer directives keep the structured contract | `TaskPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective`, `ReviewPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective` |
-| Blocked task visible copy is Czech; raw detail stays diagnostic | `TaskCardViewRenderingTests.BlockedTask_CzechCulture_RendersTheCatalogSummaryAndKeepsTheDiagnostic` |
+| Czech settings load failure renders the catalog sentence | `ProjectSettingsServiceTests.SettingsPage_CzechCulture_RendersTheLifecycleLoadFailureInCzech` |
+| Czech review evidence notice keeps the diagnostic on the element | `ReviewPanelRenderingTests.CzechReview_EvidenceNotice_RendersCatalogCopyAndKeepsTheDiagnostic` |
+| Czech errored review keeps the summary and error diagnostics | `ReviewPanelRenderingTests.CzechReview_ErrorVerdict_RendersCatalogCopyAndKeepsTheDiagnostic` |
+| Budget-stop body is catalog copy in Czech | `RunPageRenderingTests.RunDetail_WithABudgetExhaustedFailure_ExplainsTheStop` |
+| Czech delete dialog replacement option | `ProjectLifecycleDialogTests.DeleteDialog_CzechCulture_RendersCzechCopyAndLocalizedMismatch` |
+| Czech intake writes the Czech attachment heading | `TaskIntakeServiceTests.CreateAsync_InCzech_WritesTheCzechAttachmentHeading` |
+| Board, settings, runs, office, switcher, prompts, intake (previous pass) | `LocalizationRenderingTests.*`, `ProjectSettingsServiceTests.SettingsPage_RendersCzechChromeAndKeepsTheTestIds`, `PixelOfficeViewRenderingTests.RosterAndMeetingLegend_FollowTheUiCulture`, `TaskIntakeServiceTests.CreateAsync_InCzech_PersistsTheCzechGoalAcceptanceCriteria`, `OrchestratorPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective`, `TaskPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective`, `ReviewPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective`, `TaskCardViewRenderingTests.BlockedTask_CzechCulture_RendersTheCatalogSummaryAndKeepsTheDiagnostic` |
+
+`docs/TESTING.md` has the matching rows.
 
 ## Build and test results
 
 ```
 $ dotnet build AgentAtrium.slnx
-    1 upozornění
+    11 upozornění
     Počet chyb: 0
 ```
 
-(A clean first build in this worktree showed 10 pre-existing warnings; the final incremental build
-shows the one warning emitted by the touched project. Both builds exit 0.)
+The warnings are pre-existing (unused exception variable, nullable test parameters, `ExecuteSqlRaw`
+in database tests, xUnit style hints); none come from the files changed here.
+
+```
+$ dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~ProjectSettingsServiceTests.SettingsPage_CzechCulture_RendersTheLifecycleLoadFailureInCzech|FullyQualifiedName~ReviewPanelRenderingTests.CzechReview|FullyQualifiedName~RunPageRenderingTests.RunDetail_WithABudgetExhaustedFailure|FullyQualifiedName~ProjectLifecycleDialogTests.DeleteDialog_CzechCulture"
+Úspěšné!    - Neúspěšné:     0, Úspěšné:     5, Přeskočeno:     0, Celkem:     5
+```
+
+```
+$ dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~ReviewPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective|FullyQualifiedName~OrchestratorPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective|FullyQualifiedName~TaskPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective"
+Testovací běh byl úspěšný. Celkový počet testů: 3, Úspěšné: 3
+```
 
 ```
 $ dotnet test AgentAtrium.slnx --no-build --blame-hang --blame-hang-timeout 6m
-Testovací běh byl úspěšný.
-Celkový počet testů: 1541
-     Úspěšné: 1541
- Celkový čas: 6,2430 Minuty
-```
-
-Focused localization and prompt run earlier in the pass:
-
-```
-$ dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~Localization|FullyQualifiedName~PixelOfficeViewRenderingTests|FullyQualifiedName~TaskIntakeServiceTests|FullyQualifiedName~OrchestratorPromptRendererTests|FullyQualifiedName~TaskPromptRendererTests|FullyQualifiedName~ReviewPromptRendererTests|FullyQualifiedName~ProjectSettingsServiceTests"
-Úspěšné!    - Neúspěšné:     0, Úspěšné:   123, Přeskočeno:     0, Celkem:   123
-```
-
-Final focused run after the last build (the same four prompt/board tests plus the office, intake,
-switcher and settings coverage):
-
-```
-$ dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~OrchestratorPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective|FullyQualifiedName~ReviewPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective|FullyQualifiedName~TaskCardViewRenderingTests.BlockedTask_CzechCulture|FullyQualifiedName~ProjectSwitcherTests.ProjectSwitcher_CzechCulture|FullyQualifiedName~PixelOfficeViewRenderingTests.RosterAndMeetingLegend|FullyQualifiedName~TaskIntakeServiceTests.CreateAsync_InCzech|FullyQualifiedName~LocalizationRenderingTests.ClickingTheLanguageLink|FullyQualifiedName~ProjectSettingsServiceTests.SettingsPage_RendersCzech"
-Úspěšné!    - Neúspěšné:     0, Úspěšné:     8, Přeskočeno:     0, Celkem:     8
+Úspěšné!    - Neúspěšné:     0, Úspěšné:  1545, Přeskočeno:     0, Celkem:  1545, Doba trvání: 4 m 45 s
 ```
 
 ## Evidence files
 
 | File | What it shows |
 |---|---|
-| `board-cs-1440.png` | Czech board after the CS switch |
+| `board-cs-1440.png` | Czech board with blocked rows and the Czech explanation |
 | `board-en-1440.png` | English board after the EN switch and reload |
-| `office-cs-1440.png` | Czech office chrome and roster |
+| `office-cs-1440.png` | Czech office chrome, roster and canvas labels |
 | `runs-cs-1440.png` | Czech run history table |
+| `run-detail-cs-1440.png` | Czech run detail |
+| `run-budget-stop-cs.png` | Czech budget-stop body (the fixed paragraph) |
+| `run-review-panel-cs.png` | Czech review panel with the fixed evidence notice and reviewer error |
 | `settings-cs-1440.png` | Czech project settings |
-| `projects-cs-1440.png` | Czech projects workspace |
-| `workers-cs-1440.png` | Czech worker registry |
+| `delete-dialog-cs-1440.png` | Czech delete dialog with the localized archived replacement label |
+| `projects-cs-1440.png`, `workers-cs-1440.png` | Czech projects and workers pages |
 | `intake-cs-1440.png` | Czech New request dialog |
-| `not-found-cs-1440.png` | Czech not-found page |
-| `error-cs-1440.png` | Czech generic error page |
-| `run-detail-cs-1440.png` | Czech run detail with the persisted prompt |
-| `html/*.html` | Captured rendered HTML for every page above, including `board-en.html` |
-| `html/lang-*-switch-headers.txt` | 302, redirect and `Set-Cookie` proof for the language switch |
-| `html/language-state.json` | Browser-observed `html lang`, cookie, nav and project-switcher state for the EN/CS round trip |
-| `html/blocked-detail.json` | Blocked-row visible Czech/English copy vs the persisted supervisor diagnostic |
-| `html/*-testids.txt` | Unique `data-testid` names captured from the Czech board, office and settings HTML |
-| `html/api-health.json`, `html/api-loop-status.json` | English API/JSON field names from the live app |
-| `intake-cs-goal.txt` | Persisted Czech goal title and Czech acceptance criteria |
-| `run-builder-prompt-cs.txt` | Real persisted builder prompt with the Czech directive |
-| `orchestrator-prompt-cs-test-output.txt` | Rendered orchestrator prompt and directive from the focused test |
-| `prompt-localization-test-output.txt` | Final focused run capturing the orchestrator and reviewer prompts too |
+| `not-found-cs-1440.png`, `error-cs-1440.png` | Czech not-found and error pages |
+| `orchestrator-prompt-live.txt` | Live `Runs.PromptText` of the orchestrator run for the Czech goal |
+| `run-builder-prompt-cs.txt` | Live `Runs.PromptText` of a builder run |
+| `prompt-tests-output.txt` | Orchestrator and reviewer prompts printed by their renderers |
+| `html/` | Captured documents, headers, state JSON, API JSON and test-id lists |
