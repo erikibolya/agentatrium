@@ -47,6 +47,9 @@ public static class AtriumForwardedHeaders
         options.KnownProxies.Add(IPAddress.Loopback);
         options.KnownProxies.Add(IPAddress.IPv6Loopback);
 
+        // Keep the real peer so a security check can tell a direct local call from a request the
+        // proxy rewrote to a loopback address.
+        app.UseAtriumClientOrigin();
         return app.UseForwardedHeaders(options);
     }
 

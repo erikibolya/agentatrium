@@ -383,6 +383,162 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task RunningLoop_RendersThePoolSharePlanWithProjectNames()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running, readyTasks: 1);
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var oldestName = $"voice-pilot-{suffix}";
+        var middleName = $"renovation-portal-{suffix}";
+        var drainingName = $"archived-{suffix}";
+        Guid oldestId;
+        Guid middleId;
+        Guid drainingId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var oldest = new Project
+            {
+                Name = oldestName,
+                RepoPath = "/tmp/agentatrium-tests",
+                DefaultBranch = "dev"
+            };
+            var middle = new Project
+            {
+                Name = middleName,
+                RepoPath = "/tmp/agentatrium-tests",
+                DefaultBranch = "dev"
+            };
+            var draining = new Project
+            {
+                Name = drainingName,
+                RepoPath = "/tmp/agentatrium-tests",
+                DefaultBranch = "dev"
+            };
+            db.Projects.AddRange(oldest, middle, draining);
+            await db.SaveChangesAsync();
+            oldestId = oldest.Id;
+            middleId = middle.Id;
+            drainingId = draining.Id;
+        }
+
+        // Build the fixture from the real allocator instead of hand-writing shares. Capacity 3 with
+        // two free ready projects and a paused project still draining one run: the draining slot is
+        // reserved, so the two remaining slots go one each to voice-pilot and renovation-portal and
+        // this project waits. A hand-written 2/0 plan can never come out of Allocate and would show
+        // the monopolization the task forbids.
+        var eligible = new[] { oldestId, middleId, graph.Project.Id };
+        var inFlight = new Dictionary<Guid, int>
+        {
+            [oldestId] = 1,
+            [middleId] = 1,
+            [graph.Project.Id] = 0,
+            [drainingId] = 1
+        };
+        var plan = SupervisorFairShare
+            .Allocate(eligible, capacity: 3, inFlightByProject: inFlight)
+            .Select(share => share with { Active = inFlight.GetValueOrDefault(share.ProjectId) })
+            .ToArray();
+
+        Assert.Equal(1, plan.Single(share => share.ProjectId == oldestId).Slots);
+        Assert.Equal(1, plan.Single(share => share.ProjectId == middleId).Slots);
+        Assert.Equal(0, plan.Single(share => share.ProjectId == graph.Project.Id).Slots);
+        Assert.Equal(3, plan.Sum(share => share.Active));
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        state.MarkAlive("worker-1");
+        state.SetCapacity(3);
+        state.SetProjectLoads(plan);
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id, state, time);
+
+        // The pool plan is visible on the board, with the project names resolved from the database,
+        // so a human can see which project holds the slots and why this project is waiting. No
+        // single project holds more than one of the free builder slots.
+        Assert.Contains("data-testid=\"loop-shares\"", host.Html);
+        Assert.Contains("Pool shares", host.Html);
+        Assert.Contains("3 slots", host.Html);
+        Assert.Contains(oldestName, host.Html);
+        Assert.Contains(middleName, host.Html);
+        Assert.Contains("1/1 active", host.Html);
+        Assert.DoesNotContain("2/2 active", host.Html);
+
+        Assert.Contains($"data-project=\"{oldestId}\"", host.Html);
+        Assert.Contains($"data-project=\"{middleId}\"", host.Html);
+        Assert.Contains($"data-project=\"{graph.Project.Id}\"", host.Html);
+        Assert.Contains("data-waiting=\"true\"", host.Html);
+        Assert.Contains("waiting · no slot", host.Html);
+
+        // A paused project that is still draining a run keeps its row and its held slot visible.
+        Assert.Contains(drainingName, host.Html);
+        Assert.Contains("data-project=\"" + drainingId + "\"", host.Html);
+        Assert.Contains("data-eligible=\"false\"", host.Html);
+        Assert.Contains("draining 1", host.Html);
+
+        Assert.Contains($"data-current-project=\"true\"", host.Html);
+        Assert.Contains("Ready projects share the pool", host.Html);
+    }
+
+    [Fact]
+    public async Task RunningLoop_RendersAProjectFinishingAboveItsShareAndTheWaitingProject()
+    {
+        // The voice-pilot regression as the board shows it: the older project still holds both
+        // pipelines from a wider moment, while this project has ready work and no slot. The plan
+        // is built by the real allocator, so the over-share row is a state the policy can produce;
+        // the label tells the human that the monopolist starts nothing new and this project gets
+        // the next free slot.
+        var graph = await SeedLoopAsync(LoopStatus.Running, readyTasks: 1);
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var monopolistName = $"voice-pilot-{suffix}";
+        Guid monopolistId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var monopolist = new Project
+            {
+                Name = monopolistName,
+                RepoPath = "/tmp/agentatrium-tests",
+                DefaultBranch = "dev",
+                CreatedAt = Now.AddMinutes(-5)
+            };
+            db.Projects.Add(monopolist);
+            await db.SaveChangesAsync();
+            monopolistId = monopolist.Id;
+        }
+
+        var eligible = new[] { monopolistId, graph.Project.Id };
+        var inFlight = new Dictionary<Guid, int>
+        {
+            [monopolistId] = 2,
+            [graph.Project.Id] = 0
+        };
+        var plan = SupervisorFairShare
+            .Allocate(eligible, capacity: 2, inFlightByProject: inFlight)
+            .Select(share => share with { Active = inFlight.GetValueOrDefault(share.ProjectId) })
+            .ToArray();
+
+        Assert.Equal(1, plan.Single(share => share.ProjectId == monopolistId).Slots);
+        Assert.True(plan.Single(share => share.ProjectId == monopolistId).OverShare);
+        Assert.True(plan.Single(share => share.ProjectId == graph.Project.Id).Waiting);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        state.MarkAlive("worker-1");
+        state.SetCapacity(2);
+        state.SetProjectLoads(plan);
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id, state, time);
+
+        Assert.Contains("data-over-share=\"true\"", host.Html);
+        Assert.Contains("over share · 2/1", host.Html);
+        Assert.Contains("waiting · 0/1", host.Html);
+        Assert.Contains("starts nothing new until those runs end", host.Html);
+        Assert.Contains(monopolistName, host.Html);
+    }
+
+    [Fact]
     public async Task MissingProject_RendersNoLoopControlsAndSaysWhy()
     {
         await using var host = await LoopPanelHost.StartAsync(Database, projectId: null);

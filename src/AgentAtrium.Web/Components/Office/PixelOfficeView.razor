@@ -140,6 +140,18 @@
                     class="atrium-button shrink-0"
                     @onclick="FitAsync">Fit</button>
             <button type="button"
+                    id="office-ring-legend-trigger"
+                    data-testid="ring-legend-trigger"
+                    aria-label="Status ring legend"
+                    aria-haspopup="dialog"
+                    aria-expanded="@(_showRingLegend ? "true" : "false")"
+                    title="Status ring legend"
+                    class="atrium-button inline-flex shrink-0 items-center gap-1.5"
+                    @onclick="OpenRingLegendAsync">
+                <span aria-hidden="true" class="grid h-4 w-4 place-items-center rounded-full border border-[#64748b] font-mono text-[10px] leading-none">i</span>
+                <span class="hidden sm:inline">Rings</span>
+            </button>
+            <button type="button"
                     data-office-action="zoom-out"
                     aria-label="Zoom out"
                     class="atrium-button grid h-9 w-9 shrink-0 place-items-center !p-0 font-mono text-base"
@@ -162,13 +174,21 @@
             </span>
         </div>
     </div>
+
+    @if (_showRingLegend)
+    {
+        <OfficeRingLegendDialog OnClose="CloseRingLegendAsync" />
+    }
 </div>
 
 @code {
     private const string ElementId = "pixel-office-canvas";
+    private const string RingLegendTriggerElementId = "office-ring-legend-trigger";
 
     private IJSObjectReference? _module;
+    private IJSObjectReference? _legendModule;
     private DotNetObjectReference<PixelOfficeView>? _dotNetRef;
+    private bool _showRingLegend;
     private DashboardSnapshot? _drawnSnapshot;
     private DateTimeOffset? _drawnSnapshotAt;
     private string? _drawnLiveState;
@@ -414,6 +434,50 @@
 
     public Task ZoomOutAsync() => InvokeModuleAsync("zoomOut");
 
+    /// <summary>Opens the status-ring legend without touching the canvas or the selected desk.</summary>
+    public Task OpenRingLegendAsync()
+    {
+        _showRingLegend = true;
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Closes the legend and returns focus to the info button that opened it.</summary>
+    public async Task CloseRingLegendAsync()
+    {
+        _showRingLegend = false;
+        StateHasChanged();
+        await FocusRingLegendTriggerAsync();
+    }
+
+    /// <summary>True while the status-ring legend dialog is open; exposed for interaction tests.</summary>
+    public bool RingLegendOpen => _showRingLegend;
+
+    private async Task FocusRingLegendTriggerAsync()
+    {
+        try
+        {
+            var module = _legendModule ??=
+                await JS.InvokeAsync<IJSObjectReference>("import", "./js/office-legend.js");
+            await module.InvokeVoidAsync("focus", RingLegendTriggerElementId);
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone; there is no focus left to restore.
+        }
+        catch (ObjectDisposedException)
+        {
+            // The component was disposed while the focus bridge was loading.
+        }
+        catch (JSException)
+        {
+            // Focus return is an enhancement; the dialog still closes without it.
+        }
+        catch (InvalidOperationException)
+        {
+            // Static prerendering has no JS runtime.
+        }
+    }
+
     public Task HireAsync() => OnHire.InvokeAsync();
     private bool NeedsUpdate() =>
         !ReferenceEquals(_drawnSnapshot, Snapshot) ||
@@ -576,6 +640,24 @@
         }
 
         _module = null;
+
+        if (_legendModule is not null)
+        {
+            try
+            {
+                await _legendModule.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // The circuit is already gone.
+            }
+            catch (ObjectDisposedException)
+            {
+                // The module was already released.
+            }
+        }
+
+        _legendModule = null;
         _dotNetRef?.Dispose();
         _dotNetRef = null;
         _initialized = false;

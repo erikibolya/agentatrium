@@ -25,6 +25,7 @@ public sealed class SupervisorState(TimeProvider time)
     private string? _lastRecoveryError;
     private string? _statusBeforeRecovery;
     private int _capacity = 1;
+    private IReadOnlyList<SupervisorProjectShare> _projectLoads = [];
 
     public SupervisorSnapshot Snapshot()
     {
@@ -41,7 +42,8 @@ public sealed class SupervisorState(TimeProvider time)
                 _lastRecoveredCount,
                 _lastRecoveryError,
                 activeTaskIds,
-                _capacity);
+                _capacity,
+                _projectLoads.ToArray());
         }
     }
 
@@ -135,6 +137,19 @@ public sealed class SupervisorState(TimeProvider time)
     }
 
     /// <summary>
+    /// Records the per-project builder-slot plan from the last scheduling decision. A human sees
+    /// which project holds which share, and a project with fewer active pipelines than its share is
+    /// waiting for the next free slot.
+    /// </summary>
+    public void SetProjectLoads(IReadOnlyList<SupervisorProjectShare> loads)
+    {
+        lock (_gate)
+        {
+            _projectLoads = loads.ToArray();
+        }
+    }
+
+    /// <summary>
     /// Reports that a lease-recovery attempt is in progress. The previous status is restored when
     /// the attempt completes, fails or is cancelled, so recovery never leaves the worker looking
     /// busy after it returned.
@@ -207,7 +222,8 @@ public sealed record SupervisorSnapshot(
     int? LastRecoveredCount = null,
     string? LastRecoveryError = null,
     IReadOnlyList<Guid>? ActiveTaskIds = null,
-    int Capacity = 1)
+    int Capacity = 1,
+    IReadOnlyList<SupervisorProjectShare>? ProjectLoads = null)
 {
     /// <summary>
     /// Every in-flight task. A snapshot built by older test code with only
@@ -218,4 +234,22 @@ public sealed record SupervisorSnapshot(
 
     /// <summary>The number of pipelines currently in flight.</summary>
     public int ActiveCount => ActiveTasks.Count;
+
+    /// <summary>
+    /// The builder-share plan from the last scheduling decision. Empty for a snapshot built
+    /// without pool evidence; an eligible project here with <c>Active &lt; Slots</c> (including a
+    /// zero-slot project behind the capacity) is waiting for a slot, an eligible project with
+    /// <c>Active &gt; Slots</c> is over share and starts nothing new, and an ineligible project
+    /// with an <c>Active</c> run shows a slot that is still draining.
+    /// </summary>
+    public IReadOnlyList<SupervisorProjectShare> Loads => ProjectLoads ?? [];
+
+    /// <summary>
+    /// Projects that want a builder pipeline they do not hold yet, including a ready project that
+    /// received zero slots because there are more ready projects than free slots.
+    /// </summary>
+    public IReadOnlyList<Guid> WaitingProjects => Loads
+        .Where(load => load.Waiting)
+        .Select(load => load.ProjectId)
+        .ToArray();
 }

@@ -1,0 +1,758 @@
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Runs;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace AgentAtrium.Tests.Supervisor;
+
+/// <summary>
+/// Cross-project fairness for the bounded supervisor pool. The pool must never let one project
+/// occupy every builder slot while another project with claimable work waits, a lone project may
+/// use all spare slots, and a capacity change or a pause/stop reallocates the freed share without
+/// interrupting runs already in flight. The reviewer lane is independent of the builder slots.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    private const string WorkerId = "fair-share-worker";
+    private static readonly DateTimeOffset Now = new(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(10);
+
+    [Fact]
+    public async Task TwoProjectsWithReadyWork_CapacityTwo_ClaimOneEach()
+    {
+        // Two agents on the older project: the pre-fix pool started both pipelines against the
+        // oldest project, so it could claim two alpha tasks and leave beta with none. One agent
+        // per project would let the old pool pass this test by accident.
+        var alpha = await SeedProjectAsync(
+            "alpha",
+            readyCount: 3,
+            createdAt: Now.AddMinutes(-2),
+            agentCount: 2);
+        var beta = await SeedProjectAsync("beta", readyCount: 3, createdAt: Now.AddMinutes(-1));
+
+        var (worker, state, executor, _) = CreatePool(capacity: 2);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+
+        // The regression: the first project used to take both pipelines and the second project
+        // never received a claim, so it looked like it had no active runs.
+        Assert.Equal(2, executor.MaxConcurrent);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.Equal(2, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+
+        var snapshot = state.Snapshot();
+        Assert.Equal(2, snapshot.Loads.Count);
+        Assert.All(snapshot.Loads, load => Assert.Equal(1, load.Slots));
+        Assert.All(snapshot.Loads, load => Assert.Equal(1, load.Active));
+        Assert.Empty(snapshot.WaitingProjects);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task TwoProjectsWithReadyWork_CapacityThree_BothProgress()
+    {
+        var alpha = await SeedProjectAsync("alpha", readyCount: 3, createdAt: Now.AddMinutes(-2), agentCount: 2);
+        var beta = await SeedProjectAsync("beta", readyCount: 3, createdAt: Now.AddMinutes(-1));
+
+        var (worker, state, executor, _) = CreatePool(capacity: 3);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+        Assert.Equal(3, executor.MaxConcurrent);
+
+        // The spare third slot goes to the older project, but the newer one still progresses.
+        Assert.Equal(2, executor.Claims.Count(claim => claim.ProjectId == alpha.Project.Id));
+        Assert.Equal(1, executor.Claims.Count(claim => claim.ProjectId == beta.Project.Id));
+
+        var snapshot = state.Snapshot();
+        Assert.Equal(
+            2,
+            snapshot.Loads.Single(load => load.ProjectId == alpha.Project.Id).Slots);
+        Assert.Equal(
+            1,
+            snapshot.Loads.Single(load => load.ProjectId == beta.Project.Id).Slots);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task ASingleProject_UsesEverySpareSlot()
+    {
+        var alpha = await SeedProjectAsync("alpha", readyCount: 3, createdAt: Now.AddMinutes(-2), agentCount: 3);
+
+        var (worker, state, executor, _) = CreatePool(capacity: 3);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Equal(3, executor.MaxConcurrent);
+        Assert.All(executor.Claims, claim => Assert.Equal(alpha.Project.Id, claim.ProjectId));
+        Assert.Equal(3, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+
+        var snapshot = state.Snapshot();
+        var load = Assert.Single(snapshot.Loads);
+        Assert.Equal(3, load.Slots);
+        Assert.Equal(3, load.Active);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PauseOrStop_ReleasesTheShareToTheOtherProject(bool stop)
+    {
+        var alpha = await SeedProjectAsync("alpha", readyCount: 3, createdAt: Now.AddMinutes(-2), agentCount: 2);
+        var beta = await SeedProjectAsync("beta", readyCount: 1, createdAt: Now.AddMinutes(-1));
+
+        var (worker, state, executor, _) = CreatePool(capacity: 2);
+        var pool = worker.RunPoolOnceAsync();
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+
+        var loops = new ProjectLoopStore(Database.CreateFactory(), new ManualTimeProvider(Now));
+        var change = stop
+            ? await loops.StopAsync(beta.Project.Id, ProjectLoopActors.Human, "fair-share test stop.", Now)
+            : await loops.PauseAsync(beta.Project.Id, ProjectLoopActors.Human, Now);
+        Assert.True(change.Succeeded, change.Outcome.ToString());
+
+        // Releasing one pipeline frees a builder slot. The paused/stopped project must not receive
+        // it; the ready project takes the released share and runs a second task.
+        Assert.True(executor.ReleaseProject(alpha.Project.Id));
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Equal(2, executor.Claims.Count(claim => claim.ProjectId == alpha.Project.Id));
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.Equal(2, executor.MaxConcurrent);
+
+        // While beta's pipeline is still draining it keeps one slot reserved: the status reports
+        // it as ineligible rather than silently hiding the slot, and alpha may only use the
+        // remaining one.
+        var draining = state.Snapshot();
+        var betaLoad = draining.Loads.Single(load => load.ProjectId == beta.Project.Id);
+        Assert.False(betaLoad.Eligible);
+        Assert.Equal(0, betaLoad.Slots);
+        Assert.Equal(1, betaLoad.Active);
+        Assert.False(betaLoad.Waiting);
+        var alphaLoad = draining.Loads.Single(load => load.ProjectId == alpha.Project.Id);
+        Assert.True(alphaLoad.Eligible);
+        Assert.Equal(1, alphaLoad.Slots);
+
+        // When beta's run finally returns, the slot is released to alpha, which now holds the whole
+        // pool width; beta receives no new claim.
+        Assert.True(executor.ReleaseProject(beta.Project.Id));
+        await executor.WaitForStartedAsync(4).WaitAsync(WaitTimeout);
+
+        var released = state.Snapshot();
+        Assert.Single(released.Loads);
+        Assert.Equal(alpha.Project.Id, released.Loads[0].ProjectId);
+        Assert.Equal(2, released.Loads[0].Slots);
+        Assert.Equal(2, released.Loads[0].Active);
+        Assert.Equal(3, executor.Claims.Count(claim => claim.ProjectId == alpha.Project.Id));
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task PausedProjectHoldingARun_DoesNotTakeTheNewerProjectsShare()
+    {
+        // Three projects at capacity 3 start one pipeline each. Gamma is paused while its run is
+        // still in flight; that run keeps one slot reserved. After alpha and beta each finish a
+        // run, the old policy would let alpha (older) take every remaining free slot because it
+        // split the full capacity across the eligible projects only. The ready beta must receive
+        // its own share instead. Two agents on alpha make the starvation observable.
+        var alpha = await SeedProjectAsync("alpha", readyCount: 3, createdAt: Now.AddMinutes(-3), agentCount: 2);
+        var beta = await SeedProjectAsync("beta", readyCount: 3, createdAt: Now.AddMinutes(-2));
+        var gamma = await SeedProjectAsync("gamma", readyCount: 3, createdAt: Now.AddMinutes(-1));
+
+        var (worker, _, executor, _) = CreatePool(capacity: 3);
+        var pool = worker.RunPoolOnceAsync();
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == gamma.Project.Id);
+
+        var loops = new ProjectLoopStore(Database.CreateFactory(), new ManualTimeProvider(Now));
+        var change = await loops.PauseAsync(gamma.Project.Id, ProjectLoopActors.Human, Now);
+        Assert.True(change.Succeeded, change.Outcome.ToString());
+
+        // Alpha's run returns and its freed slot is reallocated. Both policies give it to alpha
+        // (it is below its share); the difference appears after beta's run also returns.
+        Assert.True(executor.ReleaseProject(alpha.Project.Id));
+        await executor.WaitForStartedAsync(4).WaitAsync(WaitTimeout);
+
+        // Beta's run returns. The paused gamma still holds one slot, so the eligible budget is
+        // two: alpha already holds one, and the remaining slot belongs to beta, not to alpha.
+        Assert.True(executor.ReleaseProject(beta.Project.Id));
+        await executor.WaitForStartedAsync(5).WaitAsync(WaitTimeout);
+
+        Assert.Equal(2, executor.Claims.Count(claim => claim.ProjectId == alpha.Project.Id));
+        Assert.Equal(2, executor.Claims.Count(claim => claim.ProjectId == beta.Project.Id));
+        Assert.Single(executor.Claims, claim => claim.ProjectId == gamma.Project.Id);
+        Assert.Equal(3, executor.MaxConcurrent);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task PreExistingMonopoly_WhenOneRunEnds_TheWaitingProjectGetsTheSlot()
+    {
+        // The exact regression: alpha filled both slots while it was the only Running project
+        // (two agents on alpha, so the pre-fix pool could claim both). Beta then becomes Running
+        // with ready work. Alpha's second run is not killed, but when the first one ends the freed
+        // slot must go to beta rather than back to the oldest project.
+        var alpha = await SeedProjectAsync("alpha", readyCount: 3, createdAt: Now.AddMinutes(-2), agentCount: 2);
+        var beta = await SeedProjectAsync("beta", readyCount: 2, createdAt: Now.AddMinutes(-1));
+
+        var loops = new ProjectLoopStore(Database.CreateFactory(), new ManualTimeProvider(Now));
+        var paused = await loops.PauseAsync(beta.Project.Id, ProjectLoopActors.Human, Now);
+        Assert.True(paused.Succeeded, paused.Outcome.ToString());
+
+        var (worker, state, executor, _) = CreatePool(capacity: 2);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.Equal(2, executor.Claims.Count(claim => claim.ProjectId == alpha.Project.Id));
+        Assert.DoesNotContain(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+
+        // Beta starts while alpha still holds every slot. No run is cancelled: the decision is
+        // deferred until a slot frees, then the waiting project receives it.
+        var resumed = await loops.ResumeAsync(beta.Project.Id, ProjectLoopActors.Human, Now);
+        Assert.True(resumed.Succeeded, resumed.Outcome.ToString());
+
+        Assert.True(executor.ReleaseProject(alpha.Project.Id));
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Equal(2, executor.Claims.Count(claim => claim.ProjectId == alpha.Project.Id));
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.Equal(2, executor.MaxConcurrent);
+
+        var snapshot = state.Snapshot();
+        var alphaLoad = snapshot.Loads.Single(load => load.ProjectId == alpha.Project.Id);
+        var betaLoad = snapshot.Loads.Single(load => load.ProjectId == beta.Project.Id);
+        Assert.False(alphaLoad.OverShare);
+        Assert.Equal(1, alphaLoad.Active);
+        Assert.Equal(1, betaLoad.Active);
+        Assert.False(betaLoad.Waiting);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task CapacityIncrease_StartsTheWaitingProject_WithoutInterruptingTheActiveRun()
+    {
+        var alpha = await SeedProjectAsync("alpha", readyCount: 2, createdAt: Now.AddMinutes(-2));
+        var beta = await SeedProjectAsync("beta", readyCount: 2, createdAt: Now.AddMinutes(-1));
+
+        var time = new ManualTimeProvider(Now);
+        var capacity = new FixedSupervisorCapacity(1);
+        var (worker, state, executor, _) = CreatePool(
+            capacity: 1,
+            time: time,
+            capacitySource: capacity);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
+        Assert.Single(executor.Claims);
+        Assert.Equal(alpha.Project.Id, executor.Claims[0].ProjectId);
+        Assert.DoesNotContain(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.False(pool.IsCompleted);
+
+        // A durable capacity change (a hire raises the roster) is visible on the next scheduling
+        // decision while the alpha run is still in flight. The run is not cancelled or restarted.
+        capacity.Capacity = 2;
+        await time.WaitForTimersAsync(1).WaitAsync(WaitTimeout);
+        time.Advance(SupervisorWorker.CapacityRefreshInterval);
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+
+        Assert.Equal(2, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.Equal(2, executor.MaxConcurrent);
+        Assert.False(pool.IsCompleted);
+        Assert.Equal(2, state.Snapshot().Capacity);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task CapacityIncrease_WithThreeProjects_GivesTheNewSlotToTheWaitingProject()
+    {
+        // Capacity 2 with three ready projects: alpha and beta hold the slots and gamma waits. The
+        // new third slot must go to gamma, the project that received no slot, not to the oldest
+        // project that already holds one. Neither active run is cancelled or restarted.
+        var alpha = await SeedProjectAsync("alpha", readyCount: 2, createdAt: Now.AddMinutes(-3), agentCount: 2);
+        var beta = await SeedProjectAsync("beta", readyCount: 2, createdAt: Now.AddMinutes(-2));
+        var gamma = await SeedProjectAsync("gamma", readyCount: 2, createdAt: Now.AddMinutes(-1));
+
+        var time = new ManualTimeProvider(Now);
+        var capacity = new FixedSupervisorCapacity(2);
+        var (worker, state, executor, _) = CreatePool(
+            capacity: 2,
+            time: time,
+            capacitySource: capacity);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.DoesNotContain(executor.Claims, claim => claim.ProjectId == gamma.Project.Id);
+        Assert.Contains(gamma.Project.Id, state.Snapshot().WaitingProjects);
+        Assert.False(pool.IsCompleted);
+
+        // The durable capacity change is visible on the next scheduling decision while alpha and
+        // beta are still in flight.
+        capacity.Capacity = 3;
+        await time.WaitForTimersAsync(1).WaitAsync(WaitTimeout);
+        time.Advance(SupervisorWorker.CapacityRefreshInterval);
+
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Equal(3, executor.MaxConcurrent);
+        Assert.Equal(3, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == gamma.Project.Id);
+        Assert.Equal(3, state.Snapshot().Capacity);
+        Assert.False(pool.IsCompleted);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task DurableRosterHire_StartsTheWaitingProject_WhileTheActiveRunKeepsGoing()
+    {
+        // alpha holds the only agent, so the real RosterSupervisorCapacity is 1 and beta waits
+        // behind alpha even though its ready work is claimable once it has an agent. Inserting a
+        // real AgentInstance (the row the hire flow persists) raises the roster to 2 on the next
+        // scheduling decision, so beta starts while alpha's run is still in flight. This exercises
+        // the durable roster path rather than mutating the in-memory capacity double.
+        var alpha = await SeedProjectAsync("alpha", readyCount: 2, createdAt: Now.AddMinutes(-2));
+        var beta = await SeedProjectAsync(
+            "beta",
+            readyCount: 2,
+            createdAt: Now.AddMinutes(-1),
+            agentCount: 0);
+
+        var time = new ManualTimeProvider(Now);
+        var (worker, state, executor, _) = CreatePool(
+            capacity: 1,
+            time: time,
+            capacitySource: new RosterSupervisorCapacity(Database.CreateFactory()));
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
+        Assert.Single(executor.Claims);
+        Assert.Equal(alpha.Project.Id, executor.Claims[0].ProjectId);
+        Assert.DoesNotContain(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.False(pool.IsCompleted);
+        Assert.Equal(1, state.Snapshot().Capacity);
+
+        // Persist the hire while alpha's run is still going.
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Agents.Add(new AgentInstance
+            {
+                ProjectId = beta.Project.Id,
+                RoleId = beta.Role.Id,
+                DisplayName = "beta builder",
+                Initials = "B",
+                Color = "#ffffff",
+                DeskIndex = 0
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await time.WaitForTimersAsync(1).WaitAsync(WaitTimeout);
+        time.Advance(SupervisorWorker.CapacityRefreshInterval);
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+
+        Assert.Equal(2, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.Equal(2, executor.MaxConcurrent);
+        Assert.Equal(2, state.Snapshot().Capacity);
+        Assert.False(pool.IsCompleted);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task ReviewLane_StillRunsWhileBuildersFromBothProjectsOccupyThePool()
+    {
+        var alpha = await SeedProjectAsync("alpha", readyCount: 1, createdAt: Now.AddMinutes(-3));
+        var beta = await SeedProjectAsync("beta", readyCount: 1, createdAt: Now.AddMinutes(-2));
+        var gamma = await SeedProjectAsync("gamma", readyCount: 0, createdAt: Now.AddMinutes(-1));
+        await AddReviewTaskAsync(gamma);
+
+        var review = new BlockingReviewGate();
+        var (worker, _, executor, _) = CreatePool(capacity: 2, reviewGate: review);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        await review.Started.WaitAsync(WaitTimeout);
+
+        // Both builder slots stay occupied by the two projects while the reserved reviewer lane
+        // advances the third project's review: a review is never blocked behind builders from
+        // another project.
+        Assert.Equal(2, executor.MaxConcurrent);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.Equal(1, review.Calls);
+
+        executor.ReleaseAll();
+        review.Complete();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task MoreProjectsThanSlots_TheWaitingProjectGetsTheNextFreedSlot()
+    {
+        // Capacity 2 with three ready projects: alpha and beta receive the first slots and gamma
+        // waits. When alpha's run ends, the scheduling decision rotates, so gamma (the newest
+        // project) receives the freed slot instead of alpha taking it straight back.
+        var alpha = await SeedProjectAsync("alpha", readyCount: 2, createdAt: Now.AddMinutes(-3), agentCount: 2);
+        var beta = await SeedProjectAsync("beta", readyCount: 2, createdAt: Now.AddMinutes(-2));
+        var gamma = await SeedProjectAsync("gamma", readyCount: 2, createdAt: Now.AddMinutes(-1));
+
+        var (worker, state, executor, _) = CreatePool(capacity: 2);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.DoesNotContain(executor.Claims, claim => claim.ProjectId == gamma.Project.Id);
+
+        var beforeRelease = state.Snapshot();
+        var waiting = beforeRelease.Loads.Single(load => load.ProjectId == gamma.Project.Id);
+        Assert.True(waiting.Waiting);
+        Assert.Equal(0, waiting.Slots);
+
+        Assert.True(executor.ReleaseProject(alpha.Project.Id));
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Single(executor.Claims, claim => claim.ProjectId == gamma.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Equal(2, executor.MaxConcurrent);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task MiddleProjectFinishesFirst_TheNewestWaitingProjectGetsTheSlot()
+    {
+        // Capacity 2 with three ready projects: alpha and beta start and gamma waits. Beta is the
+        // middle project, so when its run ends the rotation must serve gamma (the project that
+        // waited), not hand the freed slot straight back to beta because it is older than gamma.
+        var alpha = await SeedProjectAsync("alpha", readyCount: 2, createdAt: Now.AddMinutes(-3), agentCount: 2);
+        var beta = await SeedProjectAsync("beta", readyCount: 2, createdAt: Now.AddMinutes(-2), agentCount: 2);
+        var gamma = await SeedProjectAsync("gamma", readyCount: 2, createdAt: Now.AddMinutes(-1));
+
+        var (worker, state, executor, _) = CreatePool(capacity: 2);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.DoesNotContain(executor.Claims, claim => claim.ProjectId == gamma.Project.Id);
+
+        Assert.True(executor.ReleaseProject(beta.Project.Id));
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Single(executor.Claims, claim => claim.ProjectId == gamma.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.Equal(2, executor.MaxConcurrent);
+
+        var snapshot = state.Snapshot();
+        var betaLoad = snapshot.Loads.Single(load => load.ProjectId == beta.Project.Id);
+        var gammaLoad = snapshot.Loads.Single(load => load.ProjectId == gamma.Project.Id);
+        Assert.Equal(0, betaLoad.Slots);
+        Assert.True(betaLoad.Waiting);
+        Assert.Equal(1, gammaLoad.Slots);
+        Assert.Equal(1, gammaLoad.Active);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task FourProjects_CapacityTwo_EveryProjectGetsItsTurnAcrossCompletions()
+    {
+        // The sustained fairness regression: four ready projects, two slots, and one completion per
+        // scheduling decision. A cursor that stays at the head of a two-project window re-serves the
+        // same two projects while the others stay at zero (the old policy produced 6/1/6/0 over 120
+        // completions). Every ready project must receive its own turn, and no project may renew its
+        // slot more than one extra time.
+        var alpha = await SeedProjectAsync("alpha", readyCount: 6, createdAt: Now.AddMinutes(-4));
+        var beta = await SeedProjectAsync("beta", readyCount: 6, createdAt: Now.AddMinutes(-3));
+        var gamma = await SeedProjectAsync("gamma", readyCount: 6, createdAt: Now.AddMinutes(-2));
+        var delta = await SeedProjectAsync("delta", readyCount: 6, createdAt: Now.AddMinutes(-1));
+        var projects = new[] { alpha, beta, gamma, delta };
+
+        var (worker, state, executor, _) = CreatePool(capacity: 2);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.Equal(2, executor.MaxConcurrent);
+
+        // Two projects hold the slots and the other two are visibly waiting. The plan is published
+        // with in-flight counts after the fill, so the zero-slot projects stay marked waiting in
+        // both publications.
+        var waiting = state.Snapshot().WaitingProjects;
+        Assert.Contains(gamma.Project.Id, waiting);
+        Assert.Contains(delta.Project.Id, waiting);
+
+        // One completion per decision, oldest pipeline first. The freed slot must rotate through the
+        // waiting projects instead of going back to the two that already ran.
+        const int completions = 16;
+        for (var step = 1; step <= completions; step++)
+        {
+            executor.ReleaseNext();
+            await executor.WaitForStartedAsync(2 + step).WaitAsync(WaitTimeout);
+        }
+
+        var claims = executor.Claims;
+        Assert.Equal(2 + completions, claims.Count);
+        Assert.Equal(2, executor.MaxConcurrent);
+
+        var counts = projects
+            .Select(project => claims.Count(claim => claim.ProjectId == project.Project.Id))
+            .ToArray();
+
+        Assert.All(
+            counts,
+            count => Assert.True(count > 0, "Every ready project must receive a builder slot."));
+        Assert.InRange(counts.Max() - counts.Min(), 0, 1);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    private (SupervisorWorker Worker, SupervisorState State, GatedRunExecutor Executor, SupervisorRunCoordinator Coordinator)
+        CreatePool(
+            int capacity,
+            TimeProvider? time = null,
+            ISupervisorCapacity? capacitySource = null,
+            IReviewGate? reviewGate = null)
+    {
+        var clock = time ?? new ManualTimeProvider(Now);
+        var state = new SupervisorState(clock);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var supervisorOptions = Options.Create(options);
+        var factory = Database.CreateFactory();
+        var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, clock);
+        var executor = new GatedRunExecutor();
+        var coordinator = new SupervisorRunCoordinator(state);
+        var events = new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
+        var loop = new SupervisorLoop(
+            factory,
+            new ProjectLoopStore(factory, clock),
+            queue,
+            new QueueWorkSource(queue, supervisorOptions),
+            executor,
+            // Finish builder tasks and free their agent, like the real lifecycle does. The plain
+            // recording double leaves the task Running and the agent reserved, so the real queue
+            // would never grant a project a second concurrent slot in these tests.
+            new CompletingRunLifecycle(factory),
+            reviewGate ?? new RecordingReviewGate(),
+            state,
+            supervisorOptions,
+            clock,
+            NullLogger<SupervisorLoop>.Instance,
+            coordinator);
+        var worker = new SupervisorWorker(
+            loop,
+            new SupervisorRecovery(
+                factory,
+                queue,
+                state,
+                events,
+                clock,
+                NullLogger<SupervisorRecovery>.Instance),
+            new SupervisorKeepAlive(
+                factory,
+                new ProjectLoopStore(factory, clock),
+                clock,
+                NullLogger<SupervisorKeepAlive>.Instance),
+            state,
+            new SupervisorSignal(clock),
+            events,
+            factory,
+            new AgentStateReconciler(factory, clock, NullLogger<AgentStateReconciler>.Instance),
+            supervisorOptions,
+            clock,
+            NullLogger<SupervisorWorker>.Instance,
+            capacitySource ?? new FixedSupervisorCapacity(capacity));
+
+        return (worker, state, executor, coordinator);
+    }
+
+    /// <summary>
+    /// Minimal terminal lifecycle for pool tests: marks the claimed task Done and frees the agent
+    /// the queue reserved. Without that write the next claim for the same role would see the agent
+    /// as busy and the pool would be unable to exercise a second concurrent slot.
+    /// </summary>
+    private sealed class CompletingRunLifecycle(IDbContextFactory<AtriumDbContext> factory) : IRunLifecycle
+    {
+        public async Task<RunLifecycleResult> ApplyAsync(
+            RunOutcome outcome,
+            TaskClaim claim,
+            CancellationToken cancellationToken = default)
+        {
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+            var task = await db.TaskItems.SingleAsync(
+                candidate => candidate.Id == claim.TaskId,
+                cancellationToken);
+            task.Status = WorkItemStatus.Done;
+            task.ClaimedAgentId = null;
+            task.LeaseOwner = null;
+            task.LeaseUntil = null;
+
+            if (claim.ClaimedAgentId is { } agentId)
+            {
+                var agent = await db.Agents.SingleOrDefaultAsync(
+                    candidate => candidate.Id == agentId,
+                    cancellationToken);
+                if (agent is not null)
+                {
+                    agent.State = AgentState.Idle;
+                    agent.CurrentTask = null;
+                }
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+
+            return new RunLifecycleResult
+            {
+                Action = RunLifecycleAction.Completed,
+                FromStatus = WorkItemStatus.Running,
+                ToStatus = WorkItemStatus.Done
+            };
+        }
+    }
+
+    private async Task<SeededProject> SeedProjectAsync(
+        string name,
+        int readyCount,
+        DateTimeOffset createdAt,
+        int agentCount = 1)
+    {
+        await using var db = Database.CreateDbContext();
+        var project = new Project
+        {
+            Name = $"{name}-{Guid.NewGuid():N}",
+            RepoPath = $"/tmp/{name}",
+            DefaultBranch = "dev",
+            CreatedAt = createdAt
+        };
+        var role = new Role
+        {
+            Name = $"{name}-builder",
+            AgentName = $"{name}-agent",
+            SystemPrompt = "test",
+            PermissionsJson = "{}"
+        };
+
+        db.AddRange(project, role);
+
+        AgentInstance? agent = null;
+        for (var index = 0; index < agentCount; index++)
+        {
+            var created = new AgentInstance
+            {
+                Project = project,
+                Role = role,
+                DisplayName = index == 0 ? $"{name} builder" : $"{name} builder {index + 1}",
+                Initials = name[..1].ToUpperInvariant(),
+                Color = "#ffffff",
+                DeskIndex = index
+            };
+            db.Agents.Add(created);
+            agent ??= created;
+        }
+
+        for (var index = 0; index < readyCount; index++)
+        {
+            db.TaskItems.Add(new TaskItem
+            {
+                Project = project,
+                Role = role,
+                Title = $"{name}-ready-{index}",
+                Description = "fair-share test",
+                AcceptanceCriteria = "fair-share test",
+                Status = WorkItemStatus.Ready,
+                Attempts = 0,
+                MaxAttempts = 3,
+                AvailableAt = Now.AddMinutes(-5),
+                CreatedAt = Now.AddMinutes(-5).AddSeconds(index)
+            });
+        }
+
+        db.ProjectLoops.Add(new ProjectLoop
+        {
+            ProjectId = project.Id,
+            Status = LoopStatus.Running,
+            StartedAt = Now.AddHours(-1),
+            DeadlineAt = Now.AddHours(1),
+            UpdatedAt = Now.AddMinutes(-1),
+            UpdatedBy = ProjectLoopActors.Human
+        });
+
+        await db.SaveChangesAsync();
+        return new SeededProject(project, role, agent);
+    }
+
+    private async Task AddReviewTaskAsync(SeededProject project)
+    {
+        await using var db = Database.CreateDbContext();
+        var task = new TaskItem
+        {
+            ProjectId = project.Project.Id,
+            RoleId = project.Role.Id,
+            Title = "fair-share-review",
+            Description = "fair-share review",
+            AcceptanceCriteria = "fair-share review",
+            Status = WorkItemStatus.Review,
+            Attempts = 1,
+            MaxAttempts = 3,
+            AvailableAt = Now.AddMinutes(-5),
+            CreatedAt = Now.AddMinutes(-5)
+        };
+        db.TaskItems.Add(task);
+        await db.SaveChangesAsync();
+
+        db.Runs.Add(new Run
+        {
+            TaskId = task.Id,
+            AgentInstanceId = project.Agent!.Id,
+            Status = RunStatus.Succeeded,
+            Attempt = 1,
+            StartedAt = Now.AddMinutes(-10),
+            EndedAt = Now.AddMinutes(-9)
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private sealed record SeededProject(Project Project, Role Role, AgentInstance? Agent);
+}

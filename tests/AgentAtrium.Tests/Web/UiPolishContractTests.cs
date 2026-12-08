@@ -25,8 +25,8 @@ public sealed class UiPolishContractTests
         }
 
         Assert.Contains("rounded-2xl", doc);
-        Assert.Contains("1600x900", doc);
-        Assert.Contains("12-14", doc);
+        Assert.Contains("1440x810", doc);
+        Assert.Contains("12–13", doc);
         Assert.Contains("ORIGINAL", doc, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -147,7 +147,7 @@ public sealed class UiPolishContractTests
     }
 
     [Fact]
-    public void PixelCanvas_KeepsThe1600x900GridAndDropsTheDecorativeClutter()
+    public void PixelCanvas_KeepsThe1440x810GridAndDropsTheDecorativeClutter()
     {
         var canvas = ReadRepoFile("web/src/office-pixel.ts");
         var geometry = ReadRepoFile("web/src/office-geometry.ts");

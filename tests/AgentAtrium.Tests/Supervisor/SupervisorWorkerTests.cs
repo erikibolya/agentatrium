@@ -457,6 +457,46 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(Now, agent.StateChangedAt);
     }
 
+    [Fact]
+    public async Task RunPoolOnceAsync_DuringADeploymentDrain_ReportsDrainingWithoutWritesOrClaims()
+    {
+        // The pool path used to bypass the maintenance gate: it reconciled agent state, restarted
+        // a queue-empty stopped loop and projected "idle" while a deploy was already draining.
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Stopped,
+            taskStatus: WorkItemStatus.Ready);
+        await SetAgentErrorAsync(graph.Agent.Id, "A blocked task");
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var source = new RecordingWorkSource { Next = ClaimedWork(graph) };
+        var executor = new RecordingRunExecutor();
+        var gate = new MaintenanceGate();
+        gate.BlockClaims();
+        var worker = CreateWorker(
+            state,
+            time,
+            source,
+            executor: executor,
+            maintenanceGate: gate);
+
+        await worker.RunPoolOnceAsync();
+
+        Assert.Equal("draining", state.Snapshot().Status);
+        Assert.Equal(0, source.Calls);
+        Assert.Empty(executor.Claims);
+
+        // Reconciliation writes are skipped: the stale Error and its task are untouched.
+        var agent = await ReadAgentAsync(graph.Agent.Id);
+        Assert.Equal(AgentState.Error, agent.State);
+        Assert.Equal("A blocked task", agent.CurrentTask);
+
+        // Keep-alive does not override the deploy pause: the stopped loop stays stopped.
+        await using var db = Database.CreateDbContext();
+        var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, loop.Status);
+        Assert.Null(loop.StopReason);
+    }
+
     private async Task SetAgentErrorAsync(Guid agentId, string currentTask)
     {
         await using var db = Database.CreateDbContext();
@@ -483,7 +523,8 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
         RecordingRunLifecycle? lifecycle = null,
         ITaskQueue? queue = null,
         SupervisorOptions? options = null,
-        int capacity = 1)
+        int capacity = 1,
+        MaintenanceGate? maintenanceGate = null)
     {
         var factory = Database.CreateFactory();
         // Existing burst tests assert the sequential one-shot behaviour; concurrency is covered
@@ -525,7 +566,8 @@ public sealed class SupervisorWorkerTests(PostgresFixture fixture) : DatabaseTes
             supervisorOptions,
             time,
             NullLogger<SupervisorWorker>.Instance,
-            new FixedSupervisorCapacity(capacity));
+            new FixedSupervisorCapacity(capacity),
+            maintenanceGate);
     }
 
     private static WorkItem ClaimedWork(TaskGraph graph) =>
