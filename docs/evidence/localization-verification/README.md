@@ -6,15 +6,29 @@ English copy in three places: the settings lifecycle load failure, the run detai
 notice and the reviewer error fallbacks. This pass fixes those, audits the remaining service-origin
 strings one by one, and adds a rendering test for each fixed surface.
 
+A second review approved the product behaviour and found two evidence-reporting defects, fixed in
+the last commit: the identifiers section listed `project-switcher` among the board's captured hooks
+even though the evidence database has one active project (the hook is conditional and absent from
+the capture), and `html/board-cs-headers.txt` committed a live `.AspNetCore.Antiforgery.*` cookie
+value. The claim is corrected below and the captures now store `CfDJ8REDACTED`; a suite test fails
+if a future capture is committed unredacted.
+
 The app was served against an isolated PostgreSQL database in the local `agentatrium-db` container,
 driven through the real Chrome automation relay, and the rendered pages, cookies and prompts were
-captured as evidence.
+captured as evidence. This revision re-checked the live instance over HTTP: `/?lang=cs` answered
+`302` with `atrium-lang=cs`, the CS board rendered `<html lang="cs">` with the Czech navigation and
+no `project-switcher` hook (one active project), `/office`, `/runs` and `/settings` rendered
+`<html lang="cs">`, `/api/loop/{id}` still returned the English `projectId`/`reviewMode`/`status`
+contract with `Designer`/`Orchestrator`/`Programmer`/`QA`/`Reviewer` role identifiers, and the
+seeded English titles (`Plan the supervisor loop`, `Design the office view`, …) were unchanged.
 
 ## Environment and starting point
 
 - Worktree: `D:\dev\AgentAtrium\.atrium\worktrees\a354fc2aeca54d11b53a45b18319509e`
-- Branch: `atrium/a354fc2aeca54d11b53a45b18319509e`, three commits on top of `origin/dev`
-  (`e279560` localization, `d2ff5d8` switch + service copy, `494b622` first verification pass).
+- Branch: `atrium/a354fc2aeca54d11b53a45b18319509e`, five commits on top of `origin/dev`
+  (`e279560` localization, `d2ff5d8` switch + service copy, `494b622` first verification pass,
+  `0d744d0` remaining Czech settings and review warnings, and the evidence-hygiene commit
+  "redact committed captures and correct the verification report").
 - Runtime: .NET SDK 10.0.403, PostgreSQL 17 in `agentatrium-db` on port 5433. The verification used
   a fresh database so the demo seed and the captured runs are reproducible:
 
@@ -52,6 +66,8 @@ captured as evidence.
 | `ProjectLifecycleDialog.razor:859` hardcoded `(archived — will be restored)` in the replacement picker | `UiText.Lifecycle.ReplacementArchivedSuffix` |
 | `ProjectSettings.razor` hardcoded `· online` / `· offline` | `UiText.Settings.Online` / `OfflineSuffix` |
 | `TaskIntakeService.cs:164` appended the English heading `Attachments (relative to the repository):` to a Czech goal description | `UiText.Messages.IntakeAttachmentHeading` (`Přílohy (vzhledem k repozitáři):`) |
+| Second review: `html/board-cs-headers.txt` committed a live `.AspNetCore.Antiforgery.*` cookie value | The cookie value and the Blazor component-state tokens are `CfDJ8REDACTED` in every capture; `LocalizationEvidenceTests.CommittedCaptures_CarryNoAntiforgeryTokenOrCookieValue` fails otherwise |
+| Second review: the identifiers section listed `project-switcher` among the captured board hooks, but the evidence database has one active project | The section now documents `project-switcher` as conditional (absent from the capture, asserted by `ProjectSwitcherTests`) and points `settings-error` at its rendering test; `LocalizationEvidenceTests.CapturedDocuments_MatchTheirTestIdLists` pins each `*-testids.txt` to its captured document |
 
 The catalog-audit sweep (`scan_english.py`, below) now reports no hardcoded English sentence left in
 a Razor page or in a Web service result message that the UI renders.
@@ -207,9 +223,19 @@ which drives `OpenDeleteAsync` against a directory whose archived half throws an
 
 - `data-testid` names in Czech HTML stay English: 66 hooks on the board, 53 on the office, 33 on the
   settings page, 24 on the run detail and 17 on the run history (see `html/*-testids.txt`), including
-  `language-switcher`, `language-en`, `language-cs`, `nav-board`, `project-switcher`,
-  `board-tab-active`, `task-row`, `task-stop-reason`, `settings-project-name`,
-  `settings-error`, `review-evidence-notice`, `review-summary`, `review-error`.
+  `language-switcher`, `language-en`, `language-cs`, `nav-board`, `board-tab-active`, `task-row`,
+  `task-stop-reason`, `settings-project-name`, `review-evidence-notice`, `review-summary` and
+  `review-error`. Two hooks are conditional and therefore absent from these captures: the header's
+  `project-switcher` renders only when the directory has more than one active project (the evidence
+  database has one, so `board-cs.html` and `board-cs-testids.txt` contain no such hook), and
+  `settings-error` renders only after a failed lifecycle load. Both names stay English and are
+  covered by `ProjectSwitcherTests.ProjectSwitcher_RendersPersistedProjectsAndNavigatesWithTheQuery`
+  (and its Czech twin) and
+  `ProjectSettingsServiceTests.SettingsPage_CzechCulture_RendersTheLifecycleLoadFailureInCzech`;
+  the latter asserts the `settings-error` hook on the rendered Czech page.
+- The capture-to-list contract is enforced: `LocalizationEvidenceTests.CapturedDocuments_MatchTheirTestIdLists`
+  re-derives every `data-testid` from each captured document and requires an identical
+  `*-testids.txt`, so the counts above cannot drift from the committed HTML.
 - API and JSON field names are untouched: `/api/health` still returns `status` and `service`;
   `/api/loop/{projectId}` still returns `projectId`, `projectName`, `reviewMode`, `status`,
   `stopReason`, `stopDetail`, `startedAt`, `deadlineAt`, `updatedAt`, `updatedBy` with the values
@@ -295,6 +321,9 @@ verbatim above, trimmed only where marked with `...`.
 | Budget-stop body is catalog copy in Czech | `RunPageRenderingTests.RunDetail_WithABudgetExhaustedFailure_ExplainsTheStop` |
 | Czech delete dialog replacement option | `ProjectLifecycleDialogTests.DeleteDialog_CzechCulture_RendersCzechCopyAndLocalizedMismatch` |
 | Czech intake writes the Czech attachment heading | `TaskIntakeServiceTests.CreateAsync_InCzech_WritesTheCzechAttachmentHeading` |
+| Committed captures are redacted | `LocalizationEvidenceTests.CommittedCaptures_CarryNoAntiforgeryTokenOrCookieValue` |
+| Captured hook lists match the captured documents | `LocalizationEvidenceTests.CapturedDocuments_MatchTheirTestIdLists` |
+| The Czech captures keep the English automation hooks | `LocalizationEvidenceTests.CapturedDocuments_KeepTheEnglishAutomationHooks` |
 | Board, settings, runs, office, switcher, prompts, intake (previous pass) | `LocalizationRenderingTests.*`, `ProjectSettingsServiceTests.SettingsPage_RendersCzechChromeAndKeepsTheTestIds`, `PixelOfficeViewRenderingTests.RosterAndMeetingLegend_FollowTheUiCulture`, `TaskIntakeServiceTests.CreateAsync_InCzech_PersistsTheCzechGoalAcceptanceCriteria`, `OrchestratorPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective`, `TaskPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective`, `ReviewPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective`, `TaskCardViewRenderingTests.BlockedTask_CzechCulture_RendersTheCatalogSummaryAndKeepsTheDiagnostic` |
 
 `docs/TESTING.md` has the matching rows.
@@ -321,9 +350,42 @@ Testovací běh byl úspěšný. Celkový počet testů: 3, Úspěšné: 3
 ```
 
 ```
-$ dotnet test AgentAtrium.slnx --no-build --blame-hang --blame-hang-timeout 6m
-Úspěšné!    - Neúspěšné:     0, Úspěšné:  1545, Přeskočeno:     0, Celkem:  1545, Doba trvání: 4 m 45 s
+$ dotnet test AgentAtrium.slnx --no-build --blame-hang --blame-hang-timeout 8m
+Úspěšné!    - Neúspěšné:     0, Úspěšné:  1548, Přeskočeno:     0, Celkem:  1548, Doba trvání: 5 m 34 s
 ```
+
+The count grew from 1545 by the three evidence tests added in the last commit:
+
+```
+$ dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~LocalizationEvidenceTests"
+Úspěšné!    - Neúspěšné:     0, Úspěšné:     3, Přeskočeno:     0, Celkem:     3
+```
+
+The redaction fence was proved against a probe capture before it was deleted: a temporary
+`zz-redaction-probe.txt` carrying
+`Set-Cookie: .AspNetCore.Antiforgery.abc=CfDJ8Foakesecretvalue123` made
+`CommittedCaptures_CarryNoAntiforgeryTokenOrCookieValue` fail and name both the token and the header
+line; the probe file is not committed.
+
+The live re-check used the persisted evidence database on the same instance:
+
+```
+$ curl -s -D recheck-cs-headers.txt -c jar -o /dev/null 'http://127.0.0.1:5052/?lang=cs'
+HTTP/1.1 302 Found
+Set-Cookie: atrium-lang=cs; max-age=31536000; path=/; samesite=lax
+$ curl -s -b jar http://127.0.0.1:5052/ | grep -o '<html lang="[a-z]*"'
+<html lang="cs"
+$ curl -s -b jar http://127.0.0.1:5052/ | grep -c 'data-testid="project-switcher"'
+0
+$ curl -s -b jar 'http://127.0.0.1:5052/api/loop/88d053b9-4199-4f18-a4d7-8248dc9c8b78'
+{"projectId":"88d053b9-…","projectName":"AgentAtrium","reviewMode":"Human","status":"Stopped",
+ "stopReason":"RepeatedFailure","stopDetail":"The last 3 terminal runs for the project all failed.", …,
+ "roles":[{"role":"Designer",…},{"role":"Orchestrator",…},{"role":"Programmer",…},{"role":"QA",…},
+ {"role":"Reviewer",…}]}
+```
+
+The board capture and the live instance agree on the missing hook, which is why the identifiers
+section now documents `project-switcher` as conditional.
 
 ## Evidence files
 
@@ -345,3 +407,11 @@ $ dotnet test AgentAtrium.slnx --no-build --blame-hang --blame-hang-timeout 6m
 | `run-builder-prompt-cs.txt` | Live `Runs.PromptText` of a builder run |
 | `prompt-tests-output.txt` | Orchestrator and reviewer prompts printed by their renderers |
 | `html/` | Captured documents, headers, state JSON, API JSON and test-id lists |
+
+Captures are committed redacted. The live `.AspNetCore.Antiforgery.*` cookie value and the
+`Blazor-Server-Component-State` / `descriptor` tokens are replaced with `CfDJ8REDACTED` in
+`html/*.html` and `html/*-headers.txt`; the only cookie value kept is the short `atrium-lang`
+preference the switch proves. `LocalizationEvidenceTests.CommittedCaptures_CarryNoAntiforgeryTokenOrCookieValue`
+fails the suite if a future capture is committed unredacted, and
+`LocalizationEvidenceTests.CapturedDocuments_KeepTheEnglishAutomationHooks` pins the English test ids
+on the Czech captures.

@@ -4,7 +4,7 @@ Date: Tue, 08 Dec 2026 03:32:24 GMT
 Server: Kestrel
 Cache-Control: no-cache, no-store, max-age=0
 Pragma: no-cache
-Set-Cookie: .AspNetCore.Antiforgery.tRsTIiz4G5g=CfDJ8FOisPIPdd9MuEtfdYu_J0jQeypWyYHfRxHO-oWYgDi-ZO_XqvN6SyYb_2t8DTkXGxsDk3NCf34MXX0V_rIVC3v0SEo9VN0uUB-vsbcioFsk-P0rq3EAFbqnExzXXKFhN5mXo_T76_ycXSXg4IHeRN8; path=/; samesite=strict; httponly
+Set-Cookie: .AspNetCore.Antiforgery.tRsTIiz4G5g=CfDJ8REDACTED; path=/; samesite=strict; httponly
 Transfer-Encoding: chunked
 Content-Security-Policy: frame-ancestors 'self'
 blazor-enhanced-nav: allow
