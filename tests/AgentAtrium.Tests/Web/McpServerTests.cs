@@ -146,6 +146,20 @@ public sealed class AtriumMcpAuthTests
         Assert.Throws<InvalidOperationException>(() => AtriumMcpOptions.Validate(options));
     }
 
+    [Theory]
+    [InlineData("/api")]
+    [InlineData("/api/mcp")]
+    [InlineData("/office")]
+    [InlineData("/_blazor")]
+    public void McpPathOverAnAppRoute_IsRejectedAtStartup(string path)
+    {
+        // The guard authenticates the caller before the cookie gate, so an MCP path that shadowed
+        // an app route would let a machine credential replace the browser cookie there.
+        var options = new AtriumMcpOptions { Path = path, Token = new string('a', 32) };
+
+        Assert.Throws<InvalidOperationException>(() => AtriumMcpOptions.Validate(options));
+    }
+
     [Fact]
     public void NoToken_RefusesTheLoopbackFallbackForForwardedRequests()
     {

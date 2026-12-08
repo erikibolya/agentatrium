@@ -82,11 +82,7 @@ public static class AtriumMcpServiceCollectionExtensions
         var options = endpoints.ServiceProvider.GetRequiredService<IOptions<AtriumMcpOptions>>().Value;
         if (options.Enabled)
         {
-            // The transport has its own bearer-token/loopback guard (UseAtriumMcpAuthentication),
-            // which runs before the cookie gate. The endpoint itself is anonymous so the global
-            // cookie fallback policy does not challenge an already-authorised machine caller; a
-            // caller without the token never reaches here.
-            endpoints.MapMcp(options.NormalizedPath).AllowAnonymous();
+            endpoints.MapMcp(options.NormalizedPath);
         }
 
         return endpoints;

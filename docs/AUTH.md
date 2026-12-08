@@ -14,17 +14,20 @@ Anonymous requests may reach only:
   images, fonts, …), for example `/js/theme.js`, `/office/*.png` and
   `/office/office-assets.json`.
 
-Three more kinds of entries are allowlisted by path prefix rather than by extension:
+Two more kinds of entries are allowlisted by path prefix rather than by extension:
 
 - framework paths `/_blazor`, `/_framework` and `/_content`. `/_framework` and `/_content` serve
   static files; the `/_blazor` SignalR hub endpoint itself still requires the cookie (the fallback
   `[Authorize]` policy applies), so an anonymous tab cannot open a circuit;
 - the machine surfaces `/api/maintenance` and `/api/worker`, which validate their own key/token and
-  return `401` without it;
-- the MCP endpoint at `Atrium:Mcp:Path` (default `/mcp`) when MCP is enabled. It is a machine
-  surface with its own bearer-token/loopback guard, which runs **before** the cookie gate and
-  returns a JSON `401` (never a login redirect) without a valid token. The view is read-only; see
-  `docs/MCP.md`.
+  return `401` without it.
+
+The read-only MCP endpoint (default `/mcp`, `Atrium:Mcp:Path`) is **not** in this list. Its
+bearer-token/loopback guard runs before the cookie gate and, on success, gives the caller an
+authenticated machine principal, so the same gate and endpoint `[Authorize]` fallback admit it
+without a browser cookie. Without a valid token it returns JSON `401`, never a login redirect.
+`AtriumMcpOptions.Validate` refuses an MCP path that overlaps an app or framework route, because a
+machine credential must never stand in for the cookie on a human surface. See `docs/MCP.md`.
 
 There is deliberately **no anonymous directory-prefix rule**. `/office/` is not a blanket entry:
 Blazor ignores a trailing slash, so `GET /office/` also matches the protected `/office` page. The

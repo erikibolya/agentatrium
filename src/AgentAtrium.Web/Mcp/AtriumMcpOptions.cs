@@ -58,7 +58,44 @@ public sealed class AtriumMcpOptions
         {
             throw new InvalidOperationException("Atrium:Mcp:Path must be an absolute path such as /mcp.");
         }
+
+        // The MCP guard authenticates the caller before the cookie gate. If the configured path
+        // overlapped an app or framework route, a machine credential could stand in for the
+        // browser cookie on that surface. Keep MCP on a dedicated path.
+        var normalized = options.NormalizedPath;
+        foreach (var reserved in ReservedAppPaths)
+        {
+            if (normalized.Equals(reserved, StringComparison.OrdinalIgnoreCase)
+                || normalized.StartsWith(reserved + "/", StringComparison.OrdinalIgnoreCase)
+                || reserved.StartsWith(normalized + "/", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Atrium:Mcp:Path must not overlap the app route '{reserved}'.");
+            }
+        }
     }
+
+    /// <summary>App, auth and framework prefixes that must never be the MCP machine path.</summary>
+    private static readonly string[] ReservedAppPaths =
+    [
+        "/api",
+        "/auth",
+        "/login",
+        "/register",
+        "/account",
+        "/office",
+        "/projects",
+        "/runs",
+        "/settings",
+        "/workers",
+        "/metrics",
+        "/autonomy",
+        "/Error",
+        "/not-found",
+        "/_blazor",
+        "/_framework",
+        "/_content"
+    ];
 }
 
 /// <summary>Pure authorization decision, kept separate so tests can cover non-loopback callers.</summary>

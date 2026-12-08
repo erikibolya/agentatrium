@@ -52,6 +52,12 @@ address was rewritten or the request carries `X-Forwarded-For`. Without this, a 
 trusted Traefik network could send `X-Forwarded-For: 127.0.0.1` and be treated as local when no
 token is configured. A token, when set, ignores the address entirely and is the only credential.
 
+The guard is also the authentication boundary for this machine surface: a caller it authorises
+gets an authenticated principal, so the app-wide cookie gate and the endpoint `[Authorize]`
+fallback admit it without a browser cookie. The configured path therefore must not overlap an app,
+auth or framework route. `AtriumMcpOptions.Validate` refuses a path such as `/api`, `/office` or
+`/_blazor` at startup; a machine credential must never stand in for the cookie on a human surface.
+
 Configuration example (never commit the token):
 
 ```bash
@@ -302,6 +308,7 @@ asserts that equality for the same project and window.
 |---|---|
 | Closed read-only catalog and read-only service dependencies | `McpCatalogTests` |
 | Bearer exact-match, loopback-only fallback, forwarded-request refusal and short-token refusal | `AtriumMcpAuthTests` (`SpoofedForwardedLoopback_FromAProxyNetworkPeer_IsStillRefused`) |
+| A machine path that overlaps an app or framework route is refused at startup | `AtriumMcpAuthTests.McpPathOverAnAppRoute_IsRejectedAtStartup` |
 | Real Streamable HTTP handshake, tools/list annotations and no mutation tool | `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` |
 | Auth refusal before the transport | `McpServerTests.MissingOrWrongBearerToken_IsRefusedBeforeTheTransport` |
 | Loopback preview boundary and forwarded-request refusal | `McpServerTests.NoTokenOnLoopback_UsesThePreviewBoundary`, `McpServerTests.NoTokenOnLoopback_RefusesAForwardedRequest` |

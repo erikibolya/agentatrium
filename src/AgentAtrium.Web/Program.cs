@@ -20,7 +20,6 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
-using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -238,20 +237,17 @@ app.UseWhen(
 app.UseAuthentication();
 
 // The MCP endpoint is a read-only external surface with its own bearer-token/loopback guard. Run
-// that guard before the cookie gate so a machine caller without the app cookie gets the guard's
-// JSON 401 instead of a login redirect. The cookie gate admits the MCP path only because this
-// guard has already authorised it; every other app route stays behind the cookie.
-var mcpOptions = app.Services.GetRequiredService<IOptions<AtriumMcpOptions>>().Value;
-var mcpPath = mcpOptions.NormalizedPath;
+// that guard before the cookie gate. A caller it authorises becomes an authenticated machine
+// principal, so the same cookie gate and endpoint [Authorize] fallback admit it without a browser
+// cookie; a caller it rejects gets the guard's JSON 401, never a login redirect.
 app.UseAtriumMcpAuthentication();
 
 // The allowlist is deliberately small and visible: login, registration, health and static assets
-// are the only places an anonymous request may reach. Machine endpoints (workers, the deploy
-// drain and MCP) are also allowed through because each validates its own credential and returns 401.
+// are the only places an anonymous request may reach. Machine endpoints (workers and the deploy
+// drain) are also allowed through because each validates its own credential and returns 401.
 app.Use(async (context, next) =>
 {
     if (AtriumAuthPaths.AllowsAnonymous(context.Request.Path, context.Request.Method)
-        || (mcpOptions.Enabled && context.Request.Path.StartsWithSegments(mcpPath))
         || context.User.Identity?.IsAuthenticated == true)
     {
         await next();
