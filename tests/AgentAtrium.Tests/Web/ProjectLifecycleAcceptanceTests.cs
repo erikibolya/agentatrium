@@ -360,6 +360,12 @@ public sealed class ProjectLifecycleAcceptanceTests(PostgresFixture fixture) : D
             new SupervisorEvents(Microsoft.Extensions.Logging.Abstractions.NullLogger<SupervisorEvents>.Instance),
             Options.Create(new SupervisorOptions()),
             clock));
+        services.AddSingleton(new MetricsSettingsStore(factory, clock));
+        services.AddSingleton<IMetricsService>(provider =>
+            new MetricsService(
+                factory,
+                provider.GetRequiredService<MetricsSettingsStore>(),
+                clock));
         services.AddSingleton<NavigationManager>(new StubNavigationManager());
         services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(new FakeJSRuntime());
         return services.BuildServiceProvider();

@@ -58,6 +58,8 @@ public sealed class LoopControlService(
         var activeTasks = await LoadActiveTasksAsync(projectId, cancellationToken);
         var roleCapacities = await LoadRoleCapacitiesAsync(projectId, cancellationToken);
         var spend = await LoadSpendAsync(projectId, project.Value.DailyBudgetUsd, cancellationToken);
+        var snapshot = supervisor.Snapshot();
+        var shares = await LoadProjectSharesAsync(snapshot.Loads, projectId, cancellationToken);
 
         return LoopControlResult.Success(new LoopStatusView(
             project.Value.Id,
@@ -78,11 +80,47 @@ public sealed class LoopControlService(
             // active project, so rendering it on one project's card would overstate that project.
             roleCapacities.Sum(role => role.Agents),
             roleCapacities,
-            supervisor.Snapshot(),
+            snapshot,
             project.Value.BudgetUsd,
             project.Value.DailyBudgetUsd,
             spend.TotalSpentUsd,
-            spend.SpentTodayUsd));
+            spend.SpentTodayUsd,
+            shares));
+    }
+
+    /// <summary>
+    /// Resolves the project names of the live share plan in one query. The plan itself stays in
+    /// the supervisor (it is in-memory evidence from the last scheduling decision); this only adds
+    /// the labels the loop panel needs. A project row that disappeared is named honestly instead of
+    /// being dropped from the plan.
+    /// </summary>
+    private async Task<IReadOnlyList<ProjectShareView>> LoadProjectSharesAsync(
+        IReadOnlyList<SupervisorProjectShare> loads,
+        Guid currentProjectId,
+        CancellationToken cancellationToken)
+    {
+        if (loads.Count == 0)
+        {
+            return [];
+        }
+
+        var ids = loads.Select(load => load.ProjectId).Distinct().ToArray();
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var names = await db.Projects
+            .AsNoTracking()
+            .Where(candidate => ids.Contains(candidate.Id))
+            .ToDictionaryAsync(candidate => candidate.Id, candidate => candidate.Name, cancellationToken);
+
+        return loads
+            .Select(load => new ProjectShareView(
+                load.ProjectId,
+                names.GetValueOrDefault(load.ProjectId, "Unknown project"),
+                load.Slots,
+                load.Active,
+                load.Waiting,
+                load.Eligible,
+                load.ProjectId == currentProjectId))
+            .ToArray();
     }
 
     /// <summary>

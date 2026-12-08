@@ -456,7 +456,7 @@ internal sealed class GatedRunExecutor : IRunExecutor
 {
     private readonly object _gate = new();
     private readonly List<TaskClaim> _claims = [];
-    private readonly Queue<TaskCompletionSource> _waiters = new();
+    private readonly Queue<Waiter> _waiters = new();
     private readonly List<(int Count, TaskCompletionSource Completion)> _startWaiters = [];
     private bool _autoRelease;
     private int _active;
@@ -520,12 +520,51 @@ internal sealed class GatedRunExecutor : IRunExecutor
         {
             if (_waiters.TryDequeue(out var waiter))
             {
-                waiter.TrySetResult();
+                waiter.Completion.TrySetResult();
             }
             else
             {
                 _autoRelease = true;
             }
+        }
+    }
+
+    /// <summary>
+    /// Releases the oldest blocked call for one project, independent of which pipeline started
+    /// first. Pool fairness tests need to release a specific project's run so a reallocation is
+    /// deterministic. Returns <see langword="false"/> when that project has no blocked call.
+    /// </summary>
+    public bool ReleaseProject(Guid projectId)
+    {
+        lock (_gate)
+        {
+            TaskCompletionSource? target = null;
+            var remaining = new Queue<Waiter>(_waiters.Count);
+
+            while (_waiters.TryDequeue(out var waiter))
+            {
+                if (target is null && waiter.ProjectId == projectId)
+                {
+                    target = waiter.Completion;
+                }
+                else
+                {
+                    remaining.Enqueue(waiter);
+                }
+            }
+
+            while (remaining.TryDequeue(out var waiter))
+            {
+                _waiters.Enqueue(waiter);
+            }
+
+            if (target is not null)
+            {
+                target.TrySetResult();
+                return true;
+            }
+
+            return false;
         }
     }
 
@@ -537,7 +576,7 @@ internal sealed class GatedRunExecutor : IRunExecutor
             _autoRelease = true;
             while (_waiters.TryDequeue(out var waiter))
             {
-                waiter.TrySetResult();
+                waiter.Completion.TrySetResult();
             }
         }
     }
@@ -585,7 +624,7 @@ internal sealed class GatedRunExecutor : IRunExecutor
             if (!_autoRelease)
             {
                 waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                _waiters.Enqueue(waiter);
+                _waiters.Enqueue(new Waiter(claim.ProjectId, waiter));
             }
         }
 
@@ -612,6 +651,8 @@ internal sealed class GatedRunExecutor : IRunExecutor
         };
         return outcome;
     }
+
+    private sealed record Waiter(Guid ProjectId, TaskCompletionSource Completion);
 }
 
 /// <summary>
