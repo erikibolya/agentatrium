@@ -113,6 +113,23 @@ npm test --prefix web
 The suite uses a real `postgres:17` Testcontainers database, real git worktrees, the scripted
 `FakeOpenCodeServer` and `ManualTimeProvider` for the autonomy clock.
 
+### Attempt 14 re-verification
+
+Attempt 14 changed documentation only (the §10.2 note rule and the §9.1 `GET` read-model row). The
+same tree was re-verified on 2026-12-08:
+
+- `dotnet build AgentAtrium.slnx` — build succeeded, 0 errors, the same five pre-existing warnings.
+- `dotnet test AgentAtrium.slnx --no-build` — the first run was 1510/1511 because the pre-existing
+  timing test `ProcessCommandRunnerTests.RunAsync_ChildHoldingPipes_ReturnsPartialOutputWithinBoundedDrainTimeout`
+  measured 1246 ms against its 300–1200 ms window while the full suite was loading the host. It
+  passed alone in 635 ms, and the full rerun was green at 1511/1511 (7 m 4 s); the 235 autonomy
+  tests were green in that same run.
+- `npm run build --prefix web` — same output as below; `git status` showed no change to
+  `wwwroot/app.css` or `wwwroot/js/office-pixel.js`.
+
+Residual risk: the drain-timing test is host-load-sensitive on Windows and can exceed its upper
+bound under a loaded full-suite run; it is unrelated to autonomy and unchanged by this task.
+
 ### Post-run output
 
 Exact output from attempt 13 on this tree. The filtered re-runs reuse the full build's output and

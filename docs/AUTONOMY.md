@@ -939,7 +939,7 @@ supervisor caller cannot call a decision endpoint.
 | `POST` | `/api/autonomy/schedules/{id}/cancel` | `Draft`/`Enabled`/`Paused` → `Cancelled`. |
 | `POST` | `/api/autonomy/schedules/preview` | Next five occurrences for an unsaved cadence; no write. |
 | `GET` | `/api/autonomy/sessions?projectId=&scheduleId=&limit=` | Occurrence history, newest first. |
-| `GET` | `/api/autonomy/sessions/{id}` | Session state, stop reason, budget, links, report availability. |
+| `GET` | `/api/autonomy/sessions/{id}` | Review read model for `/autonomy/sessions/{id}`: session id, project name, default branch, status, objective, summary/error, occurrence key and scheduled/created/started/ended times, schedule name, the persisted reports and one feature card per proposed task (latest run, branch/commit/worktree, verify command and exit, reviewer verdict/findings, risk, recommendation, screenshots, persisted decision and `canDecide`). `404 session_not_found`. |
 | `POST` | `/api/autonomy/sessions/{id}/stop` | Human Stop. `Scheduled` → `Cancelled`; `Starting`/`Running`/`Finalizing` → `Stopped`. Idempotent. |
 | `GET` | `/api/autonomy/sessions/{id}/report` | Persisted `autonomy-report/v1` JSON, or an idempotent window-end generation. `404` if no session; `409 report_not_ready` before the window ends with no on-demand report; `409 report_invalid` for an unusable stored payload. |
 | `POST` | `/api/autonomy/sessions/{id}/reviewed` | Human acknowledges a terminal report; records `report.reviewed`; no state change; idempotent. |
@@ -1132,7 +1132,7 @@ and dark/light themes, and is server-rendered through Blazor with no optimistic 
 | `/autonomy` | Schedule list | Cards: name, state pill, cadence summary (local time + zone), next occurrence (local with UTC tooltip), last session state/stop reason, spend/cap, `...` menu. Empty state with a **New schedule** button. A blocking banner appears when the project is in Autonomous review mode. |
 | `/autonomy/new` (or modal) | Schedule form | Name, cadence selector (Once / Every N minutes / Daily / Weekly), timezone picker with search, local time, weekday toggles, duration, budget cap, max proposals, optional end/max occurrences. Live **next five occurrences** preview with DST labels. Save disabled in Autonomous review mode with the blocking message. |
 | `/autonomy/{scheduleId}` | Schedule detail | Edit, pause/resume/cancel, occurrence table (newest first) with state, stop reason, spend, proposals, report link; decision history. A running session shows a live **Stop session** button with confirmation. |
-| `/autonomy/sessions/{sessionId}` | Session review and report | The session review page and the **only human decision surface**: headline, status, merge target, the persisted `autonomy-report/v1` summary, one card per proposed feature with its branch, commit, verify evidence, reviewer findings, risk and recommendation, and **Approve and merge** / **Request changes** / **Reject** with a required note. Approve merges into the project default branch and never `main`; request changes requeues the same task with the note; reject blocks the task and keeps the branch and worktree. The banner's **Report** action lands here, and the raw report is one click away. |
+| `/autonomy/sessions/{sessionId}` | Session review and report | The session review page and the **only human decision surface**: headline, status, merge target, the persisted `autonomy-report/v1` summary, one card per proposed feature with its branch, commit, verify evidence, reviewer findings, risk and recommendation, and **Approve and merge** / **Request changes** / **Reject** with a note that is optional for approve and required for request changes and reject. Approve merges into the project default branch and never `main`; request changes requeues the same task with the note; reject blocks the task and keeps the branch and worktree. The banner's **Report** action lands here, and the raw report is one click away. |
 | `/autonomy/{sessionId}` | Raw session report | The read-only `autonomy-report/v1` detail (window, status, tasks, proposals, written reports). It links back to `/autonomy/sessions/{sessionId}` for the decision surface. |
 
 ### 10.2 The session review page is the approval surface
@@ -1141,8 +1141,9 @@ D-1 means the session review page is where a human acts:
 
 - **Feature decisions.** Every proposed feature that reached a reviewer-approved run renders as a card
   with its branch, commit, verify evidence, reviewer verdict and findings, risk and recommendation.
-  The card offers **Approve and merge**, **Request changes** and **Reject**. Approve and request
-  changes carry an optional note; reject requires one. Each card posts to
+  The card offers **Approve and merge**, **Request changes** and **Reject**. The note is optional for
+  approve and required (non-empty) for both request changes and reject; request changes uses it as
+  the next attempt's feedback. Each card posts to
   `POST /api/autonomy/sessions/{sessionId}/features/{taskId}/decision` with the run id, and the
   service delegates to the **same** `ReviewDecisionCoordinator` with the human actor. The page
   re-reads and renders the persisted decision; there is no optimistic state and no second decision
