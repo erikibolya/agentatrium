@@ -1007,6 +1007,15 @@ checkout and `MERGE_HEAD` absent, and `DeleteBranchAsync` using `-d` so an unmer
 refused. A slow `pre-merge-commit` hook with a 1-second command timeout proves a killed merge is
 aborted/reset and leaves no `MERGE_HEAD`, no staged tree and the original HEAD.
 
+`ProjectCheckoutSyncTests` adds the review preflight and sync contract against a real toy
+repository with a local `origin/dev` remote-tracking ref: a behind checkout is `BehindRemote`
+(0 ahead, 1 behind), a diverged checkout is `DivergedFromRemote` (1 ahead, 1 behind), both refuse
+`MergeIntoDefaultBranchAsync` without writing the reviewed file, a dirty/wrong-branch checkout is
+refused, `SyncCheckoutAsync` merges the remote into a diverged local default, backs up a stale
+`chore/auto-sync-*` branch as `atrium-backup/*`, deletes it, creates one fresh branch at the
+current local head, and leaves the repaired checkout a valid merge target; a dirty checkout
+blocks sync and touches no branch.
+
 `ReviewDecisionServiceTests` uses a real toy repository, a real linked worktree with a committed
 change, a Succeeded run and a persisted reviewer verdict:
 
@@ -1247,6 +1256,12 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Review decision (pending) | A human decides before the reviewer verdict exists | 409 `review_pending`; task stays Review; no decision; GET reports `ReviewPending`; a later supervisor tick recovers the missing verdict |
 | Review decision (feedback rule) | Reject with blank feedback after reviewer approve/error vs reviewer reject | Approve/error requires explicit human feedback (400); reviewer reject may use reviewer evidence, stored separately and labelled `Reviewer feedback` in the next prompt, never `Human feedback` |
 | Review decision (conflict/stale) | Merge conflict, stale run, non-Review task, invalid decision | Typed `MergeFailed`/`Conflict`/`InvalidState`/`Validation`; 409/400 on HTTP; task and checkout unchanged; no decision row or merge |
+| Review checkout preflight (human) | Approve from a dirty checkout and from a wrong branch | Typed `PreflightFailed` (`409`/`preflight_failed`); the message names `DirtyRepository`/`WrongBranch`; task stays `Review`; two `review.preflight_failed` events; no `review.decision` approval; `HEAD` unchanged |
+| Review checkout preflight (autonomous, behind) | Autonomous approve when the checkout is behind `origin/dev` | Task `Blocked` with `TaskStopReason.ReviewCheckoutNotReady` and the reason in `StopDetail`; decision payload `ErrorCode="BehindRemote"`, `Merged=false`; `review.preflight_failed` payload has `reason`; the reviewed file is not written |
+| Review no-loop guard and recovery | Reopen the same reviewed run after a behind-checkout preflight failure, then repair with `SyncCheckoutAsync` and retry | The repeat is refused with `ReviewMergeFailed`/`RepeatedMergeFailure` (one preflight event, an `review.auto_merge_failed` event, task `Blocked`); after the sync moves the default head the retry merges, the task is `Done` and the file is present |
+| Checkout sync | Inspect and synchronize a stale project checkout through `InspectCheckoutAsync`/`SyncCheckoutAsync` (the `/api/projects/{id}/checkout` and `/sync` surface) | The inspection reports `Ready`/`WrongBranch`/`DirtyCheckout`/`BehindRemote`/`DivergedFromRemote` with ahead/behind; sync merges the remote, backs up and replaces a stale auto-sync branch, creates a fresh branch when ahead, returns a typed blocker on dirty/conflict, and never deletes a branch without an `atrium-backup/*` copy (`ProjectCheckoutSyncTests`) |
+| No-progress guard | A running loop with Ready work, five hours since Start and no `Done` inside the 60-minute window | `ExecuteOnceAsync` stops with `NoProgress`, the persisted detail names the waiting counts and last-Done/StartedAt, the work source is not called and the loop is not auto-restarted; a recent `Done` or a disabled window claims normally (`SupervisorLoopTests`) |
+| No-progress rendering | Render the loop panel with a persisted `NoProgress` stop | The panel shows the `No progress` label and the persisted detail instead of the raw enum (`LoopPanelRenderingTests`) |
 | Review merge safety | A merge timeout/cancellation or a move of the source branch after the tip check | Non-cancellable merge/abort, clean checkout and no `MERGE_HEAD`; the verified commit SHA is merged; typed timeout/merge failure keeps the task in Review |
 | Review prune retry | A prune failed after a successful merge | Decision payload shows `worktreePruned=false`/`pruneError`; Retry prune (panel) or repeated approve retries with `CancellationToken.None`, emits `review.pruned` and keeps one decision row |
 | Review UI interaction | Approve/Reject/failed merge/pending/prune failure on the panel | Click-equivalent handlers persist the rows, a fresh render shows the decision/no controls, a failed merge shows the typed error and keeps the controls, pending hides them, prune failure shows Retry prune; the history Review column badge renders |

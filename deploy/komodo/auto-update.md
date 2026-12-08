@@ -23,6 +23,11 @@ would perform the very restart the drain refused.
 The drain runbook is [`drain-before-deploy.md`](drain-before-deploy.md), including the
 first-deploy bootstrap and the non-CI wrapper.
 
+The shared project checkout that the review gate merges into has its own preflight and explicit
+sync/repair runbook: [`../../docs/CHECKOUT_SYNC.md`](../../docs/CHECKOUT_SYNC.md). Read it before
+recovering a stale `dev`, a stale auto-sync PR or a `ReviewCheckoutNotReady`/`NoProgress` stop;
+the app never replays a merge against a stale base.
+
 ## Failure behaviour
 
 - A missing `ATRIUM_MAINTENANCE_URL` fails the **drain** step (the trigger also refuses to send a

@@ -533,6 +533,12 @@ public sealed class SupervisorLoop(
             return new StopDecision(LoopStopReason.RepeatedFailure, detail);
         }
 
+        var noProgress = await EvaluateNoProgressAsync(projectId, loop, now, db, cancellationToken);
+        if (noProgress is not null)
+        {
+            return noProgress;
+        }
+
         logger.LogDebug(
             "Stop gates open for project {ProjectId} at {Now}: spent {TotalSpent}, spent today {SpentToday}, terminal runs considered {TerminalCount}, failures in that streak {FailureCount}.",
             projectId,
@@ -763,6 +769,92 @@ public sealed class SupervisorLoop(
                         || run.Status == RunStatus.Running
                         || run.Status == RunStatus.WaitingForApproval),
                 cancellationToken);
+    }
+
+    /// <summary>
+    /// Stops a loop that has work but has not moved any task to Done inside the configured window.
+    /// The check only counts work the supervisor could still advance by itself: a Ready/Running
+    /// task, an active run, or a review the policy could auto-advance. A review waiting for a human
+    /// or a blocked task is not automatic churn and does not trip the guard. The stop detail names
+    /// the waiting work so the cause stays visible instead of being hidden by a silent retry loop.
+    /// </summary>
+    private async Task<StopDecision?> EvaluateNoProgressAsync(
+        Guid projectId,
+        ProjectLoop loop,
+        DateTimeOffset now,
+        AtriumDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var windowMinutes = options.Value.NoProgressWindowMinutes;
+        if (windowMinutes <= 0 || loop.StartedAt is not { } startedAt)
+        {
+            return null;
+        }
+
+        var window = TimeSpan.FromMinutes(windowMinutes);
+        if (now - startedAt < window)
+        {
+            return null;
+        }
+
+        var cutoff = now - window;
+        var lastDone = await db.TaskItems
+            .AsNoTracking()
+            .Where(task => task.ProjectId == projectId &&
+                           task.Status == WorkItemStatus.Done &&
+                           task.CompletedAt != null)
+            .OrderByDescending(task => task.CompletedAt)
+            .Select(task => task.CompletedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (lastDone is { } doneAt && doneAt >= cutoff)
+        {
+            return null;
+        }
+
+        var ready = await db.TaskItems
+            .AsNoTracking()
+            .CountAsync(task => task.ProjectId == projectId &&
+                                task.Status == WorkItemStatus.Ready,
+                cancellationToken);
+
+        var running = await db.TaskItems
+            .AsNoTracking()
+            .CountAsync(task => task.ProjectId == projectId &&
+                                task.Status == WorkItemStatus.Running,
+                cancellationToken);
+
+        var activeRuns = await db.Runs
+            .AsNoTracking()
+            .CountAsync(run => run.Task.ProjectId == projectId &&
+                               (run.Status == RunStatus.Starting ||
+                                run.Status == RunStatus.Running ||
+                                run.Status == RunStatus.WaitingForApproval),
+                cancellationToken);
+
+        var dueReview = await FindReviewToAdvanceAsync(projectId, cancellationToken) is not null;
+
+        if (ready == 0 && running == 0 && activeRuns == 0 && !dueReview)
+        {
+            return null;
+        }
+
+        var since = lastDone is { } last ? FormatUtc(last) : FormatUtc(startedAt);
+        var detail =
+            $"No task reached Done in the last {windowMinutes} minute(s) (since {since}); " +
+            $"{ready} Ready, {running} Running, {activeRuns} active run(s), review work due: {dueReview}. " +
+            "Automatic claims are stopped to prevent retry churn. Repair the blocking cause (for example a stale project checkout, a failing verify command or an unresolved merge) and Start the loop again.";
+
+        logger.LogWarning(
+            "Stop gate reached for project {ProjectId}: no task reached Done in {WindowMinutes} minute(s) with {Ready} Ready, {Running} Running, {ActiveRuns} active run(s), review due {DueReview}.",
+            projectId,
+            windowMinutes,
+            ready,
+            running,
+            activeRuns,
+            dueReview);
+
+        return new StopDecision(LoopStopReason.NoProgress, detail);
     }
 
     /// <summary>

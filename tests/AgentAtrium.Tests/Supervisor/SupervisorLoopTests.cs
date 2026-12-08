@@ -1152,6 +1152,127 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task ExecuteOnce_WithWorkButNoDoneInsideTheWindow_StopsWithNoProgress()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddMinutes(-5),
+            startedAt: Now.AddHours(-5));
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(
+                graph.Task.Id,
+                graph.Project.Id,
+                graph.Task.Title,
+                TestClaim.For(graph.Task))
+        };
+        var options = new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            NoProgressWindowMinutes = 60
+        };
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now), options: options)
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.NoProgress, outcome.StopReason);
+        Assert.Contains("No task reached Done", outcome.StopDetail);
+        Assert.Contains("1 Ready", outcome.StopDetail);
+        Assert.Equal(0, source.Calls);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.ProjectLoops.SingleAsync();
+        Assert.Equal(LoopStatus.Stopped, row.Status);
+        Assert.Equal(LoopStopReason.NoProgress, row.StopReason);
+        Assert.Equal(outcome.StopDetail, row.StopDetail);
+    }
+
+    [Fact]
+    public async Task ExecuteOnce_WithARecentDoneInsideTheWindow_DoesNotStopAndClaimsWork()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddMinutes(-5),
+            startedAt: Now.AddHours(-5));
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.TaskItems.Add(new TaskItem
+            {
+                ProjectId = graph.Project.Id,
+                RoleId = graph.Role.Id,
+                Title = "already completed",
+                Description = "done inside the window",
+                AcceptanceCriteria = "done",
+                Status = WorkItemStatus.Done,
+                CompletedAt = Now.AddMinutes(-10),
+                CreatedAt = Now.AddHours(-6)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(
+                graph.Task.Id,
+                graph.Project.Id,
+                graph.Task.Title,
+                TestClaim.For(graph.Task))
+        };
+        var options = new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            NoProgressWindowMinutes = 60
+        };
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now), options: options)
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Equal(1, source.Calls);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task ExecuteOnce_WithNoProgressDisabled_ClaimsWork(int windowMinutes)
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddMinutes(-5),
+            startedAt: Now.AddHours(-5));
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(
+                graph.Task.Id,
+                graph.Project.Id,
+                graph.Task.Title,
+                TestClaim.For(graph.Task))
+        };
+        var options = new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            NoProgressWindowMinutes = windowMinutes
+        };
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now), options: options)
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.RanTask, outcome.Kind);
+        Assert.Equal(1, source.Calls);
+    }
+
+    [Fact]
     public async Task ExecuteOnce_AfterRepeatedFailureAndHumanRestart_DoesNotStopOnTheOldStreak()
     {
         var graph = await SeedProjectWithLoopAsync(

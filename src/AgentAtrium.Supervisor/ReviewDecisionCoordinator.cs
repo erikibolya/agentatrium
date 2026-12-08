@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Processes;
 using AgentAtrium.Core.Reviews;
@@ -20,6 +21,7 @@ public enum ReviewDecisionFailure
     InvalidState,
     Conflict,
     MergeFailed,
+    PreflightFailed,
     Validation,
     Unexpected
 }
@@ -452,6 +454,41 @@ public sealed class ReviewDecisionCoordinator(
                 $"Run {run.Id} is {run.Status}, not Succeeded; only a succeeded run can be approved.");
         }
 
+        // An automatic retry must not replay the same merge against the same stale default
+        // branch. The signature names the exact default-branch head and reviewed commit; a
+        // repaired default branch produces a new key and is allowed to try again.
+        var defaultHead = await TryReadDefaultBranchHeadAsync(project, cancellationToken);
+        var attemptKey = BuildMergeAttemptKey(project, run, defaultHead);
+        var maxRepeatedFailures = options.Value.MaxRepeatedMergeFailures;
+        if (automatic && defaultHead is not null && maxRepeatedFailures > 0)
+        {
+            var priorFailures = await CountMergeAttemptFailuresAsync(
+                task.Id,
+                attemptKey,
+                cancellationToken);
+            if (priorFailures >= maxRepeatedFailures)
+            {
+                var repeatDetail = Cap(
+                    $"Automatic review already failed {priorFailures} time(s) for run {run.Id} at default branch " +
+                    $"'{project.DefaultBranch}' head {ShortSha(defaultHead)}. The same stale checkout is not retried; " +
+                    "repair the default branch (sync it with its remote, or resolve the open auto-sync branch) " +
+                    "and approve again.",
+                    StopDetailCapBytes);
+
+                return await BlockAfterAutoMergeFailureAsync(
+                    context,
+                    reviewerPayload,
+                    reviewerApproval,
+                    repeatDetail,
+                    recovery: null,
+                    cancellationToken: cancellationToken,
+                    errorCode: "RepeatedMergeFailure",
+                    stopReason: TaskStopReason.ReviewMergeFailed,
+                    reasonCode: "RepeatedMergeFailure",
+                    attemptKey: attemptKey);
+            }
+        }
+
         MergeResolution resolution;
         try
         {
@@ -477,11 +514,18 @@ public sealed class ReviewDecisionCoordinator(
                     gitStderr = ex.GitStderr,
                     branch = run.BranchName,
                     commitSha = run.CommitSha,
-                    defaultBranch = project.DefaultBranch
+                    defaultBranch = project.DefaultBranch,
+                    attemptKey
                 },
                 CancellationToken.None);
 
-            var recovery = await TryRecoverConflictAsync(context, ex.Message, actor, automatic, cancellationToken);
+            var recovery = await TryRecoverConflictAsync(
+                context,
+                ex.Message,
+                actor,
+                automatic,
+                attemptKey,
+                cancellationToken);
             if (recovery.Recovered)
             {
                 resolution = new MergeResolution(
@@ -502,7 +546,8 @@ public sealed class ReviewDecisionCoordinator(
                         reviewerApproval,
                         recoveryDetail,
                         recovery,
-                        cancellationToken: cancellationToken);
+                        cancellationToken: cancellationToken,
+                        attemptKey: attemptKey);
                 }
 
                 return ReviewDecisionOutcome.Failed(
@@ -510,6 +555,52 @@ public sealed class ReviewDecisionCoordinator(
                     $"The review was not applied because the merge conflicted ({ex.Reason}): {ex.Message} " +
                     $"Automatic integration was tried {recovery.Attempts} time(s) and did not resolve it: {recoveryDetail}");
             }
+        }
+        catch (WorktreeException ex) when (IsCheckoutPreflightFailure(ex.Reason))
+        {
+            var preflightReason = ex.Reason.ToString();
+
+            if (automatic)
+            {
+                // BlockAfterAutoMergeFailureAsync records the single decision event and the typed
+                // task stop. Emitting the preflight event here as well would double-count the
+                // attempt and make the repeated-failure guard trip one decision too early.
+                return await BlockAfterAutoMergeFailureAsync(
+                    context,
+                    reviewerPayload,
+                    reviewerApproval,
+                    ex.Message,
+                    recovery: null,
+                    cancellationToken: cancellationToken,
+                    errorCode: preflightReason,
+                    stopReason: TaskStopReason.ReviewCheckoutNotReady,
+                    reasonCode: "ReviewCheckoutNotReady",
+                    attemptKey: attemptKey);
+            }
+
+            await EmitSafeAsync(
+                run.Id,
+                "review.preflight_failed",
+                new
+                {
+                    taskId = task.Id,
+                    actor,
+                    automatic,
+                    reason = preflightReason,
+                    error = ex.Message,
+                    gitStderr = ex.GitStderr,
+                    branch = run.BranchName,
+                    commitSha = run.CommitSha,
+                    defaultBranch = project.DefaultBranch,
+                    defaultBranchHead = defaultHead,
+                    attemptKey
+                },
+                CancellationToken.None);
+
+            return ReviewDecisionOutcome.Failed(
+                ReviewDecisionFailure.PreflightFailed,
+                $"The project checkout is not ready to merge ({preflightReason}): {ex.Message} " +
+                "The worktree and branch were kept; repair the checkout and approve again.");
         }
         catch (WorktreeException ex)
         {
@@ -526,7 +617,8 @@ public sealed class ReviewDecisionCoordinator(
                     gitStderr = ex.GitStderr,
                     branch = run.BranchName,
                     commitSha = run.CommitSha,
-                    defaultBranch = project.DefaultBranch
+                    defaultBranch = project.DefaultBranch,
+                    attemptKey
                 },
                 CancellationToken.None);
 
@@ -538,7 +630,8 @@ public sealed class ReviewDecisionCoordinator(
                     reviewerApproval,
                     ex.Message,
                     recovery: null,
-                    cancellationToken: cancellationToken);
+                    cancellationToken: cancellationToken,
+                    attemptKey: attemptKey);
             }
 
             return ReviewDecisionOutcome.Failed(
@@ -563,7 +656,8 @@ public sealed class ReviewDecisionCoordinator(
                     error = ex.Message,
                     branch = run.BranchName,
                     commitSha = run.CommitSha,
-                    defaultBranch = project.DefaultBranch
+                    defaultBranch = project.DefaultBranch,
+                    attemptKey
                 },
                 CancellationToken.None);
 
@@ -575,7 +669,8 @@ public sealed class ReviewDecisionCoordinator(
                     reviewerApproval,
                     ex.Message,
                     recovery: null,
-                    cancellationToken: cancellationToken);
+                    cancellationToken: cancellationToken,
+                    attemptKey: attemptKey);
             }
 
             return ReviewDecisionOutcome.Failed(
@@ -781,6 +876,7 @@ public sealed class ReviewDecisionCoordinator(
         string originalError,
         string actor,
         bool automatic,
+        string attemptKey,
         CancellationToken cancellationToken)
     {
         var project = context.Project;
@@ -856,6 +952,7 @@ public sealed class ReviewDecisionCoordinator(
                     outcome: "Exception",
                     verify: null,
                     detail: ex.Message,
+                    attemptKey,
                     cancellationToken: CancellationToken.None);
                 var resetError = await TryResetAsync(handle, reviewedTip);
                 if (resetError is not null)
@@ -877,6 +974,7 @@ public sealed class ReviewDecisionCoordinator(
                     integration.Outcome.ToString(),
                     verify: null,
                     detail: integration.Detail,
+                    attemptKey,
                     cancellationToken: CancellationToken.None);
 
                 // A missing worktree or a moved branch will not heal by retrying the same step.
@@ -923,6 +1021,7 @@ public sealed class ReviewDecisionCoordinator(
                     integration.Outcome.ToString(),
                     verify: null,
                     detail: "The verify command could not run: " + ex.Message,
+                    attemptKey,
                     cancellationToken: CancellationToken.None);
 
                 var resetError = await TryResetAsync(handle, reviewedTip);
@@ -949,6 +1048,7 @@ public sealed class ReviewDecisionCoordinator(
                     integration.Outcome.ToString(),
                     verify,
                     detail: verifyDetail + (stderr.Length == 0 ? string.Empty : ": " + stderr),
+                    attemptKey,
                     cancellationToken: CancellationToken.None);
 
                 var resetError = await TryResetAsync(handle, reviewedTip);
@@ -968,6 +1068,7 @@ public sealed class ReviewDecisionCoordinator(
                 integration.Outcome.ToString(),
                 verify,
                 detail: null,
+                attemptKey,
                 CancellationToken.None);
 
             try
@@ -987,7 +1088,8 @@ public sealed class ReviewDecisionCoordinator(
                         integrationCommitSha = integrationSha,
                         mergeCommitSha = merge.CommitSha,
                         defaultBranch = merge.DefaultBranch,
-                        mergeKind = merge.Kind.ToString()
+                        mergeKind = merge.Kind.ToString(),
+                        attemptKey
                     },
                     CancellationToken.None);
 
@@ -1036,7 +1138,8 @@ public sealed class ReviewDecisionCoordinator(
                 branch = run.BranchName,
                 reviewedCommitSha = reviewedTip,
                 defaultBranch = project.DefaultBranch,
-                detail
+                detail,
+                attemptKey
             },
             CancellationToken.None);
 
@@ -1050,6 +1153,7 @@ public sealed class ReviewDecisionCoordinator(
         string outcome,
         CommandResult? verify,
         string? detail,
+        string attemptKey,
         CancellationToken cancellationToken)
     {
         await EmitSafeAsync(
@@ -1070,7 +1174,8 @@ public sealed class ReviewDecisionCoordinator(
                 detail = Cap(detail, IntegrationDetailCapBytes),
                 branch = context.Run.BranchName,
                 reviewedCommitSha = context.Run.CommitSha,
-                defaultBranch = context.Project.DefaultBranch
+                defaultBranch = context.Project.DefaultBranch,
+                attemptKey
             },
             cancellationToken);
     }
@@ -1088,19 +1193,125 @@ public sealed class ReviewDecisionCoordinator(
         }
     }
 
+    private static bool IsCheckoutPreflightFailure(WorktreeFailureReason reason) =>
+        reason is WorktreeFailureReason.WrongBranch
+            or WorktreeFailureReason.DirtyRepository
+            or WorktreeFailureReason.BehindRemote
+            or WorktreeFailureReason.DivergedFromRemote;
+
+    private static string BuildMergeAttemptKey(Project project, Run run, string? defaultHead) =>
+        $"{project.DefaultBranch}@{defaultHead ?? "unknown"}#{run.CommitSha}";
+
+    private static string ShortSha(string sha) =>
+        sha.Length <= 12 ? sha : sha[..12];
+
+    /// <summary>
+    /// Reads the local default-branch head through the configured command runner. A worker-owned
+    /// repository is not local, so an unavailable path is not an error: the repeated-failure guard
+    /// is then skipped and the worker-side merge preflight remains authoritative.
+    /// </summary>
+    private async Task<string?> TryReadDefaultBranchHeadAsync(
+        Project project,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(project.RepoPath) ||
+            string.IsNullOrWhiteSpace(project.DefaultBranch))
+        {
+            return null;
+        }
+
+        try
+        {
+            var result = await commands.RunAsync(
+                $"git rev-parse --verify \"refs/heads/{project.DefaultBranch.Trim()}\"",
+                project.RepoPath,
+                TimeSpan.FromSeconds(15),
+                environment: null,
+                cancellationToken);
+
+            return result.Succeeded && !string.IsNullOrWhiteSpace(result.Stdout)
+                ? result.Stdout.Trim()
+                : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogDebug(
+                ex,
+                "The default-branch head for project {ProjectId} could not be read; the repeated-merge guard is skipped for this attempt.",
+                project.Id);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Counts earlier automatic merge, integration or checkout-preflight failures for the exact
+    /// same attempt key. A repaired default branch changes the key and the retry is allowed.
+    /// </summary>
+    private async Task<int> CountMergeAttemptFailuresAsync(
+        Guid taskId,
+        string attemptKey,
+        CancellationToken cancellationToken)
+    {
+        string[] failureTypes =
+        [
+            "review.merge_failed",
+            "review.auto_merge_failed",
+            "review.integration_exhausted",
+            "review.preflight_failed"
+        ];
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var payloads = await db.RunEvents
+            .AsNoTracking()
+            .Where(row => row.Run.TaskId == taskId && failureTypes.Contains(row.Type))
+            .OrderByDescending(row => row.CreatedAt)
+            .ThenByDescending(row => row.Id)
+            .Take(100)
+            .Select(row => row.PayloadJson)
+            .ToListAsync(cancellationToken);
+
+        return payloads.Count(payload => PayloadHasAttemptKey(payload, attemptKey));
+    }
+
+    internal static bool PayloadHasAttemptKey(string payloadJson, string attemptKey)
+    {
+        if (string.IsNullOrWhiteSpace(payloadJson))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(payloadJson);
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                   document.RootElement.TryGetProperty("attemptKey", out var value) &&
+                   value.ValueKind == JsonValueKind.String &&
+                   string.Equals(value.GetString(), attemptKey, StringComparison.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     private async Task<ReviewDecisionOutcome> BlockAfterAutoMergeFailureAsync(
         ReviewContext context,
         ReviewApprovalPayload reviewerPayload,
         Approval reviewerApproval,
         string error,
         IntegrationRecovery? recovery,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string errorCode = "AutoMergeFailed",
+        TaskStopReason stopReason = TaskStopReason.ReviewMergeFailed,
+        string reasonCode = "ReviewMergeFailed",
+        string? attemptKey = null)
     {
         var now = time.GetUtcNow();
         var attempts = recovery?.Attempts ?? 0;
         var detail = Cap(
-            $"Autonomous review could not merge run {context.Run.Id} after {attempts} automatic integration attempt(s); " +
-            $"the task is blocked for a human. The branch and worktree were kept. {error}",
+            $"Autonomous review could not merge run {context.Run.Id} " +
+            (attempts > 0 ? $"after {attempts} automatic integration attempt(s); " : string.Empty) +
+            $"the task is blocked for a human. The branch and worktree were kept. {errorCode}: {error}",
             StopDetailCapBytes);
         var payload = BuildDecisionPayload(
             context,
@@ -1114,7 +1325,7 @@ public sealed class ReviewDecisionCoordinator(
             defaultBranch: context.Project.DefaultBranch,
             decidedAt: now) with
         {
-            ErrorCode = "AutoMergeFailed",
+            ErrorCode = errorCode,
             Error = Cap(error, StopDetailCapBytes),
             IntegrationAttempts = attempts,
             IntegrationRecovered = false,
@@ -1135,7 +1346,7 @@ public sealed class ReviewDecisionCoordinator(
                         "LeaseUntil" = NULL,
                         "StartedAt" = NULL,
                         "CompletedAt" = NULL,
-                        "StopReason" = {TaskStopReason.ReviewMergeFailed.ToString()},
+                        "StopReason" = {stopReason.ToString()},
                         "StopDetail" = {detail}
                     WHERE "Id" = {context.Task.Id}
                       AND "Status" = {"Review"}
@@ -1179,23 +1390,32 @@ public sealed class ReviewDecisionCoordinator(
                 from = "Review",
                 to = "Blocked",
                 actor = ReviewActors.Supervisor,
-                reason = "review.auto_merge_failed",
+                reason = reasonCode == "ReviewCheckoutNotReady"
+                    ? "review.checkout_not_ready"
+                    : "review.auto_merge_failed",
                 automatic = true,
                 detail,
-                stopReason = TaskStopReason.ReviewMergeFailed.ToString(),
+                stopReason = stopReason.ToString(),
+                reasonCode,
                 runId = context.Run.Id,
                 decisionApprovalId = approvalId,
                 integrationAttempts = attempts,
-                integrationDetail = Cap(recovery?.Detail, IntegrationDetailCapBytes)
+                integrationDetail = Cap(recovery?.Detail, IntegrationDetailCapBytes),
+                attemptKey
             },
             CancellationToken.None);
 
         await EmitSafeAsync(
             context.Run.Id,
-            "review.auto_merge_failed",
+            reasonCode == "ReviewCheckoutNotReady"
+                ? "review.preflight_failed"
+                : "review.auto_merge_failed",
             new
             {
                 taskId = context.Task.Id,
+                errorCode,
+                reasonCode,
+                reason = errorCode,
                 error = Cap(error, StopDetailCapBytes),
                 branch = context.Run.BranchName,
                 commitSha = context.Run.CommitSha,
@@ -1203,7 +1423,8 @@ public sealed class ReviewDecisionCoordinator(
                 decisionApprovalId = approvalId,
                 integrationAttempts = attempts,
                 integrationCommitSha = recovery?.IntegrationCommitSha,
-                integrationDetail = Cap(recovery?.Detail, IntegrationDetailCapBytes)
+                integrationDetail = Cap(recovery?.Detail, IntegrationDetailCapBytes),
+                attemptKey
             },
             CancellationToken.None);
 
@@ -1216,7 +1437,12 @@ public sealed class ReviewDecisionCoordinator(
             context.Task.Id,
             error);
 
-        return ReviewDecisionOutcome.Failed(ReviewDecisionFailure.MergeFailed, detail, applied: true);
+        return ReviewDecisionOutcome.Failed(
+            stopReason == TaskStopReason.ReviewCheckoutNotReady
+                ? ReviewDecisionFailure.PreflightFailed
+                : ReviewDecisionFailure.MergeFailed,
+            detail,
+            applied: true);
     }
 
     private async Task<ReviewDecisionOutcome> RejectCoreAsync(

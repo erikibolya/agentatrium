@@ -1,0 +1,312 @@
+using System.Text.Json;
+using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Reviews;
+using AgentAtrium.Core.Worktrees;
+using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Infrastructure.Git;
+using AgentAtrium.Supervisor;
+using AgentAtrium.Tests.Database;
+using AgentAtrium.Tests.Fixtures;
+using AgentAtrium.Tests.Supervisor;
+using AgentAtrium.Web.Models;
+using AgentAtrium.Web.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace AgentAtrium.Tests.Web;
+
+/// <summary>
+/// The review gate's checkout preflight and its no-loop guard: a wrong, dirty, behind or diverged
+/// project checkout is a typed refusal, and an automatic retry of the exact same stale merge is
+/// blocked until the default branch is repaired.
+/// </summary>
+[Collection(DatabaseCollection.Name)]
+public sealed class ReviewCheckoutPreflightTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
+{
+    private static readonly DateTimeOffset ClockNow =
+        new(2026, 12, 1, 9, 30, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task HumanApprove_WhenTheCheckoutIsDirtyOrOnTheWrongBranch_IsTypedAndKeepsReview()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var service = ReviewScenarioFactory.CreateService(Database, new ManualTimeProvider(ClockNow));
+        var headBefore = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+
+        repo.WriteFile("dirty-main.txt", "dirty\n");
+        var dirty = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.False(dirty.Succeeded);
+        Assert.Equal(ReviewDecisionError.PreflightFailed, dirty.Error);
+        Assert.Contains("DirtyRepository", dirty.Message);
+        File.Delete(Path.Combine(repo.Path, "dirty-main.txt"));
+
+        var checkout = repo.RunGit("checkout", "-b", "release");
+        Assert.True(checkout.Succeeded, checkout.StandardError);
+        var wrong = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.False(wrong.Succeeded);
+        Assert.Equal(ReviewDecisionError.PreflightFailed, wrong.Error);
+        Assert.Contains("WrongBranch", wrong.Message);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+        Assert.Equal(headBefore, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+
+        Assert.Equal(
+            2,
+            await db.RunEvents.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Type == "review.preflight_failed"));
+
+        Assert.Equal(
+            0,
+            await db.Approvals.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    [Fact]
+    public async Task AutonomousApprove_WhenTheCheckoutIsBehind_BlocksWithTheTypedPreflightReason()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var clock = new ManualTimeProvider(ClockNow);
+        await SetAutonomousAsync(scenario.Project.Id);
+        MakeCheckoutBehindRemote(repo);
+
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock);
+        var outcome = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            ApprovedGate(scenario));
+
+        Assert.False(outcome.Succeeded);
+        Assert.Equal(ReviewDecisionFailure.PreflightFailed, outcome.Failure);
+        Assert.True(outcome.Applied);
+        Assert.Contains("BehindRemote", outcome.Message);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.ReviewCheckoutNotReady, task.StopReason);
+        Assert.Contains("BehindRemote", task.StopDetail);
+
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson);
+        Assert.NotNull(payload);
+        Assert.Equal("BehindRemote", payload.ErrorCode);
+        Assert.False(payload.Merged);
+
+        var preflight = await db.RunEvents.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Type == "review.preflight_failed");
+        using var json = JsonDocument.Parse(preflight.PayloadJson);
+        Assert.Equal("BehindRemote", json.RootElement.GetProperty("reason").GetString());
+        Assert.False(File.Exists(Path.Combine(repo.Path, ReviewScenarioFactory.ChangeFile)));
+    }
+
+    [Fact]
+    public async Task AutonomousApprove_RepeatedIdenticalFailure_DoesNotRetryUntilTheCheckoutIsRepaired()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var clock = new ManualTimeProvider(ClockNow);
+        await SetAutonomousAsync(scenario.Project.Id);
+        MakeCheckoutBehindRemote(repo);
+
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock);
+        var first = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            ApprovedGate(scenario));
+        Assert.Equal(ReviewDecisionFailure.PreflightFailed, first.Failure);
+
+        // Simulate the external watchdog putting the same run back into Review without repairing
+        // the checkout. The decision row is cleared so the gate is asked to decide again.
+        await ReopenTheSameRunAsync(scenario);
+
+        var second = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            ApprovedGate(scenario));
+
+        Assert.False(second.Succeeded);
+        Assert.Equal(ReviewDecisionFailure.MergeFailed, second.Failure);
+        Assert.Contains("RepeatedMergeFailure", second.Message);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.Equal(
+                1,
+                await db.RunEvents.CountAsync(row =>
+                    row.RunId == scenario.Run.Id && row.Type == "review.preflight_failed"));
+
+            var repeat = await db.RunEvents.AsNoTracking().SingleAsync(row =>
+                row.RunId == scenario.Run.Id && row.Type == "review.auto_merge_failed");
+            using var json = JsonDocument.Parse(repeat.PayloadJson);
+            Assert.Equal("RepeatedMergeFailure", json.RootElement.GetProperty("errorCode").GetString());
+
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Blocked, task.Status);
+            Assert.Equal(TaskStopReason.ReviewMergeFailed, task.StopReason);
+        }
+
+        // Repair the stale checkout, reopen the same reviewed run and retry. The default-branch
+        // head moved, so the repeated-failure signature no longer matches and the merge succeeds.
+        var local = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.AsNoTracking().SingleAsync(row => row.Id == scenario.Project.Id);
+            var sync = await local.SyncCheckoutAsync(project);
+            Assert.True(sync.Succeeded, sync.Message);
+        }
+
+        await ReopenTheSameRunAsync(scenario);
+
+        var repaired = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            ApprovedGate(scenario));
+
+        Assert.True(repaired.Succeeded, repaired.Message);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+            Assert.Equal(WorkItemStatus.Done, task.Status);
+        }
+
+        Assert.True(File.Exists(Path.Combine(repo.Path, ReviewScenarioFactory.ChangeFile)));
+    }
+
+    [Fact]
+    public async Task AutonomousApprove_RepeatedBuildFailure_DoesNotRetryTheSameBase()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            deleteFileOnRun: "README.md");
+        repo.WriteFile("README.md", "# the main branch version\n");
+        Assert.True(repo.Commit("test: change readme on the main branch").Succeeded);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == scenario.Project.Id);
+            project.ReviewMode = ReviewMode.Autonomous;
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var options = new SupervisorOptions
+        {
+            RetryBackoffSeconds = 0,
+            ReviewerRoleName = "Reviewer",
+            IntegrationAttempts = 1
+        };
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
+
+        // The modify/delete conflict cannot be resolved by the integration strategy, so the
+        // automatic merge fails once and blocks. It is not an infrastructure failure.
+        var first = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            ApprovedGate(scenario));
+        Assert.Equal(ReviewDecisionFailure.MergeFailed, first.Failure);
+        Assert.Contains("AutoMergeFailed", first.Message);
+
+        await ReopenTheSameRunAsync(scenario);
+
+        var second = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            ApprovedGate(scenario));
+
+        Assert.False(second.Succeeded);
+        Assert.Equal(ReviewDecisionFailure.MergeFailed, second.Failure);
+        Assert.Contains("RepeatedMergeFailure", second.Message);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Blocked, task.Status);
+        Assert.Equal(TaskStopReason.ReviewMergeFailed, task.StopReason);
+
+        // The first attempt ran the integration once; the retry never touched git again.
+        Assert.Equal(
+            1,
+            await verify.RunEvents.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Type == "review.integration_attempt"));
+        Assert.Equal(
+            1,
+            await verify.RunEvents.CountAsync(row =>
+                row.RunId == scenario.Run.Id && row.Type == "review.integration_exhausted"));
+        Assert.True(Directory.Exists(scenario.Handle.Path), "A failed merge keeps the worktree.");
+        Assert.True(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{scenario.Handle.Branch}").Succeeded,
+            "A failed merge keeps the branch.");
+    }
+
+    private async Task SetAutonomousAsync(Guid projectId)
+    {
+        await using var db = Database.CreateDbContext();
+        var project = await db.Projects.SingleAsync(row => row.Id == projectId);
+        project.ReviewMode = ReviewMode.Autonomous;
+        await db.SaveChangesAsync();
+    }
+
+    private static void MakeCheckoutBehindRemote(ToyRepoFixture repo)
+    {
+        var baseSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        repo.WriteFile("remote-only.txt", "remote\n");
+        Assert.True(repo.Commit("chore: remote change").Succeeded);
+        var remoteSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        Assert.True(repo.RunGit("reset", "--hard", baseSha).Succeeded);
+
+        var remote = repo.RunGit("remote", "add", "origin", repo.Path);
+        Assert.True(remote.Succeeded, remote.StandardError);
+        var update = repo.RunGit("update-ref", "refs/remotes/origin/dev", remoteSha);
+        Assert.True(update.Succeeded, update.StandardError);
+    }
+
+    private async Task ReopenTheSameRunAsync(ReviewScenario scenario)
+    {
+        await using var db = Database.CreateDbContext();
+        var decisions = await db.Approvals
+            .Where(row => row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind)
+            .ToListAsync();
+        db.Approvals.RemoveRange(decisions);
+
+        var task = await db.TaskItems.SingleAsync(row => row.Id == scenario.Task.Id);
+        task.Status = WorkItemStatus.Review;
+        task.StopReason = null;
+        task.StopDetail = null;
+        task.CompletedAt = null;
+
+        await db.SaveChangesAsync();
+    }
+
+    private static ReviewGateResult ApprovedGate(ReviewScenario scenario) => new(
+        ReviewGateOutcome.Approved,
+        scenario.ReviewApproval.Id,
+        null,
+        null,
+        null,
+        "The reviewer approved the change.");
+}

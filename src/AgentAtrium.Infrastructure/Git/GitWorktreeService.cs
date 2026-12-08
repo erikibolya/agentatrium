@@ -738,40 +738,40 @@ public sealed class GitWorktreeService : IWorktreeService
                 $"The source branch '{sourceBranch}' is already the default branch.");
         }
 
-        var head = await RunGitAsync(
-            repositoryPath,
-            ["rev-parse", "--abbrev-ref", "HEAD"],
-            cancellationToken);
-        if (!head.Succeeded)
+        // The review preflight is the same inspection the visible checkout status uses: the merge
+        // target must be on the default branch, clean and not behind (or diverged from) its
+        // remote. A stale base is refused here even when a caller skips the coordinator.
+        var checkout = await InspectCheckoutAsync(project, cancellationToken);
+        switch (checkout.State)
         {
-            throw Failure(
-                WorktreeFailureReason.InvalidRepository,
-                $"Could not read the checked-out branch of '{repositoryPath}'",
-                head);
-        }
+            case ProjectCheckoutState.RepositoryMissing:
+                throw new WorktreeException(
+                    WorktreeFailureReason.InvalidRepository,
+                    checkout.Detail ?? $"Repository path '{repositoryPath}' is not a usable git checkout.");
 
-        var currentBranch = head.StandardOutput.Trim();
-        if (!string.Equals(currentBranch, defaultBranch, StringComparison.Ordinal))
-        {
-            throw new WorktreeException(
-                WorktreeFailureReason.WrongBranch,
-                $"The project checkout '{repositoryPath}' is on '{currentBranch}', not the default branch '{defaultBranch}'. Check out the default branch before approving the merge.");
-        }
+            case ProjectCheckoutState.WrongBranch:
+                throw new WorktreeException(
+                    WorktreeFailureReason.WrongBranch,
+                    $"The project checkout '{repositoryPath}' is on '{checkout.CurrentBranch}', not the default branch '{defaultBranch}'. Check out the default branch before approving the merge.");
 
-        var status = await RunGitAsync(repositoryPath, ["status", "--porcelain"], cancellationToken);
-        if (!status.Succeeded)
-        {
-            throw Failure(
-                WorktreeFailureReason.CommandFailed,
-                $"git status failed in '{repositoryPath}'",
-                status);
-        }
+            case ProjectCheckoutState.DirtyCheckout:
+                throw new WorktreeException(
+                    WorktreeFailureReason.DirtyRepository,
+                    $"The project checkout '{repositoryPath}' has uncommitted changes; the merge was not attempted.");
 
-        if (!string.IsNullOrWhiteSpace(status.StandardOutput))
-        {
-            throw new WorktreeException(
-                WorktreeFailureReason.DirtyRepository,
-                $"The project checkout '{repositoryPath}' has uncommitted changes; the merge was not attempted.");
+            case ProjectCheckoutState.BehindRemote:
+                throw new WorktreeException(
+                    WorktreeFailureReason.BehindRemote,
+                    checkout.Detail ??
+                    $"The project checkout '{repositoryPath}' is behind '{checkout.UpstreamRef}' by {checkout.Behind} commit(s); sync the default branch before approving the merge.",
+                    gitStdout: checkout.UpstreamSha);
+
+            case ProjectCheckoutState.DivergedFromRemote:
+                throw new WorktreeException(
+                    WorktreeFailureReason.DivergedFromRemote,
+                    checkout.Detail ??
+                    $"The project checkout '{repositoryPath}' and '{checkout.UpstreamRef}' have diverged ({checkout.Ahead} ahead, {checkout.Behind} behind); reconcile the default branch before approving the merge.",
+                    gitStdout: checkout.UpstreamSha);
         }
 
         var source = await RunGitAsync(
@@ -887,6 +887,605 @@ public sealed class GitWorktreeService : IWorktreeService
 
         var mergedHead = await ResolveRepositoryHeadAsync(repositoryPath, CancellationToken.None);
         return new WorktreeMergeResult(WorktreeMergeKind.Merged, mergedHead, defaultBranch);
+    }
+
+    /// <summary>
+    /// Reads the project's shared checkout without changing it. It is the single source of the
+    /// review preflight: branch, cleanliness and the relation to the remote-tracking default
+    /// branch. A missing remote-tracking ref is reported as <see cref="ProjectCheckoutState.Ready"/>
+    /// with no upstream, because a checkout without a fetched remote cannot be behind it.
+    /// </summary>
+    public async Task<ProjectCheckoutStatus> InspectCheckoutAsync(
+        Project project,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+
+        var defaultBranch = project.DefaultBranch?.Trim();
+        if (string.IsNullOrWhiteSpace(defaultBranch))
+        {
+            throw new WorktreeException(
+                WorktreeFailureReason.InvalidRepository,
+                "Project.DefaultBranch is required to inspect the review merge target.");
+        }
+
+        if (string.IsNullOrWhiteSpace(project.RepoPath) || !Directory.Exists(project.RepoPath.Trim()))
+        {
+            return new ProjectCheckoutStatus(
+                ProjectCheckoutState.RepositoryMissing,
+                defaultBranch,
+                string.Empty,
+                null,
+                null,
+                null,
+                0,
+                0,
+                $"The project repository '{project.RepoPath}' does not exist.");
+        }
+
+        var repositoryPath = ResolveRepositoryPath(project);
+        try
+        {
+            await EnsureRepositoryAsync(repositoryPath, cancellationToken);
+        }
+        catch (WorktreeException ex) when (ex.Reason == WorktreeFailureReason.InvalidRepository)
+        {
+            return new ProjectCheckoutStatus(
+                ProjectCheckoutState.RepositoryMissing,
+                defaultBranch,
+                string.Empty,
+                null,
+                null,
+                null,
+                0,
+                0,
+                ex.Message);
+        }
+
+        var branchResult = await RunGitAsync(
+            repositoryPath,
+            ["rev-parse", "--abbrev-ref", "HEAD"],
+            cancellationToken);
+        var currentBranch = branchResult.Succeeded ? branchResult.StandardOutput.Trim() : string.Empty;
+
+        var headResult = await RunGitAsync(repositoryPath, ["rev-parse", "HEAD"], cancellationToken);
+        var headSha = headResult.Succeeded ? headResult.StandardOutput.Trim() : null;
+
+        if (!branchResult.Succeeded ||
+            string.IsNullOrWhiteSpace(currentBranch) ||
+            string.Equals(currentBranch, "HEAD", StringComparison.Ordinal))
+        {
+            return new ProjectCheckoutStatus(
+                ProjectCheckoutState.WrongBranch,
+                defaultBranch,
+                string.IsNullOrWhiteSpace(currentBranch) ? "(detached)" : currentBranch,
+                headSha,
+                null,
+                null,
+                0,
+                0,
+                $"The project checkout '{repositoryPath}' is not on a named branch; check out '{defaultBranch}' before merging.");
+        }
+
+        if (!string.Equals(currentBranch, defaultBranch, StringComparison.Ordinal))
+        {
+            return new ProjectCheckoutStatus(
+                ProjectCheckoutState.WrongBranch,
+                defaultBranch,
+                currentBranch,
+                headSha,
+                null,
+                null,
+                0,
+                0,
+                $"The project checkout '{repositoryPath}' is on '{currentBranch}', not the default branch '{defaultBranch}'.");
+        }
+
+        var status = await RunGitAsync(repositoryPath, ["status", "--porcelain"], cancellationToken);
+        if (!status.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git status failed in '{repositoryPath}'",
+                status);
+        }
+
+        if (!string.IsNullOrWhiteSpace(status.StandardOutput))
+        {
+            return new ProjectCheckoutStatus(
+                ProjectCheckoutState.DirtyCheckout,
+                defaultBranch,
+                currentBranch,
+                headSha,
+                null,
+                null,
+                0,
+                0,
+                $"The project checkout '{repositoryPath}' has uncommitted changes.");
+        }
+
+        var upstream = await ResolveUpstreamAsync(repositoryPath, defaultBranch, cancellationToken);
+        if (upstream is not { Ref: var upstreamRef, Sha: { } upstreamSha })
+        {
+            return new ProjectCheckoutStatus(
+                ProjectCheckoutState.Ready,
+                defaultBranch,
+                currentBranch,
+                headSha,
+                upstream?.Ref,
+                upstream?.Sha,
+                0,
+                0,
+                upstream is null
+                    ? $"The project checkout '{repositoryPath}' has no remote-tracking default branch; it cannot be behind a remote."
+                    : $"The remote-tracking ref '{upstream.Value.Ref}' is not available locally; the checkout was not compared to a remote.");
+        }
+
+        var counts = await RunGitAsync(
+            repositoryPath,
+            ["rev-list", "--left-right", "--count", $"HEAD...{upstreamRef}"],
+            cancellationToken);
+        if (!counts.Succeeded)
+        {
+            throw Failure(
+                WorktreeFailureReason.CommandFailed,
+                $"git rev-list failed while comparing '{repositoryPath}' with '{upstreamRef}'",
+                counts);
+        }
+
+        var (ahead, behind) = ParseLeftRightCounts(counts.StandardOutput);
+        if (behind == 0)
+        {
+            return new ProjectCheckoutStatus(
+                ProjectCheckoutState.Ready,
+                defaultBranch,
+                currentBranch,
+                headSha,
+                upstreamRef,
+                upstreamSha,
+                ahead,
+                0,
+                ahead == 0
+                    ? null
+                    : $"The project checkout '{repositoryPath}' is ahead of '{upstreamRef}' by {ahead} commit(s); local work is not pushed yet.");
+        }
+
+        var state = ahead == 0
+            ? ProjectCheckoutState.BehindRemote
+            : ProjectCheckoutState.DivergedFromRemote;
+
+        var detail = ahead == 0
+            ? $"The project checkout '{repositoryPath}' is behind '{upstreamRef}' by {behind} commit(s); a reviewed branch would be merged into a stale base."
+            : $"The project checkout '{repositoryPath}' and '{upstreamRef}' have diverged ({ahead} ahead, {behind} behind); reconcile the default branch before merging.";
+
+        return new ProjectCheckoutStatus(
+            state,
+            defaultBranch,
+            currentBranch,
+            headSha,
+            upstreamRef,
+            upstreamSha,
+            ahead,
+            behind,
+            detail);
+    }
+
+    /// <summary>
+    /// Repairs a stale project checkout and replaces a stale local auto-sync branch, if one exists.
+    /// The default branch is merged with its remote-tracking ref only when the checkout is on the
+    /// default branch and clean. A stale auto-sync branch is always backed up before deletion, and
+    /// a fresh branch is created from the current local default so the external sync can open a
+    /// new pull request. A conflict, dirty checkout or unreachable checkout is returned as a typed
+    /// blocker and nothing is discarded.
+    /// </summary>
+    public async Task<ProjectSyncResult> SyncCheckoutAsync(
+        Project project,
+        bool replaceStaleAutoSyncBranches = true,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+
+        var before = await InspectCheckoutAsync(project, cancellationToken);
+        if (before.State is ProjectCheckoutState.RepositoryMissing or
+            ProjectCheckoutState.WrongBranch or
+            ProjectCheckoutState.DirtyCheckout)
+        {
+            var blocker = before.State switch
+            {
+                ProjectCheckoutState.RepositoryMissing => ProjectSyncBlocker.RepositoryMissing,
+                ProjectCheckoutState.WrongBranch => ProjectSyncBlocker.WrongBranch,
+                _ => ProjectSyncBlocker.DirtyCheckout
+            };
+
+            return new ProjectSyncResult(
+                ProjectSyncOutcome.Blocked,
+                blocker,
+                before.Detail,
+                before,
+                before,
+                [],
+                [],
+                [],
+                []);
+        }
+
+        var repositoryPath = ResolveRepositoryPath(project);
+        var defaultBranch = project.DefaultBranch!.Trim();
+        var merged = false;
+        var conflicts = new List<string>();
+
+        if (before.State is ProjectCheckoutState.BehindRemote or ProjectCheckoutState.DivergedFromRemote &&
+            before.UpstreamRef is { Length: > 0 } upstreamRef)
+        {
+            var mergeMessage = $"chore: sync {defaultBranch} with {DisplayRemoteRef(upstreamRef)}";
+            var merge = await RunGitAsync(
+                repositoryPath,
+                ["merge", "--no-ff", "--no-edit", "-m", mergeMessage, upstreamRef],
+                CancellationToken.None);
+
+            if (!merge.Succeeded)
+            {
+                conflicts = await ReadConflictPathsAsync(repositoryPath);
+                await AbortMergeAsync(repositoryPath);
+                var detail = conflicts.Count == 0
+                    ? $"Merging '{DisplayRemoteRef(upstreamRef)}' into '{defaultBranch}' failed: {merge.StandardError.Trim()}"
+                    : $"Merging '{DisplayRemoteRef(upstreamRef)}' into '{defaultBranch}' hit a conflict in {string.Join(", ", conflicts)}; the merge was aborted and the checkout was left clean.";
+
+                return new ProjectSyncResult(
+                    ProjectSyncOutcome.Blocked,
+                    ProjectSyncBlocker.MergeConflict,
+                    detail,
+                    before,
+                    await InspectCheckoutAsync(project, cancellationToken),
+                    [],
+                    [],
+                    [],
+                    conflicts);
+            }
+
+            merged = true;
+        }
+
+        var afterMerge = await InspectCheckoutAsync(project, cancellationToken);
+        IReadOnlyList<string> replaced = [];
+        IReadOnlyList<string> created = [];
+        IReadOnlyList<string> backups = [];
+
+        if (replaceStaleAutoSyncBranches)
+        {
+            var replacement = await ReplaceStaleAutoSyncBranchesAsync(
+                repositoryPath,
+                defaultBranch,
+                afterMerge,
+                cancellationToken);
+
+            if (!replacement.Succeeded)
+            {
+                return new ProjectSyncResult(
+                    ProjectSyncOutcome.Blocked,
+                    ProjectSyncBlocker.AutoSyncBranchReplacementFailed,
+                    replacement.Error,
+                    before,
+                    await InspectCheckoutAsync(project, cancellationToken),
+                    replacement.Replaced,
+                    replacement.Created,
+                    replacement.Backups,
+                    []);
+            }
+
+            replaced = replacement.Replaced;
+            created = replacement.Created;
+            backups = replacement.Backups;
+        }
+
+        var after = await InspectCheckoutAsync(project, cancellationToken);
+        var outcome = replaced.Count > 0 || created.Count > 0
+            ? ProjectSyncOutcome.AutoSyncBranchReplaced
+            : merged
+                ? ProjectSyncOutcome.Synchronized
+                : before.UpstreamRef is null
+                    ? ProjectSyncOutcome.NoRemote
+                    : ProjectSyncOutcome.UpToDate;
+
+        var message = outcome switch
+        {
+            ProjectSyncOutcome.AutoSyncBranchReplaced =>
+                $"Replaced {replaced.Count} stale auto-sync branch(es) with {created.Count} fresh branch(es) from '{defaultBranch}'. Backups: {string.Join(", ", backups)}.",
+            ProjectSyncOutcome.Synchronized =>
+                $"Merged '{DisplayRemoteRef(before.UpstreamRef!)}' into '{defaultBranch}'. The checkout is ready for review merges.",
+            ProjectSyncOutcome.NoRemote =>
+                "No remote-tracking default branch exists; nothing was synchronized.",
+            _ =>
+                after.Ahead > 0
+                    ? $"The checkout is current with its remote and ahead by {after.Ahead} commit(s); no stale auto-sync branch needed replacement."
+                    : "The checkout is already current with its remote."
+        };
+
+        return new ProjectSyncResult(
+            outcome,
+            ProjectSyncBlocker.None,
+            message,
+            before,
+            after,
+            replaced,
+            created,
+            backups,
+            conflicts);
+    }
+
+    private async Task<UpstreamTracking?> ResolveUpstreamAsync(
+        string repositoryPath,
+        string defaultBranch,
+        CancellationToken cancellationToken)
+    {
+        var configured = await RunGitAsync(
+            repositoryPath,
+            ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+            cancellationToken);
+
+        if (configured.Succeeded &&
+            !string.IsNullOrWhiteSpace(configured.StandardOutput) &&
+            !string.Equals(configured.StandardOutput.Trim(), "@{upstream}", StringComparison.Ordinal))
+        {
+            var symbolic = configured.StandardOutput.Trim();
+            var fullRef = "refs/remotes/" + symbolic;
+            var sha = await ResolveRefShaAsync(repositoryPath, fullRef, cancellationToken);
+            return new UpstreamTracking(fullRef, sha);
+        }
+
+        var remoteResult = await RunGitAsync(
+            repositoryPath,
+            ["config", "--get", $"branch.{defaultBranch}.remote"],
+            cancellationToken);
+        var remote = remoteResult.Succeeded ? remoteResult.StandardOutput.Trim() : string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(remote) &&
+            !string.Equals(remote, ".", StringComparison.Ordinal))
+        {
+            var mergeResult = await RunGitAsync(
+                repositoryPath,
+                ["config", "--get", $"branch.{defaultBranch}.merge"],
+                cancellationToken);
+            var mergeRef = mergeResult.Succeeded ? mergeResult.StandardOutput.Trim() : string.Empty;
+            var remoteBranch = mergeRef.StartsWith("refs/heads/", StringComparison.Ordinal)
+                ? mergeRef["refs/heads/".Length..]
+                : defaultBranch;
+
+            var fullRef = $"refs/remotes/{remote}/{remoteBranch}";
+            var sha = await ResolveRefShaAsync(repositoryPath, fullRef, cancellationToken);
+            return new UpstreamTracking(fullRef, sha);
+        }
+
+        var remotes = await RunGitAsync(repositoryPath, ["remote"], cancellationToken);
+        if (remotes.Succeeded &&
+            remotes.StandardOutput
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Contains("origin", StringComparer.Ordinal))
+        {
+            var fullRef = $"refs/remotes/origin/{defaultBranch}";
+            var sha = await ResolveRefShaAsync(repositoryPath, fullRef, cancellationToken);
+            return new UpstreamTracking(fullRef, sha);
+        }
+
+        return null;
+    }
+
+    private async Task<string?> ResolveRefShaAsync(
+        string repositoryPath,
+        string reference,
+        CancellationToken cancellationToken)
+    {
+        var result = await RunGitAsync(
+            repositoryPath,
+            ["rev-parse", "--verify", "--quiet", $"{reference}^{{commit}}"],
+            cancellationToken);
+
+        return result.Succeeded ? result.StandardOutput.Trim() : null;
+    }
+
+    private static (int Ahead, int Behind) ParseLeftRightCounts(string output)
+    {
+        var parts = output
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        return parts.Length >= 2 &&
+               int.TryParse(parts[0], out var ahead) &&
+               int.TryParse(parts[1], out var behind)
+            ? (ahead, behind)
+            : (0, 0);
+    }
+
+    private static string DisplayRemoteRef(string reference) =>
+        reference.StartsWith("refs/remotes/", StringComparison.Ordinal)
+            ? reference["refs/remotes/".Length..]
+            : reference;
+
+    private async Task<AutoSyncReplacement> ReplaceStaleAutoSyncBranchesAsync(
+        string repositoryPath,
+        string defaultBranch,
+        ProjectCheckoutStatus checkout,
+        CancellationToken cancellationToken)
+    {
+        var listed = await RunGitAsync(
+            repositoryPath,
+            ["branch", "--list", "chore/auto-sync-*", "--format=%(refname:short)"],
+            cancellationToken);
+
+        if (!listed.Succeeded)
+        {
+            return AutoSyncReplacement.Failed(
+                "Could not list auto-sync branches: " + listed.StandardError.Trim());
+        }
+
+        var branches = listed.StandardOutput
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        var replaced = new List<string>();
+        var created = new List<string>();
+        var backups = new List<string>();
+        var head = checkout.HeadSha;
+        if (string.IsNullOrWhiteSpace(head))
+        {
+            return AutoSyncReplacement.Failed(
+                "The default branch has no HEAD commit, so a fresh auto-sync branch cannot be created.");
+        }
+
+        var freshExists = false;
+        foreach (var branch in branches)
+        {
+            if (string.Equals(branch, defaultBranch, StringComparison.Ordinal) ||
+                string.Equals(branch, checkout.CurrentBranch, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var tip = await ResolveRefShaAsync(repositoryPath, $"refs/heads/{branch}", cancellationToken);
+            if (string.Equals(tip, head, StringComparison.OrdinalIgnoreCase))
+            {
+                freshExists = true;
+                continue;
+            }
+
+            var backup = BuildBackupBranchName(branch);
+            var backupResult = await RunGitAsync(
+                repositoryPath,
+                ["branch", backup, $"refs/heads/{branch}"],
+                cancellationToken);
+            if (!backupResult.Succeeded)
+            {
+                return AutoSyncReplacement.Failed(
+                    $"Could not back up stale auto-sync branch '{branch}': {backupResult.StandardError.Trim()}",
+                    replaced,
+                    created,
+                    backups);
+            }
+
+            backups.Add(backup);
+
+            var delete = await RunGitAsync(
+                repositoryPath,
+                ["branch", "-D", branch],
+                cancellationToken);
+            if (!delete.Succeeded)
+            {
+                return AutoSyncReplacement.Failed(
+                    $"Stale auto-sync branch '{branch}' was backed up as '{backup}' but could not be deleted: {delete.StandardError.Trim()}",
+                    replaced,
+                    created,
+                    backups);
+            }
+
+            replaced.Add(branch);
+        }
+
+        // The external sync needs a branch only when the local default is ahead of its remote.
+        // With nothing ahead, removing the stale branch is the whole repair; an empty PR would
+        // only be churn.
+        if (checkout.Ahead > 0 && !freshExists)
+        {
+            var fresh = await BuildFreshAutoSyncBranchNameAsync(repositoryPath, cancellationToken);
+            var create = await RunGitAsync(
+                repositoryPath,
+                ["branch", fresh, head],
+                cancellationToken);
+            if (!create.Succeeded)
+            {
+                return AutoSyncReplacement.Failed(
+                    $"Could not create a fresh auto-sync branch from '{defaultBranch}': {create.StandardError.Trim()}",
+                    replaced,
+                    created,
+                    backups);
+            }
+
+            created.Add(fresh);
+        }
+
+        return AutoSyncReplacement.Success(replaced, created, backups);
+    }
+
+    private static string BuildBackupBranchName(string branch)
+    {
+        var leaf = branch.Replace('/', '-');
+        var timestamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
+        return $"atrium-backup/{leaf}-{timestamp}";
+    }
+
+    private async Task<string> BuildFreshAutoSyncBranchNameAsync(
+        string repositoryPath,
+        CancellationToken cancellationToken)
+    {
+        var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
+        var candidate = $"chore/auto-sync-{stamp}";
+        var suffix = 1;
+
+        while (true)
+        {
+            var exists = await RunGitAsync(
+                repositoryPath,
+                ["show-ref", "--verify", "--quiet", $"refs/heads/{candidate}"],
+                cancellationToken);
+
+            if (!exists.Succeeded)
+            {
+                return candidate;
+            }
+
+            suffix++;
+            candidate = $"chore/auto-sync-{stamp}-{suffix}";
+        }
+    }
+
+    private async Task<List<string>> ReadConflictPathsAsync(string repositoryPath)
+    {
+        var unmerged = await RunGitAsync(
+            repositoryPath,
+            ["ls-files", "--unmerged"],
+            CancellationToken.None);
+
+        if (!unmerged.Succeeded)
+        {
+            return [];
+        }
+
+        var paths = new List<string>();
+        foreach (var rawLine in unmerged.StandardOutput.Split('\n'))
+        {
+            var line = rawLine.TrimEnd('\r');
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            var separator = line.IndexOf('\t');
+            var path = separator >= 0 ? line[(separator + 1)..] : line;
+            if (!string.IsNullOrWhiteSpace(path) &&
+                !paths.Contains(path, StringComparer.Ordinal))
+            {
+                paths.Add(path);
+            }
+        }
+
+        return paths;
+    }
+
+    private async Task AbortMergeAsync(string repositoryPath)
+    {
+        var mergeHead = await RunGitAsync(
+            repositoryPath,
+            ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"],
+            CancellationToken.None);
+
+        if (!mergeHead.Succeeded)
+        {
+            return;
+        }
+
+        await RunGitAsync(
+            repositoryPath,
+            ["merge", "--abort"],
+            CancellationToken.None);
     }
 
     public async Task<WorktreeIntegrationResult> IntegrateDefaultBranchAsync(
@@ -1912,6 +2511,29 @@ public sealed class GitWorktreeService : IWorktreeService
                 $"Could not inspect worktree path '{path}'.",
                 innerException: ex);
         }
+    }
+
+    private readonly record struct UpstreamTracking(string Ref, string? Sha);
+
+    private sealed record AutoSyncReplacement(
+        bool Succeeded,
+        string? Error,
+        IReadOnlyList<string> Replaced,
+        IReadOnlyList<string> Created,
+        IReadOnlyList<string> Backups)
+    {
+        public static AutoSyncReplacement Success(
+            List<string> replaced,
+            List<string> created,
+            List<string> backups) =>
+            new(true, null, replaced, created, backups);
+
+        public static AutoSyncReplacement Failed(
+            string error,
+            List<string>? replaced = null,
+            List<string>? created = null,
+            List<string>? backups = null) =>
+            new(false, error, replaced ?? [], created ?? [], backups ?? []);
     }
 
     private readonly record struct WorktreeRootSelection(string Path, bool IsDefault);
