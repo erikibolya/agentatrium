@@ -1631,6 +1631,32 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_BoardTabs_ProgressKeepsARunningIncompleteGoalInTheRunningBand()
+    {
+        var runningGoal = SearchTask(
+                Guid.NewGuid(), "Running goal", status: WorkItemStatus.Running, priority: 1,
+                createdAt: Now.AddHours(-4), childCount: 2, childDone: 1);
+        var terminalGoal = SearchTask(
+                Guid.NewGuid(), "Terminal goal", status: WorkItemStatus.Done, priority: 3,
+                createdAt: Now.AddHours(-1), childCount: 2, childDone: 1);
+        var review = SearchTask(
+            Guid.NewGuid(), "Review band row", status: WorkItemStatus.Review, priority: 3,
+            createdAt: Now.AddHours(-2));
+        var snapshot = BuildSearchSnapshot(runningGoal, terminalGoal, review);
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        Assert.Equal("3", TextOf(host.Html, "data-testid=\"board-tab-progress-count\""));
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
+
+        // The terminal incomplete goal joins Review in band 0; a Running goal stays in band 1
+        // even when its children are unfinished.
+        AssertBoardOrder(host.Html, "Review band row", "Terminal goal", "Running goal");
+    }
+
+    [Fact]
     public async Task Home_BoardTabs_SelectBoardTabAcceptsOnlyCanonicalValues()
     {
         var snapshot = BuildTabSnapshot();
