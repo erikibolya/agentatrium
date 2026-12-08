@@ -106,6 +106,8 @@ The review endpoints are `GET /api/runs/{runId}/review` and `POST /api/runs/{run
 
 A green `dev` merge publishes `ghcr.io/erikibolya/agentatrium:dev` and then triggers Komodo's Global Auto Update immediately through a signed, best-effort webhook; Komodo's 15-minute schedule remains the fallback. See [`deploy/komodo/auto-update.md`](deploy/komodo/auto-update.md) for the GitHub Actions secrets, rotation and how to disable the trigger.
 
+**Before the first publish of an image with the authenticated maintenance API**, set **both** sides of the deploy key: the GitHub Actions secret `ATRIUM_MAINTENANCE_KEY` and the app environment `Maintenance__ApiKey`. `/api/maintenance/*` returns `401` without it, and the CI drain fails closed with an explicit error instead of publishing an image it cannot drain. See `docs/AUTH.md` section 6.
+
 ### Read-only MCP server
 
 The app hosts a read-only MCP endpoint at `/mcp` (Streamable HTTP, stateless) for external AI clients and humans. It exposes projects, tasks, the board snapshot, queue state, runs and events, agents, loop status, task transitions and metrics. It has **no** create, update, delete, approve, start, pause, resume, stop, retry, merge or loop-control tool; the supervisor remains the only writer.
