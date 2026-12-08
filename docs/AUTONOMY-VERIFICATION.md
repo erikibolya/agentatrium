@@ -118,7 +118,9 @@ The suite uses a real `postgres:17` Testcontainers database, real git worktrees,
 Attempt 14 changed documentation only (the §10.2 note rule and the §9.1 `GET` read-model row). The
 same tree was re-verified on 2026-12-08:
 
-- `dotnet build AgentAtrium.slnx` — build succeeded, 0 errors, the same five pre-existing warnings.
+- `dotnet build AgentAtrium.slnx` — build succeeded, 0 errors. The warning count varies between
+  runs (0, 5 or 17) because it counts restore-time feed warnings as well as compiler warnings; see
+  "Build warnings vary between runs" under Post-run output.
 - `dotnet test AgentAtrium.slnx --no-build` — the first run was 1510/1511 because the pre-existing
   timing test `ProcessCommandRunnerTests.RunAsync_ChildHoldingPipes_ReturnsPartialOutputWithinBoundedDrainTimeout`
   measured 1246 ms against its 300–1200 ms window while the full suite was loading the host. It
@@ -133,7 +135,8 @@ bound under a loaded full-suite run; it is unrelated to autonomy and unchanged b
 ### Post-run output
 
 Exact output from attempt 13 on this tree. The filtered re-runs reuse the full build's output and
-therefore pass `--no-build`.
+therefore pass `--no-build`. The build block is one observed run; see "Build warnings vary between
+runs" for why the warning count is not stable.
 
 ```text
 dotnet build AgentAtrium.slnx
@@ -147,11 +150,38 @@ Vytváření sestavení bylo úspěšně dokončeno.
 Uplynulý čas 00:00:09.87
 ```
 
-All five warnings are pre-existing on `origin/dev`: four `EF1002` interpolated-SQL warnings in
+All five code warnings are pre-existing on `origin/dev`: four `EF1002` interpolated-SQL warnings in
 `tests/AgentAtrium.Tests/Database/ProjectLifecycleTests.cs` (lines 179, 188, 206, 208) and one
-`CS8604` nullable warning in `tests/AgentAtrium.Tests/Supervisor/ReviewGateTests.cs:957`. No
-warning comes from this branch; a rebuild that short-circuits on an unchanged tree prints
-`0 upozornění` with the same zero errors. The elapsed time varies slightly per run.
+`CS8604` nullable warning in `tests/AgentAtrium.Tests/Supervisor/ReviewGateTests.cs:957`. No warning
+comes from this branch. The elapsed time varies slightly per run.
+
+#### Build warnings vary between runs
+
+The header warning count is not a stable property of the tree, so no single number is correct for
+every run. Three counts were observed on the same commit:
+
+| Count | When | What is counted |
+|---|---|---|
+| 0 | Incremental build that short-circuits and skips restore (for example `--no-restore` after a warm build) | nothing |
+| 5 | Restore runs and the package sources are reachable | the five pre-existing code warnings above |
+| 17 | Restore runs while the private feed `https://gitea.vpn.actijobs.com/...` is unreachable | the five code warnings plus twelve `NU1900` "vulnerability data unavailable" warnings, two per restored project |
+
+The twelve `NU1900` lines are environment noise (a private NuGet feed is offline), not code
+warnings, and they disappear when that feed is reachable. A build that prints `0 upozornění` is a
+short-circuited rebuild of exactly the same tree and also reports `Počet chyb: 0`. The attempt-15
+re-run on 2026-12-08 with an unreachable feed printed:
+
+```text
+Vytváření sestavení bylo úspěšně dokončeno.
+   17 upozornění
+    Počet chyb: 0
+
+Uplynulý čas 00:02:20.21
+```
+
+and the 17 warnings were exactly the five code warnings above plus twelve `NU1900` restore warnings
+for `AgentAtrium.Supervisor`, `AgentAtrium.Worker.Core`, `AgentAtrium.Worker`,
+`AgentAtrium.Infrastructure`, `AgentAtrium.Web` and `AgentAtrium.Tests` (two each).
 
 ```text
 dotnet test AgentAtrium.slnx
@@ -270,3 +300,14 @@ Attempt 13 addresses the attempt-12 review findings, which were documentation-on
 review path, and §9.1 now inventories the session review read model and the decision contract. No
 product or test code changed; the full suite, the autonomy filter and the combined board/review
 rendering filter were re-run on the resulting tree and the exact output is quoted above.
+
+Attempt 14 corrected the §10.2 note rule (the note is optional only for approve, required for
+request changes and reject) and the §9.1 `GET` read-model row. Attempt 15 is documentation-only and
+addresses the attempt-14 reviewer nit: the attempt-14 note claimed the build emitted "the same five
+pre-existing warnings", while the reviewer's run of the same command printed 0. Both observations
+are correct for different states of the build, so the note now states that the warning count varies
+between runs and a new "Build warnings vary between runs" table explains the 0 / 5 / 17 counts. The
+verify command `dotnet build AgentAtrium.slnx` was re-run on this tree and succeeded with 0 errors
+(17 warnings: the five pre-existing code warnings plus twelve unreachable-feed `NU1900` warnings).
+`dotnet test AgentAtrium.slnx --no-build` on the same tree passed 1511/1511 (0 skipped, 10 m 30 s).
+No product, test, endpoint or state behaviour changed in attempt 15.
