@@ -1085,6 +1085,10 @@ public sealed class GitWorktreeService : IWorktreeService
     {
         ArgumentNullException.ThrowIfNull(project);
 
+        // The sync repair and the review merge both write the shared checkout. Serialize them so a
+        // human sync cannot race an autonomous merge into the same working tree.
+        using var lease = await ProjectCheckoutMutationGate.AcquireAsync(cancellationToken);
+
         var before = await InspectCheckoutAsync(project, cancellationToken);
         if (before.State is ProjectCheckoutState.RepositoryMissing or
             ProjectCheckoutState.WrongBranch or
@@ -1106,6 +1110,7 @@ public sealed class GitWorktreeService : IWorktreeService
                 [],
                 [],
                 [],
+                [],
                 []);
         }
 
@@ -1118,10 +1123,37 @@ public sealed class GitWorktreeService : IWorktreeService
             before.UpstreamRef is { Length: > 0 } upstreamRef)
         {
             var mergeMessage = $"chore: sync {defaultBranch} with {DisplayRemoteRef(upstreamRef)}";
-            var merge = await RunGitAsync(
-                repositoryPath,
-                ["merge", "--no-ff", "--no-edit", "-m", mergeMessage, upstreamRef],
-                CancellationToken.None);
+            GitResult merge;
+            try
+            {
+                // The merge is deliberately non-cancellable: abandoning it mid-flight can leave the
+                // checkout with MERGE_HEAD or a staged tree. The command still has its own bounded
+                // timeout; a timeout is cleaned up before the typed blocker escapes.
+                merge = await RunGitAsync(
+                    repositoryPath,
+                    ["merge", "--no-ff", "--no-edit", "-m", mergeMessage, upstreamRef],
+                    CancellationToken.None);
+            }
+            catch (Exception ex) when (ex is WorktreeException or IOException)
+            {
+                var cleanup = await CleanupFailedMergeAsync(repositoryPath);
+                var timedOut = ex is WorktreeException typed && typed.Reason == WorktreeFailureReason.Timeout;
+                var detail = timedOut
+                    ? $"Merging '{DisplayRemoteRef(upstreamRef)}' into '{defaultBranch}' timed out; the checkout was restored."
+                    : $"Merging '{DisplayRemoteRef(upstreamRef)}' into '{defaultBranch}' failed: {ex.Message}";
+
+                return new ProjectSyncResult(
+                    ProjectSyncOutcome.Blocked,
+                    timedOut ? ProjectSyncBlocker.MergeTimeout : ProjectSyncBlocker.MergeFailed,
+                    detail + (cleanup is null ? string.Empty : $" Cleanup also reported: {cleanup}"),
+                    before,
+                    await InspectCheckoutAsync(project, cancellationToken),
+                    [],
+                    [],
+                    [],
+                    [],
+                    []);
+            }
 
             if (!merge.Succeeded)
             {
@@ -1140,6 +1172,7 @@ public sealed class GitWorktreeService : IWorktreeService
                     [],
                     [],
                     [],
+                    [],
                     conflicts);
             }
 
@@ -1150,6 +1183,7 @@ public sealed class GitWorktreeService : IWorktreeService
         IReadOnlyList<string> replaced = [];
         IReadOnlyList<string> created = [];
         IReadOnlyList<string> backups = [];
+        IReadOnlyList<string> openPullRequests = [];
 
         if (replaceStaleAutoSyncBranches)
         {
@@ -1159,7 +1193,16 @@ public sealed class GitWorktreeService : IWorktreeService
                 afterMerge,
                 cancellationToken);
 
-            if (!replacement.Succeeded)
+            if (replacement.OpenPullRequests.Count > 0)
+            {
+                // The local branch was replaced, but a remote counterpart still exists. Keep the
+                // local repair and report the open PR instead of treating it as a failed repair.
+                replaced = replacement.Replaced;
+                created = replacement.Created;
+                backups = replacement.Backups;
+                openPullRequests = replacement.OpenPullRequests;
+            }
+            else if (!replacement.Succeeded)
             {
                 return new ProjectSyncResult(
                     ProjectSyncOutcome.Blocked,
@@ -1170,15 +1213,45 @@ public sealed class GitWorktreeService : IWorktreeService
                     replacement.Replaced,
                     replacement.Created,
                     replacement.Backups,
+                    replacement.OpenPullRequests,
                     []);
             }
-
-            replaced = replacement.Replaced;
-            created = replacement.Created;
-            backups = replacement.Backups;
+            else
+            {
+                replaced = replacement.Replaced;
+                created = replacement.Created;
+                backups = replacement.Backups;
+                openPullRequests = replacement.OpenPullRequests;
+            }
         }
 
         var after = await InspectCheckoutAsync(project, cancellationToken);
+
+        if (openPullRequests.Count > 0)
+        {
+            // The local default was repaired and the stale local branches were backed up, but the
+            // old auto-sync branches still exist on the remote, so their pull requests are still
+            // open. Never report a clean success while those PRs can keep the forge dirty; name
+            // them and let a human close or supersede them before a fresh branch is pushed.
+            var detail =
+                $"Merged the remote into '{defaultBranch}' and backed up the stale local auto-sync branch(es), " +
+                $"but the remote branch(es) {string.Join(", ", openPullRequests)} still exist. " +
+                "Close or supersede their pull request(s), then run sync again to create a fresh auto-sync branch. " +
+                $"The local default is ahead of its remote by {after.Ahead} commit(s); Backups: {string.Join(", ", backups)}.";
+
+            return new ProjectSyncResult(
+                ProjectSyncOutcome.AutoSyncPullRequestOpen,
+                ProjectSyncBlocker.AutoSyncPullRequestOpen,
+                detail,
+                before,
+                after,
+                replaced,
+                created,
+                backups,
+                openPullRequests,
+                conflicts);
+        }
+
         var outcome = replaced.Count > 0 || created.Count > 0
             ? ProjectSyncOutcome.AutoSyncBranchReplaced
             : merged
@@ -1210,6 +1283,7 @@ public sealed class GitWorktreeService : IWorktreeService
             replaced,
             created,
             backups,
+            openPullRequests,
             conflicts);
     }
 
@@ -1325,6 +1399,7 @@ public sealed class GitWorktreeService : IWorktreeService
         var replaced = new List<string>();
         var created = new List<string>();
         var backups = new List<string>();
+        var openPullRequests = new List<string>();
         var head = checkout.HeadSha;
         if (string.IsNullOrWhiteSpace(head))
         {
@@ -1346,6 +1421,28 @@ public sealed class GitWorktreeService : IWorktreeService
             {
                 freshExists = true;
                 continue;
+            }
+
+            // A local auto-sync branch with a remote-tracking counterpart was pushed, so an open
+            // pull request may still point at it. Deleting the local branch does not close that PR.
+            // Record the remote branch so the caller can name the blocker instead of claiming a
+            // clean replacement while the forge is still dirty.
+            var remotes = await FindRemoteCounterpartsAsync(repositoryPath, branch, cancellationToken);
+            if (remotes is null)
+            {
+                return AutoSyncReplacement.Failed(
+                    $"Could not inspect remote branches for stale auto-sync branch '{branch}'.",
+                    replaced,
+                    created,
+                    backups);
+            }
+
+            foreach (var remote in remotes)
+            {
+                if (!openPullRequests.Contains(remote, StringComparer.Ordinal))
+                {
+                    openPullRequests.Add(remote);
+                }
             }
 
             var backup = BuildBackupBranchName(branch);
@@ -1380,6 +1477,13 @@ public sealed class GitWorktreeService : IWorktreeService
             replaced.Add(branch);
         }
 
+        // An open remote auto-sync branch means the forge still has a PR for it. Do not create a
+        // second branch (and a second PR) until a human closes or supersedes the old one.
+        if (openPullRequests.Count > 0)
+        {
+            return AutoSyncReplacement.BlockedByOpenPullRequests(replaced, backups, openPullRequests);
+        }
+
         // The external sync needs a branch only when the local default is ahead of its remote.
         // With nothing ahead, removing the stale branch is the whole repair; an empty PR would
         // only be churn.
@@ -1403,6 +1507,32 @@ public sealed class GitWorktreeService : IWorktreeService
         }
 
         return AutoSyncReplacement.Success(replaced, created, backups);
+    }
+
+    /// <summary>
+    /// Returns the remote-tracking branches that correspond to <paramref name="branch"/>, or
+    /// <see langword="null"/> when the remote refs could not be listed. A non-empty result means the
+    /// local branch was pushed and may still have an open pull request.
+    /// </summary>
+    private async Task<IReadOnlyList<string>?> FindRemoteCounterpartsAsync(
+        string repositoryPath,
+        string branch,
+        CancellationToken cancellationToken)
+    {
+        var listed = await RunGitAsync(
+            repositoryPath,
+            ["branch", "--remotes", "--list", $"*/{branch}", "--format=%(refname:short)"],
+            cancellationToken);
+
+        if (!listed.Succeeded)
+        {
+            return null;
+        }
+
+        return listed.StandardOutput
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
     }
 
     private static string BuildBackupBranchName(string branch)
@@ -2520,20 +2650,33 @@ public sealed class GitWorktreeService : IWorktreeService
         string? Error,
         IReadOnlyList<string> Replaced,
         IReadOnlyList<string> Created,
-        IReadOnlyList<string> Backups)
+        IReadOnlyList<string> Backups,
+        IReadOnlyList<string> OpenPullRequests)
     {
         public static AutoSyncReplacement Success(
             List<string> replaced,
             List<string> created,
             List<string> backups) =>
-            new(true, null, replaced, created, backups);
+            new(true, null, replaced, created, backups, []);
 
         public static AutoSyncReplacement Failed(
             string error,
             List<string>? replaced = null,
             List<string>? created = null,
             List<string>? backups = null) =>
-            new(false, error, replaced ?? [], created ?? [], backups ?? []);
+            new(false, error, replaced ?? [], created ?? [], backups ?? [], []);
+
+        public static AutoSyncReplacement BlockedByOpenPullRequests(
+            List<string> replaced,
+            List<string> backups,
+            List<string> openPullRequests) =>
+            new(
+                false,
+                "The local auto-sync branch was replaced, but its remote branch still exists.",
+                replaced,
+                [],
+                backups,
+                openPullRequests);
     }
 
     private readonly record struct WorktreeRootSelection(string Path, bool IsDefault);

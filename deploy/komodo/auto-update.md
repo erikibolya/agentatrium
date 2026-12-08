@@ -26,7 +26,10 @@ first-deploy bootstrap and the non-CI wrapper.
 The shared project checkout that the review gate merges into has its own preflight and explicit
 sync/repair runbook: [`../../docs/CHECKOUT_SYNC.md`](../../docs/CHECKOUT_SYNC.md). Read it before
 recovering a stale `dev`, a stale auto-sync PR or a `ReviewCheckoutNotReady`/`NoProgress` stop;
-the app never replays a merge against a stale base.
+the app never replays a merge against a stale base. When a stale local auto-sync branch still has
+a remote counterpart, the sync repairs the local default and returns the typed
+`AutoSyncPullRequestOpen` blocker naming that remote branch; close or supersede the PR and run the
+sync again rather than waiting for it to clear by itself.
 
 ## Failure behaviour
 

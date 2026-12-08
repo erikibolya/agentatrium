@@ -166,6 +166,136 @@ public sealed class ProjectCheckoutSyncTests
         Assert.Empty(ListBranches(repo, "atrium-backup/*"));
     }
 
+    [Fact]
+    public async Task Sync_WhenAStaleAutoSyncBranchHasAnOpenPullRequest_NamesItAndStillRepairsLocalDev()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var service = CreateService();
+
+        var baseSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        repo.WriteFile("remote-only.txt", "remote\n");
+        Assert.True(repo.Commit("chore: remote change").Succeeded);
+        var remoteSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        Assert.True(repo.RunGit("reset", "--hard", baseSha).Succeeded);
+        repo.WriteFile("local-only.txt", "local\n");
+        Assert.True(repo.Commit("chore: local change").Succeeded);
+        ConfigureRemote(repo, remoteSha);
+
+        const string stale = "chore/auto-sync-202601010101";
+        Assert.True(repo.RunGit("branch", stale, baseSha).Succeeded);
+        // Simulate the branch already pushed to the forge: the local branch has a remote
+        // counterpart, so deleting only the local copy cannot close the open pull request.
+        Assert.True(
+            repo.RunGit("update-ref", $"refs/remotes/origin/{stale}", $"refs/heads/{stale}").Succeeded);
+
+        var result = await service.SyncCheckoutAsync(project);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ProjectSyncOutcome.AutoSyncPullRequestOpen, result.Outcome);
+        Assert.Equal(ProjectSyncBlocker.AutoSyncPullRequestOpen, result.Blocker);
+        Assert.Contains($"origin/{stale}", result.OpenPullRequestBranches);
+        Assert.Contains($"origin/{stale}", result.Message);
+        // The local default was still repaired: remote and local commits are both present.
+        Assert.Equal(ProjectCheckoutState.Ready, result.After.State);
+        Assert.Equal(0, result.After.Behind);
+        Assert.True(File.Exists(Path.Combine(repo.Path, "remote-only.txt")));
+        Assert.True(File.Exists(Path.Combine(repo.Path, "local-only.txt")));
+
+        // The stale local branch is backed up, and no second branch (and second PR) is created
+        // while the old pull request is still open.
+        Assert.DoesNotContain(stale, ListBranches(repo, "chore/auto-sync-*"));
+        Assert.NotEmpty(ListBranches(repo, "atrium-backup/*"));
+        Assert.Empty(ListBranches(repo, "chore/auto-sync-*"));
+
+        // Close the pull request (delete the remote branch) and sync again: now a fresh branch is
+        // created from the repaired local default.
+        Assert.True(repo.RunGit("update-ref", "-d", $"refs/remotes/origin/{stale}").Succeeded);
+        var repaired = await service.SyncCheckoutAsync(project);
+
+        Assert.True(repaired.Succeeded, repaired.Message);
+        Assert.Equal(ProjectSyncOutcome.AutoSyncBranchReplaced, repaired.Outcome);
+        Assert.Single(ListBranches(repo, "chore/auto-sync-*"));
+        Assert.Equal(
+            repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim(),
+            repo.RunGit("rev-parse", ListBranches(repo, "chore/auto-sync-*")[0]).StandardOutput.Trim());
+    }
+
+    [Fact]
+    public async Task Sync_WhenTheMergeCommandTimesOut_AbortsAndLeavesTheCheckoutClean()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+
+        var baseSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        repo.WriteFile("remote-only.txt", "remote\n");
+        Assert.True(repo.Commit("chore: remote change").Succeeded);
+        var remoteSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        Assert.True(repo.RunGit("reset", "--hard", baseSha).Succeeded);
+        ConfigureRemote(repo, remoteSha);
+
+        WriteSlowMergeHook(repo);
+        var timeoutService = CreateService(TimeSpan.FromSeconds(1));
+
+        var result = await timeoutService.SyncCheckoutAsync(project);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ProjectSyncBlocker.MergeTimeout, result.Blocker);
+        Assert.True(
+            File.Exists(Path.Combine(repo.Path, ".git", "hook-ran")),
+            "The slow pre-merge-commit hook did not run; the timeout test would be vacuous.");
+        Assert.False(File.Exists(Path.Combine(repo.Path, ".git", "MERGE_HEAD")));
+        Assert.True(string.IsNullOrWhiteSpace(repo.RunGit("status", "--porcelain").StandardOutput));
+        Assert.Equal(baseSha, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.False(File.Exists(Path.Combine(repo.Path, "remote-only.txt")));
+    }
+
+    [Fact]
+    public async Task Sync_WaitsForTheSharedCheckoutMutationGate()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var service = CreateService();
+
+        var lease = await ProjectCheckoutMutationGate.AcquireAsync();
+        try
+        {
+            var sync = service.SyncCheckoutAsync(project);
+            var completed = await Task.WhenAny(sync, Task.Delay(TimeSpan.FromMilliseconds(300)));
+            Assert.NotSame(sync, completed);
+
+            lease.Dispose();
+            var result = await sync;
+            Assert.True(result.Succeeded, result.Message);
+        }
+        finally
+        {
+            lease.Dispose();
+        }
+    }
+
+    private static void WriteSlowMergeHook(ToyRepoFixture repo)
+    {
+        var hooks = Path.Combine(repo.Path, ".git", "hooks");
+        Directory.CreateDirectory(hooks);
+        var hook = Path.Combine(hooks, "pre-merge-commit");
+        File.WriteAllText(
+            hook,
+            "#!/bin/sh\n" +
+            "echo ran > \"$(git rev-parse --git-dir)/hook-ran\"\n" +
+            "sleep 10\n" +
+            "exit 0\n");
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(
+                hook,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        }
+    }
+
     private static void ConfigureRemote(ToyRepoFixture repo, string remoteSha)
     {
         var remote = repo.RunGit("remote", "add", "origin", repo.Path);
@@ -184,6 +314,9 @@ public sealed class ProjectCheckoutSyncTests
 
     private static GitWorktreeService CreateService() =>
         new(NullLogger<GitWorktreeService>.Instance);
+
+    private static GitWorktreeService CreateService(TimeSpan commandTimeout) =>
+        new(NullLogger<GitWorktreeService>.Instance, commandTimeout);
 
     private static Project CreateProject(ToyRepoFixture repo) => new()
     {

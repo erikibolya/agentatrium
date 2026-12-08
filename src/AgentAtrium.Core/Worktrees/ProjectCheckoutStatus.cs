@@ -64,6 +64,13 @@ public enum ProjectSyncOutcome
     /// <summary>A stale auto-sync branch was backed up and replaced from the current local default.</summary>
     AutoSyncBranchReplaced,
 
+    /// <summary>
+    /// The local default was repaired and the stale local branch was backed up, but the matching
+    /// remote auto-sync branch still exists, so its pull request must be closed or superseded by a
+    /// human before a fresh branch is created.
+    /// </summary>
+    AutoSyncPullRequestOpen,
+
     /// <summary>The checkout cannot be synchronized without a human decision.</summary>
     Blocked,
 
@@ -80,13 +87,28 @@ public enum ProjectSyncBlocker
     DirtyCheckout,
     RemoteUnavailable,
     MergeConflict,
-    AutoSyncBranchReplacementFailed
+
+    /// <summary>The default-branch merge was killed by its command timeout; the checkout was restored.</summary>
+    MergeTimeout,
+
+    /// <summary>The default-branch merge failed for a non-conflict reason; the checkout was restored.</summary>
+    MergeFailed,
+
+    AutoSyncBranchReplacementFailed,
+
+    /// <summary>
+    /// A stale auto-sync branch still exists on the remote, so its pull request may still be open.
+    /// The local checkout was repaired; the named remote branch must be closed or superseded.
+    /// </summary>
+    AutoSyncPullRequestOpen
 }
 
 /// <summary>
 /// The result of one project synchronization. <see cref="Before"/> and <see cref="After"/> are real
 /// inspections, never a prediction. A stale auto-sync branch is always backed up before it is
-/// deleted; the names are reported so the action is reversible.
+/// deleted; the names are reported so the action is reversible. When a matching remote
+/// auto-sync branch still exists, it is listed in <see cref="OpenPullRequestBranches"/> so the
+/// operator can close or supersede its pull request instead of silently leaving the forge dirty.
 /// </summary>
 public sealed record ProjectSyncResult(
     ProjectSyncOutcome Outcome,
@@ -97,6 +119,7 @@ public sealed record ProjectSyncResult(
     IReadOnlyList<string> ReplacedBranches,
     IReadOnlyList<string> CreatedBranches,
     IReadOnlyList<string> BackupBranches,
+    IReadOnlyList<string> OpenPullRequestBranches,
     IReadOnlyList<string> Conflicts)
 {
     public bool Succeeded => Blocker == ProjectSyncBlocker.None;

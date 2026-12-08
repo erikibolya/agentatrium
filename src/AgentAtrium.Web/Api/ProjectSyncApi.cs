@@ -119,6 +119,7 @@ public sealed record ProjectSyncResponse(
     IReadOnlyList<string> ReplacedBranches,
     IReadOnlyList<string> CreatedBranches,
     IReadOnlyList<string> BackupBranches,
+    IReadOnlyList<string> OpenPullRequestBranches,
     IReadOnlyList<string> Conflicts)
 {
     public static ProjectSyncResponse From(ProjectSyncResult result) => new(
@@ -131,5 +132,6 @@ public sealed record ProjectSyncResponse(
         result.ReplacedBranches,
         result.CreatedBranches,
         result.BackupBranches,
+        result.OpenPullRequestBranches,
         result.Conflicts);
 }

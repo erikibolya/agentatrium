@@ -95,10 +95,6 @@ public sealed class ReviewDecisionCoordinator(
     private const int ErrorCapBytes = 2000;
     private const int IntegrationDetailCapBytes = 2 * 1024;
 
-    // The project main checkout is one shared merge target. At most one review merge may run in
-    // this process; integration work in the separate run worktrees is not serialized.
-    private static readonly SemaphoreSlim MergeGate = new(1, 1);
-
     public const string TransitionedEventType = "task.transitioned";
 
     public async Task<ReviewDecisionOutcome> DecideAsync(
@@ -456,7 +452,10 @@ public sealed class ReviewDecisionCoordinator(
 
         // An automatic retry must not replay the same merge against the same stale default
         // branch. The signature names the exact default-branch head and reviewed commit; a
-        // repaired default branch produces a new key and is allowed to try again.
+        // repaired default branch produces a new key and is allowed to try again. Checkout
+        // preflight failures are deliberately excluded: cleaning a dirty checkout or checking
+        // out the default branch repairs the target without moving its head, so counting those
+        // events would permanently refuse the recovered checkout.
         var defaultHead = await TryReadDefaultBranchHeadAsync(project, cancellationToken);
         var attemptKey = BuildMergeAttemptKey(project, run, defaultHead);
         var maxRepeatedFailures = options.Value.MaxRepeatedMergeFailures;
@@ -470,9 +469,9 @@ public sealed class ReviewDecisionCoordinator(
             {
                 var repeatDetail = Cap(
                     $"Automatic review already failed {priorFailures} time(s) for run {run.Id} at default branch " +
-                    $"'{project.DefaultBranch}' head {ShortSha(defaultHead)}. The same stale checkout is not retried; " +
-                    "repair the default branch (sync it with its remote, or resolve the open auto-sync branch) " +
-                    "and approve again.",
+                    $"'{project.DefaultBranch}' head {ShortSha(defaultHead)}. The same stale base is not retried; " +
+                    "repair the default branch (sync it with its remote, or resolve the open auto-sync branch), " +
+                    "then retry the task. The branch and worktree were kept.",
                     StopDetailCapBytes);
 
                 return await BlockAfterAutoMergeFailureAsync(
@@ -839,8 +838,9 @@ public sealed class ReviewDecisionCoordinator(
     }
 
     /// <summary>
-    /// Runs one merge into the project default branch under the process-wide merge gate, so two
-    /// review decisions never mutate the shared main checkout at the same time.
+    /// Runs one merge into the project default branch under the process-wide checkout gate, so a
+    /// review decision, an explicit sync and any other writer never mutate the shared main checkout
+    /// at the same time.
     /// </summary>
     private async Task<WorktreeMergeResult> MergeOnceAsync(
         Project project,
@@ -848,21 +848,14 @@ public sealed class ReviewDecisionCoordinator(
         string expectedCommitSha,
         CancellationToken cancellationToken)
     {
-        await MergeGate.WaitAsync(cancellationToken);
-        try
-        {
-            return await worktrees.MergeIntoDefaultBranchAsync(
-                project,
-                run.BranchName!,
-                expectedCommitSha,
-                $"chore: merge reviewed run {run.BranchName}",
-                cancellationToken,
-                run.WorkerId);
-        }
-        finally
-        {
-            MergeGate.Release();
-        }
+        using var lease = await ProjectCheckoutMutationGate.AcquireAsync(cancellationToken);
+        return await worktrees.MergeIntoDefaultBranchAsync(
+            project,
+            run.BranchName!,
+            expectedCommitSha,
+            $"chore: merge reviewed run {run.BranchName}",
+            cancellationToken,
+            run.WorkerId);
     }
 
     /// <summary>
@@ -1244,8 +1237,11 @@ public sealed class ReviewDecisionCoordinator(
     }
 
     /// <summary>
-    /// Counts earlier automatic merge, integration or checkout-preflight failures for the exact
-    /// same attempt key. A repaired default branch changes the key and the retry is allowed.
+    /// Counts earlier automatic merge, integration or verify failures for the exact same attempt
+    /// key. A repaired default branch changes the key and the retry is allowed. Checkout preflight
+    /// failures are not counted: a dirty or wrong-branch checkout can be repaired without moving
+    /// the default-branch head, and the preflight failure already blocks the task instead of
+    /// requeueing it.
     /// </summary>
     private async Task<int> CountMergeAttemptFailuresAsync(
         Guid taskId,
@@ -1256,8 +1252,7 @@ public sealed class ReviewDecisionCoordinator(
         [
             "review.merge_failed",
             "review.auto_merge_failed",
-            "review.integration_exhausted",
-            "review.preflight_failed"
+            "review.integration_exhausted"
         ];
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
