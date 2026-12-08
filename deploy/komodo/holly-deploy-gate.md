@@ -38,8 +38,10 @@ The gate is fail-closed and performs these steps in order:
    `ghcr.io/erikibolya/agentatrium:dev`).
 2. **Compare with the state file.** When the digest equals the last successfully deployed digest,
    nothing happens. `--force` redeploys the same digest.
-3. **Snapshot the app.** The gate records the current `instanceId` and drain state from
-   `GET /api/maintenance/status`. An unreachable app is a hard stop: no drain, no deploy.
+3. **Snapshot the app.** The gate logs the current drain state and the drain row's `instanceId`
+   from `GET /api/maintenance/status`. `instanceId` is the row's creator and does not change when
+   the process restarts; it is diagnostic only. An unreachable app is a hard stop: no drain, no
+   deploy.
 4. **Drain with wait.** `POST /api/maintenance/drain` pauses every project loop, blocks claims
    and waits for active runs and reviewer sessions. Only a `Ready` answer continues.
 5. **Deploy only on `Ready`.** The deploy command is not started after a denial, timeout or
@@ -48,8 +50,9 @@ The gate is fail-closed and performs these steps in order:
    `<repository>@<drained digest>` so the deploy command pulls and runs exactly the revision that
    was drained, not a tag that could move in between.
 6. **Verify the new process.** The gate requires all of:
-   - a different `instanceId` than the pre-deploy snapshot (the process really restarted);
    - `state=Resumed` (startup recovery resumed the deploy-paused loops);
+   - `resumedBy=startup` (only the new process's startup recovery writes this marker; the drain
+     row's `instanceId` is its creator and is deliberately not used as the restart proof);
    - `claimsBlocked=false` (the gate is reopened for new work);
    - when a container name is configured, the running image digest equals the GHCR digest.
 
@@ -58,7 +61,8 @@ The gate is fail-closed and performs these steps in order:
    `GET /api/maintenance/status` for the whole `ATRIUM_GATE_VERIFY_TIMEOUT_SECONDS` window
    (`ATRIUM_GATE_VERIFY_POLL_SECONDS`, default 5) instead of trusting one immediate snapshot, and
    polls the running digest the same way. A short unreachable window is a restart in progress, not
-   a failed deploy.
+   a failed deploy. A `Resumed` status without `resumedBy=startup` (for example a previous explicit
+   resume) is not accepted as a restart proof.
 7. **Record the digest durably** as `deployed` only after that verification. A deploy that reports
    success without restarting the process is rejected. If the digest cannot be written to the state
    file, the pass fails loudly with exit `73` instead of reporting a deploy: a lost digest would make
@@ -201,8 +205,8 @@ ATRIUM_GATE_VERIFY_POLL_SECONDS=5
 ATRIUM_GATE_DEPLOY_TIMEOUT_SECONDS=900
 ATRIUM_GATE_STATE_FILE=/var/lib/agentatrium/deploy-gate.state
 
-# Default true. Set false only if the runtime cannot expose a container digest; the new
-# instance id is then the only restart proof.
+# Default true. Set false only if the runtime cannot expose a container digest; startup recovery
+# (state=Resumed, resumedBy=startup, claimsBlocked=false) is then the only restart proof.
 # ATRIUM_GATE_VERIFY_IMAGE=true
 
 # Only for a private GHCR package; never commit it.
@@ -307,7 +311,8 @@ healthy.
 | Deploy command fails, old app still reachable | Polls the verify window, then calls `POST /api/maintenance/abort` so the loops are not left paused, records `status=failed`, exits `4`. | Keeps running. |
 | Deploy command fails, old app unreachable for the whole verify window | Records `status=failed` with the abort command, exits `4`. It cannot resume a dead app. | Unknown; fix the deploy and start the old container. |
 | Deploy restarts but never resumes | Polls the verify window, calls abort explicitly if possible, records `status=failed`, exits `4`. | New container is up but not reopened; the state file says so. |
-| Deploy restarts with a short unreachable window | The status and running-digest checks keep polling through the restart and record `deployed` once the new instance reports `Resumed`/`claimsBlocked=false`. | New container is up and verified. |
+| App reports `Resumed` without `resumedBy=startup` | Treats it as an unproven restart (a previous explicit resume is not proof), aborts if possible, records `status=failed`, exits `4`. | Depends on the deploy; the state file names the missing startup marker. |
+| Deploy restarts with a short unreachable window | The status and running-digest checks keep polling through the restart and record `deployed` once the new process reports `Resumed`/`resumedBy=startup`/`claimsBlocked=false`. | New container is up and verified. |
 | New instance resumes but the running digest is wrong or unreadable | Records `status=failed`, exits `5`. The app is up and resumed; fix `ATRIUM_GATE_CONTAINER` or the image tag. | New container is up; the digest check failed. |
 | Another gate run holds the lock | Exits `17`; no deploy. | Keeps running. |
 | State directory unwritable | Exits `73` before draining; prints the `StateDirectory`/`install -d` fix. A verified deploy whose digest cannot be persisted also exits `73` instead of reporting success. | Keeps running. |
@@ -342,7 +347,8 @@ bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --assert-single-deploye
 
 # 2. The app is reachable from Holly (and only from Holly/LAN/VPN).
 curl -fsS "$ATRIUM_MAINTENANCE_URL/api/maintenance/status"
-# expected: 200 with state, instanceId, claimsBlocked, activeRunCount, reviewerSessionCount.
+# expected: 200 with state, instanceId (the drain row's creator), resumedBy, claimsBlocked,
+# activeRunCount, reviewerSessionCount.
 
 # 3. Record the current digest without a restart.
 bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --baseline
@@ -350,13 +356,15 @@ bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --status
 # expected: pending=no.
 
 # 4. Prove the denial path: make the app busy (start a run or a reviewer session), then run
-#    --once. The gate must exit 3, print the remaining work, and the app must still report the old
-#    instance id. With no live work the drain is Ready and the deploy runs.
+#    --once. The gate must exit 3, print the remaining work, and the app must still report the
+#    denied drain (no startup recovery occurred). With no live work the drain is Ready and the
+#    deploy runs.
 
 # 5. Prove the success path: merge a dev change, wait for CI to publish, then run --once.
-#    Expected: drain state=Ready, deploy command runs, the gate polls through the restart until a
-#    new instance reports Resumed with claimsBlocked=false, the running digest matches, and the
-#    state file records deployed_digest. A short unreachable window is normal and is not a failure.
+#    Expected: drain state=Ready, deploy command runs, the gate polls through the restart until the
+#    new process reports Resumed with resumedBy=startup and claimsBlocked=false, the running digest
+#    matches, and the state file records deployed_digest. A short unreachable window is normal and
+#    is not a failure.
 ```
 
 The automated tests in `tests/AgentAtrium.Tests/Deploy/HollyDeployGateTests.cs` mirror steps 4 and
@@ -390,7 +398,7 @@ sudo journalctl -u agentatrium-deploy-gate.service -n 100 --no-pager
 | `unreachable` | `ATRIUM_MAINTENANCE_URL` is wrong or the app is down. Fix the app; do not make the API public. |
 | `denied` on every tick | A run or reviewer session is still live. Check `remainingWork` in `GET /api/maintenance/status`; the drain aborts and resumes the loops after each denial. |
 | `failed` with "old container still runs" | The deploy command failed before the restart. The gate aborted the drain; fix the command and rerun `--once`. The old container keeps serving. |
-| `failed` with "new app did not reopen" | Inspect the new container's startup logs and its maintenance rows. The gate released the drain where possible. |
+| `failed` with "startup-recovery marker" / `resumedBy` | The status says `Resumed` but `resumedBy` is not `startup`: the new process did not recover the drain (or a previous explicit resume is still recorded). Inspect the new container's startup logs and `MaintenanceStartupService`; the gate released the drain where possible. |
 | `failed` with "digest does not match" | `ATRIUM_GATE_CONTAINER` points at the wrong container, or the deploy pulled a different tag/digest. The app is up; fix the tag and rerun. |
 | `misconfigured` | Set `ATRIUM_MAINTENANCE_URL`, `ATRIUM_GATE_DEPLOY_COMMAND` (or `-- args`) and do not set `ATRIUM_MAINTENANCE_ENABLED=false`. |
 | `single-deployer-unverified` / exit `64` before any drain | The gate could not read or disable the Komodo Global Auto Update schedule. Check `ATRIUM_GATE_KOMODO_*` (URL, service-user key/secret, procedure id) and run `--assert-single-deployer`. Nothing was drained or restarted. |

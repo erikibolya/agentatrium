@@ -20,8 +20,9 @@
 #   3. waits for the new app process to report Resumed.
 #
 # A failed deploy command exits 4 and deliberately leaves the drain paused: it cannot know whether
-# the restart happened. Use the Holly gate for production: it snapshots the instance, releases
-# the drain when the old container is still running, and records a clear status.
+# the restart happened. Use the Holly gate for production: it proves the restart through startup
+# recovery (`resumedBy=startup`), releases the drain when the old container is still running, and
+# records a clear status.
 #
 # Never run the Komodo Global Auto Update schedule alongside this or the Holly gate. One deployer
 # only; see deploy/komodo/holly-deploy-gate.md.

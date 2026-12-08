@@ -333,7 +333,193 @@ public sealed class HollyDeployGateTests
 
             Assert.Equal("deployed", ReadState(state, "status"));
             Assert.Equal(NewDigest, ReadState(state, "deployed_digest"));
-            Assert.Equal(FakeMaintenanceApp.NewInstanceId, ReadState(state, "instance_id"));
+            // instanceId is the drain row's creator and does not change on restart; the restart
+            // proof is resumedBy=startup, asserted through the successful exit code.
+            Assert.Equal(FakeMaintenanceApp.OldInstanceId, ReadState(state, "instance_id"));
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
+    [Fact]
+    public async Task FirstDeployWithNoPriorDrainRow_DeploysOnce()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            // No state file and no drain row: status is Idle with instanceId null before the drain.
+            var state = Path.Combine(temp, "gate.state");
+            var marker = Path.Combine(temp, "deployed.marker");
+
+            await using var app = await FakeMaintenanceApp.StartFreshAsync("Ready");
+            var environment = GateEnvironment(app, state, NewDigest);
+
+            var result = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                DeployArgs(app, marker, flip: true),
+                environment);
+
+            Assert.True(
+                result.ExitCode == 10,
+                $"Expected the first deploy to be verified. stdout: {result.Stdout} stderr: {result.Stderr}");
+            Assert.True(File.Exists(marker));
+            Assert.Single(app.Calls, call => call == "POST /api/maintenance/drain");
+            Assert.Single(app.Calls, call => call == "POST /deploy-flip");
+            Assert.Equal("deployed", ReadState(state, "status"));
+            Assert.Equal(NewDigest, ReadState(state, "deployed_digest"));
+            // The drain row's creator, not a new process id: the real app never rewrites it.
+            Assert.Equal(FakeMaintenanceApp.OldInstanceId, ReadState(state, "instance_id"));
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
+    [Fact]
+    public async Task DeniedDrainThenSuccessfulDeploy_DeploysOnceAndDoesNotRestartAgain()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            var state = Path.Combine(temp, "gate.state");
+            File.WriteAllText(state, $"deployed_digest={OldDigest}\nstatus=deployed\n");
+            var marker = Path.Combine(temp, "deployed.marker");
+
+            await using var app = await FakeMaintenanceApp.StartFreshAsync("TimedOut");
+            var environment = GateEnvironment(app, state, NewDigest);
+
+            var denied = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                DeployArgs(app, marker, flip: true),
+                environment);
+
+            Assert.Equal(3, denied.ExitCode);
+            Assert.False(File.Exists(marker), "A denied drain must not run the deploy command.");
+            Assert.DoesNotContain(app.Calls, call => call == "POST /deploy-flip");
+            Assert.Equal("denied", ReadState(state, "status"));
+            Assert.Equal(OldDigest, ReadState(state, "deployed_digest"));
+
+            // The next tick is a fresh drain row; startup recovery writes the only restart proof.
+            app.DrainState = "Ready";
+            var retried = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                DeployArgs(app, marker, flip: true),
+                environment);
+
+            Assert.True(
+                retried.ExitCode == 10,
+                $"Expected the retry to deploy. stdout: {retried.Stdout} stderr: {retried.Stderr}");
+            Assert.Equal(2, app.Calls.Count(call => call == "POST /api/maintenance/drain"));
+            Assert.Single(app.Calls, call => call == "POST /deploy-flip");
+            Assert.Equal("deployed", ReadState(state, "status"));
+            Assert.Equal(NewDigest, ReadState(state, "deployed_digest"));
+
+            // Same digest again: no second drain and no second restart.
+            var drainedCalls = app.Calls.Count(call => call == "POST /api/maintenance/drain");
+            var again = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                DeployArgs(app, marker, flip: true),
+                environment);
+
+            Assert.Equal(0, again.ExitCode);
+            Assert.Equal(drainedCalls, app.Calls.Count(call => call == "POST /api/maintenance/drain"));
+            Assert.Single(app.Calls, call => call == "POST /deploy-flip");
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
+    [Fact]
+    public async Task FailedDeployThenSuccessfulRetry_DeploysOnceAndDoesNotRestartAgain()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            var state = Path.Combine(temp, "gate.state");
+            File.WriteAllText(state, $"deployed_digest={OldDigest}\nstatus=deployed\n");
+            var marker = Path.Combine(temp, "deployed.marker");
+
+            await using var app = await FakeMaintenanceApp.StartFreshAsync("Ready");
+            var environment = GateEnvironment(app, state, NewDigest);
+
+            // The deploy command fails before the restart; the old container keeps answering.
+            var failed = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                DeployArgs(app, marker, flip: false),
+                environment);
+
+            Assert.Equal(4, failed.ExitCode);
+            Assert.Contains(app.Calls, call => call == "POST /api/maintenance/abort");
+            Assert.Equal("failed", ReadState(state, "status"));
+            Assert.Equal(OldDigest, ReadState(state, "deployed_digest"));
+            Assert.DoesNotContain(app.Calls, call => call == "POST /deploy-flip");
+
+            // The retry drains a fresh row, restarts once, and startup recovery proves it.
+            var retried = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                DeployArgs(app, marker, flip: true),
+                environment);
+
+            Assert.True(
+                retried.ExitCode == 10,
+                $"Expected the retry to deploy. stdout: {retried.Stdout} stderr: {retried.Stderr}");
+            Assert.Equal(2, app.Calls.Count(call => call == "POST /api/maintenance/drain"));
+            Assert.Single(app.Calls, call => call == "POST /deploy-flip");
+            Assert.Equal("deployed", ReadState(state, "status"));
+            Assert.Equal(NewDigest, ReadState(state, "deployed_digest"));
+
+            var drainedCalls = app.Calls.Count(call => call == "POST /api/maintenance/drain");
+            var again = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                DeployArgs(app, marker, flip: true),
+                environment);
+
+            Assert.Equal(0, again.ExitCode);
+            Assert.Equal(drainedCalls, app.Calls.Count(call => call == "POST /api/maintenance/drain"));
+            Assert.Single(app.Calls, call => call == "POST /deploy-flip");
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
+    [Fact]
+    public async Task ResumedWithoutTheStartupMarker_FailsVerification()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            var state = Path.Combine(temp, "gate.state");
+            File.WriteAllText(state, $"deployed_digest={OldDigest}\nstatus=deployed\n");
+
+            await using var app = await FakeMaintenanceApp.StartDeployScenarioAsync(
+                drainState: "Ready",
+                statusBefore: "Ready",
+                statusAfter: "Resumed");
+            var environment = GateEnvironment(app, state, NewDigest);
+
+            // The app reports Resumed with claimsBlocked=false, but resumedBy is an explicit actor,
+            // not `startup`: the real app only writes `startup` when a new process recovers the
+            // drain, so this is not proof that the deploy restarted anything.
+            var deploy = $"curl -fsS -X POST {app.BaseUrl}/deploy-flip >/dev/null; "
+                         + $"curl -fsS -X POST {app.BaseUrl}/api/maintenance/resume >/dev/null";
+            var result = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                ["--once", "--", "bash", "-c", deploy],
+                environment);
+
+            Assert.Equal(4, result.ExitCode);
+            Assert.Contains("resumedBy", result.Stderr, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(app.Calls, call => call == "POST /api/maintenance/abort");
+            Assert.Equal("failed", ReadState(state, "status"));
+            Assert.Equal(OldDigest, ReadState(state, "deployed_digest"));
+            Assert.Contains("startup-recovery", ReadState(state, "message"), StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
@@ -403,7 +589,7 @@ public sealed class HollyDeployGateTests
             Assert.Contains(app.Calls, call => call == "POST /api/maintenance/abort");
             Assert.Equal("failed", ReadState(state, "status"));
             Assert.Equal(OldDigest, ReadState(state, "deployed_digest"));
-            Assert.Contains("did not reopen", ReadState(state, "message"), StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("old container still runs", ReadState(state, "message"), StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
@@ -694,7 +880,9 @@ public sealed class HollyDeployGateTests
             Assert.Contains("restart in progress", result.Stdout, StringComparison.OrdinalIgnoreCase);
             Assert.Equal("deployed", ReadState(state, "status"));
             Assert.Equal(NewDigest, ReadState(state, "deployed_digest"));
-            Assert.Equal(FakeMaintenanceApp.NewInstanceId, ReadState(state, "instance_id"));
+            // instanceId is the drain row's creator and does not change on restart; the restart
+            // proof is resumedBy=startup, asserted through the successful exit code.
+            Assert.Equal(FakeMaintenanceApp.OldInstanceId, ReadState(state, "instance_id"));
         }
         finally
         {

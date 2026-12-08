@@ -14,8 +14,10 @@
 # loops) and no deploy or restart happens. `finish` is the cleanup for a deploy that did not
 # publish anything (build failure, cancelled publish): it aborts a still-paused drain.
 # `wait-resumed` proves the new app process resumed the loops. `wait-reopened` is the stricter
-# gate check: it also requires a new app instance id and `claimsBlocked=false`, so a deploy that
-# reports success without actually restarting the process is rejected.
+# gate check: it requires `state=Resumed`, `resumedBy=startup` and `claimsBlocked=false`. Only the
+# new process's startup recovery writes `resumedBy=startup`; the drain's `instanceId` is the row
+# creator and never changes on a restart, so a deploy that reports success without restarting is
+# rejected by the missing startup marker.
 #
 # Environment:
 #   ATRIUM_MAINTENANCE_URL                    base URL, for example https://agent-atrium.ibolya.cz
@@ -60,11 +62,12 @@ json_bool() {
 # The browser/API uses System.Text.Json camelCase, but the parser accepts both compact and
 # pretty output because a proxy may reformat or indent the body.
 self_test() {
-  local sample='{"state":"TimedOut","activeRunCount":2,"reviewerSessionCount":1,"instanceId":"00000000-0000-0000-0000-000000000001","claimsBlocked":true,"message":"Drain timed out"}'
+  local sample='{"state":"TimedOut","activeRunCount":2,"reviewerSessionCount":1,"instanceId":"00000000-0000-0000-0000-000000000001","resumedBy":null,"claimsBlocked":true,"message":"Drain timed out"}'
   local pretty='{
   "state": "Ready",
   "activeRunCount": 0,
   "instanceId": "00000000-0000-0000-0000-000000000002",
+  "resumedBy": "startup",
   "claimsBlocked": false
 }'
 
@@ -90,6 +93,11 @@ self_test() {
 
   if [ "$(json_field "$pretty" state)" != "Ready" ]; then
     echo "atrium-maintenance self-test failed: pretty state parse." >&2
+    return 1
+  fi
+
+  if [ "$(json_field "$pretty" resumedBy)" != "startup" ]; then
+    echo "atrium-maintenance self-test failed: resumedBy parse." >&2
     return 1
   fi
 
@@ -165,10 +173,12 @@ print_status() {
   reviews="$(json_number "$body" reviewerSessionCount)"
   local instance
   instance="$(json_field "$body" instanceId)"
+  local resumed_by
+  resumed_by="$(json_field "$body" resumedBy)"
   local blocked
   blocked="$(json_bool "$body" claimsBlocked)"
-  printf 'drain state=%s activeRuns=%s reviewerSessions=%s claimsBlocked=%s instanceId=%s\n' \
-    "${state:-unknown}" "${active:-?}" "${reviews:-?}" "${blocked:-?}" "${instance:-?}"
+  printf 'drain state=%s activeRuns=%s reviewerSessions=%s claimsBlocked=%s instanceId=%s resumedBy=%s\n' \
+    "${state:-unknown}" "${active:-?}" "${reviews:-?}" "${blocked:-?}" "${instance:-?}" "${resumed_by:-none}"
   local message
   message="$(json_field "$body" message)"
   if [ -n "$message" ]; then
@@ -191,6 +201,8 @@ snapshot() {
   state="$(json_field "$response" state)"
   local instance
   instance="$(json_field "$response" instanceId)"
+  local resumed_by
+  resumed_by="$(json_field "$response" resumedBy)"
   local blocked
   blocked="$(json_bool "$response" claimsBlocked)"
   local active
@@ -201,39 +213,31 @@ snapshot() {
   message="$(json_field "$response" message)"
   message="${message//$'\n'/ }"
 
-  printf 'state=%s\ninstanceId=%s\nclaimsBlocked=%s\nactiveRunCount=%s\nreviewerSessionCount=%s\nmessage=%s\n' \
-    "${state:-unknown}" "${instance:-}" "${blocked:-?}" "${active:-?}" "${reviews:-?}" "$message"
+  printf 'state=%s\ninstanceId=%s\nresumedBy=%s\nclaimsBlocked=%s\nactiveRunCount=%s\nreviewerSessionCount=%s\nmessage=%s\n' \
+    "${state:-unknown}" "${instance:-}" "${resumed_by:-}" "${blocked:-?}" "${active:-?}" "${reviews:-?}" "$message"
 }
 
-# The strict post-deploy check used by the Holly gate. Unlike wait-resumed it requires the app
-# process instance to change (proof the container actually restarted) and claimsBlocked=false
-# (proof the reopened gate is not still holding new work).
+# The strict post-deploy check used by the Holly gate. Unlike wait-resumed it requires proof that
+# the running process is a restarted one: startup recovery writes `resumedBy=startup` only in the
+# new process. The drain row's `instanceId` is its creator and does not change on restart, so it is
+# not used as the proof. It also requires claimsBlocked=false (the reopened gate is not still
+# holding new work).
 wait_reopened() {
-  local expected_instance="${1:-}"
   local deadline=$((SECONDS + RESUME_TIMEOUT_SECONDS))
   local response
   local state
-  local instance
+  local resumed_by
   local blocked
 
   while [ "$SECONDS" -lt "$deadline" ]; do
     response="$(request GET /api/maintenance/status '' 15)" || true
     state="$(json_field "$response" state)"
-    instance="$(json_field "$response" instanceId)"
+    resumed_by="$(json_field "$response" resumedBy)"
     blocked="$(json_bool "$response" claimsBlocked)"
 
-    if [ "$state" = "Resumed" ] && [ "$blocked" = "false" ]; then
-      if [ -n "$expected_instance" ] && [ "$instance" = "$expected_instance" ]; then
-        print_status "$response"
-        echo "::warning::The app reports Resumed but the process instance did not change. The deploy command did not restart the app." >&2
-        return 3
-      fi
-      if [ -z "$instance" ]; then
-        echo "::warning::The app reports Resumed without an instance id; the restart cannot be proven." >&2
-        return 3
-      fi
+    if [ "$state" = "Resumed" ] && [ "$resumed_by" = "startup" ] && [ "$blocked" = "false" ]; then
       print_status "$response"
-      echo "Atrium deploy verified: the new app instance reopened the gate and resumed the loops."
+      echo "Atrium deploy verified: the restarted app recovered the drain at startup and resumed the loops."
       return 0
     fi
 
@@ -246,7 +250,13 @@ wait_reopened() {
     sleep "$POLL_SECONDS"
   done
 
-  echo "::warning::The new Atrium process did not report Resumed with claimsBlocked=false within ${RESUME_TIMEOUT_SECONDS}s." >&2
+  if [ "$state" = "Resumed" ]; then
+    print_status "$response"
+    echo "::warning::Atrium reports Resumed but resumedBy='${resumed_by:-none}', not 'startup': a restart cannot be proven." >&2
+    return 3
+  fi
+
+  echo "::warning::The new Atrium process did not report Resumed with resumedBy=startup and claimsBlocked=false within ${RESUME_TIMEOUT_SECONDS}s." >&2
   return 3
 }
 
@@ -423,8 +433,8 @@ status() {
   return 0
 }
 
-# Prints only the app instance id. The Holly gate records it before a deploy and passes it to
-# wait-reopened so a deploy command that reports success without restarting is rejected.
+# Prints only the drain row's creator instance id. Informational: the id does not change when the
+# app restarts, so it is not a restart proof. The strict proof is resumedBy=startup.
 instance() {
   local response
   response="$(request GET /api/maintenance/status '' 30)" || return 2
@@ -458,7 +468,7 @@ case "${1:-}" in
     exit $?
     ;;
   wait-reopened)
-    wait_reopened "${2:-}"
+    wait_reopened
     exit $?
     ;;
   abort)
@@ -486,7 +496,7 @@ case "${1:-}" in
     exit $?
     ;;
   *)
-    echo "usage: $0 [--self-test|drain|wait-resumed|wait-reopened [instance-id]|abort|resume|finish|status|snapshot|instance]" >&2
+    echo "usage: $0 [--self-test|drain|wait-resumed|wait-reopened|abort|resume|finish|status|snapshot|instance]" >&2
     exit 64
     ;;
 esac

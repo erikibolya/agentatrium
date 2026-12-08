@@ -9,36 +9,66 @@ using Microsoft.Extensions.Logging;
 namespace AgentAtrium.Tests.Deploy;
 
 /// <summary>
-/// Loopback Kestrel host that answers the maintenance contract. It models the app process
-/// identity so the Holly gate can prove a restart: the instance id changes only when the deploy
-/// endpoint is called, and the status state is different before and after that call.
+/// Loopback Kestrel host that reproduces the real maintenance endpoint semantics the Holly gate
+/// depends on:
+/// <list type="bullet">
+/// <item><c>Idle</c> (no drain row yet) reports <c>instanceId: null</c>.</item>
+/// <item><c>instanceId</c> is the id of the process that created the drain row. It never changes on
+/// a restart, because the app never rewrites the drain row's creator.</item>
+/// <item>A restarted process recovers the drain and reports <c>state=Resumed</c> with
+/// <c>resumedBy=startup</c> and <c>claimsBlocked=false</c>. Only startup recovery writes
+/// <c>startup</c>; an explicit resume writes the caller's actor.</item>
+/// </list>
+/// The fake therefore cannot prove a restart by a changed <c>instanceId</c> (the real API does not
+/// offer one today); the restart proof is the startup-recovery marker.
 /// </summary>
 internal sealed class FakeMaintenanceApp : IAsyncDisposable
 {
     public const string OldInstanceId = "00000000-0000-0000-0000-000000000001";
-    public const string NewInstanceId = "00000000-0000-0000-0000-000000000002";
+    public const string StartupResumedBy = "startup";
 
     private readonly WebApplication _app;
     private readonly List<string> _calls = [];
-    private bool _deployed;
+    private readonly bool _restartResumes;
+    private readonly string _postRestartState;
+    private bool _drainCreated;
+    private string _drainState;
+    private string _rowState = "Idle";
+    private string? _resumedBy;
+    private bool _restarted;
     private bool _aborted;
     private long _statusBlackoutUntilUtcTicks;
 
     private FakeMaintenanceApp(
         WebApplication app,
         string drainState,
-        string statusBefore,
-        string statusAfter)
+        string? existingRowState,
+        bool restartResumes,
+        string postRestartState)
     {
         _app = app;
-        DrainState = drainState;
-        StatusBefore = statusBefore;
-        StatusAfter = statusAfter;
+        _drainState = drainState;
+        _restartResumes = restartResumes;
+        _postRestartState = postRestartState;
+
+        if (existingRowState is not null)
+        {
+            _drainCreated = true;
+            _rowState = existingRowState;
+            if (string.Equals(existingRowState, "Resumed", StringComparison.Ordinal))
+            {
+                _resumedBy = StartupResumedBy;
+            }
+        }
     }
 
-    public string DrainState { get; }
-    public string StatusBefore { get; }
-    public string StatusAfter { get; }
+    /// <summary>The state a new <c>POST /api/maintenance/drain</c> returns.</summary>
+    public string DrainState
+    {
+        get => _drainState;
+        set => _drainState = value;
+    }
+
     public string BaseUrl { get; private set; } = string.Empty;
 
     private bool StatusBlackedOut =>
@@ -66,19 +96,41 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
         ["ATRIUM_MAINTENANCE_POLL_SECONDS"] = "1"
     };
 
-    public static Task<FakeMaintenanceApp> StartAsync(string drainState, string statusState)
-        => StartCoreAsync(drainState, statusState, statusState);
+    /// <summary>A fresh app with no drain row yet; status is <c>Idle</c> with no instance id.</summary>
+    public static Task<FakeMaintenanceApp> StartFreshAsync(string drainState)
+        => StartCoreAsync(drainState, existingRowState: null, restartResumes: true, postRestartState: "Resumed");
 
+    /// <summary>
+    /// An app whose newest drain row already exists in <paramref name="statusState"/>. A
+    /// <c>Resumed</c> row carries <c>resumedBy=startup</c>, matching a previous startup recovery.
+    /// </summary>
+    public static Task<FakeMaintenanceApp> StartAsync(string drainState, string statusState)
+        => StartCoreAsync(drainState, statusState, restartResumes: true, postRestartState: "Resumed");
+
+    /// <summary>
+    /// A fresh app that can drain. After <c>/deploy-flip</c> (a restart), it reports
+    /// <c>Resumed</c>/<c>resumedBy=startup</c> when <paramref name="statusAfter"/> is
+    /// <c>Resumed</c>; otherwise it reports that state without a startup recovery, modelling a new
+    /// container that did not reopen the gate.
+    /// </summary>
     public static Task<FakeMaintenanceApp> StartDeployScenarioAsync(
         string drainState,
         string statusBefore,
         string statusAfter)
-        => StartCoreAsync(drainState, statusBefore, statusAfter);
+    {
+        _ = statusBefore;
+        return StartCoreAsync(
+            drainState,
+            existingRowState: null,
+            restartResumes: string.Equals(statusAfter, "Resumed", StringComparison.Ordinal),
+            postRestartState: statusAfter);
+    }
 
     private static async Task<FakeMaintenanceApp> StartCoreAsync(
         string drainState,
-        string statusBefore,
-        string statusAfter)
+        string? existingRowState,
+        bool restartResumes,
+        string postRestartState)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -88,7 +140,12 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
         builder.Logging.ClearProviders();
 
         var app = builder.Build();
-        var fake = new FakeMaintenanceApp(app, drainState, statusBefore, statusAfter);
+        var fake = new FakeMaintenanceApp(
+            app,
+            drainState,
+            existingRowState,
+            restartResumes,
+            postRestartState);
 
         // Models the window during a container restart when the old process has stopped accepting
         // connections and the new one is not listening yet. Kestrel aborts the connection, so curl
@@ -107,12 +164,22 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
         app.MapPost("/api/maintenance/drain", () =>
         {
             fake.Record("POST /api/maintenance/drain");
-            var ready = string.Equals(fake.DrainState, "Ready", StringComparison.Ordinal);
+
+            // A new drain is a new row. The creator is the currently running process, which is the
+            // old process for a deploy; a restart never rewrites it.
+            fake._drainCreated = true;
+            fake._rowState = fake._drainState;
+            fake._resumedBy = null;
+            fake._restarted = false;
+            fake._aborted = false;
+
+            var ready = string.Equals(fake._drainState, "Ready", StringComparison.Ordinal);
             return Results.Json(
                 new
                 {
-                    state = fake.DrainState,
+                    state = fake._drainState,
                     instanceId = OldInstanceId,
+                    resumedBy = (string?)null,
                     claimsBlocked = !ready,
                     activeRunCount = ready ? 0 : 1,
                     reviewerSessionCount = 0,
@@ -126,65 +193,40 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
         app.MapGet("/api/maintenance/status", () =>
         {
             fake.Record("GET /api/maintenance/status");
-            var state = fake._deployed ? fake.StatusAfter : fake.StatusBefore;
-            if (fake._aborted)
-            {
-                state = "Aborted";
-            }
-
-            var claimsBlocked = state is not ("Resumed" or "Idle" or "Aborted");
-            return Results.Json(new
-            {
-                state,
-                instanceId = fake._deployed ? NewInstanceId : OldInstanceId,
-                claimsBlocked,
-                activeRunCount = 0,
-                reviewerSessionCount = 0,
-                message = "status"
-            });
+            return Results.Json(fake.StatusBody());
         });
 
         app.MapPost("/api/maintenance/abort", () =>
         {
             fake.Record("POST /api/maintenance/abort");
             fake._aborted = true;
-            return Results.Json(new
-            {
-                state = "Aborted",
-                instanceId = fake._deployed ? NewInstanceId : OldInstanceId,
-                claimsBlocked = false,
-                activeRunCount = 1,
-                reviewerSessionCount = 0,
-                message = "Deploy aborted; loops resumed."
-            });
+            fake._restarted = false;
+            return Results.Json(fake.StatusBody(abortedActor: "deploy-gate-test"));
         });
 
         app.MapPost("/api/maintenance/resume", () =>
         {
             fake.Record("POST /api/maintenance/resume");
-            fake._deployed = true;
-            return Results.Json(new
-            {
-                state = "Resumed",
-                instanceId = NewInstanceId,
-                claimsBlocked = false,
-                activeRunCount = 0,
-                reviewerSessionCount = 0,
-                message = "Deploy resumed the loops."
-            });
+            fake._aborted = false;
+            fake._restarted = false;
+            fake._drainCreated = true;
+            fake._rowState = "Resumed";
+            // An explicit resume is not the startup-recovery marker the gate requires.
+            fake._resumedBy = "deploy-gate-test";
+            return Results.Json(fake.StatusBody());
         });
 
         app.MapPost("/deploy-flip", () =>
         {
             fake.Record("POST /deploy-flip");
-            fake._deployed = true;
+            fake._restarted = true;
             return Results.Accepted();
         });
 
         app.MapPost("/komodo", () =>
         {
             fake.Record("POST /komodo");
-            fake._deployed = true;
+            fake._restarted = true;
             return Results.StatusCode(StatusCodes.Status202Accepted);
         });
 
@@ -212,6 +254,61 @@ internal sealed class FakeMaintenanceApp : IAsyncDisposable
             .Single();
         fake.BaseUrl = new Uri(address).GetLeftPart(UriPartial.Authority);
         return fake;
+    }
+
+    private object StatusBody(string? abortedActor = null)
+    {
+        if (!_drainCreated)
+        {
+            // The real status endpoint reports Idle with no drain row and no instance id.
+            return new
+            {
+                state = "Idle",
+                instanceId = (string?)null,
+                resumedBy = (string?)null,
+                claimsBlocked = false,
+                activeRunCount = 0,
+                reviewerSessionCount = 0,
+                message = "No deployment drain is active."
+            };
+        }
+
+        string state;
+        string? resumedBy;
+        if (_aborted)
+        {
+            state = "Aborted";
+            resumedBy = abortedActor;
+        }
+        else if (_restarted && _restartResumes)
+        {
+            state = "Resumed";
+            resumedBy = StartupResumedBy;
+        }
+        else if (_restarted)
+        {
+            // A restart that did not recover the drain: still the drained state, no startup marker.
+            state = _postRestartState;
+            resumedBy = null;
+        }
+        else
+        {
+            state = _rowState;
+            resumedBy = _resumedBy;
+        }
+
+        var claimsBlocked = state is not ("Resumed" or "Idle" or "Aborted");
+        return new
+        {
+            state,
+            // The drain row's creator. It does not change on a restart.
+            instanceId = OldInstanceId,
+            resumedBy,
+            claimsBlocked,
+            activeRunCount = 0,
+            reviewerSessionCount = 0,
+            message = "status"
+        };
     }
 
     private void Record(string call)

@@ -124,6 +124,14 @@ public sealed class MaintenanceDeployGateTests
         Assert.Contains("ready", drain.Stdout, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(app.Calls, call => call == "POST /api/maintenance/drain");
 
+        // The deploy restarts the app; the new process recovers the drain at startup. Without the
+        // restart the status would stay Ready, so wait-resumed must not pass yet.
+        using (var client = new HttpClient())
+        {
+            var flip = await client.PostAsync(app.BaseUrl + "/deploy-flip", content: null);
+            flip.EnsureSuccessStatusCode();
+        }
+
         var resumed = DeployScriptHarness.RunScript(
             "deploy/komodo/atrium-maintenance.sh",
             ["wait-resumed"],
@@ -131,6 +139,21 @@ public sealed class MaintenanceDeployGateTests
         Assert.Equal(0, resumed.ExitCode);
         Assert.Contains("resumed", resumed.Stdout, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(app.Calls, call => call == "GET /api/maintenance/status");
+    }
+
+    [Fact]
+    public async Task MaintenanceScript_WaitReopenedRequiresTheStartupRecoveryMarker()
+    {
+        await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Ready");
+
+        var result = DeployScriptHarness.RunScript(
+            "deploy/komodo/atrium-maintenance.sh",
+            ["wait-reopened"],
+            app.Environment(TimeSpan.FromSeconds(2)));
+
+        Assert.Equal(3, result.ExitCode);
+        Assert.Contains("resumedBy=startup", result.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("deploy verified", result.Stdout, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -289,7 +312,7 @@ public sealed class MaintenanceDeployGateTests
 
         var result = DeployScriptHarness.RunScript(
             "deploy/komodo/gated-deploy.sh",
-            ["--", "echo", "DEPLOY_COMMAND_RAN"],
+            ["--", "bash", "-c", $"echo DEPLOY_COMMAND_RAN; curl -fsS -X POST {app.BaseUrl}/deploy-flip >/dev/null"],
             app.Environment(TimeSpan.FromSeconds(5)));
 
         Assert.Equal(0, result.ExitCode);

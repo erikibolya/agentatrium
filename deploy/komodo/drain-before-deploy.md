@@ -43,11 +43,13 @@ reachable.
 ### What the Holly gate does now
 
 1. Resolve the GHCR digest and compare it with the last deployed digest.
-2. Snapshot the live app (`instanceId`, drain state). Unreachable is a hard stop.
+2. Snapshot the live app drain state (the drain row's `instanceId` is logged but is only its
+   creator, not a restart proof). Unreachable is a hard stop.
 3. `POST /api/maintenance/drain` with wait. Only `Ready` continues.
 4. Run the deploy command. A denied, timed-out or unreachable drain starts no deploy.
-5. Verify a different `instanceId`, `state=Resumed`, `claimsBlocked=false` and, when configured,
-   the running container digest.
+5. Verify `state=Resumed`, `resumedBy=startup`, `claimsBlocked=false` and, when configured, the
+   running container digest. Only the new process's startup recovery writes `resumedBy=startup`;
+   the drain row's `instanceId` never changes on a restart.
 6. Record the digest as deployed. A failed deploy with the old container still reachable calls
    `POST /api/maintenance/abort` so the loops are not left paused.
 
@@ -84,9 +86,10 @@ and `409 Conflict` with the same report for `TimedOut`. The status endpoint alwa
 ## Durable state and automatic resume
 
 Every drain is a row in `MaintenanceDrains`. It records the app instance that started it, the
-paused project ids, the initial counts and the final report. Loops are paused with
-`LoopStopReason.PausedForDeploy`, never `PausedByHuman`, so the restart can tell a deploy pause
-from a human pause.
+paused project ids, the initial counts and the final report. The row's `instanceId` is its creator;
+the app never rewrites it when a new process restarts, so it is not a restart proof. Loops are
+paused with `LoopStopReason.PausedForDeploy`, never `PausedByHuman`, so the restart can tell a
+deploy pause from a human pause.
 
 On startup the new app process:
 
@@ -99,9 +102,12 @@ On startup the new app process:
 
 The deployer does not have to call resume: the new process does it. The gate polls
 `GET /api/maintenance/status` for the whole verify window until `Resumed` with
-`claimsBlocked=false` **and** a different `instanceId`; the maintenance script's `wait-reopened`
-implements the same strict check for a manual run. That also proves the new container is healthy
-and its API works. `POST /api/maintenance/resume` remains available for a manual completion.
+`resumedBy=startup` and `claimsBlocked=false`; the maintenance script's `wait-reopened`
+implements the same strict check for a manual run. `resumedBy=startup` is written only by the new
+process's startup recovery, so it proves the restart even when the previous drain row's
+`instanceId` (its creator) never changes. That also proves the new container is healthy and its API
+works. `POST /api/maintenance/resume` remains available for a manual completion; it writes the
+caller's actor, not `startup`, so it is not accepted as a restart proof.
 
 A drain assumes a **single app replica**. Two app processes sharing one database would see each
 other's drain rows; do not scale the app horizontally without adding an instance heartbeat.

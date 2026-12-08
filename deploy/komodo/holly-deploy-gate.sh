@@ -14,9 +14,11 @@
 #   3. when it is new, call POST /api/maintenance/drain with wait;
 #   4. run the deploy command ONLY on a Ready drain (a denial/timed-out drain runs nothing);
 #   5. verify the new process for the whole verify window: a normal `docker compose up -d app`
-#      returns before ASP.NET listens, so the gate polls through the restart until a different
-#      instance id reports state Resumed and claimsBlocked=false, then verifies the running
-#      container image digest (also polled);
+#      returns before ASP.NET listens, so the gate polls through the restart until the status
+#      reports state Resumed, resumedBy=startup and claimsBlocked=false (only the new process's
+#      startup recovery writes `startup`) and then verifies the running container image digest
+#      (also polled). The drain row's instanceId is its creator and never changes on restart, so
+#      it is NOT used as the restart proof;
 #   6. record the digest as deployed. On a failed deploy with the old app still reachable, abort
 #      the drain so the loops are not left paused; the old container keeps running.
 #
@@ -574,7 +576,7 @@ verify_running_digest() {
   fi
 
   if [ -z "${ATRIUM_GATE_CONTAINER:-}" ] && [ -z "${ATRIUM_GATE_RUNNING_DIGEST_COMMAND:-}" ]; then
-    fail "no running-image revision check is configured. Set ATRIUM_GATE_CONTAINER or ATRIUM_GATE_RUNNING_DIGEST_COMMAND, or set ATRIUM_GATE_VERIFY_IMAGE=false to accept the instance id as the only restart proof."
+    fail "no running-image revision check is configured. Set ATRIUM_GATE_CONTAINER or ATRIUM_GATE_RUNNING_DIGEST_COMMAND, or set ATRIUM_GATE_VERIFY_IMAGE=false to accept startup recovery (resumedBy=startup) as the restart proof."
     return 5
   fi
 
@@ -618,37 +620,47 @@ verify_running_digest() {
 # Polls GET /api/maintenance/status for the whole verify window after the deploy command. A normal
 # `docker compose up -d app` returns before Kestrel/ASP.NET is listening, and the old container
 # stops answering while it is recreated, so one immediate snapshot would record a healthy restart
-# as a failure. Sets verified_state/verified_instance/verified_reachable; returns:
-#   0 the new instance is live, Resumed, claimsBlocked=false
-#   3 a new instance is live but did not reopen the gate in time
-#   4 the old instance is still answering (nothing restarted)
+# as a failure.
+#
+# The restart proof is startup recovery, not the instance id: `MaintenanceStatusView` reports the
+# drain row's creator in `instanceId`, and the app never rewrites it when a new process resumes the
+# drain. Only the new process's startup recovery sets `resumedBy=startup`. Requiring that marker is
+# correct even when the previous tick ended in a denied drain or a failed deploy, when the old
+# drain row still carries the same creator id.
+#
+# Sets verified_state/verified_instance/verified_resumed_by/verified_reachable; returns:
+#   0 the new process recovered the drain at startup (Resumed, resumedBy=startup, claimsBlocked=false)
+#   3 a reachable app reports Resumed without the startup marker (restart not proven)
+#   4 the app is reachable but the drain is not reopened (the old container still answers)
 #   5 the app was unreachable for the whole window
 await_reopened() {
-  local old_instance="$1"
   local deadline=$((SECONDS + verify_timeout_seconds))
   local snapshot=""
   local state=""
   local instance=""
+  local resumed_by=""
   local blocked=""
   local unreachable_polls=0
 
   verified_state=""
   verified_instance=""
+  verified_resumed_by=""
   verified_reachable=0
 
   while :; do
     snapshot="$(maintenance_env snapshot 2>/dev/null || true)"
     state="$(snapshot_value "$snapshot" state)"
     instance="$(snapshot_value "$snapshot" instanceId)"
+    resumed_by="$(snapshot_value "$snapshot" resumedBy)"
     blocked="$(snapshot_value "$snapshot" claimsBlocked)"
 
     if [ -n "$state" ] && [ "$state" != "unknown" ]; then
       verified_reachable=1
       verified_state="$state"
       verified_instance="$instance"
+      verified_resumed_by="$resumed_by"
       unreachable_polls=0
-      if [ -n "$instance" ] && [ "$instance" != "$old_instance" ] \
-         && [ "$state" = "Resumed" ] && [ "$blocked" = "false" ]; then
+      if [ "$state" = "Resumed" ] && [ "$resumed_by" = "startup" ] && [ "$blocked" = "false" ]; then
         return 0
       fi
     else
@@ -667,28 +679,28 @@ await_reopened() {
   if [ "$verified_reachable" -eq 0 ]; then
     return 5
   fi
-  if [ -n "$verified_instance" ] && [ "$verified_instance" != "$old_instance" ]; then
+  if [ "$verified_state" = "Resumed" ]; then
     return 3
   fi
   return 4
 }
 
 # Called after a deploy command (success or failure). Proves the new process actually restarted
-# and reopened the gate, and never leaves the loops paused when the old container still runs.
+# and recovered the drain at startup, and never leaves the loops paused when the old container
+# still runs.
 finish_deploy() {
-  local old_instance="$1"
-  local desired="$2"
-  local deploy_exit="$3"
+  local desired="$1"
+  local deploy_exit="$2"
 
-  log "waiting up to ${verify_timeout_seconds}s for the restarted app to reopen the gate..."
+  log "waiting up to ${verify_timeout_seconds}s for the restarted app to recover the drain at startup..."
   local poll=0
-  await_reopened "$old_instance" || poll=$?
+  await_reopened || poll=$?
 
   case "$poll" in
     0)
-      log "the new app instance ${verified_instance} is live and reopened the gate (state=${verified_state}, claimsBlocked=false)."
+      log "the restarted app is live and recovered the drain at startup (state=${verified_state}, resumedBy=${verified_resumed_by}, claimsBlocked=false)."
       if verify_running_digest "$desired"; then
-        if ! record_deployed "$desired" "$verified_instance" "deploy command exited ${deploy_exit}; the new instance was verified."; then
+        if ! record_deployed "$desired" "$verified_instance" "deploy command exited ${deploy_exit}; the new process recovered the drain at startup."; then
           fail "the new app is live and verified, but the deployed digest could not be persisted to $state_file."
           fail "refusing to report a successful deploy: without the state file the next tick would drain and restart the app again."
           fail "give the service a writable state directory (StateDirectory=agentatrium in the unit, or install -d -o <user> /var/lib/agentatrium), then record the running digest with --baseline."
@@ -701,12 +713,13 @@ finish_deploy() {
       return 5
       ;;
     3)
-      # The new process is up but did not reopen the gate. Try an explicit abort so the drain does
-      # not keep the loops paused; the caller sees the failure either way.
-      warn "the new app did not report Resumed/claimsBlocked=false within ${verify_timeout_seconds}s; releasing the drain explicitly."
+      # The app reports Resumed but resumedBy is not `startup`: a previous explicit resume or an
+      # app that never restarted, not proof of the deploy. Release the drain anyway so the loops are
+      # not left paused, and report the deploy as unverified.
+      warn "the app reports Resumed but resumedBy='${verified_resumed_by:-none}', not 'startup'; the restart cannot be proven."
       maintenance_env abort >/dev/null 2>&1 || warn "the explicit abort failed; check GET /api/maintenance/status."
-      record_failed "$desired" "the new app instance did not reopen the gate (state '${verified_state:-unknown}')."
-      fail "the new container is up but the gate did not reopen; check its startup logs and GET /api/maintenance/status."
+      record_failed "$desired" "the app reports Resumed without the startup-recovery marker (resumedBy='${verified_resumed_by:-none}'); the restart could not be proven."
+      fail "the deploy did not prove a restart: startup recovery never reported resumedBy=startup. Check the new container's startup logs and GET /api/maintenance/status."
       return 4
       ;;
     5)
@@ -717,7 +730,7 @@ finish_deploy() {
       return 4
       ;;
     *)
-      # 4: the old instance is still answering after the deploy command exited.
+      # 4: the app is reachable but the drain is not reopened after the deploy command exited.
       case "$verified_state" in
         Ready|Draining|TimedOut)
           log "the old container is still running (state ${verified_state}); releasing the drain."
@@ -732,7 +745,7 @@ finish_deploy() {
           ;;
         Resumed|Aborted|Idle)
           record_failed "$desired" "the deploy command exited ${deploy_exit}; the app reports ${verified_state} and the loops are not paused."
-          fail "deploy failed; the old container still runs and the loops are not paused."
+          fail "deploy failed; the app did not prove a startup recovery and the loops are not paused."
           return 4
           ;;
         *)
@@ -839,7 +852,10 @@ gate_pass() {
   old_instance="$(snapshot_value "$before" instanceId)"
   local before_state
   before_state="$(snapshot_value "$before" state)"
-  log "new digest $desired; pre-deploy drain state=$before_state instance=${old_instance:-unknown}."
+  local before_resumed_by
+  before_resumed_by="$(snapshot_value "$before" resumedBy)"
+  # instanceId is the drain row's creator, not the running process, and is logged only for support.
+  log "new digest $desired; pre-deploy drain state=$before_state instance=${old_instance:-unknown} resumedBy=${before_resumed_by:-none}."
 
   log "draining active Atrium work before pulling the image..."
   local drain_exit=0
@@ -870,7 +886,7 @@ gate_pass() {
     warn "the deploy command exited $deploy_exit."
   fi
 
-  finish_deploy "$old_instance" "$desired" "$deploy_exit"
+  finish_deploy "$desired" "$deploy_exit"
   local result=$?
 
   if [ "$result" -eq 0 ]; then
@@ -935,6 +951,11 @@ self_test() {
 
   if [ "$(snapshot_value $'state=Ready\ninstanceId=abc' instanceId)" != "abc" ]; then
     fail "self-test: the maintenance snapshot was not parsed."
+    failures=$((failures + 1))
+  fi
+
+  if [ "$(snapshot_value $'state=Resumed\nresumedBy=startup\nclaimsBlocked=false' resumedBy)" != "startup" ]; then
+    fail "self-test: the startup-recovery marker was not parsed."
     failures=$((failures + 1))
   fi
 
