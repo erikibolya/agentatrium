@@ -1,4 +1,4 @@
-# Komodo auto-update is disabled — the Holly gate is the only deployer
+# Komodo auto-update must be disabled — the Holly gate is the only deployer
 
 A green merge to `dev` publishes `ghcr.io/erikibolya/agentatrium:dev`. Publishing is not
 deploying. The app restart is owned by [`holly-deploy-gate.sh`](holly-deploy-gate.sh) on Holly,
@@ -7,9 +7,10 @@ maintenance API must not be exposed publicly or weakened to make the runner work
 
 ## What changed
 
-The old 15-minute Komodo Global Auto Update path is disabled. It could not call the drain, so a
-schedule tick could restart the app mid-run. It is also redundant: the Holly gate polls GHCR and
-deploys the same image after a `Ready` drain.
+The old 15-minute Komodo Global Auto Update path must be disabled (the live disable is the
+operator handoff below). It cannot call the drain, so a schedule tick would restart the app
+mid-run. It is also redundant: the Holly gate polls GHCR and deploys the same image after a
+`Ready` drain.
 
 The workflow now:
 
@@ -33,9 +34,11 @@ installation, single-deployer rule and failure table are in
 Disable both Komodo paths before relying on the gate:
 
 1. **Global Auto Update procedure/schedule:** disable the schedule for the Atrium stack. It must
-   not run on a timer.
+   not run on a timer. In a Resource Sync, remove the procedure from the sync or write its schedule
+   as disabled and apply the sync.
 2. **Stack auto-update:** set `auto_update = false` on the stack resource. Keep
-   `auto_pull = false` where the image is local.
+   `auto_pull = false`; the gate's deploy command runs `docker compose pull app` itself with the
+   exact drained GHCR digest, so a Komodo auto-pull would deploy outside the drain.
 3. **No CI webhook:** leave `.github/workflows/ci.yml` without a Komodo trigger. The gate runs the
    deploy command itself. Delete the now-unused `KOMODO_AUTO_UPDATE_WEBHOOK_URL`,
    `KOMODO_AUTO_UPDATE_WEBHOOK_SECRET` and `ATRIUM_MAINTENANCE_URL` GitHub Actions secrets; they
@@ -43,6 +46,34 @@ Disable both Komodo paths before relying on the gate:
 
 The gate also holds an atomic state lock, so overlapping timer ticks or manual runs cannot deploy
 twice. A schedule that runs outside the gate is still a second deployer; the lock cannot stop it.
+
+### Live schedule disable — required handoff and evidence
+
+The repository controls the workflow, the stack template and the gate, but the **live** Komodo
+schedule is made on Holly and is not versioned here. A worktree agent must not change live Komodo
+config, so this is a blocked handoff for the Holly operator. Do it and record the evidence before
+the gate timer is enabled:
+
+1. Komodo -> **Global Auto Update**: disable the Atrium stack's schedule (or remove it from the
+   procedure). Save the procedure config JSON or a screenshot showing no enabled schedule.
+2. Komodo -> **Stacks -> agentatrium-preview -> Config**: confirm `auto_update = false` and
+   `auto_pull = false`; save the config excerpt.
+3. Record the verification output:
+
+   ```bash
+   # Only the gate timer may deploy Atrium.
+   sudo systemctl list-timers --all | grep -i atrium
+
+   # No Komodo trigger or webhook secret in the workflow.
+   ! grep -nE 'Trigger Komodo auto-update|KOMODO_AUTO_UPDATE_WEBHOOK' .github/workflows/ci.yml
+
+   # The gate owns the state and the lock.
+   cat /var/lib/agentatrium/deploy-gate.state
+   ```
+
+Expected: one `agentatrium-deploy-gate.timer`, no Atrium schedule in Komodo, and a gate state file
+with `status=deployed` (or a clear `denied`/`failed`). Until this handoff is recorded, the gate is
+not yet proven to be the only deployer; do not leave both the schedule and the timer enabled.
 
 ## Manual trigger script (legacy, gated)
 

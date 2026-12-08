@@ -4,7 +4,7 @@
 #
 # CI no longer runs this script. The production deployer is deploy/komodo/holly-deploy-gate.sh on
 # Holly: the GitHub-hosted runner cannot reach the LAN/VPN-only maintenance API, and the Komodo
-# Global Auto Update schedule is disabled so there is one deployer only. Keep this script for a
+# Global Auto Update schedule must stay disabled so there is one deployer only. Keep this script for a
 # manual gated path, or use it as the Holly gate's deploy command with
 # ATRIUM_MAINTENANCE_DRAINED=1.
 #
@@ -88,7 +88,7 @@ esac
 enabled="${KOMODO_AUTO_UPDATE_ENABLED:-true}"
 case "$enabled" in
   false|FALSE|0|no|off)
-    echo "Komodo auto-update trigger is disabled (KOMODO_AUTO_UPDATE_ENABLED=$enabled); the old 15-minute schedule is disabled; the Holly deploy gate is the only deployer."
+    echo "Komodo auto-update trigger is disabled (KOMODO_AUTO_UPDATE_ENABLED=$enabled); the old 15-minute schedule must stay disabled; the Holly deploy gate is the only deployer."
     exit 0
     ;;
 esac
@@ -97,12 +97,12 @@ url="${KOMODO_AUTO_UPDATE_WEBHOOK_URL:-}"
 secret="${KOMODO_AUTO_UPDATE_WEBHOOK_SECRET:-}"
 
 if [ -z "$url" ]; then
-  echo "::warning::KOMODO_AUTO_UPDATE_WEBHOOK_URL is not set; skipping the manual Komodo trigger. The old 15-minute schedule is disabled; the Holly deploy gate is the only deployer."
+  echo "::warning::KOMODO_AUTO_UPDATE_WEBHOOK_URL is not set; skipping the manual Komodo trigger. The old 15-minute schedule must stay disabled; the Holly deploy gate is the only deployer."
   exit 0
 fi
 
 if [ -z "$secret" ]; then
-  echo "::warning::KOMODO_AUTO_UPDATE_WEBHOOK_SECRET is not set; skipping the manual Komodo trigger. The old 15-minute schedule is disabled; the Holly deploy gate is the only deployer."
+  echo "::warning::KOMODO_AUTO_UPDATE_WEBHOOK_SECRET is not set; skipping the manual Komodo trigger. The old 15-minute schedule must stay disabled; the Holly deploy gate is the only deployer."
   exit 0
 fi
 
@@ -163,7 +163,7 @@ http_status="$(curl \
   --data-binary "$body")" || curl_exit=$?
 
 if [ "$curl_exit" -ne 0 ]; then
-  echo "::warning::Komodo auto-update webhook could not be reached (curl exit $curl_exit). The old 15-minute schedule is disabled; the Holly deploy gate is the only deployer."
+  echo "::warning::Komodo auto-update webhook could not be reached (curl exit $curl_exit). The old 15-minute schedule must stay disabled; the Holly deploy gate is the only deployer."
   if [ "$drained" -eq 1 ]; then
     echo "::warning::The drain is STILL PAUSED. Do not start another deploy until the new image is running and GET /api/maintenance/status reports Resumed. If no deploy will happen, run deploy/komodo/atrium-maintenance.sh abort."
   fi
@@ -183,7 +183,7 @@ case "$http_status" in
     fi
     ;;
   *)
-    echo "::warning::Komodo auto-update webhook returned HTTP ${http_status:-unknown}. The old 15-minute schedule is disabled; the Holly deploy gate is the only deployer."
+    echo "::warning::Komodo auto-update webhook returned HTTP ${http_status:-unknown}. The old 15-minute schedule must stay disabled; the Holly deploy gate is the only deployer."
     if [ -s "$response_file" ]; then
       echo "Komodo response: $(head -c 500 "$response_file")"
     fi

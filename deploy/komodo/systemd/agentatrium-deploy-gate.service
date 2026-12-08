@@ -10,6 +10,12 @@ Type=oneshot
 # needs deploy/komodo; keep it on a path the service user can read.
 WorkingDirectory=/opt/agentatrium
 EnvironmentFile=/etc/agentatrium/deploy-gate.env
+# The gate records the last deployed digest and holds its lock here. systemd creates
+# /var/lib/agentatrium owned by User=:Group= before ExecStart, so the unprivileged service user can
+# persist the digest. Without a writable state directory the gate refuses to drain (exit 73)
+# instead of restarting the app on every tick.
+StateDirectory=agentatrium
+StateDirectoryMode=0750
 # The gate needs docker access for the running-image digest check and the deploy command needs
 # whatever Komodo/Compose CLI the installation uses. Prefer a dedicated group over root.
 User=agentatrium

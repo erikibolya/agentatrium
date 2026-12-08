@@ -12,9 +12,10 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  # A pull request may cancel its own older run. A push must not: cancelling a dev/publish run
-  # between the drain and the resume would leave every project loop paused with no new image to
-  # deploy, and a cancelled cleanup step cannot be guaranteed to run. Dev pushes queue instead.
+  # A pull request may cancel its own older run. A push must not: cancelling a publish between the
+  # image build and the tag push can leave a tag pointing at an older or partial image, and the
+  # Holly gate would then deploy a stale digest. Dev pushes queue instead. CI never drains (the
+  # Holly gate does), so there is no paused-loop cleanup to lose here.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -89,7 +90,8 @@ jobs:
   # nothing; the old container keeps running.
   #
   # The workflow must not trigger Komodo outside that gate. Komodo's Global Auto Update schedule
-  # and the stack's auto-update are disabled, so this gate is the only deployer. See
+  # and the stack's auto-update must be disabled (the operator handoff and the evidence to record
+  # are in the runbook), so this gate is the only deployer. See
   # deploy/komodo/holly-deploy-gate.md.
   publish-image:
     needs: build-test
@@ -173,7 +175,7 @@ jobs:
             echo
             echo "The Holly deploy gate polls GHCR, drains the Atrium app and deploys only on a"
             echo "Ready drain. CI does not call the internal maintenance API and does not trigger"
-            echo "Komodo; Global Auto Update is disabled so there is one deployer only."
+            echo "Komodo; Global Auto Update must be disabled (operator handoff) for one deployer only."
             echo
             echo "Runbook: deploy/komodo/holly-deploy-gate.md"
           } >> "$GITHUB_STEP_SUMMARY"

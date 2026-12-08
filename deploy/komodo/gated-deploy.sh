@@ -10,8 +10,8 @@
 #   ATRIUM_MAINTENANCE_URL=https://agent-atrium.ibolya.cz \
 #     bash deploy/komodo/gated-deploy.sh -- <deploy command> [args...]
 #
-# Example (use the real Komodo CLI/API command of the installation):
-#   bash deploy/komodo/gated-deploy.sh -- komodo-cli deploy agentatrium-preview
+# Example (pull the new GHCR image; a bare stack restart replays the old image):
+#   bash deploy/komodo/gated-deploy.sh -- docker compose -f compose.yaml -f compose.komodo.yaml pull app
 #
 # The script:
 #   1. runs the app-wide drain and stops if it is not Ready (exit 3; the deploy command is never

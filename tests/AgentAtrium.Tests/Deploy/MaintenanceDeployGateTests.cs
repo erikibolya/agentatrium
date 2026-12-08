@@ -49,7 +49,8 @@ public sealed class MaintenanceDeployGateTests
 
         Assert.Contains("name: Explain the deploy hand-off", workflow);
         Assert.Contains("The Holly deploy gate polls GHCR", workflow);
-        Assert.Contains("Global Auto Update is disabled", workflow);
+        Assert.Contains("Global Auto Update must be disabled", workflow);
+        Assert.Contains("operator handoff", workflow, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("one deployer only", workflow, StringComparison.OrdinalIgnoreCase);
     }
 

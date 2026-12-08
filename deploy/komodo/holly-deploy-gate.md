@@ -37,14 +37,19 @@ The gate is fail-closed and performs these steps in order:
    and waits for active runs and reviewer sessions. Only a `Ready` answer continues.
 5. **Deploy only on `Ready`.** The deploy command is not started after a denial, timeout or
    unreachable endpoint. A denied drain records `status=denied`, leaves `deployed_digest` at the
-   old value and exits `3`.
+   old value and exits `3`. Before starting it, the gate exports `ATRIUM_APP_IMAGE` as
+   `<repository>@<drained digest>` so the deploy command pulls and runs exactly the revision that
+   was drained, not a tag that could move in between.
 6. **Verify the new process.** The gate requires all of:
    - a different `instanceId` than the pre-deploy snapshot (the process really restarted);
    - `state=Resumed` (startup recovery resumed the deploy-paused loops);
    - `claimsBlocked=false` (the gate is reopened for new work);
    - when a container name is configured, the running image digest equals the GHCR digest.
-7. **Record the digest** as `deployed` only after that verification. A deploy that reports success
-   without restarting the process is rejected.
+7. **Record the digest durably** as `deployed` only after that verification. A deploy that reports
+   success without restarting the process is rejected. If the digest cannot be written to the state
+   file, the pass fails loudly with exit `73` instead of reporting a deploy: a lost digest would make
+   the next tick drain and restart the same image again. The gate checks that the state directory is
+   writable *before* it drains, so a bad install never restarts the app.
 
 The app-wide drain semantics are unchanged; the API reference, timeout/abort rules and startup
 resume are in [`drain-before-deploy.md`](drain-before-deploy.md).
@@ -56,6 +61,8 @@ Disable the old path before enabling the gate.
 
 1. **Disable Komodo Global Auto Update.** In Komodo, open the Global Auto Update procedure (or the
    stack's auto-update setting) and disable its schedule. The old 15-minute schedule must not run.
+   If the Atrium stack is managed by a Resource Sync, remove the procedure from the sync or set its
+   schedule to disabled, then apply the sync.
 2. **Disable stack auto-update and auto-pull.** The Atrium stack must not pull/restart on its own.
    For a Komodo stack resource, set:
 
@@ -65,29 +72,49 @@ Disable the old path before enabling the gate.
    auto_pull = false
    ```
 
-   The preview runbook already uses `auto_pull = false`; the production stack must also have
-   `auto_update = false`.
+   The live template in [`deploy/preview/komodo.md`](../preview/komodo.md) already contains both.
 3. **Leave the GitHub workflow without a Komodo trigger.** `.github/workflows/ci.yml` has no
    `Trigger Komodo auto-update` step and no `KOMODO_AUTO_UPDATE_*` secret. CI publishes only.
 4. **Let the gate own the lock.** The state file has an atomic `mkdir` lock. An overlapping cron
    tick or a second manual invocation exits `17` without deploying. The lock is removed on exit;
    a stale lock is cleaned by pid or age (`ATRIUM_GATE_LOCK_STALE_SECONDS`).
 
-Verify the single-deployer rule after any Komodo change:
+### Live disable is a required handoff, not a repository change
+
+This repository can only disable the paths it owns (the workflow has no Komodo trigger, the stack
+template sets `auto_update = false`, and the gate self-test covers the lock). The **live** Komodo
+Global Auto Update schedule lives on Holly and is not versioned here. A worktree cannot apply it
+safely, so the operator must complete and record it before the gate timer is enabled:
+
+1. In Komodo, open **Global Auto Update** and disable the schedule for the Atrium stack (or remove
+   the Atrium stack from the procedure). Record a screenshot or the procedure's config JSON showing
+   the schedule is off.
+2. In the Atrium stack, confirm `auto_update = false` and `auto_pull = false` in the resource
+   config. Record the stack config excerpt.
+3. Run the verification below and paste the output into the deployment record.
 
 ```bash
-# No schedule should be enabled for the Atrium procedure/stack.
-# In the Komodo UI: Procedures / Stacks -> the Atrium resource -> Schedule = disabled.
-# The stack resource must contain auto_update = false.
+# A. The only timer that may deploy the app is the gate timer.
+sudo systemctl list-timers --all | grep -i atrium
+# expected: agentatrium-deploy-gate.timer; no Komodo auto-update entry for Atrium.
 
-# The gate state and lock live here by default:
+# B. The stack config says auto_update=false / auto_pull=false.
+#    In Komodo: Stacks -> agentatrium-preview -> Config; record the two fields.
+
+# C. The workflow has no Komodo trigger or webhook secret.
+! grep -nE 'Trigger Komodo auto-update|KOMODO_AUTO_UPDATE_WEBHOOK' .github/workflows/ci.yml
+
+# D. The gate state and lock live here by default.
 sudo systemctl status agentatrium-deploy-gate.timer
 sudo journalctl -u agentatrium-deploy-gate.service -n 50 --no-pager
 cat /var/lib/agentatrium/deploy-gate.state
 ```
 
-If the schedule is accidentally re-enabled, it can restart the app outside the drain. Stop it and
-run the gate manually (`--once`) once the app is reachable.
+**Blocked handoff status:** the live disable has not been applied from this worktree. It must be
+confirmed by the Holly operator before the gate timer runs. Until then, treat the gate as not yet
+authoritative and do not leave both running. If the schedule is accidentally re-enabled, it can
+restart the app outside the drain; stop it and run the gate manually (`--once`) once the app is
+reachable.
 
 ## Install on Holly
 
@@ -101,10 +128,20 @@ sudo install -d -o agentatrium -g docker /opt/agentatrium
 sudo -u agentatrium git clone https://github.com/erikibolya/AgentAtrium /opt/agentatrium
 # or copy an existing checkout and keep it updated on the deployment branch.
 
-# 2. Create the environment file. It is a secret file; keep it out of git.
+# 2. Give the gate a writable state directory for the deployed digest and the lock.
+#    The systemd unit below also sets StateDirectory=agentatrium, which creates this path; do it
+#    explicitly here as well so a cron install and the first manual run work.
+sudo install -d -o agentatrium -g docker -m 0750 /var/lib/agentatrium
+
+# 3. Create the environment file. It is a secret file; keep it out of git.
 sudo install -d -m 0755 /etc/agentatrium
 sudo install -m 0600 /dev/null /etc/agentatrium/deploy-gate.env
 ```
+
+The service user must own `/var/lib/agentatrium` (or `/var/lib/<name>` when
+`ATRIUM_GATE_STATE_FILE` is changed). The gate probes this directory before it drains and exits
+`73` when it cannot write, so a permission mistake shows up as a failed service, not a restart
+loop.
 
 `/etc/agentatrium/deploy-gate.env` (mode 600):
 
@@ -115,9 +152,12 @@ ATRIUM_MAINTENANCE_URL=https://agent-atrium.ibolya.cz
 # The image tag the gate watches. Keep it to the tag CI writes after its tests.
 ATRIUM_GATE_IMAGE=ghcr.io/erikibolya/agentatrium:dev
 
-# The only deploy command. Use the real Komodo CLI/API or Compose command of this installation.
-# The command runs only after a Ready drain.
-ATRIUM_GATE_DEPLOY_COMMAND=komodo-cli deploy agentatrium-preview
+# The only deploy command. It must PULL the image the gate drained and restart the stack.
+# The gate exports ATRIUM_APP_IMAGE as ghcr.io/erikibolya/agentatrium@sha256:<drained digest>;
+# compose.komodo.yaml reads it, so `pull` and `up` use exactly that revision. A bare
+# `komodo-cli deploy` that replays the stack's last image is NOT a valid gate command: it never
+# pulls the new GHCR digest and the running-digest check below would fail forever.
+ATRIUM_GATE_DEPLOY_COMMAND='cd /mnt/user/appdata/komodo/periphery/stacks/agentatrium-preview && docker compose --env-file .env -f compose.yaml -f compose.komodo.yaml pull app && docker compose --env-file .env -f compose.yaml -f compose.komodo.yaml up -d app'
 
 # The running container for the digest check. Find it with `docker ps` after a deploy.
 # Required unless ATRIUM_GATE_RUNNING_DIGEST_COMMAND or ATRIUM_GATE_VERIFY_IMAGE=false is set.
@@ -154,7 +194,10 @@ sudo systemctl enable --now agentatrium-deploy-gate.timer
 
 Adjust `WorkingDirectory`, `User` and `Group` in the service to the checkout path and the deploy
 user. The service needs Docker access for the running-digest check (`Group=docker` in the example);
-use a dedicated group rather than root where possible.
+use a dedicated group rather than root where possible. The unit sets
+`StateDirectory=agentatrium` / `StateDirectoryMode=0750`, so systemd creates
+`/var/lib/agentatrium` owned by `User=:Group=` before `ExecStart`. If you change
+`ATRIUM_GATE_STATE_FILE`, change the StateDirectory (or create and chown the new parent) with it.
 
 A cron entry is equivalent:
 
@@ -164,20 +207,30 @@ A cron entry is equivalent:
 
 ## Deploy command examples
 
-The deploy command is the installation's pull-and-restart step. It must be safe to run only after
-the drain; the gate enforces that ordering.
+The deploy command is the installation's pull-and-restart step. It must pull the GHCR image and it
+must be safe to run only after the drain; the gate enforces that ordering and supplies the exact
+digest.
 
 ```bash
-# Komodo CLI/API of the installation (illustrative name; use the real command).
-ATRIUM_GATE_DEPLOY_COMMAND='komodo-cli deploy agentatrium-preview'
+# Recommended: pull + restart the live compose stack. ATRIUM_APP_IMAGE is set by the gate to the
+# drained digest, so both commands use the same revision.
+ATRIUM_GATE_DEPLOY_COMMAND='cd /mnt/user/appdata/komodo/periphery/stacks/agentatrium-preview \
+  && docker compose --env-file .env -f compose.yaml -f compose.komodo.yaml pull app \
+  && docker compose --env-file .env -f compose.yaml -f compose.komodo.yaml up -d app'
 
-# Or a Compose pull + restart for a host-managed stack.
-ATRIUM_GATE_DEPLOY_COMMAND='docker compose --env-file .env -f compose.yaml -f compose.komodo.yaml pull app && docker compose --env-file .env -f compose.yaml -f compose.komodo.yaml up -d app'
-
-# Or pass arguments after -- for a manual run.
+# Or pass the same command after -- for a manual run.
 bash deploy/komodo/holly-deploy-gate.sh --once -- \
-  docker compose --env-file .env -f compose.yaml up -d app
+  docker compose --env-file .env -f compose.yaml -f compose.komodo.yaml pull app
+
+# A Komodo procedure deploy is acceptable ONLY if the procedure itself pulls the new GHCR digest
+# (for example a Komodo stack update that runs `docker compose pull`). A plain
+# `komodo-cli deploy`/stack restart replays the old image, never satisfies the running-digest
+# check, and is not a valid gate command.
 ```
+
+`ATRIUM_APP_IMAGE` is exported to both forms (`-- args` and `ATRIUM_GATE_DEPLOY_COMMAND`) as
+`ghcr.io/erikibolya/agentatrium@sha256:<digest>`. `deploy/preview/compose.komodo.yaml` reads it and
+drops `build`, so the live container runs the merged dev image.
 
 Do not put `docker push` in the deploy command. Publishing belongs to CI; the gate only deploys an
 image that already exists in GHCR.
@@ -219,20 +272,26 @@ healthy.
 | Deploy restarts but never resumes | Calls abort explicitly if possible, records `status=failed`, exits `4`. | New container is up but not reopened; the state file says so. |
 | New instance resumes but the running digest is wrong or unreadable | Records `status=failed`, exits `5`. The app is up and resumed; fix `ATRIUM_GATE_CONTAINER` or the image tag. | New container is up; the digest check failed. |
 | Another gate run holds the lock | Exits `17`; no deploy. | Keeps running. |
+| State directory unwritable | Exits `73` before draining; prints the `StateDirectory`/`install -d` fix. A verified deploy whose digest cannot be persisted also exits `73` instead of reporting success. | Keeps running. |
 | New digest but no deploy command / no URL | Exits `64` before draining; records `status=misconfigured`. | Keeps running. |
 
 The state file is the source of truth. A `denied`/`failed` record keeps `deployed_digest` at the
 old value, so the next tick retries the same digest; it never silently marks a failed deploy as
-done.
+done. The pre-drain write probe and the mandatory post-deploy write mean a permission problem can
+never turn a verified deploy into a repeated restart.
 
 ## Runbook self-test
 
 Run this on Holly after installing or changing the gate:
 
 ```bash
-# 1. Offline checks: digest parser, state round-trip, lock.
+# 1. Offline checks: image/digest parsing, deploy digest reference, state round-trip (including
+#    the unwritable-directory refusal) and the lock.
 bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --self-test
 # expected: holly-deploy-gate self-test passed.
+
+# 1b. The state directory the timer uses is writable by the service user.
+sudo -u agentatrium test -w /var/lib/agentatrium && echo "state directory writable"
 
 # 2. The app is reachable from Holly (and only from Holly/LAN/VPN).
 curl -fsS "$ATRIUM_MAINTENANCE_URL/api/maintenance/status"

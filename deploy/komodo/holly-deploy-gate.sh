@@ -40,6 +40,8 @@
 #   ATRIUM_GATE_IMAGE                         image reference, default
 #                                             ghcr.io/erikibolya/agentatrium:dev
 #   ATRIUM_GATE_DEPLOY_COMMAND                deploy command string (alternative to `-- args`)
+#   ATRIUM_APP_IMAGE                          exported TO the deploy command as the drained
+#                                             digest reference; compose.komodo.yaml reads it
 #   ATRIUM_GATE_STATE_FILE                    default /var/lib/agentatrium/deploy-gate.state
 #   ATRIUM_GATE_POLL_SECONDS                  watch interval, default 60
 #   ATRIUM_GATE_WATCH_TIMEOUT_SECONDS         0 = forever, default 0
@@ -61,7 +63,8 @@
 #
 # Exit codes: 0 no new digest, 10 deployed, 2 unreachable/registry error, 3 drain denied,
 # 4 deploy failed (old container still running or unknown), 5 deploy verification failed,
-# 17 another gate run holds the lock, 64 usage/configuration error.
+# 17 another gate run holds the lock, 64 usage/configuration error, 73 the state directory is
+# not writable (the gate refuses to drain without a durable digest record).
 
 set -u
 
@@ -143,6 +146,26 @@ state_load() {
   return 0
 }
 
+# Proves the state directory exists and this user can create files in it BEFORE any drain. A gate
+# that cannot persist the deployed digest would treat the same digest as new on the next tick and
+# drain/restart the app repeatedly, so an unwritable state directory is a hard stop (exit 73).
+state_writable() {
+  local parent
+  parent="$(dirname "$state_file")"
+  if ! mkdir -p "$parent" 2>/dev/null; then
+    fail "cannot create the state directory $parent."
+    return 1
+  fi
+
+  local probe="$state_file.probe.$$"
+  if ! : > "$probe" 2>/dev/null; then
+    fail "the state directory $parent is not writable by $(id -un 2>/dev/null || printf 'this user')."
+    return 1
+  fi
+  rm -f "$probe" 2>/dev/null || true
+  return 0
+}
+
 state_write() {
   local parent
   parent="$(dirname "$state_file")"
@@ -186,7 +209,10 @@ state_print() {
 acquire_lock() {
   local parent
   parent="$(dirname "$lock_dir")"
-  mkdir -p "$parent" 2>/dev/null || true
+  if ! mkdir -p "$parent" 2>/dev/null; then
+    fail "cannot create the lock directory parent $parent."
+    return 73
+  fi
 
   if mkdir "$lock_dir" 2>/dev/null; then
     printf '%s\n' "$$" > "$lock_dir/pid" 2>/dev/null || true
@@ -219,6 +245,13 @@ acquire_lock() {
       lock_owned=1
       return 0
     fi
+  fi
+
+  # A failed mkdir with no lock directory left behind is a filesystem/permission problem, not a
+  # competing deployer. Report it as a configuration failure so the service fails loudly.
+  if [ ! -d "$lock_dir" ]; then
+    fail "cannot create the lock directory $lock_dir (filesystem or permission error)."
+    return 73
   fi
 
   return 17
@@ -268,6 +301,20 @@ parse_image() {
   if [ "$image_registry" = "docker.io" ] && [ "${image_repository%%/*}" = "$image_repository" ]; then
     image_repository="library/$image_repository"
   fi
+}
+
+# Prints the immutable reference the deploy command must pull and run, for example
+# ghcr.io/erikibolya/agentatrium@sha256:.... The tag is stripped (a digest reference cannot carry
+# one) and the registry/repository keep their registry host. Injecting the digest, instead of
+# leaving the deploy command on a moving tag, prevents a pull from racing past the drained revision.
+deploy_image_reference() {
+  local digest="$1"
+  local reference="${image%%@*}"
+  local last="${reference##*/}"
+  case "$last" in
+    *:*) reference="${reference%:*}" ;;
+  esac
+  printf '%s@%s\n' "$reference" "$digest"
 }
 
 digest_from_headers() {
@@ -400,7 +447,7 @@ record_denied() {
   state_desired_digest="$desired"
   state_message="$message"
   state_updated_at="$(utc_now)"
-  state_write || true
+  state_write || warn "could not persist the denied status to $state_file."
   fail "deploy denied: $message"
   fail "the old container keeps running; the drain script aborted/resumed the loops itself."
 }
@@ -412,9 +459,12 @@ record_failed() {
   state_desired_digest="$desired"
   state_message="$message"
   state_updated_at="$(utc_now)"
-  state_write || true
+  state_write || warn "could not persist the failed status to $state_file."
 }
 
+# Returns non-zero when the deployed digest cannot be written. The caller must NOT report a
+# successful deploy in that case: without the recorded digest the next tick treats the same remote
+# digest as new and drains/restarts the app again.
 record_deployed() {
   local desired="$1"
   local instance="$2"
@@ -426,7 +476,7 @@ record_deployed() {
   state_message="$message"
   state_updated_at="$(utc_now)"
   state_deployed_at="$state_updated_at"
-  state_write || true
+  state_write
 }
 
 # ---------------------------------------------------------------------------
@@ -506,7 +556,12 @@ finish_deploy() {
     log "a new app instance is live ($current_instance); waiting for it to reopen the gate."
     if maintenance_env wait-reopened "$old_instance"; then
       if verify_running_digest "$desired"; then
-        record_deployed "$desired" "$current_instance" "deploy command exited ${deploy_exit}; the new instance was verified."
+        if ! record_deployed "$desired" "$current_instance" "deploy command exited ${deploy_exit}; the new instance was verified."; then
+          fail "the new app is live and verified, but the deployed digest could not be persisted to $state_file."
+          fail "refusing to report a successful deploy: without the state file the next tick would drain and restart the app again."
+          fail "give the service a writable state directory (StateDirectory=agentatrium in the unit, or install -d -o <user> /var/lib/agentatrium), then record the running digest with --baseline."
+          return 73
+        fi
         log "deploy verified (deploy command exit ${deploy_exit})."
         return 0
       fi
@@ -568,7 +623,20 @@ finish_deploy() {
 # ---------------------------------------------------------------------------
 
 gate_pass() {
-  if ! acquire_lock; then
+  # Refuse to drain when the deployed digest could not be persisted afterwards. This runs before
+  # the lock and before any network call, so a bad install can never restart the app repeatedly.
+  if ! state_writable; then
+    fail "the gate state directory is not writable; refusing to drain or deploy."
+    fail "install a writable state directory for the service user (StateDirectory=agentatrium in the unit, or: sudo install -d -o <user> /var/lib/agentatrium)."
+    return 73
+  fi
+
+  local lock_result=0
+  acquire_lock || lock_result=$?
+  if [ "$lock_result" -eq 73 ]; then
+    return 73
+  fi
+  if [ "$lock_result" -ne 0 ]; then
     fail "another deploy-gate run holds $lock_dir; refusing a second deployer."
     return 17
   fi
@@ -657,7 +725,11 @@ gate_pass() {
     return 3
   fi
 
-  log "drain is Ready; running the deploy command."
+  # The deploy command must pull and run exactly the revision that was drained, not a moving tag
+  # that could advance between the poll and the pull. Compose files read ATRIUM_APP_IMAGE.
+  ATRIUM_APP_IMAGE="$(deploy_image_reference "$desired")"
+  export ATRIUM_APP_IMAGE
+  log "drain is Ready; deploying $ATRIUM_APP_IMAGE."
   local deploy_exit=0
   run_deploy || deploy_exit=$?
 
@@ -716,6 +788,15 @@ self_test() {
     failures=$((failures + 1))
   fi
 
+  local saved_image="$image"
+  image="ghcr.io/erikibolya/agentatrium:dev"
+  if [ "$(deploy_image_reference "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")" \
+       != "ghcr.io/erikibolya/agentatrium@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ]; then
+    fail "self-test: the deploy image reference did not strip the tag and keep the registry path."
+    failures=$((failures + 1))
+  fi
+  image="$saved_image"
+
   state_deployed_digest="sha256:old"
   state_desired_digest="sha256:new"
   state_status="deployed"
@@ -732,6 +813,28 @@ self_test() {
     fail "self-test: state round-trip failed."
     failures=$((failures + 1))
   fi
+
+  # A deployed digest that cannot be persisted must be reported as a failure, never as a pass.
+  if ! record_deployed "sha256:round-trip" "00000000-0000-0000-0000-000000000003" "self-test"; then
+    fail "self-test: record_deployed did not persist a writable state file."
+    failures=$((failures + 1))
+  fi
+
+  # A blocked state parent must be rejected before anything is drained.
+  : > "$tmp/blocked"
+  local probe_state_file="$state_file"
+  state_file="$tmp/blocked/gate.state"
+  if state_writable 2>/dev/null; then
+    fail "self-test: state_writable accepted a path whose parent is a regular file."
+    failures=$((failures + 1))
+  fi
+  # The post-deploy record must return failure so the caller never reports a verified deploy
+  # whose digest was lost.
+  if record_deployed "sha256:blocked" "00000000-0000-0000-0000-000000000004" "blocked" 2>/dev/null; then
+    fail "self-test: record_deployed reported success for an unwritable state file."
+    failures=$((failures + 1))
+  fi
+  state_file="$probe_state_file"
 
   if ! acquire_lock; then
     fail "self-test: the first lock acquisition failed."
@@ -766,13 +869,21 @@ self_test() {
 }
 
 baseline() {
+  if ! state_writable; then
+    fail "the gate state directory is not writable; the baseline cannot be recorded."
+    return 73
+  fi
+
   local desired
   if ! desired="$(registry_digest)" || [ -z "$desired" ]; then
     fail "could not resolve the remote digest for $image."
     return 2
   fi
   state_load
-  record_deployed "$desired" "$state_instance" "baseline recorded without a deploy."
+  if ! record_deployed "$desired" "$state_instance" "baseline recorded without a deploy."; then
+    fail "the baseline digest could not be persisted to $state_file."
+    return 73
+  fi
   log "baseline recorded: $desired (no drain, pull or restart)."
   return 0
 }
@@ -822,6 +933,10 @@ watch() {
       64)
         fail "configuration error; stopping the watch loop."
         return 64
+        ;;
+      73)
+        fail "the gate state directory is not writable; stopping the watch loop."
+        return 73
         ;;
       *)
         warn "unexpected gate exit $result; retrying."

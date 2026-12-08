@@ -144,16 +144,21 @@ order:
    ```
 
    `200` with a JSON report means the bootstrap is complete.
-4. Install the gate, record the baseline, and disable Global Auto Update / stack auto-update:
+4. Install the gate with a writable state directory, record the baseline, and disable Global Auto
+   Update / stack auto-update (the live disable is the operator handoff in
+   [`holly-deploy-gate.md`](holly-deploy-gate.md#live-disable-is-a-required-handoff-not-a-repository-change)):
 
    ```bash
+   sudo install -d -o agentatrium -g docker -m 0750 /var/lib/agentatrium
    bash deploy/komodo/holly-deploy-gate.sh --self-test
    bash deploy/komodo/holly-deploy-gate.sh --baseline
    bash deploy/komodo/holly-deploy-gate.sh --status
    ```
 
    From then on the gate is mandatory. Do not leave `ATRIUM_MAINTENANCE_ENABLED=false` in the
-   gate environment: the gate refuses to deploy when the drain is explicitly disabled.
+   gate environment: the gate refuses to deploy when the drain is explicitly disabled. The gate
+   exits `73` before draining if the state directory is not writable, so it can never restart the
+   same digest on every tick.
 
 ## Komodo / CI wiring
 
@@ -174,18 +179,20 @@ The maintenance API is unauthenticated, so do not expose it to the public intern
 runner does not need to reach it. A GitHub-hosted runner cannot reach a LAN-only URL; that is now
 expected, not a failed gate.
 
-### The scheduled Komodo path is disabled
+### The scheduled Komodo path must be disabled
 
 Komodo Global Auto Update must not run. It cannot call the drain, so any schedule tick would be a
 second deployer that can restart the app mid-run. Before enabling the gate:
 
 - disable the Global Auto Update procedure/schedule for the Atrium stack;
-- set `auto_update = false` on the stack resource (and keep `auto_pull = false` where the image is
-  local);
+- set `auto_update = false` and `auto_pull = false` on the stack resource (the gate pulls the
+  drained GHCR digest itself);
 - leave the CI workflow without a Komodo webhook trigger.
 
 The gate's lock prevents two gate runs from overlapping, but it cannot stop a schedule that never
-enters the gate. The single-deployer rule is verified in `holly-deploy-gate.md`.
+enters the gate. The single-deployer rule and the required live-disable handoff (with the evidence
+to record) are in `holly-deploy-gate.md`; the live Komodo schedule is not versioned in this
+repository, so the operator confirms it before the timer is enabled.
 
 ## Non-CI and manual deploys
 
@@ -203,14 +210,15 @@ command only after a `Ready` drain:
 ```bash
 export ATRIUM_MAINTENANCE_URL='https://agent-atrium.ibolya.cz'
 export ATRIUM_MAINTENANCE_TIMEOUT_SECONDS=300
-bash deploy/komodo/gated-deploy.sh -- komodo-cli deploy agentatrium-preview
+bash deploy/komodo/gated-deploy.sh -- \
+  docker compose --env-file .env -f compose.yaml -f compose.komodo.yaml pull app
 ```
 
-`komodo-cli` is illustrative: use the actual Komodo CLI/API command of the installation. If the
-drain is not `Ready`, `gated-deploy.sh` exits `3` and never runs the deploy command. If the deploy
-command fails after a `Ready` drain, it exits `4` and leaves the loops paused because it cannot
-know whether the image was published; use the full Holly gate for production deploys, which
-verifies the instance and releases the drain when the old container is still running.
+The command should pull the new GHCR image; a stack restart that replays the old image is not a
+deploy. If the drain is not `Ready`, `gated-deploy.sh` exits `3` and never runs the deploy command.
+If the deploy command fails after a `Ready` drain, it exits `4` and leaves the loops paused because
+it cannot know whether the image was published; use the full Holly gate for production deploys,
+which verifies the instance and releases the drain when the old container is still running.
 
 ## Manual operations
 

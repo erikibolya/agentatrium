@@ -90,7 +90,7 @@ The review endpoints are `GET /api/runs/{runId}/review` and `POST /api/runs/{run
 
 `deploy/preview/` contains a LAN/VPN-only preview compose template for Holly and an exact runbook. It runs a dedicated, isolated OpenCode service (never the shared container), and it has **no application authentication**: do not publish it publicly before the M5 auth boundary. The real deployment is a Komodo stack.
 
-A green `dev` merge publishes `ghcr.io/erikibolya/agentatrium:dev`. Publishing is not deploying: the Holly-side deploy gate polls GHCR, drains the app and restarts it only on a `Ready` drain, because GitHub-hosted runners cannot reach the LAN/VPN-only maintenance API. Komodo Global Auto Update is disabled so there is one deployer only. See [`deploy/komodo/holly-deploy-gate.md`](deploy/komodo/holly-deploy-gate.md) for installation, the single-deployer rule and the failure table.
+A green `dev` merge publishes `ghcr.io/erikibolya/agentatrium:dev`. Publishing is not deploying: the Holly-side deploy gate polls GHCR, drains the app and restarts it only on a `Ready` drain, because GitHub-hosted runners cannot reach the LAN/VPN-only maintenance API. Komodo Global Auto Update and stack auto-update must be disabled (the runbook carries the operator handoff and the evidence to record) so there is one deployer only. See [`deploy/komodo/holly-deploy-gate.md`](deploy/komodo/holly-deploy-gate.md) for installation, the single-deployer rule and the failure table.
 
 ### Read-only MCP server
 

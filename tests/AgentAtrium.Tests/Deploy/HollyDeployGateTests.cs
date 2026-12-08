@@ -53,6 +53,12 @@ public sealed class HollyDeployGateTests
                      "timer",
                      "self-test",
                      "not be published",
+                     "StateDirectory",
+                     "ATRIUM_APP_IMAGE",
+                     "docker compose",
+                     "pull app",
+                     "blocked handoff",
+                     "writable",
                  })
         {
             Assert.Contains(token, runbook, StringComparison.OrdinalIgnoreCase);
@@ -69,6 +75,10 @@ public sealed class HollyDeployGateTests
 
         Assert.Contains("holly-deploy-gate.sh --once", service);
         Assert.Contains("EnvironmentFile=/etc/agentatrium/deploy-gate.env", service);
+        // The unprivileged service user needs a writable state directory or the gate refuses to
+        // drain (exit 73) and would otherwise never persist the deployed digest.
+        Assert.Contains("StateDirectory=agentatrium", service);
+        Assert.Contains("StateDirectoryMode=0750", service);
         Assert.Contains("OnUnitActiveSec=5min", timer);
         Assert.Contains("Unit=agentatrium-deploy-gate.service", timer);
     }
@@ -89,6 +99,35 @@ public sealed class HollyDeployGateTests
         Assert.Contains("auto_update = false", preview);
         Assert.Contains("one deployer", gate, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Global Auto Update", gate);
+        // The live disable is a handoff, not a repository edit: the runbook must say so and carry
+        // the verification the operator records.
+        Assert.Contains("blocked handoff", gate, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("sudo systemctl list-timers --all | grep -i atrium", gate);
+        Assert.Contains("blocked handoff", autoUpdate, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void LiveStack_RunsThePublishedGhcrImageNotALocalBuild()
+    {
+        var liveOverride = DeployScriptHarness.ReadRepoFile("deploy/preview/compose.komodo.yaml");
+        var baseCompose = DeployScriptHarness.ReadRepoFile("deploy/preview/compose.yaml");
+        var previewRunbook = DeployScriptHarness.ReadRepoFile("deploy/preview/komodo.md");
+        var gateRunbook = DeployScriptHarness.ReadRepoFile("deploy/komodo/holly-deploy-gate.md");
+
+        // The live override drops the build and runs the GHCR image the gate watches. A local-only
+        // tag would never match the gate's running-digest verification.
+        Assert.Contains("build: !reset null", liveOverride);
+        Assert.Contains("${ATRIUM_APP_IMAGE:-ghcr.io/erikibolya/agentatrium:dev}", liveOverride);
+        Assert.DoesNotContain("agentatrium-preview:local", liveOverride);
+        Assert.Contains("${ATRIUM_APP_IMAGE:-", baseCompose);
+
+        // The recommended deploy command pulls the image before the restart, and the gate injects
+        // the exact drained digest as ATRIUM_APP_IMAGE.
+        Assert.Contains("pull app", previewRunbook);
+        Assert.Contains("ATRIUM_APP_IMAGE", previewRunbook);
+        Assert.Contains("ATRIUM_APP_IMAGE", gateRunbook);
+        Assert.Contains("docker compose", gateRunbook);
+        Assert.DoesNotContain("ATRIUM_GATE_DEPLOY_COMMAND=komodo-cli deploy", gateRunbook);
     }
 
     [Fact]
@@ -537,6 +576,77 @@ public sealed class HollyDeployGateTests
             Assert.False(File.Exists(marker));
             Assert.DoesNotContain(app.Calls, call => call == "POST /api/maintenance/drain");
             Assert.Equal("misconfigured", ReadState(state, "status"));
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
+    [Fact]
+    public async Task UnwritableStateDirectory_FailsLoudlyBeforeDraining()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            // The state parent is a regular file, so mkdir -p and every subsequent write fail.
+            var blockedParent = Path.Combine(temp, "blocked-state");
+            File.WriteAllText(blockedParent, "not a directory");
+            var state = Path.Combine(blockedParent, "gate.state");
+            var marker = Path.Combine(temp, "deployed.marker");
+
+            await using var app = await FakeMaintenanceApp.StartDeployScenarioAsync(
+                drainState: "Ready",
+                statusBefore: "Ready",
+                statusAfter: "Resumed");
+            var environment = GateEnvironment(app, state, NewDigest);
+
+            var result = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                DeployArgs(app, marker, flip: true),
+                environment);
+
+            Assert.Equal(73, result.ExitCode);
+            Assert.False(File.Exists(marker), "An unwritable state directory must not deploy.");
+            Assert.DoesNotContain(app.Calls, call => call == "POST /api/maintenance/drain");
+            Assert.Contains("not writable", result.Stderr, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("StateDirectory", result.Stderr, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteTempDirectory(temp);
+        }
+    }
+
+    [Fact]
+    public async Task DeployCommand_ReceivesTheDrainedDigestAsAtriumAppImage()
+    {
+        var temp = CreateTempDirectory();
+        try
+        {
+            var state = Path.Combine(temp, "gate.state");
+            File.WriteAllText(state, $"deployed_digest={OldDigest}\nstatus=deployed\n");
+            var marker = Path.Combine(temp, "image.txt");
+
+            await using var app = await FakeMaintenanceApp.StartDeployScenarioAsync(
+                drainState: "Ready",
+                statusBefore: "Ready",
+                statusAfter: "Resumed");
+            var environment = GateEnvironment(app, state, NewDigest);
+
+            var deploy = $"printf '%s\\n' \"$ATRIUM_APP_IMAGE\" > '{ToPosix(marker)}'; "
+                         + $"curl -fsS -X POST {app.BaseUrl}/deploy-flip >/dev/null";
+            var result = DeployScriptHarness.RunScript(
+                "deploy/komodo/holly-deploy-gate.sh",
+                ["--once", "--", "bash", "-c", deploy],
+                environment);
+
+            Assert.Equal(10, result.ExitCode);
+            // The deploy command must target the immutable digest, not the moving :dev tag, so a
+            // pull cannot race past the revision that was drained.
+            Assert.Equal(
+                $"ghcr.io/erikibolya/agentatrium@{NewDigest}",
+                File.ReadAllText(marker).Trim());
         }
         finally
         {

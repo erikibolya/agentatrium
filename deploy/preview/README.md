@@ -195,6 +195,10 @@ The `stat` output is metadata only; never print the auth file contents.
    If the preview clone is owned by another uid/gid, fix the ownership rather than the build args:
    the SDK base image and the dedicated OpenCode service both use `1000:1000`.
 
+   This local build is for review only. The live Komodo stack does not build: the
+   `compose.komodo.yaml` override runs the published GHCR dev image and the Holly gate pulls the
+   exact drained digest. See [`komodo.md`](komodo.md).
+
 5. **Start the stack:**
 
    ```bash
@@ -335,9 +339,10 @@ To roll back only the app image, rebuild `agentatrium-preview:local` from the pr
 ## Komodo live stack
 
 The real deployment is a Komodo Stack with `files_on_host = true`. See
-[`komodo.md`](komodo.md) for the live stack directory, resource fields, image build/tag, the
-`compose.komodo.yaml` override without `build`, the auth-file mount, ownership, first start and
-health check. Do not hand-edit a live stack that Komodo manages.
+[`komodo.md`](komodo.md) for the live stack directory, resource fields, the
+`compose.komodo.yaml` override without `build` (it runs the published GHCR dev image, not the
+local-only tag), the auth-file mount, ownership, first start and health check. Do not hand-edit a
+live stack that Komodo manages.
 
 ## Operating rules
 
