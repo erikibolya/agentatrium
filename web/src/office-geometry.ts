@@ -1,10 +1,6 @@
-/**
- * Pure office-canvas geometry for the shipped 1440 x 810 scene.
- *
- * `web/src/office-pixel.ts` imports these constants and functions directly, so the Node test in
- * `web/test/office-geometry.test.mjs` exercises the layout that is actually drawn. Keep this file
- * free of PixiJS and DOM access.
- */
+// Pure office-canvas geometry and state-ring contract. Kept free of PixiJS so the same slot
+// rectangles, hit targets, ring descriptors and type scale can be tested with Node and used by
+// web/src/office-pixel.ts. The contract is docs/OFFICE_LAYOUT.md sections 1, 4 and 5.
 
 export type Rect = {
   x: number;
@@ -20,140 +16,225 @@ export type HitArea = Rect & {
   kind: HitKind;
 };
 
-/** The design canvas that `fitCamera` fits into the host element. */
+export type AgentStateName =
+  | "Offline"
+  | "Idle"
+  | "Thinking"
+  | "Working"
+  | "WaitingForApproval"
+  | "Error"
+  | "Done";
+
+// The implemented floor canvas. OFFICE_V2_SPEC's 1280x720 and UI_POLISH's 1600x900 are older
+// measurements; docs/OFFICE_LAYOUT.md section 0 makes these the binding values for the floor.
 export const DESIGN_WIDTH = 1440;
 export const DESIGN_HEIGHT = 810;
-
-/** Graphics positions snap to this grid; the scene renders with `antialias: false`. */
 export const PIXEL = 2;
 
-/** A desk pod: the desk sprite, chair, character, plaque and state chip. */
 export const DESK_WIDTH = 300;
 export const DESK_HEIGHT = 108;
 export const DESK_GAP = 45;
+export const DESK_ROW_STEP = 110;
 export const DESK_TOP = 430;
-export const MAX_COLUMNS = 4;
+export const DESK_COLUMNS = 4;
 
-/**
- * One row is 200 px tall so the next row's character, marker and hit box stay clear of the row
- * above. The old 110 px step put a second-row head inside the first-row plaque and selection ring.
- */
-export const DESK_ROW_STEP = 200;
-
-/** Character sheet cell (32 x 48) drawn at 2x, anchored bottom-centre at (x + 150, y + 42). */
-export const CHARACTER_CELL_WIDTH = 32;
-export const CHARACTER_CELL_HEIGHT = 48;
-export const CHARACTER_SCALE = 2;
-export const CHARACTER_CENTER_X = 150;
-export const CHARACTER_BASE_Y = 42;
-export const CHARACTER_WIDTH = CHARACTER_CELL_WIDTH * CHARACTER_SCALE;
-export const CHARACTER_HEIGHT = CHARACTER_CELL_HEIGHT * CHARACTER_SCALE;
-
-/** Plaque and selection chrome offsets, relative to the pod origin. */
-export const PLAQUE_LEFT_OFFSET = 8;
-export const PLAQUE_TOP_OFFSET = 64;
+export const PLAQUE_X = 8;
+export const PLAQUE_Y = 64;
 export const PLAQUE_WIDTH = 188;
 export const PLAQUE_HEIGHT = 36;
-export const SELECTION_TOP_OFFSET = 64;
-export const SELECTION_HEIGHT = DESK_HEIGHT + 70;
-export const SELECTION_SIDE_INSET = 8;
+export const CHIP_X = 204;
+export const CHIP_Y = 68;
+export const CHIP_WIDTH = 88;
+export const CHIP_HEIGHT = 28;
+export const CHARACTER_X = 114;
+export const CHARACTER_Y = -58;
+export const CHARACTER_WIDTH = 72;
+export const CHARACTER_HEIGHT = 104;
 
-/**
- * The hit box reaches 80 px above the pod origin (marker and ring) and ends on the pod shadow,
- * exactly one row tall. Two rows can therefore never share a click.
- */
-export const DESK_HIT_TOP_OFFSET = 80;
-export const DESK_HIT_HEIGHT = DESK_ROW_STEP;
-export const DESK_HIT_SIDE_INSET = 8;
+export const BUBBLE_SELECTED_WIDTH = 330;
+export const BUBBLE_NORMAL_WIDTH = 270;
+export const BUBBLE_SELECTED_HEIGHT = 96;
+export const BUBBLE_NORMAL_HEIGHT = 68;
+export const BUBBLE_TAIL = 12;
+
+// The approval desk is anchored to the bottom-right review nook. Its y is derived from the desk
+// field, never hard-coded, so a third or fourth row pushes it down instead of drawing over it
+// (docs/OFFICE_LAYOUT.md 3.1 and 7).
+export const APPROVAL_X = 1080;
+export const APPROVAL_WIDTH = 300;
+export const APPROVAL_HEIGHT = 108;
+export const APPROVAL_MIN_Y = 680;
+export const APPROVAL_GAP = 32;
+export const APPROVAL_BOTTOM_MARGIN = 130;
+
+export const MEETING_ROOM: Rect = { x: 1040, y: 128, width: 400, height: 292 };
+
+/** Bottom edge of the last desk row; 0 when the roster is empty. */
+export function deskFieldBottom(count: number): number {
+  const layout = deskLayout(count);
+  if (layout.rows === 0) {
+    return 0;
+  }
+
+  return layout.y + (layout.rows - 1) * DESK_ROW_STEP + DESK_HEIGHT;
+}
+
+/** The approval desk's y: 680 at six agents, then 32 px below the grown desk field. */
+export function approvalY(count: number): number {
+  return Math.max(APPROVAL_MIN_Y, deskFieldBottom(count) + APPROVAL_GAP);
+}
+
+/** The world height the camera must fit; 810 at six agents, taller as the desk field grows. */
+export function worldHeight(count: number): number {
+  return Math.max(DESIGN_HEIGHT, approvalY(count) + APPROVAL_BOTTOM_MARGIN);
+}
 
 export type DeskLayout = {
+  x: number;
+  y: number;
   columns: number;
   rows: number;
-  count: number;
-  top: number;
+  totalWidth: number;
+};
+
+export type DeskSeat = {
+  seat: number;
+  row: number;
+  column: number;
+  x: number;
+  y: number;
 };
 
 export function clamp(value: number, minimum: number, maximum: number): number {
   return Math.max(minimum, Math.min(maximum, value));
 }
 
+/** Generated four-column desk field; seats are row-major and only the agents that exist. */
 export function deskLayout(count: number): DeskLayout {
   if (count <= 0) {
-    return { columns: 0, rows: 0, count: 0, top: DESK_TOP };
+    return { x: 0, y: DESK_TOP, columns: 0, rows: 0, totalWidth: 0 };
   }
 
-  const columns = Math.min(MAX_COLUMNS, count);
+  const columns = Math.min(DESK_COLUMNS, count);
+  const rows = Math.ceil(count / columns);
+  const totalWidth = columns * DESK_WIDTH + (columns - 1) * DESK_GAP;
+
   return {
+    x: (DESIGN_WIDTH - totalWidth) / 2,
+    y: DESK_TOP,
     columns,
-    rows: Math.ceil(count / columns),
-    count,
-    top: DESK_TOP
+    rows,
+    totalWidth
   };
 }
 
-/** Desks in a row. The last row is short at the end of the roster, so it is centred, not padded. */
-export function desksInRow(layout: DeskLayout, row: number): number {
-  return clamp(layout.count - row * layout.columns, 0, layout.columns);
-}
-
-export function deskPosition(layout: DeskLayout, seat: number): { x: number; y: number } {
-  if (layout.columns <= 0 || seat < 0 || seat >= layout.count) {
-    return { x: 0, y: layout.top };
+export function deskSeatAt(seat: number, count: number): DeskSeat {
+  const layout = deskLayout(count);
+  if (layout.columns === 0 || seat < 0 || seat >= count) {
+    return { seat, row: 0, column: 0, x: 0, y: DESK_TOP };
   }
 
-  const row = Math.floor(seat / layout.columns);
-  const column = seat % layout.columns;
-  const inRow = desksInRow(layout, row);
-  const rowWidth = inRow * DESK_WIDTH + Math.max(0, inRow - 1) * DESK_GAP;
-  const rowLeft = (DESIGN_WIDTH - rowWidth) / 2;
-
   return {
-    x: Math.round(rowLeft + column * (DESK_WIDTH + DESK_GAP)),
-    y: layout.top + row * DESK_ROW_STEP
+    seat,
+    row: Math.floor(seat / layout.columns),
+    column: seat % layout.columns,
+    x: layout.x + (seat % layout.columns) * (DESK_WIDTH + DESK_GAP),
+    y: layout.y + Math.floor(seat / layout.columns) * DESK_ROW_STEP
   };
 }
 
-export function deskRectAt(x: number, y: number): Rect {
+export function deskSeats(count: number): DeskSeat[] {
+  return Array.from({ length: Math.max(0, count) }, (_, seat) => deskSeatAt(seat, count));
+}
+
+/** The full cell slot rectangle, before hit padding. */
+export function deskSlotRectAt(x: number, y: number): Rect {
   return { x, y, width: DESK_WIDTH, height: DESK_HEIGHT };
+}
+
+/** Desk cell hit target. The cell starts at the row top, not above the character. */
+export function deskHitRectAt(x: number, y: number): Rect {
+  return { x: x - 8, y, width: DESK_WIDTH + 16, height: DESK_HEIGHT + 2 };
 }
 
 export function plaqueRectAt(x: number, y: number): Rect {
   return {
-    x: x + PLAQUE_LEFT_OFFSET,
-    y: y + PLAQUE_TOP_OFFSET,
+    x: x + PLAQUE_X,
+    y: y + PLAQUE_Y,
     width: PLAQUE_WIDTH,
     height: PLAQUE_HEIGHT
   };
 }
 
-/** The drawn character box: 64 x 96 with its feet at (x + 150, y + 42). */
+export function chipRectAt(x: number, y: number): Rect {
+  return {
+    x: x + CHIP_X,
+    y: y + CHIP_Y,
+    width: CHIP_WIDTH,
+    height: CHIP_HEIGHT
+  };
+}
+
+/** Head and upper body above the desk surface; the state and selection rings use this rect. */
 export function characterRectAt(x: number, y: number): Rect {
   return {
-    x: x + CHARACTER_CENTER_X - CHARACTER_WIDTH / 2,
-    y: y + CHARACTER_BASE_Y - CHARACTER_HEIGHT,
+    x: x + CHARACTER_X,
+    y: y + CHARACTER_Y,
     width: CHARACTER_WIDTH,
     height: CHARACTER_HEIGHT
   };
 }
 
-/** The selection ring around one pod, including its marker. */
-export function selectionRectAt(x: number, y: number): Rect {
-  return {
-    x: x - SELECTION_SIDE_INSET,
-    y: y - SELECTION_TOP_OFFSET,
-    width: DESK_WIDTH + SELECTION_SIDE_INSET * 2,
-    height: SELECTION_HEIGHT
-  };
+export function isFirstDeskRow(y: number): boolean {
+  return y < DESK_TOP + DESK_ROW_STEP;
 }
 
-/** Row-clamped desk hit box: one row tall, from the ring to the pod shadow. */
-export function deskHitRectAt(x: number, y: number): Rect {
-  return {
-    x: x - DESK_HIT_SIDE_INSET,
-    y: y - DESK_HIT_TOP_OFFSET,
-    width: DESK_WIDTH + DESK_HIT_SIDE_INSET * 2,
-    height: DESK_HIT_HEIGHT
-  };
+/** Bubble body rect. The selected bubble carries the persisted task title only. */
+export function bubbleRectAt(x: number, y: number, selected: boolean): Rect {
+  const width = selected ? BUBBLE_SELECTED_WIDTH : BUBBLE_NORMAL_WIDTH;
+  const height = selected ? BUBBLE_SELECTED_HEIGHT : BUBBLE_NORMAL_HEIGHT;
+  const bubbleX = clamp(x + DESK_WIDTH / 2 - width / 2, 16, DESIGN_WIDTH - width - 16);
+  const bubbleY = isFirstDeskRow(y)
+    ? y - (selected ? 156 : 128)
+    : y + DESK_HEIGHT + 8;
+
+  return { x: bubbleX, y: bubbleY, width, height };
+}
+
+export function bubbleHitRectAt(x: number, y: number, selected: boolean): Rect {
+  const body = bubbleRectAt(x, y, selected);
+  return isFirstDeskRow(y)
+    ? { ...body, height: body.height + BUBBLE_TAIL }
+    : { ...body, y: body.y - BUBBLE_TAIL, height: body.height + BUBBLE_TAIL };
+}
+
+export function approvalRect(count = 0): Rect {
+  return { x: APPROVAL_X, y: approvalY(count), width: APPROVAL_WIDTH, height: APPROVAL_HEIGHT };
+}
+
+export function approvalHitRect(count = 0): Rect {
+  return { x: APPROVAL_X - 8, y: approvalY(count) - 8, width: APPROVAL_WIDTH + 16, height: APPROVAL_HEIGHT + 16 };
+}
+
+/**
+ * The canvas counter paints a numeral only after a successful read. Before the first read the
+ * exact copy is `Review gate — no read yet.`; a literal `0` beside it would invent a count.
+ */
+export function approvalCounterText(hasRead: boolean, count: number): string | null {
+  return hasRead ? `${count}` : null;
+}
+
+export function intersects(left: Rect, right: Rect): boolean {
+  return (
+    left.x < right.x + right.width &&
+    right.x < left.x + left.width &&
+    left.y < right.y + right.height &&
+    right.y < left.y + left.height
+  );
+}
+
+export function pointInRect(rect: Rect, x: number, y: number): boolean {
+  return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
 }
 
 export function deskHitAreaAt(id: string, x: number, y: number): HitArea {
@@ -172,6 +253,65 @@ export function characterHitAreaAt(id: string, x: number, y: number): HitArea {
   return { id, kind: "character", ...characterRectAt(x, y) };
 }
 
+export function bubbleHitAreaAt(id: string, x: number, y: number, selected: boolean): HitArea {
+  return { id, kind: "bubble", ...bubbleHitRectAt(x, y, selected) };
+}
+
+export function approvalHitArea(count = 0): HitArea {
+  return { id: "approval", kind: "approval", ...approvalHitRect(count) };
+}
+
+export type OfficeDeskTarget = {
+  id: string;
+  seat: number;
+};
+
+/**
+ * The layered target list for a roster. Register low-to-high: desk, character, plaque, chip,
+ * selected bubble, approval. `hitTest` walks it backwards, so the plaque wins over a lower-row
+ * character and the approval counter wins over anything behind it. The selected bubble is
+ * suppressed when it would cover the approval desk.
+ */
+export function officeHitAreas(desks: ReadonlyArray<OfficeDeskTarget>, selectedId?: string | null): HitArea[] {
+  const seats = deskSeats(desks.length);
+  const hits: HitArea[] = [];
+  const approval = approvalHitRect(desks.length);
+
+  // Layer 4 (lowest): all desk cells. A lower-row cell never steals the upper row's plaque.
+  desks.forEach((desk, index) => {
+    const seat = seats[index];
+    hits.push(deskHitAreaAt(desk.id, seat.x, seat.y));
+  });
+
+  // Layer 3: all characters. A lower-row character may overlap the upper desk cell.
+  desks.forEach((desk, index) => {
+    const seat = seats[index];
+    hits.push(characterHitAreaAt(desk.id, seat.x, seat.y));
+  });
+
+  // Layer 2: plaques and chips across every row, so a name always wins over a character behind it.
+  desks.forEach((desk, index) => {
+    const seat = seats[index];
+    hits.push(plaqueHitAreaAt(desk.id, seat.x, seat.y));
+    hits.push(chipHitAreaAt(desk.id, seat.x, seat.y));
+  });
+
+  if (selectedId) {
+    const index = desks.findIndex((desk) => desk.id === selectedId);
+    if (index >= 0) {
+      const seat = seats[index];
+      const bubble = bubbleHitRectAt(seat.x, seat.y, true);
+      if (!intersects(bubble, approval)) {
+        hits.push(bubbleHitAreaAt(selectedId, seat.x, seat.y, true));
+      }
+    }
+  }
+
+  hits.push(approvalHitArea(desks.length));
+  return hits;
+}
+
+/** Backwards scan over a layer-ordered target list. Rectangles are half-open. */
 export function hitTest(hits: ReadonlyArray<HitArea>, x: number, y: number): HitArea | null {
   for (let index = hits.length - 1; index >= 0; index -= 1) {
     if (pointInRect(hits[index], x, y)) {
@@ -182,8 +322,14 @@ export function hitTest(hits: ReadonlyArray<HitArea>, x: number, y: number): Hit
   return null;
 }
 
-/** Camera fit used by `fitCamera`; the padding must match the canvas. */
-export function fitScale(width: number, height: number, padding = 24): number {
+export type Camera = {
+  x: number;
+  y: number;
+  scale: number;
+};
+
+/** Camera fit used by the canvas. Matches the 24 px padding in fitCamera. */
+export function fitScale(width: number, height: number, padding = 24, contentHeight = DESIGN_HEIGHT): number {
   return Math.max(
     0.12,
     Math.min((width - padding * 2) / DESIGN_WIDTH, (height - padding * 2) / contentHeight)

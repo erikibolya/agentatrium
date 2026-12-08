@@ -316,23 +316,13 @@ public sealed class OfficeLayoutContractTests
             Assert.True(labels.Add(documented.Label), $"the {state} chip label must be unique");
             Assert.True(glyphs.Add(documented.Glyph), $"the {state} glyph must be unique");
 
-            var legend = RingLegendRow(host.Html, state.ToString());
-            Assert.Equal(documented.Glyph, AttributeValue(legend, "data-ring-glyph"));
-            Assert.Contains($"border-color:{documented.Color}", legend, StringComparison.Ordinal);
-            Assert.Contains($">{documented.Label}<", legend.ToUpperInvariant(), StringComparison.Ordinal);
-            foreach (var fragment in documented.RingFragments)
-            {
-                Assert.Contains(fragment, legend, StringComparison.Ordinal);
-            }
+            // The ring/glyph legend moved into the Office info dialog; OfficeRingContractTests and
+            // OfficeRingLegendDialogTests now own that contract. This test keeps the desk chip,
+            // pose and glyph uniqueness that are still rendered on the floor.
         }
 
         Assert.Equal(states.Length, labels.Count);
         Assert.Equal(states.Length, glyphs.Count);
-
-        var selection = RingLegendRow(host.Html, "selection");
-        Assert.Contains("Selected", selection, StringComparison.Ordinal);
-        Assert.Contains("#b8f36b", selection, StringComparison.Ordinal);
-        Assert.Contains("*", selection, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -497,15 +487,6 @@ public sealed class OfficeLayoutContractTests
         return match.Value;
     }
 
-    private static string RingLegendRow(string html, string ringState)
-    {
-        var match = Regex.Match(
-            html,
-            $"<li data-ring-state=\"{Regex.Escape(ringState)}\"[^>]*>.*?</li>",
-            RegexOptions.Singleline);
-        Assert.True(match.Success, $"The rendered ring legend must contain the {ringState} row.");
-        return match.Value;
-    }
 
     private static string AttributeValue(string tag, string attribute)
     {
