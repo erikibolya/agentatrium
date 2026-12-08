@@ -1491,6 +1491,77 @@ public sealed class HomeLiveRenderingTests
         }
     }
 
+    [Theory]
+    [InlineData(WorkItemStatus.Backlog, "queued")]
+    [InlineData(WorkItemStatus.Ready, "queued")]
+    [InlineData(WorkItemStatus.Running, "progress")]
+    [InlineData(WorkItemStatus.Review, "progress")]
+    [InlineData(WorkItemStatus.Blocked, "progress")]
+    [InlineData(WorkItemStatus.Done, "done")]
+    [InlineData(WorkItemStatus.Cancelled, "done")]
+    public async Task Home_BoardTabs_EachStatusLandsOnItsOnlyTab(WorkItemStatus status, string tab)
+    {
+        var task = SearchTask(Guid.NewGuid(), "Single status row", status: status);
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(BuildSearchSnapshot(task)),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        var counts = new[]
+        {
+            int.Parse(TextOf(host.Html, "data-testid=\"board-tab-queued-count\"")),
+            int.Parse(TextOf(host.Html, "data-testid=\"board-tab-progress-count\"")),
+            int.Parse(TextOf(host.Html, "data-testid=\"board-tab-done-count\""))
+        };
+        Assert.Equal(1, counts.Sum());
+        var expectedIndex = tab switch { "queued" => 0, "progress" => 1, _ => 2 };
+        Assert.Equal(
+            new[] { 0, 1, 2 }.Select(index => index == expectedIndex ? 1 : 0).ToArray(),
+            counts);
+
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab(tab); return Task.CompletedTask; });
+        Assert.Contains("Single status row", WebUtility.HtmlDecode(ExtractBoardSection(host.Html)));
+
+        foreach (var other in new[] { "queued", "progress", "done" }.Where(candidate => candidate != tab))
+        {
+            await host.InvokeAsync(() => { host.Page.SelectBoardTab(other); return Task.CompletedTask; });
+            Assert.DoesNotContain("Single status row", WebUtility.HtmlDecode(ExtractBoardSection(host.Html)));
+        }
+    }
+
+    [Fact]
+    public async Task Home_BoardTabs_DoneOrdersNewestRunEndFirstAndKeepsCancelled()
+    {
+        var finished = SearchTask(
+                Guid.NewGuid(), "Finished an hour ago", status: WorkItemStatus.Done, createdAt: Now.AddDays(-3))
+            with { LatestRun = TabRun(Guid.NewGuid(), Now.AddHours(-2), Now.AddHours(-1)) };
+        var neverRan = SearchTask(
+            Guid.NewGuid(), "Never ran, shipped last", status: WorkItemStatus.Done, createdAt: Now.AddMinutes(-30));
+        var cancelled = SearchTask(
+                Guid.NewGuid(), "Cancelled three hours ago", status: WorkItemStatus.Cancelled,
+                priority: 1, createdAt: Now.AddDays(-2))
+            with { LatestRun = TabRun(Guid.NewGuid(), Now.AddHours(-4), Now.AddHours(-3)) };
+        var openRun = SearchTask(
+                Guid.NewGuid(), "Run without an end", status: WorkItemStatus.Done, createdAt: Now.AddDays(-1))
+            with { LatestRun = TabRun(Guid.NewGuid(), Now.AddHours(-5), null) };
+
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(
+                BuildSearchSnapshot(openRun, cancelled, neverRan, finished)),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("done"); return Task.CompletedTask; });
+
+        Assert.Equal("4", TextOf(host.Html, "data-testid=\"board-tab-done-count\""));
+        AssertBoardOrder(
+            host.Html,
+            "Never ran, shipped last",
+            "Finished an hour ago",
+            "Cancelled three hours ago",
+            "Run without an end");
+    }
+
     [Fact]
     public async Task Home_BoardTabs_TerminalIncompleteGoalIsInProgressAndNeverDone()
     {
@@ -2694,6 +2765,19 @@ public sealed class HomeLiveRenderingTests
             ChildTasksDone: childDone,
             ChildTasksRunning: 0,
             AcceptanceCriteria: acceptance);
+
+    private static TaskRunEvidence TabRun(Guid id, DateTimeOffset startedAt, DateTimeOffset? endedAt) =>
+        new(
+            id,
+            RunStatus.Succeeded,
+            1,
+            null,
+            0,
+            "aaaabbbbcccc",
+            "atrium/tabs",
+            0.12m,
+            startedAt,
+            endedAt);
 
     private static DashboardSnapshot BuildSnapshot(
         string projectName,
