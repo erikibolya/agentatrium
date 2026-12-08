@@ -270,7 +270,9 @@ The auth acceptance tests are in:
   email, weak password, remember-me, safe return URL, antiforgery, the 20-request form rate limit,
   password-change logout, the
   anonymous boundary for every page route (including `/office/` and trailing-slash variants), the
-  anonymous office/framework assets and the endpoint-level `[Authorize]` check.
+  anonymous office/framework assets, the API endpoint fence (only the auth forms, health and the
+  two machine surfaces may be anonymous), the checkout API's 401 and the endpoint-level
+  `[Authorize]` check.
 - `tests/AgentAtrium.Tests/Web/AtriumAuthPathsTests.cs` — the allowlist unit cases: `/office/` and
   other page paths are denied, only real asset files are anonymous.
 - `tests/AgentAtrium.Tests/Web/CircuitAuthTests.cs` — an open circuit is terminated when the

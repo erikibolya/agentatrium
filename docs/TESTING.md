@@ -1334,6 +1334,8 @@ only the cookie.
 |---|---|---|
 | Anonymous pages redirect and anonymous APIs return 401 | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` | ✅ |
 | Every app route, including `/office/` and trailing-slash variants, redirects an anonymous client | `AuthWebTests.AnonymousRequests_ToEveryAppRouteIncludingTrailingSlash_AreRedirected` | ✅ |
+| Every `/api` and `/auth` endpoint is cookie-protected except the auth forms, health and the two machine surfaces that verify their own credential | `AuthWebTests.EveryApiEndpoint_IsCookieProtectedExceptTheAuthFormsAndMachineSurfaces` | ✅ |
+| The checkout inspection/repair API (`/api/projects/{id}/checkout`, `/sync`) rejects an anonymous caller with 401 | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` | ✅ |
 | Office and framework static files still load anonymously without a directory prefix rule | `AuthWebTests.AnonymousRequests_CanStillLoadOfficeAndFrameworkAssets` | ✅ |
 | Every page endpoint requires authorization; only `/login` and `/register` are anonymous | `AuthWebTests.EveryPageEndpoint_RequiresAuthorizationExceptTheTwoAuthPages` | ✅ |
 | The allowlist denies `/office/` and other page paths and allows only asset files | `AtriumAuthPathsTests.Allowlist_AllowsOnlyAuthHealthMachineRoutesAndStaticFiles` | ✅ |

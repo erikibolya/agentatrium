@@ -50,6 +50,15 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
         var api = await _client.GetAsync($"/api/loop/{Guid.NewGuid()}");
         Assert.Equal(HttpStatusCode.Unauthorized, api.StatusCode);
 
+        // Every human API is cookie-only, including the checkout inspection/repair surface. An
+        // anonymous caller gets 401 and never a login redirect (which an API client cannot use).
+        var checkout = await _client.GetAsync($"/api/projects/{Guid.NewGuid()}/checkout");
+        Assert.Equal(HttpStatusCode.Unauthorized, checkout.StatusCode);
+        var sync = await _client.PostAsync(
+            $"/api/projects/{Guid.NewGuid()}/sync",
+            new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.Unauthorized, sync.StatusCode);
+
         // The machine maintenance surface has its own deployment key; with no key configured
         // every request is denied.
         var maintenance = await _client.GetAsync("/api/maintenance/status");
@@ -215,6 +224,70 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
             .OfType<RouteEndpoint>()
             .Single(endpoint => endpoint.RoutePattern.RawText == "/_blazor");
         Assert.Null(hub.Metadata.GetMetadata<IAllowAnonymous>());
+    }
+
+    [Fact]
+    public void EveryApiEndpoint_IsCookieProtectedExceptTheAuthFormsAndMachineSurfaces()
+    {
+        // The page fence above mirrors the HTTP API fence: a future MapGet/MapPost must not become
+        // anonymously reachable because someone forgot an attribute. The only anonymous HTTP
+        // endpoints are the auth forms (reachable before a session exists), health, and the two
+        // machine surfaces that verify their own credential (maintenance key, worker bearer token).
+        static bool IsOwnCredentialSurface(string route) =>
+            route == "/api/health"
+            || route == "/api/maintenance"
+            || route.StartsWith("/api/maintenance/", StringComparison.Ordinal)
+            || route == "/api/worker"
+            || route.StartsWith("/api/worker/", StringComparison.Ordinal)
+            || route is "/auth/login" or "/auth/register" or "/auth/logout";
+
+        var fallback = _factory.Services
+            .GetRequiredService<Microsoft.Extensions.Options.IOptions<AuthorizationOptions>>()
+            .Value.FallbackPolicy;
+        Assert.NotNull(fallback);
+
+        var apiEndpoints = _factory.Services
+            .GetServices<EndpointDataSource>()
+            .SelectMany(source => source.Endpoints)
+            .OfType<RouteEndpoint>()
+            .Where(endpoint =>
+            {
+                var route = endpoint.RoutePattern.RawText ?? string.Empty;
+                return route.StartsWith("/api", StringComparison.OrdinalIgnoreCase)
+                    || route.StartsWith("/auth", StringComparison.OrdinalIgnoreCase);
+            })
+            .ToList();
+
+        Assert.NotEmpty(apiEndpoints);
+        Assert.Contains(apiEndpoints, endpoint =>
+            endpoint.RoutePattern.RawText == "/auth/login");
+        Assert.Contains(apiEndpoints, endpoint =>
+            endpoint.RoutePattern.RawText == "/api/projects/{projectId:guid}/checkout");
+
+        foreach (var endpoint in apiEndpoints)
+        {
+            var route = endpoint.RoutePattern.RawText ?? string.Empty;
+            var allowAnonymous = endpoint.Metadata.GetMetadata<IAllowAnonymous>() is not null;
+
+            if (IsOwnCredentialSurface(route))
+            {
+                Assert.True(
+                    allowAnonymous,
+                    $"{route} must accept its own credential without a cookie.");
+                continue;
+            }
+
+            // Everything else either carries [Authorize] metadata or falls through to the
+            // authenticated fallback policy. It must never be marked anonymous.
+            Assert.True(
+                endpoint.Metadata.GetMetadata<IAuthorizeData>() is not null
+                    || fallback.Requirements.Any(
+                        requirement => requirement
+                            is Microsoft.AspNetCore.Authorization.Infrastructure
+                                .DenyAnonymousAuthorizationRequirement),
+                $"{route} has no authorization requirement.");
+            Assert.Null(endpoint.Metadata.GetMetadata<IAllowAnonymous>());
+        }
     }
 
     [Fact]
