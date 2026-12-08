@@ -114,6 +114,7 @@ docs/
   ARCHITECTURE.md              system design and decisions
   SUPERVISOR_LOOP.md           authoritative claim→run→verify→review loop, states, budgets and gates
   TESTING.md                   test inventory and policy
+  LOCALIZATION.md              EN/CS language modes, switcher, persistence and agent output
   UI_POLISH.md                 palette, type scale and office canvas contract
 ```
 
