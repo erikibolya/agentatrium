@@ -32,7 +32,7 @@ Nothing was pushed and nothing was merged into `dev` or `main`. All commits are 
 | Banner and report navigation | `Models/AutonomyModels.cs` (`ReportUrl`), `Components/Pages/AutonomySessionReviewPage.razor`, `Components/Pages/AutonomySessionPage.razor` |
 | Composition | `Program.cs` (service registration and `MapAutonomySessionReviewApi`) |
 | Tests | `AutonomyEndToEndTests`, `AutonomySessionReviewServiceTests`, `AutonomySessionReviewApiTests`, `AutonomySessionReviewRenderingTests`, `AutonomyReviewScenarioFactory`, plus additions to the existing autonomy test classes |
-| Docs | this report and `docs/TESTING.md` §3/§6 |
+| Docs | this report, `docs/TESTING.md` §3/§6 and `docs/AUTONOMY.md` §3/§9.1 (decision endpoint and URLs) |
 
 No existing product behaviour was changed to make a test pass. The only adjustments to existing
 test files are new cases (the suite below) and the report-at-end row that now follows the shipped
@@ -115,7 +115,7 @@ The suite uses a real `postgres:17` Testcontainers database, real git worktrees,
 
 ### Post-run output
 
-Exact output from attempt 12 on this tree. The filtered re-runs reuse the full build's output and
+Exact output from attempt 13 on this tree. The filtered re-runs reuse the full build's output and
 therefore pass `--no-build`.
 
 ```text
@@ -127,7 +127,7 @@ Vytváření sestavení bylo úspěšně dokončeno.
     5 upozornění
     Počet chyb: 0
 
-Uplynulý čas 00:00:06.80
+Uplynulý čas 00:00:09.87
 ```
 
 All five warnings are pre-existing on `origin/dev`: four `EF1002` interpolated-SQL warnings in
@@ -141,7 +141,7 @@ dotnet test AgentAtrium.slnx
 ```
 
 ```text
-Úspěšné!    - Neúspěšné:     0, Úspěšné:  1511, Přeskočeno:     0, Celkem:  1511, Doba trvání: 7 m 2 s - AgentAtrium.Tests.dll (net10.0)
+Úspěšné!    - Neúspěšné:     0, Úspěšné:  1511, Přeskočeno:     0, Celkem:  1511, Doba trvání: 7 m 40 s - AgentAtrium.Tests.dll (net10.0)
 ```
 
 ```text
@@ -149,7 +149,7 @@ dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~Autonomy"
 ```
 
 ```text
-Úspěšné!    - Neúspěšné:     0, Úspěšné:   235, Přeskočeno:     0, Celkem:   235, Doba trvání: 1 m 16 s - AgentAtrium.Tests.dll (net10.0)
+Úspěšné!    - Neúspěšné:     0, Úspěšné:   235, Přeskočeno:     0, Celkem:   235, Doba trvání: 1 m 30 s - AgentAtrium.Tests.dll (net10.0)
 ```
 
 ```text
@@ -157,7 +157,7 @@ dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~AutonomyBoa
 ```
 
 ```text
-Úspěšné!    - Neúspěšné:     0, Úspěšné:    55, Přeskočeno:     0, Celkem:    55, Doba trvání: 1 m 36 s - AgentAtrium.Tests.dll (net10.0)
+Úspěšné!    - Neúspěšné:     0, Úspěšné:    55, Přeskočeno:     0, Celkem:    55, Doba trvání: 1 m 18 s - AgentAtrium.Tests.dll (net10.0)
 ```
 
 ```text
@@ -173,14 +173,14 @@ npm run build --prefix web
 
 ≈ tailwindcss v4.3.5
 
-Done in 191ms
+Done in 165ms
 
 > agentatrium-web@0.1.0 build:js
 > esbuild src/office-pixel.ts --bundle --format=esm --outfile=../src/AgentAtrium.Web/wwwroot/js/office-pixel.js --minify
 
   ..\src\AgentAtrium.Web\wwwroot\js\office-pixel.js  630.1kb
 
-Done in 334ms
+Done in 206ms
 ```
 
 The build writes no diff in `wwwroot/app.css` or `wwwroot/js/office-pixel.js`, so the committed
@@ -245,3 +245,11 @@ shipped decision path, and `docs/TESTING.md` names the renamed navigation test. 
 the filtered autonomy runs were re-executed on the resulting tree; the exact output is quoted above.
 There are eight `[Fact]`s in `AutonomySessionReviewRenderingTests` and 55 tests in the combined
 board/review rendering filter; no count in this report is larger than the tree.
+
+Attempt 13 addresses the attempt-12 review findings, which were documentation-only: `docs/AUTONOMY.md`
+§3 and §9.1 now describe the shipped autonomy decision endpoint
+(`POST /api/autonomy/sessions/{sessionId}/features/{taskId}/decision`) and its page
+(`/autonomy/sessions/{sessionId}`) instead of naming the generic run decision endpoint as the only
+review path, and §9.1 now inventories the session review read model and the decision contract. No
+product or test code changed; the full suite, the autonomy filter and the combined board/review
+rendering filter were re-run on the resulting tree and the exact output is quoted above.

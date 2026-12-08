@@ -95,8 +95,12 @@ References and ownership:
   `IRunExecutor`, applies `IRunLifecycle` and runs `IReviewGate`. Autonomy adds no prompt loop.
 - `ReviewDecisionCoordinator` (`src/AgentAtrium.Supervisor/ReviewDecisionCoordinator.cs`) — the
   only owner of review decisions, merges and prunes. Autonomy never merges. A human approval from
-  the report calls the same `DecideAsync` path and the same `POST /api/runs/{runId}/review/decision`
-  endpoint. The coordinator gains one guard: an autonomy-linked run is not auto-approved.
+  the report links to the autonomy session review page (`/autonomy/sessions/{sessionId}`), which
+  posts `POST /api/autonomy/sessions/{sessionId}/features/{taskId}/decision` and delegates to the
+  same `DecideAsync` path of the coordinator. The generic `POST /api/runs/{runId}/review/decision`
+  refuses an autonomy-linked run with a typed conflict that links to the autonomy page, so an
+  autonomy feature cannot be decided twice. The coordinator still gains one guard: an
+  autonomy-linked run is not auto-approved.
 - `TaskIntakeService` (`src/AgentAtrium.Web/Services/TaskIntakeService.cs`) — the existing
   task-creation invariants (bounded text, project role resolution, `Ready` state, title cap).
   Proposal approval reuses those invariants through a shared task factory; it does not go through
@@ -944,9 +948,22 @@ supervisor caller cannot call a decision endpoint.
 | `POST` | `/api/autonomy/proposals/{id}/reject` | Human rejection with required feedback; no task. |
 | `GET` | `/api/autonomy/decisions?projectId=&sessionId=&limit=` | Decision history, newest first. |
 
-Review decisions are **not** proxied here. The report links to `/runs/{runId}` and the existing
-`POST /api/runs/{runId}/review/decision`; that endpoint and `ReviewDecisionCoordinator` remain the
-only review path.
+Review decisions for autonomy features go through the session review surface, not the generic run
+endpoint. `GET /api/autonomy/sessions/{id}` additionally serves the review read model used by
+`/autonomy/sessions/{id}`: the persisted report plus every feature card with its latest run, verify
+evidence, reviewer verdict/findings, risk, recommendation, persisted decision and screenshots. The
+decision endpoint is:
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/autonomy/sessions/{sessionId}/features/{taskId}/decision` | Human decision for one feature. Body `{ "decision": "approve" \| "reject" \| "request-changes", "note": "...", "runId": "..." }`. `runId` is required so a stale page cannot decide a newer run. Approve merges the verified commit into the project integration branch (never `main`/`master`); request changes requeues the task with the note; reject persists the decision with the required feedback. `400 validation`, `404 session_not_found`/`feature_not_found`, `409 not_eligible`/`conflict`/`merge_failed`. |
+
+The banner and the persisted report link to `/autonomy/sessions/{sessionId}`, and that page posts
+the decision endpoint above. The service delegates to the **same** `ReviewDecisionCoordinator` with
+the human actor, so `ReviewDecisionCoordinator` remains the only owner of decisions, merges and
+prunes. The generic `POST /api/runs/{runId}/review/decision` refuses an autonomy-linked run with a
+typed conflict that points at the autonomy page; a normal task keeps the existing `ReviewPanel` and
+endpoint unchanged.
 
 ### 9.2 Request and response examples
 
