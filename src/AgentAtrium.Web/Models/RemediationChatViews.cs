@@ -37,9 +37,17 @@ public sealed record RemediationChatView(
 {
     public bool IsWaiting => Status == RemediationChatStatus.Waiting;
 
-    public bool IsClosed => Status == RemediationChatStatus.Closed;
+    public bool IsClosed =>
+        Status == RemediationChatStatus.Closed ||
+        string.Equals(LastErrorCode, RemediationChatErrorCodes.ReadOnlyViolation, StringComparison.Ordinal);
 
-    public bool CanSend => Status is RemediationChatStatus.Active or RemediationChatStatus.Unavailable;
+    /// <summary>
+    /// A read-only violation is terminal even on a legacy row that still reports Unavailable: the
+    /// compromised session must never be reused, so only a new conversation can continue.
+    /// </summary>
+    public bool CanSend =>
+        (Status is RemediationChatStatus.Active or RemediationChatStatus.Unavailable) &&
+        !string.Equals(LastErrorCode, RemediationChatErrorCodes.ReadOnlyViolation, StringComparison.Ordinal);
 
     public RemediationChatMessageView? LastAgentMessage =>
         Messages.LastOrDefault(message =>

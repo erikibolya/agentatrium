@@ -108,3 +108,13 @@ public static class RemediationChatActors
 {
     public const string Human = "human";
 }
+
+/// <summary>
+/// Machine-readable <see cref="RemediationChat.LastErrorCode"/> values that the UI must treat as
+/// terminal. A read-only violation closes the conversation and its compromised session is never
+/// reused; the human has to start a new conversation, which is a fresh explicit decision.
+/// </summary>
+public static class RemediationChatErrorCodes
+{
+    public const string ReadOnlyViolation = "read_only_violation";
+}

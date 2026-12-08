@@ -173,7 +173,7 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
     }
 
     [Fact]
-    public async Task Send_WhenTheReadOnlyAgentChangesTheWorktree_DiscardsTheAnswerAndReportsTheViolation()
+    public async Task Send_WhenTheReadOnlyAgentChangesTheWorktree_DiscardsTheAnswerClosesAndNeverReusesTheSession()
     {
         var graph = await SeedBlockedGraphAsync();
         await AddRunAsync(graph);
@@ -190,8 +190,11 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
             "Propose a fix.");
 
         Assert.True(result.Succeeded);
-        Assert.Equal(RemediationChatStatus.Unavailable, result.Chat?.Status);
+        Assert.Equal(RemediationChatStatus.Closed, result.Chat?.Status);
         Assert.Equal("read_only_violation", result.Chat?.LastErrorCode);
+        Assert.Null(result.Chat?.OpenCodeSessionId);
+        Assert.False(result.Chat?.CanSend);
+        Assert.True(agent.Stopped);
         Assert.DoesNotContain(
             result.Chat!.Messages,
             message => message.Author == RemediationChatAuthor.Agent);
@@ -201,12 +204,152 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
                 message.Kind == RemediationChatMessageKind.Notice &&
                 message.Content.Contains("read-only", StringComparison.OrdinalIgnoreCase));
 
+        // The compromised session is never prompted again: a second send on the same chat is
+        // refused outright, even though a before/after comparison would now see the same dirty
+        // worktree and accept the exchange.
+        var second = await service.SendAsync(
+            chat.Id,
+            graph.Project.Id,
+            FailureViewer.LocalAdmin,
+            "Try again in the same conversation.");
+
+        Assert.False(second.Succeeded);
+        Assert.Null(second.Chat);
+        Assert.Contains("closed", second.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(1, agent.CreateCalls);
+        Assert.Equal(1, agent.AskCalls);
+        Assert.Single(agent.Prompts);
+
+        // Starting over is an explicit new conversation with a fresh session, not a reuse.
+        var reopened = await service.GetOrCreateAsync(
+            graph.Task.Id,
+            graph.Project.Id,
+            FailureViewer.LocalAdmin);
+        Assert.Equal(RemediationChatLookupStatus.Found, reopened.Status);
+        Assert.NotEqual(chat.Id, reopened.Chat?.Id);
+        Assert.Equal(RemediationChatStatus.Active, reopened.Chat?.Status);
+
         // The read-only violation never changes the blocked task or retries it.
         await using var db = Database.CreateDbContext();
         var task = await db.TaskItems.AsNoTracking().SingleAsync(candidate => candidate.Id == graph.Task.Id);
         Assert.Equal(WorkItemStatus.Blocked, task.Status);
         Assert.Equal(TaskStopReason.VerifyFailed, task.StopReason);
-        Assert.Equal(1, agent.CreateCalls);
+    }
+
+    [Fact]
+    public async Task Send_ForATaskWithoutARun_GuardsTheProjectCheckoutTheSessionRunsIn()
+    {
+        var graph = await SeedBlockedGraphAsync();
+        var guard = new FakeWorktreeGuard();
+        guard.States.Enqueue("0123abc|clean");
+        guard.States.Enqueue("4567def|dirty");
+        var service = CreateService(out var agent, guard);
+        var chat = await GetChatAsync(service, graph);
+        Assert.False(chat.HasRun);
+
+        var result = await service.SendAsync(
+            chat.Id,
+            graph.Project.Id,
+            FailureViewer.LocalAdmin,
+            "Propose a fix.");
+
+        // The no-run chat creates its session in the project checkout, so that is the directory
+        // the read-only guard must snapshot before and after the exchange.
+        Assert.Equal(graph.Project.RepoPath, agent.CreatedSessions[0].Directory);
+        Assert.Equal(2, guard.Calls);
+        Assert.All(guard.Paths, path => Assert.Equal(graph.Project.RepoPath, path));
+        Assert.Equal(RemediationChatStatus.Closed, result.Chat?.Status);
+        Assert.Equal("read_only_violation", result.Chat?.LastErrorCode);
+        Assert.True(agent.Stopped);
+    }
+
+    [Fact]
+    public async Task Stop_DuringAnInFlightSend_IsNotUndoneByTheLateAnswer()
+    {
+        var graph = await SeedBlockedGraphAsync();
+        await AddRunAsync(graph);
+        var service = CreateService(out var agent);
+        agent.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var chat = await GetChatAsync(service, graph);
+
+        var send = service.SendAsync(
+            chat.Id,
+            graph.Project.Id,
+            FailureViewer.LocalAdmin,
+            "Agree on a fix before retrying.");
+        await agent.AskEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var stopped = await service.StopAsync(chat.Id, graph.Project.Id, FailureViewer.LocalAdmin);
+        Assert.True(stopped.Succeeded);
+        Assert.Equal(RemediationChatStatus.Closed, stopped.Chat?.Status);
+        Assert.True(agent.Stopped);
+
+        agent.Answer = "Late answer that must not reopen the chat.";
+        agent.Gate.TrySetResult();
+        var late = await send.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The late completion cannot overwrite the human's close or append its stale answer.
+        Assert.True(late.Succeeded);
+        Assert.Equal(RemediationChatStatus.Closed, late.Chat?.Status);
+        Assert.DoesNotContain(
+            late.Chat!.Messages,
+            message => message.Author == RemediationChatAuthor.Agent);
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.RemediationChats.AsNoTracking().SingleAsync(candidate => candidate.Id == chat.Id);
+        Assert.Equal(RemediationChatStatus.Closed, row.Status);
+        Assert.NotNull(row.ClosedAt);
+
+        // The late completion did not reopen the closed chat and did not create a second one.
+        Assert.Equal(0, await db.RemediationChats.CountAsync(candidate =>
+            candidate.TaskId == graph.Task.Id && candidate.Status != RemediationChatStatus.Closed));
+        Assert.Equal(1, await db.RemediationChats.CountAsync(candidate =>
+            candidate.TaskId == graph.Task.Id));
+    }
+
+    [Fact]
+    public async Task NewConversation_DuringAnInFlightSend_KeepsTheOldChatClosedAndTheNewOneOpen()
+    {
+        var graph = await SeedBlockedGraphAsync();
+        await AddRunAsync(graph);
+        var service = CreateService(out var agent);
+        agent.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var chat = await GetChatAsync(service, graph);
+
+        var send = service.SendAsync(
+            chat.Id,
+            graph.Project.Id,
+            FailureViewer.LocalAdmin,
+            "Agree on a fix before retrying.");
+        await agent.AskEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var replacement = await service.StartNewAsync(
+            graph.Task.Id,
+            graph.Project.Id,
+            FailureViewer.LocalAdmin);
+        Assert.True(replacement.Succeeded);
+        Assert.NotEqual(chat.Id, replacement.Chat?.Id);
+        Assert.Equal(RemediationChatStatus.Active, replacement.Chat?.Status);
+        Assert.True(agent.Stopped);
+
+        agent.Answer = "Late answer that must stay in the old conversation.";
+        agent.Gate.TrySetResult();
+        var late = await send.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(late.Succeeded);
+        Assert.Equal(RemediationChatStatus.Closed, late.Chat?.Status);
+        Assert.DoesNotContain(
+            late.Chat!.Messages,
+            message => message.Author == RemediationChatAuthor.Agent);
+
+        await using var db = Database.CreateDbContext();
+        var live = await db.RemediationChats
+            .AsNoTracking()
+            .SingleAsync(candidate =>
+                candidate.TaskId == graph.Task.Id &&
+                candidate.Status != RemediationChatStatus.Closed);
+        Assert.Equal(replacement.Chat!.Id, live.Id);
+        Assert.Equal(2, await db.RemediationChats.CountAsync(candidate => candidate.TaskId == graph.Task.Id));
     }
 
     [Fact]
@@ -370,6 +513,42 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
         Assert.Equal(0, await db.RemediationChats.CountAsync(chat => chat.ProjectId == second.Project.Id));
     }
 
+    [Fact]
+    public async Task Exchange_WorksWithTheProductionRetryPolicy()
+    {
+        var graph = await SeedBlockedGraphAsync();
+        await AddRunAsync(graph);
+
+        // Production enables EnableRetryOnFailure. The claim, completion and close statements must
+        // not open a user-initiated transaction the retrying strategy refuses.
+        var service = CreateService(
+            out var agent,
+            new FakeWorktreeGuard(),
+            Fixture.CreateRetryingFactory());
+        var chat = await GetChatAsync(service, graph);
+
+        var sent = await service.SendAsync(
+            chat.Id,
+            graph.Project.Id,
+            FailureViewer.LocalAdmin,
+            "Agree on a fix before retrying.");
+
+        Assert.True(sent.Succeeded);
+        Assert.Equal(RemediationChatStatus.Active, sent.Chat?.Status);
+        Assert.Single(sent.Chat!.Messages, message => message.Author == RemediationChatAuthor.Agent);
+
+        var stopped = await service.StopAsync(chat.Id, graph.Project.Id, FailureViewer.LocalAdmin);
+        Assert.True(stopped.Succeeded);
+        Assert.Equal(RemediationChatStatus.Closed, stopped.Chat?.Status);
+
+        var replacement = await service.StartNewAsync(
+            graph.Task.Id,
+            graph.Project.Id,
+            FailureViewer.LocalAdmin);
+        Assert.True(replacement.Succeeded);
+        Assert.Equal(RemediationChatStatus.Active, replacement.Chat?.Status);
+    }
+
     private RemediationChatService CreateService(out FakeRemediationChatAgent agent)
     {
         return CreateService(out agent, new FakeWorktreeGuard());
@@ -377,12 +556,14 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
 
     private RemediationChatService CreateService(
         out FakeRemediationChatAgent agent,
-        IRemediationChatWorktreeGuard worktreeGuard)
+        IRemediationChatWorktreeGuard worktreeGuard,
+        IDbContextFactory<AtriumDbContext>? factory = null)
     {
         agent = new FakeRemediationChatAgent();
+        var contexts = factory ?? Database.CreateFactory();
         return new RemediationChatService(
-            Database.CreateFactory(),
-            new TaskFailureExplanationService(Database.CreateFactory(), new ManualTimeProvider(Now)),
+            contexts,
+            new TaskFailureExplanationService(contexts, new ManualTimeProvider(Now)),
             agent,
             worktreeGuard,
             new ManualTimeProvider(Now),
@@ -564,6 +745,8 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
     {
         public Queue<string?> States { get; } = new();
 
+        public List<string?> Paths { get; } = [];
+
         public int Calls { get; private set; }
 
         public Task<string?> CaptureStateAsync(
@@ -571,6 +754,7 @@ public sealed class RemediationChatServiceTests(PostgresFixture fixture) : Datab
             CancellationToken cancellationToken = default)
         {
             Calls++;
+            Paths.Add(worktreePath);
             return Task.FromResult(States.Count > 0 ? States.Dequeue() : null);
         }
     }
