@@ -11,11 +11,17 @@ using AgentAtrium.Web.Components;
 using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Web.Mcp;
 using AgentAtrium.Web.Services;
+using Microsoft.AspNetCore.SignalR;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
+
+// Pasted attachments cross the circuit as base64 interop messages; the 32 KB default would tear
+// the circuit down before the intake could attach the file or show its limit prompt. SignalR
+// copies the global hub options into every hub, including the Blazor component hub.
+builder.Services.Configure<HubOptions>(BlazorCircuitTransport.ConfigureHubOptions);
 
 builder.Services.AddAtriumHttpsRedirection();
 builder.Services.AddAtriumInfrastructure(builder.Configuration);
