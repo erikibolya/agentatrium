@@ -87,6 +87,27 @@ public interface ITaskQueue
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Enforces the attempt-budget invariant for one project: every
+    /// <see cref="WorkItemStatus.Ready"/> row whose
+    /// <see cref="TaskItem.AgentAttempts"/> has reached <see cref="TaskItem.MaxAttempts"/> becomes
+    /// <see cref="WorkItemStatus.Blocked"/> with <see cref="TaskStopReason.MaxAttempts"/> and a
+    /// clear detail. A <see cref="WorkItemStatus.Running"/> row is blocked only when it also has no
+    /// active run and no live lease, so the final allowed attempt can still finish normally.
+    /// </summary>
+    /// <remarks>
+    /// This is the queue-level safety net for legacy rows, hand repairs and any other writer that
+    /// could leave an exhausted row in Ready. It never compares against
+    /// <see cref="TaskItem.Attempts"/>: infrastructure retries may raise the claim sequence above
+    /// the maximum while the agent budget is still intact. The row is removed from Ready instead
+    /// of being silently skipped, so the board can show it in Needs Attention with a real Retry.
+    /// </remarks>
+    /// <returns>The number of rows that were moved to Blocked; zero when every row is valid.</returns>
+    Task<int> EnforceAttemptBudgetAsync(
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Counts the tasks in the project that can be claimed right now. The predicate is the claim
     /// predicate: Ready, due, attempts left, dependencies done and no earlier same-scope task in
     /// Ready, Running or Review.

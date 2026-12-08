@@ -232,6 +232,7 @@ public sealed class CzechTaskText : TaskText
     public override string NeedsAttention => "Vyžaduje pozornost";
     public override string NeedsAttentionHint => "Blokovaný úkol potřebuje člověka. Zkuste ho znovu, vrátí se do fronty připravených.";
     public override string Retry => "Zkusit znovu";
+    public override string AgentAttemptsUsed => "pokusy agenta {0} / {1}";
     public override string GoalBadge => "Cíl {0}/{1}";
     public override string GoalDone => "Cíl · hotovo {0}/{1}";
     public override string RunBadge => "běh {0}";
