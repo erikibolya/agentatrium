@@ -110,14 +110,21 @@ Replace the provider list; do not append to the defaults. The default
 
 The middleware must set both `CurrentCulture` and `CurrentUICulture`. `App.razor` renders
 `lang="@CultureInfo.CurrentUICulture.Name"` and `data-language="@LanguageCodes.FromCulture(...)"`
-instead of the current hardcoded `lang="en"`. The cookie is written by a small browser helper
-(`atriumSetLanguageCookie(code)`), not by a Blazor component, because the server has to see the
-choice before the first render, so it is **not** `HttpOnly`; it contains no secret and its value is
-validated on read. Do **not** copy the theme toggle: `src/AgentAtrium.Web/wwwroot/js/theme.js`
-stores the theme in `localStorage` because the theme is applied client-side before first paint and
-is never read by the server. A `localStorage` language value would never reach the resolver and
-would break step 1. A failed settings read must be logged and treated as absent so a database
-hiccup cannot break page rendering.
+instead of the current hardcoded `lang="en"`. The cookie is written by a new plain browser helper in
+`src/AgentAtrium.Web/wwwroot/js/language.js`, which defines the global
+`window.atriumSetLanguageCookie(code)`; `LanguageToggle.razor` calls it with
+`JS.InvokeVoidAsync("atriumSetLanguageCookie", code)`. Load it from `App.razor` with
+`<script src="@Assets["js/language.js"]"></script>` directly after the existing
+`<script src="@Assets["js/theme.js"]"></script>` line, so the helper exists before the first
+interactive render. Keep the file a classic global script (not an ES module), exactly like
+`theme.js`; it must not be lazy-imported, because the cookie write happens inside the click
+handler's awaited call. The cookie is **not** `HttpOnly` (the helper writes it from JavaScript), so
+the server sees the choice before the first render; it contains no secret and its value is
+validated on read. Do **not** copy the theme mechanism: `theme.js` stores the theme in
+`localStorage` because the theme is applied client-side before first paint and is never read by the
+server. A `localStorage` language value would never reach the resolver and would break step 1. A
+failed settings read must be logged and treated as absent so a database hiccup cannot break page
+rendering.
 
 Do not call `CultureInfo.DefaultThreadCurrentCulture` or `DefaultThreadCurrentUICulture`: they are
 process-wide and would leak one request's language into another. Do not store the selected
@@ -191,11 +198,12 @@ The switch is a deliberate, global change, not a cosmetic toggle. The exact sequ
 1. Read the new value (`en` or `cs`) from the select. Ignore a value equal to the current one.
 2. Call the app-level `ILanguageSettingsStore.SetAsync(newLanguage, updatedBy: "human")` and await
    it. This writes or updates the single `LanguageSettings` row with `UpdatedAt` and `UpdatedBy`.
-3. On success, set the `atrium-language` cookie via the small browser helper
-   (`atriumSetLanguageCookie(code)`): one year, `Path=/`, `SameSite=Lax`, and `Secure` when the
-   page is HTTPS. Normalize the value to lower case. If this browser write fails after the row was
-   saved, still continue to step 4; the saved row is the same language and step 2 of the resolver
-   will apply it. Do not roll back a successful row write.
+3. On success, set the `atrium-language` cookie via the helper from
+   `src/AgentAtrium.Web/wwwroot/js/language.js` (`atriumSetLanguageCookie(code)`): one year,
+   `Path=/`, `SameSite=Lax`, and `Secure` when the page is HTTPS. Normalize the value to lower
+   case. If this browser write fails after the row was saved, still continue to step 4; the saved
+   row is the same language and step 2 of the resolver will apply it. Do not roll back a successful
+   row write.
 4. Call `NavigationManager.Refresh(forceReload: true)`. The full request re-runs the resolver in §3,
    sets the culture, and renders `<html lang>` and all copy in the new language. A full reload is
    intentional: it guarantees the server-rendered and interactive trees agree and it avoids
@@ -312,19 +320,23 @@ a hardcoded pattern. Machine-readable output is the opposite: see §6.3.
   (fractional) and `other` (0, 5+); English has `one` and `other`.
 - Currency stays USD in both modes; only the separators and the `USD` label position are
   culture-formatted. The stored amount and its precision do not change.
-- The **office timezone label** names the clock's actual zone. The office clock
-  (`PixelOfficeView.razor` and `DeskView.razor`, `LiveTime`, backed by `OfficeDisplay.Timestamp`)
-  and the board task timing (`TaskTimingView.razor`, which passes `Clock.LocalTimeZone` to
-  `TaskTiming`) use the injected `TimeProvider.LocalTimeZone`; with the default
-  `TimeProvider.System` that is the **app server's** zone, and `OfficeDisplay.Timestamp`
-  additionally calls `ToLocalTime()`. The office does not know the browser's zone. Render the zone
-  name through one `UiFormat.ZoneLabel` helper. The catalog carries the zones the product offers
-  in the autonomy picker (`Europe/Prague`, `UTC`, `Europe/London`, `Europe/Berlin`,
-  `America/New_York`, `America/Los_Angeles`, `Asia/Tokyo`, `Australia/Sydney`); any other zone
-  uses the platform's `TimeZoneInfo.DisplayName`, then the raw id. Caption it `Server time` /
-  `Čas serveru` when a caption is needed; never label it `Local time` / `Místní čas`, because that
-  would claim the viewer's zone. A real browser-zone display needs a new client-side mechanism and
-  is out of scope (§12).
+- The **office timezone label** names the clock's actual zone. Today the two clock paths do not use
+  the same source, so the contract is explicit: the office clock (`PixelOfficeView.razor` and
+  `DeskView.razor`, `LiveTime`) calls the static `OfficeDisplay.Timestamp`, which converts with
+  `DateTimeOffset.ToLocalTime()` and therefore uses the **app server's OS zone**; it does not inject
+  `TimeProvider`. The board task timing (`TaskTimingView.razor`) does pass the injected
+  `Clock.LocalTimeZone` into `TaskTiming`; with the default `TimeProvider.System` that is the same
+  app server's zone. Neither reads the browser's zone, so the zone label is the server zone in both
+  cases. If the implementer wants one shared source rather than two, pass
+  `TimeProvider.LocalTimeZone` into `OfficeDisplay.Timestamp`/`LiveTime`; that is a formatting
+  refactor, not a change to the label's meaning. Render the zone name through one
+  `UiFormat.ZoneLabel` helper. The catalog carries the zones the product offers in the autonomy
+  picker (`Europe/Prague`, `UTC`, `Europe/London`, `Europe/Berlin`, `America/New_York`,
+  `America/Los_Angeles`, `Asia/Tokyo`, `Australia/Sydney`); any other zone uses the platform's
+  `TimeZoneInfo.DisplayName`, then the raw id. Caption it `Server time` / `Čas serveru` when a
+  caption is needed; never label it `Local time` / `Místní čas`, because that would claim the
+  viewer's zone. A real browser-zone display needs a new client-side mechanism and is out of scope
+  (§12).
 - The **autonomy schedule label** (`AutonomySessionBanner.razor` and `AutonomySessionPage.razor`)
   formats the persisted instants in `session.TimeZoneId` and appends the same
   `UiFormat.ZoneLabel(session.TimeZoneId)` result. It never substitutes the server zone or the
@@ -538,15 +550,37 @@ this boundary so a future test does not assume otherwise.
 
 ### 10.1 Catalog
 
-- English source strings: `src/AgentAtrium.Web/Resources/UiStrings.resx`.
-- Czech satellite strings: `src/AgentAtrium.Web/Resources/UiStrings.cs.resx`.
-- Marker type and accessor: `UiStrings` with `IStringLocalizer<UiStrings>` injected into components.
+The repository has **no** `Resources` folder, no `.resx` files and no `IStringLocalizer` wiring
+today; all four files below are new, like `UiFormat.cs` in §6.
+
+- English source strings (new): `src/AgentAtrium.Web/Resources/UiStrings.resx`, the neutral resource,
+  named exactly that.
+- Czech satellite strings (new): `src/AgentAtrium.Web/Resources/UiStrings.cs.resx`. The SDK builds it
+  into a Czech satellite assembly automatically; do not set custom logical names and do not add
+  manual `<EmbeddedResource>` items.
+- Marker type (new): `src/AgentAtrium.Web/Resources/UiStrings.cs`, `namespace AgentAtrium.Web.Resources;`
+  with an empty `public sealed class UiStrings;`. It only anchors
+  `IStringLocalizer<UiStrings>`; it holds no members and no copy.
+- Accessor wiring:
+  - `Program.cs` adds `builder.Services.AddLocalization(options => options.ResourcesPath = "Resources");`
+    next to the existing service registrations, and `app.UseRequestLocalization()` after the
+    culture provider setup from §3.1 and before routing/endpoints. No new NuGet package:
+    `Microsoft.Extensions.Localization` and `Microsoft.AspNetCore.Localization` ship with the web
+    framework.
+  - `src/AgentAtrium.Web/Components/_Imports.razor` adds `@using Microsoft.Extensions.Localization`,
+    `@using AgentAtrium.Web.Resources` and `@inject IStringLocalizer<UiStrings> L`, so every
+    component can render `@L["Header.Language"]` without per-component injection.
+  - Static display helpers (`TaskTiming`, `RunDisplay`, `OfficeDisplay`, `UiFormat`) do not create a
+    localizer and do not read `CultureInfo.CurrentCulture` to choose strings. They stay
+    culture-parameterized, and the component passes the localized labels or the injected `L` in.
 - Keys are stable, descriptive and area-prefixed: `Nav.Board`, `Nav.Office`, `Header.Language`,
   `Board.ActiveTab`, `Board.NewTask`, `Board.RunEvidence`, `Common.Retry`, `Runs.Empty`,
   `Errors.LanguageSaveFailed`. Do not use English sentences as keys.
 - The neutral resource is English. A missing Czech key falls back to English at runtime, so a
   parity test (not the fallback) is the gate: missing or extra keys fail the test run, and every
-  placeholder (`{0}`, `{1}`, `{count}`) must match exactly.
+  placeholder (`{0}`, `{1}`, `{count}`) must match exactly. The parity test reads both `.resx`
+  files as XML (`name`/`value` pairs); it must not resolve through `IStringLocalizer`, which would
+  hide a missing Czech entry behind the English fallback.
 - Prompt directives are not UI resources; they live in Core and are selected by `AppLanguage`.
 - Never concatenate translated fragments. Use one key with placeholders and a culture-aware
   formatter. Never call `string.Replace` to localize.
@@ -617,7 +651,11 @@ All tests below are required before this feature is merged. Add a row for each t
 ### 11.1 Catalog parity
 
 - `UiStrings.resx` and `UiStrings.cs.resx` have exactly the same key set; no missing key, no extra
-  key, no empty value.
+  key, no empty value. The parity test parses both files as XML; resolving through
+  `IStringLocalizer` would pass on the English fallback and is not acceptable.
+- The localization wiring is exercised by a component test: `@L["Header.Language"]` resolves to
+  `Language`/`Jazyk` through the marker type and the `Resources` path, so a missing
+  `AddLocalization`/`_Imports.razor` registration fails a test instead of rendering the raw key.
 - Every placeholder in a key appears with the same name and count in both languages; formatting
   placeholders keep their type.
 - A key used in Razor is present in both resources; an orphan resource key is reported.
@@ -704,7 +742,12 @@ All tests below are required before this feature is merged. Add a row for each t
 - `docs/UI_POLISH.md` — the 64 px shared header, navigation placement, theme toggle and responsive
   rules.
 - `src/AgentAtrium.Web/Components/Layout/AppHeader.razor`,
-  `AppNavigation.razor`, `ThemeToggle.razor`, `src/AgentAtrium.Web/Components/App.razor`.
+  `AppNavigation.razor`, `ThemeToggle.razor`, the new `LanguageToggle.razor`,
+  `src/AgentAtrium.Web/Components/App.razor`, `_Imports.razor` and `Program.cs`.
+- New localization files: `src/AgentAtrium.Web/Resources/UiStrings.cs` (marker),
+  `Resources/UiStrings.resx` (English), `Resources/UiStrings.cs.resx` (Czech) and
+  `src/AgentAtrium.Web/wwwroot/js/language.js` (the `atriumSetLanguageCookie` helper loaded from
+  `App.razor`).
 - `src/AgentAtrium.Web/Models/TaskTiming.cs`, `RunViews.cs` (`RunDisplay`) and the new `UiFormat.cs`;
   `src/AgentAtrium.Web/Components/Office/OfficeDisplay.cs`, `PixelOfficeView.razor`, `DeskView.razor`
   and `Components/Dashboard/AutonomySessionBanner.razor` for formatting call sites.
