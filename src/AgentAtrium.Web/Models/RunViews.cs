@@ -89,7 +89,8 @@ public sealed record RunDetail(
     string? WorkerName = null,
     Guid TaskId = default,
     Guid AgentId = default,
-    Guid ProjectId = default)
+    Guid ProjectId = default,
+    Guid? AutonomySessionId = null)
 {
     /// <summary>
     /// A human may decide only while the task is still in Review, the run is Succeeded, the
