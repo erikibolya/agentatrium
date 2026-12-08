@@ -286,6 +286,25 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
                 .EnumerateObject()
                 .Select(property => property.Name),
             name => string.Equals(name, "type", StringComparison.OrdinalIgnoreCase));
+
+        var metricsTool = Assert.Single(
+            tools,
+            tool => tool.GetProperty("name").GetString() == "atrium_get_metrics");
+        var metricsProperties = metricsTool.GetProperty("inputSchema")
+            .GetProperty("properties")
+            .EnumerateObject()
+            .Select(property => property.Name)
+            .ToArray();
+        foreach (var parameter in new[] { "projectId", "roleId", "windowDays", "timeZoneId" })
+        {
+            Assert.Contains(
+                metricsProperties,
+                name => string.Equals(name, parameter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        Assert.DoesNotContain(
+            metricsProperties,
+            name => string.Equals(name, "targetDays", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
