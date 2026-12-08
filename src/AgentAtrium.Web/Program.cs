@@ -26,6 +26,8 @@ builder.Services.AddScoped<ProjectLifecycleService>();
 builder.Services.AddScoped<IProjectLifecycleService>(services => services.GetRequiredService<ProjectLifecycleService>());
 builder.Services.AddScoped<RunQueryService>();
 builder.Services.AddScoped<IRunQueryService>(services => services.GetRequiredService<RunQueryService>());
+builder.Services.AddScoped<MetricsService>();
+builder.Services.AddScoped<IMetricsService>(services => services.GetRequiredService<MetricsService>());
 builder.Services.AddScoped<DeskTranscriptService>();
 builder.Services.AddScoped<IDeskTranscriptService>(services => services.GetRequiredService<DeskTranscriptService>());
 builder.Services.AddScoped<LoopControlService>();

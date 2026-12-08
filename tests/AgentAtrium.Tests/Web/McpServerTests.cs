@@ -3,12 +3,14 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Metrics;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Web.Mcp;
 using AgentAtrium.Web.Models;
+using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
@@ -97,7 +99,9 @@ public sealed class McpCatalogTests
             typeof(AgentAtrium.Web.Services.AgentQueryService),
             typeof(AgentAtrium.Web.Services.IProjectDirectory),
             typeof(AgentAtrium.Web.Services.LoopQueryService),
-            typeof(AgentAtrium.Web.Services.MetricsService),
+            typeof(AgentAtrium.Web.Services.IMetricsService),
+            // The clock only derives the metrics window; it cannot change state.
+            typeof(TimeProvider),
             typeof(AgentAtrium.Supervisor.SupervisorState)
         };
 
@@ -724,20 +728,116 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
         var metrics = await CallToolAsync(host.Client, "atrium_get_metrics", new
         {
             projectId = seed.Project.Id,
-            windowDays = 7,
-            targetDays = 30
+            windowDays = 7
         });
 
-        Assert.Equal(7, metrics.GetProperty("windowDays").GetInt32());
-        Assert.Equal(1, metrics.GetProperty("throughput").GetProperty("tasksCompleted").GetInt32());
-        Assert.Equal(1, metrics.GetProperty("throughput").GetProperty("runsSucceeded").GetInt32());
-        Assert.Equal(1, metrics.GetProperty("throughput").GetProperty("runsFailed").GetInt32());
-        Assert.Equal(1, metrics.GetProperty("taskWorkDuration").GetProperty("sampleCount").GetInt32());
-        Assert.True(metrics.GetProperty("runDuration").GetProperty("sampleCount").GetInt32() >= 1);
-        Assert.True(metrics.GetProperty("utilization").GetProperty("agentCount").GetInt32() >= 1);
-        Assert.True(metrics.GetProperty("utilization").GetProperty("activeRunSeconds").GetDouble() > 0);
-        Assert.True(metrics.GetProperty("hiring").GetProperty("openTasks").GetInt32() > 0);
-        Assert.Equal(0.85m, metrics.GetProperty("costUsd").GetDecimal());
+        Assert.Equal(seed.Project.Id, metrics.GetProperty("projectId").GetGuid());
+        var summary = metrics.GetProperty("summary");
+        Assert.Equal(1, summary.GetProperty("completed").GetInt32());
+        Assert.Equal(3, summary.GetProperty("runs").GetInt32());
+        Assert.Equal(0.85m, summary.GetProperty("totalCost").GetDecimal());
+        Assert.True(summary.GetProperty("averageQueueWait").ValueKind != JsonValueKind.Null);
+        Assert.True(summary.GetProperty("averageRunDuration").ValueKind != JsonValueKind.Null);
+
+        var role = Assert.Single(metrics.GetProperty("roles").EnumerateArray());
+        Assert.Equal(seed.Agent.RoleId, role.GetProperty("roleId").GetGuid());
+        Assert.Equal(1, role.GetProperty("agentCount").GetInt32());
+        Assert.True(role.GetProperty("utilizationPercent").ValueKind != JsonValueKind.Null);
+
+        var hiring = Assert.Single(metrics.GetProperty("hiring").EnumerateArray());
+        Assert.Equal(seed.Agent.RoleId, hiring.GetProperty("roleId").GetGuid());
+        Assert.True(hiring.GetProperty("sampleSize").GetInt32() >= 1);
+    }
+
+    [Fact]
+    public async Task Metrics_MatchTheMetricsDashboardForTheSameWindow()
+    {
+        var seed = await SeedAsync();
+        await using var host = await AtriumMcpHost.StartAsync(Database, Token, Now);
+
+        var query = AtriumMcpTools.BuildMetricsQuery(
+            seed.Project.Id,
+            roleId: null,
+            windowDays: 7,
+            timeZoneId: "UTC",
+            now: host.Now);
+        MetricsDashboard? expected;
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            expected = await scope.ServiceProvider
+                .GetRequiredService<IMetricsService>()
+                .GetAsync(query);
+        }
+
+        Assert.NotNull(expected);
+
+        var metrics = await CallToolAsync(host.Client, "atrium_get_metrics", new
+        {
+            projectId = seed.Project.Id,
+            windowDays = 7,
+            timeZoneId = "UTC"
+        });
+
+        // The MCP read is the dashboard's own read model: no second formula table.
+        Assert.Equal(expected!.ProjectId, metrics.GetProperty("projectId").GetGuid());
+        Assert.Equal(
+            expected.Range.StartUtc,
+            metrics.GetProperty("range").GetProperty("startUtc").GetDateTimeOffset());
+        Assert.Equal(
+            expected.Range.EndUtc,
+            metrics.GetProperty("range").GetProperty("endUtc").GetDateTimeOffset());
+        Assert.Equal(
+            expected.Summary.Completed,
+            metrics.GetProperty("summary").GetProperty("completed").GetInt32());
+        Assert.Equal(
+            expected.Summary.Runs,
+            metrics.GetProperty("summary").GetProperty("runs").GetInt32());
+        Assert.Equal(
+            expected.Summary.TotalCost,
+            metrics.GetProperty("summary").GetProperty("totalCost").GetDecimal());
+        Assert.Equal(
+            expected.Summary.ReviewerApproved,
+            metrics.GetProperty("summary").GetProperty("reviewerApproved").GetInt32());
+        Assert.Equal(
+            expected.Roles.Select(role => role.RoleId),
+            metrics.GetProperty("roles").EnumerateArray().Select(role => role.GetProperty("roleId").GetGuid()));
+        Assert.Equal(
+            expected.Roles.Select(role => role.UtilizationPercent),
+            metrics.GetProperty("roles").EnumerateArray()
+                .Select(role => role.GetProperty("utilizationPercent").ValueKind == JsonValueKind.Null
+                    ? (double?)null
+                    : role.GetProperty("utilizationPercent").GetDouble()));
+        Assert.Equal(
+            expected.Hiring.Select(item => item.Outcome),
+            metrics.GetProperty("hiring").EnumerateArray()
+                .Select(item => Enum.Parse<HiringOutcome>(item.GetProperty("outcome").GetString()!)));
+        Assert.Equal(expected.EmptyReason, metrics.GetProperty("emptyReason").GetString());
+    }
+
+    [Fact]
+    public async Task Metrics_ReportAnHonestEmptyStateForAProjectWithNoWork()
+    {
+        await SeedAsync();
+        Project empty;
+        await using (var db = Database.CreateDbContext())
+        {
+            empty = TestData.NewProject("Empty metrics project");
+            db.Projects.Add(empty);
+            await db.SaveChangesAsync();
+        }
+
+        await using var host = await AtriumMcpHost.StartAsync(Database, Token, Now);
+
+        var metrics = await CallToolAsync(host.Client, "atrium_get_metrics", new
+        {
+            projectId = empty.Id,
+            windowDays = 7
+        });
+
+        Assert.Equal(empty.Id, metrics.GetProperty("projectId").GetGuid());
+        Assert.Equal(0, metrics.GetProperty("summary").GetProperty("completed").GetInt32());
+        Assert.Equal(0, metrics.GetProperty("summary").GetProperty("runs").GetInt32());
+        Assert.False(string.IsNullOrWhiteSpace(metrics.GetProperty("emptyReason").GetString()));
     }
 
     [Fact]

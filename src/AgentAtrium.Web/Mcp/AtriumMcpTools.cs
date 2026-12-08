@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using AgentAtrium.Core.Metrics;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
@@ -20,7 +21,8 @@ public sealed class AtriumMcpTools(
     AgentQueryService agents,
     IProjectDirectory projects,
     LoopQueryService loops,
-    MetricsService metrics,
+    IMetricsService metrics,
+    TimeProvider time,
     SupervisorState supervisor)
 {
     [McpServerTool(
@@ -354,13 +356,54 @@ public sealed class AtriumMcpTools(
         Idempotent = true,
         OpenWorld = false,
         UseStructuredContent = true)]
-    [Description("Returns throughput, task/run durations, queue waits, utilization and hiring projection for a window. Read-only.")]
-    public async Task<MetricsRead> GetMetrics(
-        [Description("Optional project id (GUID). Omit to aggregate all projects.")] Guid? projectId = null,
-        [Description("Window length in days, 1-365. Default 7.")] int windowDays = 7,
-        [Description("Hiring projection target in days, 1-365. Default 30.")] int targetDays = 30,
-        CancellationToken cancellationToken = default) =>
-        await ReadAsync(() => metrics.GetAsync(projectId, windowDays, targetDays, cancellationToken));
+    [Description("Returns throughput, task/run durations, queue waits, per-role utilization and the evidence-based hiring projection for a window. The read model is the metrics dashboard's own, so every number matches /metrics. Read-only.")]
+    public async Task<MetricsDashboard> GetMetrics(
+        [Description("Optional project id (GUID). Omit for the default active project.")] Guid? projectId = null,
+        [Description("Optional role id (GUID); scopes the dashboard to one role, like the page filter.")] Guid? roleId = null,
+        [Description("Window length in local days, 1-365. Default 7.")] int windowDays = 7,
+        [Description("Optional IANA/Windows timezone id for the day boundaries. Default UTC.")] string? timeZoneId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (windowDays is < 1 or > 365)
+        {
+            throw new McpException("windowDays must be between 1 and 365.");
+        }
+
+        var query = BuildMetricsQuery(projectId, roleId, windowDays, timeZoneId, time.GetUtcNow());
+        var dashboard = await metrics.GetAsync(query, cancellationToken);
+        if (dashboard is null)
+        {
+            throw new McpException(projectId is { } selected
+                ? $"Project '{selected}' was not found."
+                : "No project exists, so there are no metrics to read.");
+        }
+
+        return dashboard;
+    }
+
+    /// <summary>
+    /// Maps the MCP window (an inclusive number of local days ending today) onto the metrics
+    /// service's own <see cref="MetricsQuery"/>. Tests use it to compare the tool with the dashboard.
+    /// </summary>
+    public static MetricsQuery BuildMetricsQuery(
+        Guid? projectId,
+        Guid? roleId,
+        int windowDays,
+        string? timeZoneId,
+        DateTimeOffset now)
+    {
+        var timeZone = MetricsPeriodResolver.ResolveTimeZone(timeZoneId);
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, timeZone).DateTime);
+        var from = today.AddDays(-(windowDays - 1));
+
+        return new MetricsQuery(
+            projectId,
+            roleId,
+            MetricsPeriodPreset.Custom,
+            from,
+            today,
+            timeZoneId);
+    }
 
     private static async Task<T> ReadAsync<T>(Func<Task<T>> read)
     {

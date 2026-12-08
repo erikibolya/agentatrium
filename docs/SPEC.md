@@ -415,7 +415,7 @@ The M4 project lifecycle adds `Projects.ArchivedAt` (nullable `timestamp with ti
 - Deep navy chrome (`#0f172a` / `#111827`), `#172033` cards, `#334155` borders, `#e2e8f0` text and `#94a3b8` muted text.
 - Cyan `#38bdf8` is the brand, link and selection accent; lime `#a3e635` is working/healthy, pink `#f472b6` is review/thinking, amber `#fbbf24` needs a human, emerald `#34d399` is done and red `#f87171` is a failure.
 - Cards use `rounded-2xl` with 16-20 px padding; section labels are 10-11 px uppercase, body 12-13 px, titles 15-16 px and buttons 12 px. The full contract is in `docs/UI_POLISH.md`.
-- `Components/Layout/AppNavigation.razor` renders Board / Office / Runs / Projects / Settings / Workers on every page. Board is `/`, Office is `/office`, Runs is `/runs`, Projects is `/projects`; the active item uses a cyan tint and `aria-current="page"`. The run pages keep the read-only / review-gate badge. A `◐ Theme` button toggles the light palette; the choice is stored in `localStorage` and applied before the first paint.
+- `Components/Layout/AppNavigation.razor` renders Board / Office / Runs / Metrics / Projects / Settings / Workers on every page. Board is `/`, Office is `/office`, Runs is `/runs`, Metrics is `/metrics`, Projects is `/projects`; the active item uses a cyan tint and `aria-current="page"`. The run pages keep the read-only / review-gate badge. A `◐ Theme` button toggles the light palette; the choice is stored in `localStorage` and applied before the first paint.
 
 ### Board (default)
 
@@ -431,6 +431,14 @@ The M4 project lifecycle adds `Projects.ArchivedAt` (nullable `timestamp with ti
 - Supervisor card: loop state pill, stop reason/detail, claimable queue depth, active task, last supervisor tick, last lease recovery count/time or its error, worker-alive dot and the live `active / limit` concurrency count with a validated number input (1..32) and Save. Start is offered only while Stopped, Pause/Stop while Running, and Resume/Stop while Paused. An action re-reads the durable row; an invalid or lost race shows a message and the real state instead of an optimistic change.
 - Live refresh: the page re-reads the snapshot every 3 seconds (`RefreshInterval` on `Home` via `PeriodicTimer`; zero or negative disables polling). The selected agent, selected task and board/office view survive a refresh; a selection is pruned only when its id disappears. Loads never overlap. The header shows `Live · updated HH:mm:ss` after a successful read. A failed read keeps the last good snapshot, shows `Paused · last update HH:mm:ss` and the error banner, and is never reported as live.
 - Read failures and empty data: the read path never falls back to demo data. A database failure (including a cancelled read) propagates; the first failed read shows a read-failed screen with the error and the paused indicator. A reachable database without a project shows the empty-atrium screen. The live indicator is visible at every viewport width.
+
+### Metrics
+
+- `/metrics` reads persisted tasks, runs, run events, approvals, agents and roles for one project. Presets Today, This week, This month and a Custom range resolve in the user's timezone; project and role filters apply to every query.
+- It shows created/completed/failed-blocked/cancelled/reviewer-approved counts, completion and finished-success rates, average and median total task duration, agent work duration, queue wait, average run duration, review rejection rate and cost per completed task.
+- Per role it shows current queue depth, at-capacity waits, average/max Ready-to-run-start wait, busy/idle agent time and utilization. Charts are dependency-free SVG/CSS with accessible titles and a screen-reader table.
+- Hiring projections appear only with sustained evidence. The thresholds and lookback are configurable in Settings. A hire shows the projected throughput gain, queue drain, assumptions, confidence, per-task/per-period cost and break-even, and links to the Hire flow with the role preselected. Idle, sufficient-capacity and low-sample roles explicitly say `No hire needed` or `Not enough data`.
+- The full formulas and limitations are in `docs/METRICS.md`.
 
 ### Office
 

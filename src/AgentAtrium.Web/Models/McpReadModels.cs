@@ -348,51 +348,5 @@ public sealed record TaskTransitionRead(
     int? Attempt,
     DateTimeOffset OccurredAt);
 
-/// <summary>Summary statistics for one window. The formulas and limits are documented in docs/MCP.md.</summary>
-public sealed record MetricsRead(
-    Guid? ProjectId,
-    string? ProjectName,
-    int WindowDays,
-    DateTimeOffset WindowStart,
-    DateTimeOffset WindowEnd,
-    DateTimeOffset ObservedAt,
-    MetricsThroughputRead Throughput,
-    MetricsDurationRead QueueWait,
-    MetricsDurationRead TaskWorkDuration,
-    MetricsDurationRead TaskCycleTime,
-    MetricsDurationRead RunDuration,
-    MetricsUtilizationRead Utilization,
-    MetricsHiringRead Hiring,
-    decimal CostUsd,
-    long Tokens);
-
-public sealed record MetricsThroughputRead(
-    int TasksCreated,
-    int TasksCompleted,
-    int RunsStarted,
-    int RunsSucceeded,
-    int RunsFailed,
-    double CompletionRate);
-
-public sealed record MetricsDurationRead(
-    int SampleCount,
-    double? AverageSeconds,
-    double? P50Seconds,
-    double? P95Seconds,
-    double? MaxSeconds);
-
-public sealed record MetricsUtilizationRead(
-    int AgentCount,
-    int ActiveRunCount,
-    double ActiveRunSeconds,
-    double WindowSeconds,
-    double Utilization,
-    int MaxConcurrentRuns);
-
-public sealed record MetricsHiringRead(
-    int OpenTasks,
-    double CompletedTasksPerDay,
-    double CapacityPerAgentPerDay,
-    int? ProjectedAgentsForTarget,
-    double? ProjectedDaysToClearBacklog,
-    int TargetDays);
+// Metrics reads return the existing MetricsDashboard read model from MetricsModels.cs, so the
+// MCP surface and the /metrics page share one definition and one set of formulas.

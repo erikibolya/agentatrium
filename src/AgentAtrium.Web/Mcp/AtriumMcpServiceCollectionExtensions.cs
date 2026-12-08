@@ -1,4 +1,5 @@
 using AgentAtrium.Web.Services;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.Protocol;
@@ -41,8 +42,12 @@ public static class AtriumMcpServiceCollectionExtensions
         services.AddScoped<TaskQueryService>();
         services.AddScoped<AgentQueryService>();
         services.AddScoped<QueueQueryService>();
-        services.AddScoped<MetricsService>();
         services.AddScoped<LoopQueryService>();
+
+        // The metrics tool reads the same IMetricsService the /metrics page uses. The application
+        // registers it already; TryAdd keeps this endpoint self-sufficient without a second
+        // registration (and without a second metrics implementation).
+        services.TryAddScoped<IMetricsService, MetricsService>();
 
         var serverName = configuration[$"{AtriumMcpOptions.SectionName}:ServerName"]
             ?? "agentatrium-read-only";

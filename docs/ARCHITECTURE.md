@@ -242,9 +242,9 @@ task titles so the orchestrator can detect work that is already Done or already 
 - `PixelOfficeView` owns the canvas host, toolbar and selection bridge. It imports `./js/office-pixel.js`, calls `init("pixel-office-canvas", state, dotNetRef)` once, `update(state)` when the snapshot, `liveState` or `snapshotAt` changes, and `setSelection(id)` for a selection-only change. An import/init guard prevents a second canvas; dispose during init destroys it after init returns; `JSDisconnectedException` marks the canvas offline.
 - The office body is a single canvas column at every width. The old stacked 70 vh canvas + 50 vh sidebar and the 360/380 px right panel are removed; the shared 320 px project panel is the only office sidebar.
 - The state payload is only the project name, selected agent id, `liveState`, `snapshotAt` and each agent's id/name/role/state/task/deskIndex/color/initials. There is no demo fallback and no invented activity. The canvas draws the snapshot; the HTML sidebar and toolbar render the same values.
-- `ProjectPanel` is the one 320 px left panel shared by Board and Office: the honest read-state badge, project card and task counts, the team list with shared selection, the OpenCode card and the real `LoopPanel`. The office body is canvas-only (no right-hand project panel) and the office toolbar keeps Fit, zoom and live state only; navigation lives in the one `AppHeader`. The read badge takes `live`/`paused`/`unknown`, so a paused board never shows a live office.
-- `web/src/office-pixel.ts` is bundled by esbuild to `wwwroot/js/office-pixel.js`. The scene is original procedural pixel art on a 1600x900, 4 px grid: light gray tiled floor, dark slate wall, three labelled rooms, two desk pods with eight interactive desks, two pod rugs, a few plants and state-driven characters. It uses `antialias: false`, integer camera placement, and no copied assets. Decorative clutter (vending machine, bookshelf, empty-desk row) was removed in the polish pass.
-- `web/src/office-geometry.ts` is the pure geometry contract shared by the canvas and the Node test: desk rows, plaque and character rects, split bubble/desk hit areas, the fit scale and the PixiJS 8 fill-style helper. Desk hit rects are clamped to the row midpoint, and bubble hit rects are separate, so a click can never resolve to the row below. Translucent fills use `fill({ color, alpha })`.
+- `OfficeSidebar` is a rounded-2xl panel containing the read-state badge, counts, agents, project, the real latest-task/run Activity section (status, attempt, verify badge, branch, short commit, failure reason, link to `/runs/{id}`), OpenCode/supervisor cards and the real `LoopPanel`. The read badge takes `live`/`paused`/`unknown`, so a paused board never shows a live office. Activity is derived only from `TaskCard.LatestRun`, not a generated feed.
+- `web/src/office-pixel.ts` is bundled by esbuild to `wwwroot/js/office-pixel.js`. The scene is the licensed Cozy Office pack composed on a 1440x810 canvas: wall, windows, doors, lounge/kitchen/recreation/meeting furniture, machine sprites and the generated character sheet. Desks are drawn as 300 x 108 pods in 200 px rows, so a second-row character, marker or selection ring starts below the first-row plaque and pod shadow. It uses `antialias: false`, nearest-neighbour textures, integer camera placement and a 24 px fit padding. No raw pack folder or unused pack file is committed.
+- `web/src/office-geometry.ts` is the pure geometry contract imported by the canvas and exercised by the Node test: design size, desk rows, plaque/character/selection rects, row-clamped desk hit rects, the fit scale and the PixiJS 8 fill-style helper. A hit rect is exactly one 200 px row tall, from the marker to the pod shadow, so neighbouring rows never overlap and a plaque click resolves to the desk it belongs to. Translucent fills use `fill({ color, alpha })`.
 - `Components/Layout/AppNavigation.razor` owns Board / Office / Runs on every page. Home passes in-place callbacks; the runs header renders links to `/`, `/office` and `/runs` with `aria-current="page"` on the active item. The runs header still carries the read-only / review-gate badge.
 - `/office-preview` renders the same component with the same `IDashboardService` policy (first-failure screen, empty state, last-good paused snapshot). The old `OfficeView`/`office.js` implementation and its tests were removed so there is one office path.
 
@@ -263,8 +263,11 @@ task titles so the orchestrator can detect work that is already Done or already 
 `AgentAtrium.Web/Mcp` hosts a read-only MCP server on the app's own Kestrel endpoint at `/mcp`
 (Streamable HTTP, stateless). It is a composition layer, not a second data path: the tools call
 `IDashboardService` for the board, `RunQueryService` for runs and events, the new `TaskQueryService`,
-`AgentQueryService`, `QueueQueryService`, `LoopQueryService` and `MetricsService` for the remaining
-reads, and `IProjectDirectory` for projects. Every query is no-tracking and has no write path.
+`AgentQueryService`, `QueueQueryService`, `LoopQueryService` for the remaining reads,
+`IProjectDirectory` for projects and the existing `IMetricsService`/`MetricsDashboard` for metrics.
+There is no second metrics implementation: `atrium_get_metrics` maps its window onto a
+`MetricsQuery` and returns the dashboard read model. Every query is no-tracking and has no write
+path.
 
 The catalog is closed and generated from `AtriumMcpTools`; the read-only annotations and the
 constructor's read-service allowlist are asserted by `McpCatalogTests`. `LoopQueryService` reads the
@@ -273,8 +276,8 @@ create a loop row; the test proves the table stays empty. Authentication is a be
 (`Atrium:Mcp:Token`, 24+ characters) or, without a token, a direct loopback connection only; the
 peer is captured before `UseForwardedHeaders`, so a proxied or forwarded request cannot spoof the
 loopback boundary. The middleware refuses before the transport. Run detail omits prompts, provider session ids, raw verify streams and worktree
-paths, and event payloads are scrubbed and bounded. Deployment, client configs, limits and metric
-formulas are in `docs/MCP.md`.
+paths, and event payloads are scrubbed and bounded. Deployment, client configs and limits are in
+`docs/MCP.md`; metric definitions stay in `docs/METRICS.md`.
 
 ## 4. Key decisions
 
@@ -371,6 +374,29 @@ smoke test, not a CI replacement. The route
 (`agent-atrium.ibolya.cz`, `websecure`, `cloudflare`, port 8080) is LAN/VPN-only and has no
 application auth. The real deployment is a Komodo stack; the compose file is a template and a
 rollback reference. See `deploy/preview/README.md` and `deploy/preview/komodo.md`.
+
+### 3.12 Operations metrics read model
+
+`MetricsService` (Web) is a read-only projection over `TaskItems`, `Runs`, `RunEvents` (type
+`task.transitioned`), `Approvals` (kind `review`), `Agents` and `Roles`. It resolves the selected
+period in the browser timezone through the pure `MetricsPeriodResolver`/`MetricsBuckets` in Core,
+filters by project and role, and computes counts, total versus agent-work durations, queue waits,
+per-role utilization, cost and daily/weekly trends. `Run.CostUsd` is the cost source;
+`AgentInstance.CostToday` is not used. Queue wait is the run start minus the later of the task's
+creation, the previous run's end and the last persisted Ready transition; it includes retry
+backoff. Capacity wait is the slice of that interval in which every agent of the role was already
+busy, and only that slice feeds the hire trigger. Utilization is clipped to the elapsed part of the
+range (an open run ends at now), and trend buckets that have not started are omitted. This is
+documented on the page and in `docs/METRICS.md`.
+
+`HiringRecommendationCalculator` is pure Core logic. It returns `Hire`, `NoHire` or
+`NotEnoughData`; a hire needs the configured minimum completed sample and sustained overloaded days
+inside the lookback, and no case ever defaults to a hire prompt. `MetricsSettings` is a singleton
+row with validated thresholds, a configurable fixed agent cost and task value, and a singleton
+`MetricsSettingsStore`; the values are edited on `/settings#metrics-thresholds`. A justified
+recommendation links to `/settings/{projectId}?hireRole={roleId}` and the settings page opens the
+add-agent form with that role preselected. Migration `AddMetricsDashboard` adds the settings table
+and the metrics query indexes; `AddMetricsHiringEconomics` adds the two break-even assumptions.
 
 ## 8. What is intentionally missing
 

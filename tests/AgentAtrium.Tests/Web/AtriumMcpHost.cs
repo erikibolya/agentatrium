@@ -31,16 +31,23 @@ internal sealed class AtriumMcpHost : IAsyncDisposable
     private readonly WebApplication _app;
     private readonly HttpClient _client;
 
-    private AtriumMcpHost(WebApplication app, HttpClient client, string baseAddress)
+    private AtriumMcpHost(WebApplication app, HttpClient client, string baseAddress, DateTimeOffset now)
     {
         _app = app;
         _client = client;
         BaseAddress = baseAddress;
+        Now = now;
     }
 
     public HttpClient Client => _client;
 
     public string BaseAddress { get; }
+
+    /// <summary>The host's clock, so a test can build the same metrics query the tool builds.</summary>
+    public DateTimeOffset Now { get; }
+
+    /// <summary>The host container, used to compare a tool read with the service it reuses.</summary>
+    public IServiceProvider Services => _app.Services;
 
     public static async Task<AtriumMcpHost> StartAsync(
         DatabaseHarness database,
@@ -87,6 +94,9 @@ internal sealed class AtriumMcpHost : IAsyncDisposable
         builder.Services.AddScoped<IRunQueryService>(services => services.GetRequiredService<RunQueryService>());
         builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
         builder.Services.AddScoped<LoopControlService>();
+        builder.Services.AddSingleton(new MetricsSettingsStore(factory, time));
+        builder.Services.AddScoped<MetricsService>();
+        builder.Services.AddScoped<IMetricsService>(services => services.GetRequiredService<MetricsService>());
         builder.Services.AddAtriumMcp(builder.Configuration);
 
         var app = builder.Build();
@@ -108,7 +118,7 @@ internal sealed class AtriumMcpHost : IAsyncDisposable
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         }
 
-        return new AtriumMcpHost(app, client, address.TrimEnd('/'));
+        return new AtriumMcpHost(app, client, address.TrimEnd('/'), now);
     }
 
     public async ValueTask DisposeAsync()

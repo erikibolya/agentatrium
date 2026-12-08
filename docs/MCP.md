@@ -167,7 +167,7 @@ Every tool is annotated with `readOnlyHint: true`, `destructiveHint: false` and
 | `atrium_get_agent` | One agent | `agentId` |
 | `atrium_get_loop` | Durable loop row, stop reason, deadline and supervisor snapshot | `projectId` |
 | `atrium_list_task_transitions` | Persisted `task.transitioned`, `task.retried`, `task.delegated`, `task.reassigned` and `review.pending` events | `projectId?`, `since?`, `limit`, `offset` |
-| `atrium_get_metrics` | Throughput, durations, queue waits, utilization and hiring projection | `projectId?`, `windowDays`, `targetDays` |
+| `atrium_get_metrics` | The `/metrics` dashboard read model: throughput, durations, queue waits, per-role utilization, trends and the evidence-based hiring projection | `projectId?`, `roleId?`, `windowDays`, `timeZoneId?` |
 
 Resources:
 
@@ -214,6 +214,7 @@ Resources:
 | Missing/wrong bearer token | HTTP `401`, JSON `{ "error": "unauthorized", ... }`, before MCP |
 | Unknown MCP tool | JSON-RPC error / tool error; no mutation route exists |
 | Unknown project, task, run or agent id | MCP tool error: `Project '<id>' was not found.` |
+| Metrics when no project exists | MCP tool error: `No project exists, so there are no metrics to read.` |
 | Invalid status, priority or window | MCP tool error naming the valid values/bounds |
 | Empty database | Empty pages and an empty board, not invented demo data |
 
@@ -259,35 +260,25 @@ Atrium does not add credentials to them.
 `atrium_get_project` includes the repository path because it is project metadata, not a credential.
 Omit that field in a client if your deployment treats local paths as sensitive.
 
-## 8. Metrics formulas and limits
+## 8. Metrics
 
-`atrium_get_metrics` computes over `[now - windowDays, now]` in UTC. The values are derived from
-persisted tasks, runs and agents; there is no metric table and no background aggregation.
+`atrium_get_metrics` does not define its own metrics. It maps its arguments to a
+`MetricsQuery` and calls the same `IMetricsService` the `/metrics` page uses, then returns the
+existing `MetricsDashboard` read model. Definitions, thresholds, trends, hiring evidence and
+limitations live in [METRICS.md](METRICS.md); there is deliberately no second formula table here.
 
-| Metric | Definition |
-|---|---|
-| `tasksCreated` | Tasks with `CreatedAt` in the window |
-| `tasksCompleted` | Tasks currently `Done` with `CompletedAt` in the window |
-| `runsStarted` | Runs with `StartedAt` in the window |
-| `runsSucceeded` / `runsFailed` | Started-in-window runs with `Succeeded`, or `Failed`/`TimedOut`/`Cancelled` |
-| `completionRate` | `tasksCompleted / tasksCreated` (0 when nothing was created) |
-| Queue wait | First run start minus task creation, for tasks whose first run started in the window |
-| Task work duration | `CompletedAt - StartedAt` for done tasks completed in the window |
-| Task cycle time | `CompletedAt - CreatedAt` for the same tasks |
-| Run duration | `EndedAt - StartedAt` for terminal runs started in the window |
-| Utilization | Run overlap seconds in the window / (`agentCount * windowSeconds`). It can exceed 1 when concurrent runs use more than one slot per agent. |
-| Hiring projection | `capacityPerAgentPerDay = 86400 / averageTaskWorkSeconds * 0.7`; `projectedAgentsForTarget = ceil(openTasks / (capacityPerAgentPerDay * targetDays))`; `projectedDaysToClearBacklog = openTasks / (capacityPerAgentPerDay * agentCount)` |
+- `windowDays` is an **inclusive** number of local days ending today, mapped to the service's
+  `Custom` preset (`MetricsPeriodPreset.Custom`). The default is 7 days; the bound is 1–365.
+- `timeZoneId` sets where those day boundaries fall, using the same IANA/Windows resolution as the
+  page. The default is UTC, and the response's `range` records the exact resolved instants.
+- `roleId` scopes the dashboard to one role, exactly like the page's role filter.
+- `projectId` selects the project. Omitted, the service uses the default active project. A project
+  with no work returns the dashboard's honest `emptyReason` and zero counts.
+- With no project at all the tool returns a typed error instead of an invented empty dashboard.
 
-Limitations:
-
-- The service aggregates in memory; a very large installation should add a bounded SQL aggregate or
-  a materialized metrics table.
-- The hiring projection is a rough capacity estimate, not a forecast or a recommendation. Averages
-  use the observed window and can be dominated by one task.
-- There is no historical snapshot/trend endpoint; request different windows instead.
-- `activeRunSeconds` and utilization only include runs that started inside the window (an active run
-  that started before the window is counted in `activeRunCount` but not in the overlap sum).
-- The window and `targetDays` are clamped to 1–365 days.
+Because the tool returns the dashboard object, a client sees the same `summary`, `roles`, trend
+series and `hiring` recommendations the page renders. `McpServerTests.Metrics_MatchTheMetricsDashboardForTheSameWindow`
+asserts that equality for the same project and window.
 
 ## 9. Deployment and operations
 
@@ -322,7 +313,9 @@ Limitations:
 | Persisted loop stop reason and detail | `McpServerTests.Loop_ReturnsThePersistedStopReasonAndDetail` |
 | Persisted task transitions with a `since` filter | `McpServerTests.TaskTransitions_ReadThePersistedTimeline` |
 | Board active/done/goals/agents/loop | `McpServerTests.Board_ExposesActiveDoneGoalsAgentsAndLoop` |
-| Metrics through dashboard/run/task services | `McpServerTests.Metrics_ReturnThroughputDurationsUtilizationAndHiring` |
+| Metrics reads the reused `IMetricsService` dashboard (throughput, durations, utilization, hiring) | `McpServerTests.Metrics_ReturnThroughputDurationsUtilizationAndHiring` |
+| The MCP metrics read equals the `/metrics` dashboard for the same project and window | `McpServerTests.Metrics_MatchTheMetricsDashboardForTheSameWindow` |
+| A project with no work reports an honest metrics empty state | `McpServerTests.Metrics_ReportAnHonestEmptyStateForAProjectWithNoWork` |
 | Empty/no-data state | `McpServerTests.EmptyDatabase_ReturnsEmptyPagesAndAnEmptyBoard` |
 | Resource listing and reads | `McpServerTests.Resources_ListAndReadTheReadOnlyGuaranteeAndProjects` |
 | Unknown tool and unknown ids | `McpServerTests.UnknownToolAndUnknownIds_ReturnTypedErrorsWithoutWriting` |
