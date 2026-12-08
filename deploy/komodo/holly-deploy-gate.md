@@ -245,10 +245,12 @@ use a dedicated group rather than root where possible. The unit sets
 `/var/lib/agentatrium` owned by `User=:Group=` before `ExecStart`. If you change
 `ATRIUM_GATE_STATE_FILE`, change the StateDirectory (or create and chown the new parent) with it.
 
-A cron entry is equivalent:
+A cron entry is equivalent. `set -a` is required: the env file assigns shell variables and cron
+starts a fresh shell, so without allexport the gate child process sees none of the
+`ATRIUM_GATE_*` settings and refuses at the single-deployer guard.
 
 ```cron
-*/5 * * * * . /etc/agentatrium/deploy-gate.env; bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --once >> /var/log/agentatrium-deploy-gate.log 2>&1
+*/5 * * * * set -a; . /etc/agentatrium/deploy-gate.env; set +a; bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --once >> /var/log/agentatrium-deploy-gate.log 2>&1
 ```
 
 The unit lists the expected gate outcomes in `SuccessExitStatus=0 2 3 4 5 10 17`, so a denied
