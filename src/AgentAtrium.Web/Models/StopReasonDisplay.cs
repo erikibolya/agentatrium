@@ -22,6 +22,7 @@ public static class StopReasonDisplay
         TaskStopReason.EmptyDiff => UiText.Status.StopEmptyDiff,
         TaskStopReason.SessionDirectory => UiText.Status.StopSessionDirectory,
         TaskStopReason.ReviewMergeFailed => UiText.Status.StopReviewMergeFailed,
+        TaskStopReason.ReviewCheckoutNotReady => UiText.Status.StopReviewCheckoutNotReady,
         TaskStopReason.None => UiText.Status.StopNone,
         _ => UiText.Status.StopOther
     };
