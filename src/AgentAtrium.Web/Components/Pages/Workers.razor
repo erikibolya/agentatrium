@@ -81,7 +81,7 @@
                                     @(worker.MachineName ?? UiText.Workers.UnknownMachine) · @(worker.OperatingSystem ?? UiText.Workers.UnknownOs)
                                     @if (!string.IsNullOrWhiteSpace(worker.AppVersion))
                                     {
-                                        <span> · v@worker.AppVersion</span>
+                                        <span> · v@(worker.AppVersion)</span>
                                     }
                                 </p>
                             </div>
@@ -106,8 +106,58 @@
                             }
                         </div>
 
+                        <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-white/5 pt-3">
+                            <span class="font-mono text-[9px] uppercase tracking-[0.12em] text-slate-500">@UiText.Workers.Hardware</span>
+                            @if (worker.Hardware is { } hardware)
+                            {
+                                <span data-testid="worker-hardware" class="font-mono text-[10px] text-slate-300">
+                                    @hardware.LogicalCores logical · @(hardware.PhysicalCores?.ToString() ?? "?") physical · @WorkerHardwareCapacity.FormatBytes(hardware.TotalRamBytes) RAM · @hardware.Architecture
+                                </span>
+                                @if (hardware.GpuDetected)
+                                {
+                                    <span data-testid="worker-gpu" class="rounded-full border border-sky-300/20 bg-sky-300/10 px-2 py-0.5 font-mono text-[9px] text-sky-100">GPU @hardware.GpuName · @WorkerHardwareCapacity.FormatBytes(hardware.GpuVramBytes ?? 0)</span>
+                                }
+                            }
+                            else
+                            {
+                                <span data-testid="worker-hardware" class="font-mono text-[10px] text-slate-500">@UiText.Workers.CapacityNotReported</span>
+                            }
+                        </div>
+
+                        <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+                            <span class="font-mono text-[9px] uppercase tracking-[0.12em] text-slate-500">@UiText.Workers.SessionCapacity</span>
+                            <span data-testid="worker-capacity" class="font-mono text-[10px] text-slate-200">
+                                @UiText.Workers.Recommended @(worker.RecommendedSessionCapacity?.ToString() ?? "—") · @UiText.Workers.Effective @worker.SessionCapacity
+                                @if (worker.SessionCapacityOverride is { } configured)
+                                {
+                                    <text> · @UiText.Workers.Override @configured</text>
+                                }
+                            </span>
+                            @if (worker.Hardware is { } formulaHardware)
+                            {
+                                <span class="font-mono text-[9px] text-slate-500" title="@WorkerHardwareCapacity.Recommend(formulaHardware, worker.SessionCapacityOverride).Formula">@UiText.Workers.CapacityFormula</span>
+                            }
+                        </div>
+
                         @if (worker.RevokedAt is null)
                         {
+                            <form class="mt-2 flex flex-wrap items-end gap-2" @onsubmit="() => SaveCapacityOverrideAsync(worker.Id)" @onsubmit:preventDefault>
+                                <label>
+                                    <span class="@LabelClass">@UiText.Workers.CapacityOverrideLabel</span>
+                                    <input data-testid="worker-capacity-override"
+                                           type="number"
+                                           min="@WorkerHardwareCapacity.MinimumSessions"
+                                           max="@MaxOverrideFor(worker)"
+                                           class="@InputClass w-32"
+                                           title="@UiText.Workers.CapacityOverrideHint"
+                                           value="@DraftFor(worker.Id)"
+                                           @onchange="args => _overrideDrafts[worker.Id] = args.Value?.ToString() ?? string.Empty" />
+                                </label>
+                                <button type="submit" data-testid="worker-capacity-save" class="@SmallButtonClass">@UiText.Workers.SaveOverride</button>
+                                <button type="button" data-testid="worker-capacity-clear" class="@SmallButtonClass" @onclick="() => ClearCapacityOverrideAsync(worker.Id)">@UiText.Workers.ClearOverride</button>
+                                <span class="font-mono text-[9px] text-slate-500">@UiText.Workers.CapacityOverrideHint</span>
+                            </form>
+
                             <button type="button" data-testid="worker-revoke" class="mt-3 @DangerButtonClass" @onclick="() => RevokeAsync(worker.Id)">@UiText.Workers.RevokeToken</button>
                         }
                     </article>
@@ -132,11 +182,30 @@
     }
 
     private IReadOnlyList<WorkerView> _workers = [];
+    private readonly Dictionary<Guid, string> _overrideDrafts = [];
     private string _newName = string.Empty;
     private string? _issuedToken;
     private string? _message;
     private string? _error;
     private bool _busy;
+
+    /// <summary>The operator-cap draft for one worker; empty means "clear the override".</summary>
+    public string DraftFor(Guid workerId) =>
+        _overrideDrafts.TryGetValue(workerId, out var draft)
+            ? draft
+            : string.Empty;
+
+    /// <summary>Test/automation seam for the per-worker operator-cap input.</summary>
+    public void SetCapacityDraft(Guid workerId, string draft) => _overrideDrafts[workerId] = draft;
+
+    /// <summary>
+    /// The highest operator cap the page accepts. An override may lower the recommendation but never
+    /// raise it; a worker without a profile uses the conservative default.
+    /// </summary>
+    private static int MaxOverrideFor(WorkerView worker) =>
+        worker.RecommendedSessionCapacity is > 0
+            ? worker.RecommendedSessionCapacity.Value
+            : WorkerHardwareCapacity.DefaultWithoutProfile;
 
     protected override async Task OnInitializedAsync() => await LoadAsync();
 
@@ -198,11 +267,74 @@
 
     public void ClearToken() => _issuedToken = null;
 
+    /// <summary>Saves the operator session cap for a worker, or clears it when the draft is empty.</summary>
+    public async Task SaveCapacityOverrideAsync(Guid workerId)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        int? requested = null;
+        var draft = DraftFor(workerId).Trim();
+        if (draft.Length > 0)
+        {
+            if (!int.TryParse(draft, out var parsed))
+            {
+                var known = _workers.FirstOrDefault(worker => worker.Id == workerId);
+                _error = string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.Workers.CapacityOverrideInvalid,
+                    WorkerHardwareCapacity.MinimumSessions,
+                    known is null ? WorkerHardwareCapacity.DefaultWithoutProfile : MaxOverrideFor(known));
+                return;
+            }
+
+            requested = parsed;
+        }
+
+        _busy = true;
+        try
+        {
+            var result = await Registry.SetCapacityOverrideAsync(workerId, requested);
+            if (!result.Succeeded)
+            {
+                _error = result.Error;
+                return;
+            }
+
+            _message = string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                UiText.Workers.CapacityOverrideSaved,
+                result.Worker!.Name);
+            _error = null;
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public Task ClearCapacityOverrideAsync(Guid workerId)
+    {
+        _overrideDrafts[workerId] = string.Empty;
+        return SaveCapacityOverrideAsync(workerId);
+    }
+
     private async Task LoadAsync()
     {
         try
         {
             _workers = await Registry.GetAllAsync();
+            foreach (var worker in _workers)
+            {
+                // Keep a draft the operator is editing; fill in the persisted value once.
+                _overrideDrafts.TryAdd(
+                    worker.Id,
+                    worker.SessionCapacityOverride?.ToString()
+                        ?? string.Empty);
+            }
         }
         catch (Exception)
         {

@@ -152,6 +152,12 @@ The pool width is the persisted roster, measured per project:
   run N tasks of that role concurrently, each claimed task reserves one idle agent
   (`TaskItems.ClaimedAgentId`), and an agent never holds two active runs (queue predicate plus
   `ux_runs_active_task`). When every eligible agent of the role is busy, the task stays Ready.
+- A task whose assigned worker is at its effective session capacity also stays Ready. The claim
+  joins the agent's worker (or the project default), takes a transaction-scoped advisory lock for
+  that worker and refuses while its `Running` tasks already fill the cap. The loop reports
+  `LoopWaitKind.WorkerCapacity` (`waiting for worker lane`) with the worker name and cap instead of
+  starting a `createSession` that would queue and time out. The reviewer and live lanes reserve
+  their own worker slots, so a review is not blocked by a full builder lane.
 - `SupervisorLoop.ExecuteOnceAsync` claims at most one task per call. It evaluates the stop gates,
   then reserves the reviewer slot when a review is due; only when no review was found does it
   consult the work source. A full builder pool never prevents a due review from starting, and a

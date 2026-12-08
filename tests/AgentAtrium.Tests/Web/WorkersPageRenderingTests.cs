@@ -29,7 +29,17 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
                 "ERIK-PC",
                 "Windows 11",
                 "0.1.0",
-                [new WorkerRepositoryInfo("AgentAtrium", "AgentAtrium", @"D:\dev\AgentAtrium")])));
+                [new WorkerRepositoryInfo("AgentAtrium", "AgentAtrium", @"D:\dev\AgentAtrium")],
+                Hardware: new WorkerHardwareProfile(
+                    LogicalCores: 16,
+                    PhysicalCores: 8,
+                    TotalRamBytes: 32L * 1024 * 1024 * 1024,
+                    AvailableRamBytes: 32L * 1024 * 1024 * 1024,
+                    GpuName: null,
+                    GpuVramBytes: null,
+                    OperatingSystem: "Windows 11",
+                    Architecture: "X64",
+                    CapturedAt: clock.GetUtcNow()))));
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -48,6 +58,23 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("erik-pc", html);
         Assert.Contains("Online", html);
         Assert.Contains("AgentAtrium", html);
+        Assert.Contains("data-testid=\"worker-hardware\"", html);
+        Assert.Contains("8 physical", html);
+        Assert.Contains("data-testid=\"worker-capacity\"", html);
+        Assert.Contains("recommended 6", html);
+        Assert.Contains("effective 6", html);
+
+        // The operator can lower the cap from the page; the rendered value must follow the
+        // persisted effective capacity, not just the button handler.
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            component.Component.SetCapacityDraft(existing.Worker!.Id, "2");
+            await component.Component.SaveCapacityOverrideAsync(existing.Worker.Id);
+            await component.Component.SetParametersAsync(ParameterView.Empty);
+        });
+        var afterOverride = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("effective 2", afterOverride);
+        Assert.Contains("override 2", afterOverride);
 
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
@@ -67,5 +94,38 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
         await renderer.Dispatcher.InvokeAsync(() => component.Component.RevokeAsync(colleague.Id));
         await using var verify = Database.CreateDbContext();
         Assert.NotNull((await verify.Workers.AsNoTracking().SingleAsync(row => row.Id == colleague.Id)).RevokedAt);
+    }
+
+    [Fact]
+    public async Task Page_ShowsTheEnforcedDefaultForAWorkerWithoutAHardwareProfile()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 2, 12, 0, 0, TimeSpan.Zero));
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var created = await registry.CreateAsync("unprobed-pc");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest("UNPROBED-PC", "Windows 11", "0.1.0", [])));
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton(registry);
+        services.AddSingleton<Microsoft.AspNetCore.Components.NavigationManager>(new StubNavigationManager());
+
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var component = await renderer.RenderAsync<Workers>(ParameterView.Empty);
+        var html = renderer.GetHtml(component.ComponentId);
+
+        Assert.Contains("unprobed-pc", html);
+        Assert.Contains("no hardware profile yet", html);
+        // The card must show the same conservative cap the queue and the pool use.
+        Assert.Contains("effective " + WorkerHardwareCapacity.DefaultWithoutProfile, html);
+        Assert.Contains(
+            $"max=\"{WorkerHardwareCapacity.DefaultWithoutProfile}\"",
+            html);
     }
 }

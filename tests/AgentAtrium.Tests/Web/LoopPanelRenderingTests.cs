@@ -170,6 +170,23 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task RunningLoop_RendersTheWaitingForWorkerLaneStatus()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        state.MarkAlive("worker-1");
+        state.Tick();
+        state.SetStatus("waiting for worker lane");
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id, state, time);
+
+        Assert.Contains("data-testid=\"loop-worker-status\"", host.Html);
+        Assert.Contains("Worker status: waiting for worker lane", host.Html);
+    }
+
+    [Fact]
     public async Task RunningLoop_RendersTheLastLeaseRecoveryCountAndTime()
     {
         var graph = await SeedLoopAsync(LoopStatus.Running);

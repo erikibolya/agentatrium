@@ -65,7 +65,7 @@ public sealed class SupervisorDependencyInjectionTests
         Assert.Same(coordinator, provider.GetRequiredService<SupervisorLoop>().Coordinator);
 
         var capacity = provider.GetRequiredService<ISupervisorCapacity>();
-        Assert.IsType<RosterSupervisorCapacity>(capacity);
+        Assert.IsType<HardwareAwareSupervisorCapacity>(capacity);
         Assert.Same(capacity, provider.GetRequiredService<ISupervisorCapacity>());
 
         var recovery = provider.GetRequiredService<SupervisorRecovery>();

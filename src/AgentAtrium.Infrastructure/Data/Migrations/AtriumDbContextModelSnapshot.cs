@@ -1033,6 +1033,15 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("EffectiveSessionCapacity")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("HardwareProbedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("HardwareProfileJson")
+                        .HasColumnType("jsonb");
+
                     b.Property<DateTimeOffset?>("LastSeenAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1053,12 +1062,18 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb");
 
+                    b.Property<int?>("RecommendedSessionCapacity")
+                        .HasColumnType("integer");
+
                     b.Property<string>("RepositoriesJson")
                         .IsRequired()
                         .HasColumnType("jsonb");
 
                     b.Property<DateTimeOffset?>("RevokedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("SessionCapacityOverride")
+                        .HasColumnType("integer");
 
                     b.Property<string>("TokenHash")
                         .IsRequired()

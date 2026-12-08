@@ -95,6 +95,54 @@ public sealed class WorkerRegistryService(
         return new WorkerCreateResult(ToView(worker, time.GetUtcNow()), token, null);
     }
 
+    /// <summary>
+    /// Sets or clears the operator's session cap for a worker. The override is a maximum lower than
+    /// the hardware recommendation; an attempt to raise it is rejected instead of silently widening
+    /// the machine. Clearing it returns to the recommendation (or the conservative no-profile
+    /// default). Both values stay on the card so nothing changes without being visible.
+    /// </summary>
+    public async Task<WorkerMutationResult> SetCapacityOverrideAsync(
+        Guid workerId,
+        int? overrideSessions,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var worker = await db.Workers.SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
+        if (worker is null)
+        {
+            return new WorkerMutationResult(null, UiText.Workers.Gone);
+        }
+
+        var hardware = ParseHardware(worker.HardwareProfileJson);
+        var recommendation = WorkerHardwareCapacity.Recommend(hardware, overrideSessions);
+        var maximum = recommendation.RecommendedSessions;
+
+        if (overrideSessions is { } requested &&
+            (requested < WorkerHardwareCapacity.MinimumSessions || requested > maximum))
+        {
+            return new WorkerMutationResult(
+                null,
+                string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.Workers.CapacityOverrideInvalid,
+                    WorkerHardwareCapacity.MinimumSessions,
+                    maximum));
+        }
+
+        worker.SessionCapacityOverride = overrideSessions is > 0 ? overrideSessions : null;
+        // A worker without a profile keeps its recommendation null; the conservative effective
+        // default is still stored so the persisted cap matches what the scheduler enforces.
+        if (hardware is not null)
+        {
+            worker.RecommendedSessionCapacity = recommendation.RecommendedSessions;
+        }
+
+        worker.EffectiveSessionCapacity = recommendation.EffectiveSessions;
+        await db.SaveChangesAsync(cancellationToken);
+
+        return new WorkerMutationResult(ToView(worker, time.GetUtcNow()), null);
+    }
+
     public async Task<WorkerMutationResult> RevokeAsync(
         Guid workerId,
         CancellationToken cancellationToken = default)
@@ -164,17 +212,48 @@ public sealed class WorkerRegistryService(
         worker.RepositoriesJson = JsonSerializer.Serialize(NormalizeRepositories(request.Repositories));
         worker.PathMappingsJson = JsonSerializer.Serialize(NormalizePathMappings(request.PathMappings));
         worker.CapabilitiesJson = """["worker"]""";
+
+        // A heartbeat without hardware comes from an older worker. Keep the profile we already
+        // know instead of replacing it with null; the recommendation stays current for the stored
+        // profile and the operator override is never touched by a heartbeat. A worker that has
+        // never reported a profile is recommended the conservative default, and that default is
+        // also stored as effective so the page and the scheduler agree.
+        WorkerHardwareProfile? profile;
+        if (request.Hardware is { } hardware)
+        {
+            profile = NormalizeHardware(hardware, now);
+            worker.HardwareProfileJson = JsonSerializer.Serialize(profile);
+            worker.HardwareProbedAt = now;
+        }
+        else
+        {
+            profile = ParseHardware(worker.HardwareProfileJson);
+        }
+
+        var recommendation = WorkerHardwareCapacity.Recommend(
+            profile,
+            worker.SessionCapacityOverride);
+        if (profile is not null)
+        {
+            worker.RecommendedSessionCapacity = recommendation.RecommendedSessions;
+        }
+
+        worker.EffectiveSessionCapacity = recommendation.EffectiveSessions;
+
         worker.LastSeenAt = now;
         await db.SaveChangesAsync(cancellationToken);
 
-        // The roster total is the supervisor's pool width. Sending it lets the worker size its
-        // OpenCode lane to the floor instead of a fixed local default, so a hire immediately
-        // removes the last place where two same-role runs could serialize.
-        var agentCapacity = Math.Max(
+        // The roster total is the supervisor's logical pool. The worker lane is the smaller of
+        // that total and this worker's effective session capacity, so a hire cannot widen a
+        // machine past what its hardware can safely run.
+        var roster = Math.Max(
             1,
             await db.Agents.CountAsync(
-                agent => agent.Project.ArchivedAt == null,
+                agent => agent.Project.ArchivedAt == null
+                    && (agent.TemporaryUntil == null || agent.TemporaryUntil > now),
                 cancellationToken));
+        var effective = recommendation.EffectiveSessions;
+        var agentCapacity = Math.Min(roster, effective);
 
         return new WorkerHeartbeatResponse(
             worker.Id,
@@ -182,7 +261,9 @@ public sealed class WorkerRegistryService(
             now,
             WorkerTokens.OnlineSeconds,
             ParseCapabilities(worker.CapabilitiesJson),
-            agentCapacity);
+            agentCapacity,
+            worker.RecommendedSessionCapacity,
+            effective);
     }
 
     private static WorkerView ToView(Core.Domain.WorkerNode worker, DateTimeOffset now) =>
@@ -200,7 +281,52 @@ public sealed class WorkerRegistryService(
             worker.LastSeenAt,
             worker.CreatedAt,
             worker.RevokedAt,
-            ParsePathMappings(worker.PathMappingsJson));
+            ParsePathMappings(worker.PathMappingsJson),
+            ParseHardware(worker.HardwareProfileJson),
+            worker.RecommendedSessionCapacity,
+            worker.SessionCapacityOverride,
+            worker.EffectiveSessionCapacity);
+
+    /// <summary>
+    /// Validates and bounds a reported profile. A value the host did not report stays null; the
+    /// server never fills in a GPU, physical-core count or memory figure on its own.
+    /// </summary>
+    private static WorkerHardwareProfile NormalizeHardware(
+        WorkerHardwareProfile hardware,
+        DateTimeOffset now) =>
+        new(
+            LogicalCores: hardware.LogicalCores > 0 ? Math.Min(hardware.LogicalCores, 4096) : 1,
+            PhysicalCores: hardware.PhysicalCores is > 0 ? Math.Min(hardware.PhysicalCores.Value, 4096) : null,
+            TotalRamBytes: hardware.TotalRamBytes is > 0 and < long.MaxValue
+                ? hardware.TotalRamBytes
+                : 0,
+            AvailableRamBytes: hardware.AvailableRamBytes is > 0 and < long.MaxValue
+                ? hardware.AvailableRamBytes
+                : null,
+            GpuName: Cap(hardware.GpuName, 200),
+            GpuVramBytes: hardware.GpuVramBytes is > 0 and < long.MaxValue
+                ? hardware.GpuVramBytes
+                : null,
+            OperatingSystem: Cap(hardware.OperatingSystem, 200) ?? "unknown",
+            Architecture: Cap(hardware.Architecture, 64) ?? "unknown",
+            CapturedAt: hardware.CapturedAt == default ? now : hardware.CapturedAt);
+
+    private static WorkerHardwareProfile? ParseHardware(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<WorkerHardwareProfile>(json);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     private static IReadOnlyList<WorkerRepositoryInfo> NormalizeRepositories(
         IReadOnlyList<WorkerRepositoryInfo>? repositories)
