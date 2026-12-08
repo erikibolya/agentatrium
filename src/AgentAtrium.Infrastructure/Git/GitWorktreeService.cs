@@ -1158,10 +1158,16 @@ public sealed class GitWorktreeService : IWorktreeService
             if (!merge.Succeeded)
             {
                 conflicts = await ReadConflictPathsAsync(repositoryPath);
-                await AbortMergeAsync(repositoryPath);
+                // The same abort/reset/clean recovery the review merge uses: a failed sync merge
+                // must never leave the shared checkout with MERGE_HEAD or a staged tree.
+                var cleanup = await CleanupFailedMergeAsync(repositoryPath);
                 var detail = conflicts.Count == 0
                     ? $"Merging '{DisplayRemoteRef(upstreamRef)}' into '{defaultBranch}' failed: {merge.StandardError.Trim()}"
                     : $"Merging '{DisplayRemoteRef(upstreamRef)}' into '{defaultBranch}' hit a conflict in {string.Join(", ", conflicts)}; the merge was aborted and the checkout was left clean.";
+                if (cleanup is not null)
+                {
+                    detail += $" Cleanup also reported: {cleanup}";
+                }
 
                 return new ProjectSyncResult(
                     ProjectSyncOutcome.Blocked,
@@ -1234,10 +1240,10 @@ public sealed class GitWorktreeService : IWorktreeService
             // open. Never report a clean success while those PRs can keep the forge dirty; name
             // them and let a human close or supersede them before a fresh branch is pushed.
             var detail =
-                $"Merged the remote into '{defaultBranch}' and backed up the stale local auto-sync branch(es), " +
+                $"Merged the remote into '{defaultBranch}' and cleared the stale local auto-sync branch(es), " +
                 $"but the remote branch(es) {string.Join(", ", openPullRequests)} still exist. " +
                 "Close or supersede their pull request(s), then run sync again to create a fresh auto-sync branch. " +
-                $"The local default is ahead of its remote by {after.Ahead} commit(s); Backups: {string.Join(", ", backups)}.";
+                $"The local default is ahead of its remote by {after.Ahead} commit(s); Backups: {(backups.Count == 0 ? "none" : string.Join(", ", backups))}.";
 
             return new ProjectSyncResult(
                 ProjectSyncOutcome.AutoSyncPullRequestOpen,
@@ -1477,6 +1483,45 @@ public sealed class GitWorktreeService : IWorktreeService
             replaced.Add(branch);
         }
 
+        // A stale auto-sync branch can also exist only on the remote: a previous sync already
+        // deleted the local copy, but its pull request is still open. Look at every
+        // origin/chore/auto-sync-* ref, not just the local branches, so the forge cannot keep a
+        // stale PR open behind a "success". A remote branch at the current default head is the
+        // active auto-sync branch and is not stale.
+        var remoteAutoSync = await RunGitAsync(
+            repositoryPath,
+            ["branch", "--remotes", "--list", "*/chore/auto-sync-*", "--format=%(refname:short)"],
+            cancellationToken);
+
+        if (!remoteAutoSync.Succeeded)
+        {
+            return AutoSyncReplacement.Failed(
+                "Could not list remote auto-sync branches: " + remoteAutoSync.StandardError.Trim(),
+                replaced,
+                created,
+                backups);
+        }
+
+        foreach (var remote in remoteAutoSync.StandardOutput
+                     .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                     .Distinct(StringComparer.Ordinal))
+        {
+            var remoteSha = await ResolveRefShaAsync(
+                repositoryPath,
+                $"refs/remotes/{remote}",
+                cancellationToken);
+
+            if (remoteSha is null || string.Equals(remoteSha, head, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!openPullRequests.Contains(remote, StringComparer.Ordinal))
+            {
+                openPullRequests.Add(remote);
+            }
+        }
+
         // An open remote auto-sync branch means the forge still has a PR for it. Do not create a
         // second branch (and a second PR) until a human closes or supersedes the old one.
         if (openPullRequests.Count > 0)
@@ -1598,24 +1643,6 @@ public sealed class GitWorktreeService : IWorktreeService
         }
 
         return paths;
-    }
-
-    private async Task AbortMergeAsync(string repositoryPath)
-    {
-        var mergeHead = await RunGitAsync(
-            repositoryPath,
-            ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"],
-            CancellationToken.None);
-
-        if (!mergeHead.Succeeded)
-        {
-            return;
-        }
-
-        await RunGitAsync(
-            repositoryPath,
-            ["merge", "--abort"],
-            CancellationToken.None);
     }
 
     public async Task<WorktreeIntegrationResult> IntegrateDefaultBranchAsync(
@@ -2672,7 +2699,7 @@ public sealed class GitWorktreeService : IWorktreeService
             List<string> openPullRequests) =>
             new(
                 false,
-                "The local auto-sync branch was replaced, but its remote branch still exists.",
+                "A stale auto-sync branch still exists on the remote, so its pull request may still be open.",
                 replaced,
                 [],
                 backups,

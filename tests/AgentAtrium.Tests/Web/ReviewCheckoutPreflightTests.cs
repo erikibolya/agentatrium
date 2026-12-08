@@ -281,14 +281,16 @@ public sealed class ReviewCheckoutPreflightTests(PostgresFixture fixture) : Data
             Database,
             repo,
             reviewerVerdict: ReviewVerdict.Approve,
-            deleteFileOnRun: "README.md");
-        repo.WriteFile("README.md", "# the main branch version\n");
-        Assert.True(repo.Commit("test: change readme on the main branch").Succeeded);
+            includeConflictFile: true);
+        repo.WriteFile(ReviewScenarioFactory.ConflictFile, "# the main branch version\n");
+        Assert.True(repo.Commit("test: change the conflict file on the main branch").Succeeded);
 
         await using (var db = Database.CreateDbContext())
         {
             var project = await db.Projects.SingleAsync(row => row.Id == scenario.Project.Id);
             project.ReviewMode = ReviewMode.Autonomous;
+            // The integration merge resolves the conflict, but the project build always fails.
+            project.VerifyCommand = OperatingSystem.IsWindows() ? "exit /b 1" : "exit 1";
             await db.SaveChangesAsync();
         }
 
@@ -301,8 +303,8 @@ public sealed class ReviewCheckoutPreflightTests(PostgresFixture fixture) : Data
         };
         var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock, options: options);
 
-        // The modify/delete conflict cannot be resolved by the integration strategy, so the
-        // automatic merge fails once and blocks. It is not an infrastructure failure.
+        // The integration merge succeeds and the verify command fails; the task blocks instead of
+        // requeueing the same reviewed branch against the same stale base.
         var first = await coordinator.ApplyGateResultAsync(
             scenario.Run.Id,
             scenario.Task.Id,
@@ -326,11 +328,23 @@ public sealed class ReviewCheckoutPreflightTests(PostgresFixture fixture) : Data
         Assert.Equal(WorkItemStatus.Blocked, task.Status);
         Assert.Equal(TaskStopReason.ReviewMergeFailed, task.StopReason);
 
-        // The first attempt ran the integration once; the retry never touched git again.
-        Assert.Equal(
-            1,
-            await verify.RunEvents.CountAsync(row =>
-                row.RunId == scenario.Run.Id && row.Type == "review.integration_attempt"));
+        // The first attempt ran the integration and its verify once; the retry never touched git
+        // again, so the same stale base cannot loop.
+        var integrationAttempts = await verify.RunEvents
+            .AsNoTracking()
+            .Where(row => row.RunId == scenario.Run.Id && row.Type == "review.integration_attempt")
+            .ToListAsync();
+        Assert.Single(integrationAttempts);
+        using (var payload = JsonDocument.Parse(integrationAttempts[0].PayloadJson))
+        {
+            var verifyExitCode = payload.RootElement.EnumerateObject()
+                .Single(property => string.Equals(
+                    property.Name,
+                    "verifyExitCode",
+                    StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(1, verifyExitCode.Value.GetInt32());
+        }
+
         Assert.Equal(
             1,
             await verify.RunEvents.CountAsync(row =>

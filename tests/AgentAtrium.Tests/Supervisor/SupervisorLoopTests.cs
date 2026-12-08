@@ -1273,6 +1273,39 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
     }
 
     [Fact]
+    public async Task ExecuteOnce_WithNoProgressAndTheRepeatedFailureGateDisabled_StillStopsWithNoProgress()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Ready,
+            availableAt: Now.AddMinutes(-5),
+            startedAt: Now.AddHours(-5));
+        var source = new RecordingWorkSource
+        {
+            Next = new WorkItem(
+                graph.Task.Id,
+                graph.Project.Id,
+                graph.Task.Title,
+                TestClaim.For(graph.Task))
+        };
+        var options = new SupervisorOptions
+        {
+            WorkerId = WorkerId,
+            NoProgressWindowMinutes = 60,
+            MaxConsecutiveFailures = 0
+        };
+
+        var outcome = await CreateLoop(source, new ManualTimeProvider(Now), options: options)
+            .ExecuteOnceAsync();
+
+        Assert.Equal(LoopOutcomeKind.Stopped, outcome.Kind);
+        Assert.Equal(LoopStopReason.NoProgress, outcome.StopReason);
+        Assert.Equal(0, source.Calls);
+    }
+
+    [Fact]
     public async Task ExecuteOnce_AfterRepeatedFailureAndHumanRestart_DoesNotStopOnTheOldStreak()
     {
         var graph = await SeedProjectWithLoopAsync(

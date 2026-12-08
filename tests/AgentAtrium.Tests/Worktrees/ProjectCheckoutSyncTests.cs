@@ -222,6 +222,51 @@ public sealed class ProjectCheckoutSyncTests
     }
 
     [Fact]
+    public async Task Sync_WhenOnlyTheRemoteAutoSyncBranchRemains_ReportsItInsteadOfCreatingAnother()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var service = CreateService();
+
+        var baseSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        repo.WriteFile("remote-only.txt", "remote\n");
+        Assert.True(repo.Commit("chore: remote change").Succeeded);
+        var remoteSha = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        Assert.True(repo.RunGit("reset", "--hard", baseSha).Succeeded);
+        repo.WriteFile("local-only.txt", "local\n");
+        Assert.True(repo.Commit("chore: local change").Succeeded);
+        ConfigureRemote(repo, remoteSha);
+
+        // A previous sync already deleted the local stale branch; only its remote counterpart (and
+        // therefore the open pull request) is left behind.
+        const string stale = "chore/auto-sync-202601010101";
+        Assert.True(
+            repo.RunGit("update-ref", $"refs/remotes/origin/{stale}", baseSha).Succeeded);
+
+        var result = await service.SyncCheckoutAsync(project);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ProjectSyncOutcome.AutoSyncPullRequestOpen, result.Outcome);
+        Assert.Contains($"origin/{stale}", result.OpenPullRequestBranches);
+        Assert.Contains($"origin/{stale}", result.Message);
+        // Local dev was still repaired, but no fresh branch was created while the old PR is open.
+        Assert.Equal(ProjectCheckoutState.Ready, result.After.State);
+        Assert.True(File.Exists(Path.Combine(repo.Path, "remote-only.txt")));
+        Assert.True(File.Exists(Path.Combine(repo.Path, "local-only.txt")));
+        Assert.Empty(ListBranches(repo, "chore/auto-sync-*"));
+        Assert.Empty(ListBranches(repo, "atrium-backup/*"));
+
+        // Once the stale remote branch is gone, the next sync creates exactly one fresh branch at
+        // the repaired local default.
+        Assert.True(repo.RunGit("update-ref", "-d", $"refs/remotes/origin/{stale}").Succeeded);
+        var repaired = await service.SyncCheckoutAsync(project);
+
+        Assert.True(repaired.Succeeded, repaired.Message);
+        Assert.Equal(ProjectSyncOutcome.AutoSyncBranchReplaced, repaired.Outcome);
+        Assert.Single(ListBranches(repo, "chore/auto-sync-*"));
+    }
+
+    [Fact]
     public async Task Sync_WhenTheMergeCommandTimesOut_AbortsAndLeavesTheCheckoutClean()
     {
         using var repo = new ToyRepoFixture();

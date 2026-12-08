@@ -479,6 +479,8 @@ public sealed class SupervisorLoop(
         }
 
         var maxFailures = options.Value.MaxConsecutiveFailures;
+        var recentCount = 0;
+        var recentFailureCount = 0;
 
         // Options validation rejects a non-positive value, but a direct Options.Create (tests,
         // host-only wiring) can bypass it. A zero Take would otherwise make the empty streak look
@@ -489,48 +491,52 @@ public sealed class SupervisorLoop(
                 "Supervisor:MaxConsecutiveFailures is {MaxConsecutiveFailures}; the repeated-failure gate is disabled for project {ProjectId}.",
                 maxFailures,
                 projectId);
-            return null;
         }
-
-        // A human Start resets the streak by moving StartedAt forward; only runs that started at
-        // or after that marker belong to the current loop. Without a marker (legacy or hand-seeded
-        // rows) the whole terminal history is considered, which preserves the pre-M2.12b
-        // behaviour and can always be reset with Stop then Start.
-        var recentRuns = db.Runs
-            .AsNoTracking()
-            .Where(run => run.Task.ProjectId == projectId
-                && TerminalRunStatuses.Contains(run.Status));
-
-        // Infrastructure failures are retried on their own task budget and must not stop the
-        // project loop as a repeated agent failure. A genuine agent/verify/worktree failure still
-        // counts; the task itself blocks after Supervisor:MaxInfrastructureFailures.
-        var infrastructureReason = RunFailureReason.Infrastructure.ToString();
-        var timeoutReason = RunFailureReason.Timeout.ToString();
-        recentRuns = recentRuns.Where(run =>
-            run.FailureReason != infrastructureReason &&
-            run.FailureReason != timeoutReason);
-
-        if (loop.StartedAt is { } startedAt)
+        else
         {
-            recentRuns = recentRuns.Where(run => run.StartedAt >= startedAt);
-        }
+            // A human Start resets the streak by moving StartedAt forward; only runs that started at
+            // or after that marker belong to the current loop. Without a marker (legacy or hand-seeded
+            // rows) the whole terminal history is considered, which preserves the pre-M2.12b
+            // behaviour and can always be reset with Stop then Start.
+            var recentRuns = db.Runs
+                .AsNoTracking()
+                .Where(run => run.Task.ProjectId == projectId
+                    && TerminalRunStatuses.Contains(run.Status));
 
-        var recentStatuses = await recentRuns
-            .OrderByDescending(run => run.EndedAt ?? run.StartedAt)
-            .ThenByDescending(run => run.Id)
-            .Take(maxFailures)
-            .Select(run => run.Status)
-            .ToListAsync(cancellationToken);
+            // Infrastructure failures are retried on their own task budget and must not stop the
+            // project loop as a repeated agent failure. A genuine agent/verify/worktree failure still
+            // counts; the task itself blocks after Supervisor:MaxInfrastructureFailures.
+            var infrastructureReason = RunFailureReason.Infrastructure.ToString();
+            var timeoutReason = RunFailureReason.Timeout.ToString();
+            recentRuns = recentRuns.Where(run =>
+                run.FailureReason != infrastructureReason &&
+                run.FailureReason != timeoutReason);
 
-        if (recentStatuses.Count >= maxFailures
-            && recentStatuses.All(status => FailedRunStatuses.Contains(status)))
-        {
-            var detail = $"The last {maxFailures} terminal runs for the project all failed.";
-            logger.LogDebug(
-                "Stop gate reached for project {ProjectId}: the last {FailureCount} terminal runs all failed.",
-                projectId,
-                maxFailures);
-            return new StopDecision(LoopStopReason.RepeatedFailure, detail);
+            if (loop.StartedAt is { } startedAt)
+            {
+                recentRuns = recentRuns.Where(run => run.StartedAt >= startedAt);
+            }
+
+            var recentStatuses = await recentRuns
+                .OrderByDescending(run => run.EndedAt ?? run.StartedAt)
+                .ThenByDescending(run => run.Id)
+                .Take(maxFailures)
+                .Select(run => run.Status)
+                .ToListAsync(cancellationToken);
+
+            recentCount = recentStatuses.Count;
+            recentFailureCount = recentStatuses.Count(status => FailedRunStatuses.Contains(status));
+
+            if (recentStatuses.Count >= maxFailures
+                && recentStatuses.All(status => FailedRunStatuses.Contains(status)))
+            {
+                var detail = $"The last {maxFailures} terminal runs for the project all failed.";
+                logger.LogDebug(
+                    "Stop gate reached for project {ProjectId}: the last {FailureCount} terminal runs all failed.",
+                    projectId,
+                    maxFailures);
+                return new StopDecision(LoopStopReason.RepeatedFailure, detail);
+            }
         }
 
         var noProgress = await EvaluateNoProgressAsync(projectId, loop, now, db, cancellationToken);
@@ -545,8 +551,8 @@ public sealed class SupervisorLoop(
             now,
             totalSpent,
             spentToday,
-            recentStatuses.Count,
-            recentStatuses.Count(status => FailedRunStatuses.Contains(status)));
+            recentCount,
+            recentFailureCount);
 
         return null;
     }

@@ -67,12 +67,15 @@ in the same working tree.
    returns `Blocker = MergeConflict` with the conflicting paths. A killed or timed-out merge runs
    the same abort/reset/clean cleanup as the review merge and returns `Blocker = MergeTimeout`
    with the original `HEAD` and no `MERGE_HEAD`. Local commits are never reset.
-3. List `chore/auto-sync-*` branches. For each stale branch (tip is not the current default
-   head), create `atrium-backup/<branch>-<utc timestamp>`, then delete the stale branch. The
-   backup is the restore point. If a matching `origin/chore/auto-sync-*` (or another
+3. List `chore/auto-sync-*` branches. For each stale local branch (tip is not the current
+   default head), create `atrium-backup/<branch>-<utc timestamp>`, then delete the stale branch.
+   The backup is the restore point. If a matching `origin/chore/auto-sync-*` (or another
    remote-tracking counterpart) exists, the branch was pushed and its pull request may still be
    open; that remote branch is recorded and the result is the typed
-   `AutoSyncPullRequestOpen` blocker in §3.
+   `AutoSyncPullRequestOpen` blocker in §3. Remote-tracking auto-sync branches are also scanned
+   on their own: a stale branch left on the remote by an earlier sync is reported the same way
+   even when the local copy is already gone. A remote branch at the current default head is the
+   active auto-sync branch and is not reported.
 4. If the local default is ahead of its remote and no current auto-sync branch exists and no
    stale remote counterpart was found, create one fresh `chore/auto-sync-<utc timestamp>` branch
    at the current local head. The external sync can open a new PR from it.
@@ -86,7 +89,7 @@ Typical outcomes:
 | `UpToDate` | Checkout current with its remote; no stale auto-sync branch. |
 | `Synchronized` | Remote merged into the local default. |
 | `AutoSyncBranchReplaced` | One or more stale auto-sync branches were backed up and replaced. |
-| `AutoSyncPullRequestOpen` | Local default repaired and the stale local branch backed up, but a remote auto-sync branch still exists; close or supersede its PR, then sync again. |
+| `AutoSyncPullRequestOpen` | Local default repaired and any stale local auto-sync branch backed up, but a remote auto-sync branch still exists (with or without its local copy); close or supersede its PR, then sync again. |
 | `NoRemote` | No remote-tracking default exists; nothing to synchronize. |
 | `Blocked` | Typed `blocker` (`RepositoryMissing`, `WrongBranch`, `DirtyCheckout`, `RemoteUnavailable`, `MergeConflict`, `MergeTimeout`, `MergeFailed`, `AutoSyncBranchReplacementFailed`); local work is never discarded without a backup. |
 
@@ -116,8 +119,10 @@ synchronization indefinitely. The sync merges `origin/<default>` into the local 
 local `dev` is never silently left behind. It then backs up the stale local branch and deletes
 it.
 
-The sync cannot close a pull request in the forge. When it detects a matching remote-tracking
-auto-sync branch, it therefore returns `Outcome = AutoSyncPullRequestOpen`,
+The sync cannot close a pull request in the forge. It scans both local stale
+`chore/auto-sync-*` branches and their remote-tracking counterparts, including a stale remote
+branch whose local copy an earlier sync already removed. When it finds a matching
+remote-tracking auto-sync branch, it returns `Outcome = AutoSyncPullRequestOpen`,
 `Blocker = AutoSyncPullRequestOpen`, and names the remote branch in both `Message` and
 `OpenPullRequestBranches`. It deliberately does **not** create a second local auto-sync branch
 while the old PR can still be open, so the forge does not get a duplicate PR.
