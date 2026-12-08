@@ -1,10 +1,8 @@
 @using AgentAtrium.Web.Models
 @using AgentAtrium.Web.Services
 
-@if (Visible)
-{
-    <div class="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/70 p-4"
-         data-testid="temporary-boost-dialog">
+<div class="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/70 p-4"
+     data-testid="temporary-boost-dialog">
         <div role="dialog"
              aria-modal="true"
              aria-labelledby="temporary-boost-title"
@@ -85,10 +83,8 @@
             }
         </div>
     </div>
-}
 
 @code {
-    [Parameter] public bool Visible { get; set; }
     [Parameter] public string ProjectName { get; set; } = string.Empty;
     [Parameter] public IReadOnlyList<RoleSettingsView> Roles { get; set; } = [];
     [Parameter] public bool Busy { get; set; }
