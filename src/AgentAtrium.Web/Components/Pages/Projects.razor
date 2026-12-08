@@ -7,6 +7,7 @@
 @inject IProjectService ProjectWriter
 @inject WorkerRegistryService Workers
 @inject NavigationManager Navigation
+@inject IServiceProvider Services
 @inject IJSRuntime JS
 
 <PageTitle>@UiText.Projects.PageTitle</PageTitle>
@@ -98,6 +99,8 @@
                                 <p class="mt-1 text-[10px] text-[#94a3b8]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Runs.ArchivedAt, project.ArchivedAt?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"))</p>
                             }
                         </div>
+                        @if (CanManage)
+                        {
                         <div class="relative shrink-0">
                             <button type="button"
                                     id="@MenuTriggerId(project)"
@@ -164,6 +167,7 @@
                                 </div>
                             }
                         </div>
+                        }
                     </div>
 
                     <dl class="mt-4 grid grid-cols-2 gap-2 text-[11px] text-[#94a3b8]">
@@ -206,6 +210,8 @@
             }
         </div>
 
+        @if (CanManage)
+        {
         <details data-testid="new-project-panel" class="mt-4 rounded-2xl border border-[#334155] bg-[#111827]/80 p-4 lg:p-5">
             <summary class="cursor-pointer list-none rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70">
                 @UiText.Projects.NewProject
@@ -263,6 +269,7 @@
                 </div>
             </form>
         </details>
+        }
     </main>
     </div>
 
@@ -308,6 +315,10 @@
     private Guid? _openMenuId;
     private int _menuFocusIndex;
     private IJSObjectReference? _jsModule;
+    private bool _canManage = true;
+
+    /// <summary>Only an administrator can create, archive, restore or delete a project.</summary>
+    public bool CanManage => _canManage;
 
     /// <summary>The lifecycle dialog instance, exposed so tests drive the real confirmation path.</summary>
     public ProjectLifecycleDialog? Dialog => _dialog;
@@ -341,6 +352,12 @@
 
     public async Task LoadAsync()
     {
+        _canManage = true;
+        if (Services.GetService<IProjectAccess>() is { } access)
+        {
+            _canManage = await access.IsAdminAsync();
+        }
+
         try
         {
             // The cards need the recorded inventory for the delete and archive dialogs. The

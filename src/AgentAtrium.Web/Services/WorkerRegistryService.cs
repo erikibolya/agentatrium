@@ -24,7 +24,8 @@ public sealed record WorkerMutationResult(WorkerView? Worker, string? Error)
 /// </summary>
 public sealed class WorkerRegistryService(
     IDbContextFactory<AtriumDbContext> factory,
-    TimeProvider time)
+    TimeProvider time,
+    IProjectAccess? access = null)
 {
     private const int MaxNameLength = 120;
     private const int MaxRepositoryCount = 50;
@@ -34,6 +35,11 @@ public sealed class WorkerRegistryService(
 
     public async Task<IReadOnlyList<WorkerView>> GetAllAsync(CancellationToken cancellationToken = default)
     {
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return [];
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var now = time.GetUtcNow();
         var workers = await db.Workers
@@ -47,6 +53,11 @@ public sealed class WorkerRegistryService(
 
     public async Task<WorkerView?> GetAsync(Guid workerId, CancellationToken cancellationToken = default)
     {
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return null;
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var worker = await db.Workers
             .AsNoTracking()
@@ -58,6 +69,11 @@ public sealed class WorkerRegistryService(
         string? name,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return new WorkerCreateResult(null, null, UiText.Messages.AdminOnly);
+        }
+
         var cleaned = name?.Trim() ?? string.Empty;
         if (cleaned.Length == 0 || cleaned.Length > MaxNameLength)
         {
@@ -106,6 +122,11 @@ public sealed class WorkerRegistryService(
         int? overrideSessions,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return new WorkerMutationResult(null, UiText.Messages.AdminOnly);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var worker = await db.Workers.SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
         if (worker is null)
@@ -147,6 +168,11 @@ public sealed class WorkerRegistryService(
         Guid workerId,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return new WorkerMutationResult(null, UiText.Messages.AdminOnly);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var worker = await db.Workers.SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
         if (worker is null)

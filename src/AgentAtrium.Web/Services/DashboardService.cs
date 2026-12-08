@@ -19,7 +19,8 @@ public sealed class DashboardService(
     IOpenCodeClient openCode,
     SupervisorState supervisor,
     IOpenCodeLiveState? liveState = null,
-    IWorkerOpenCodeLiveService? workerLive = null) : IDashboardService
+    IWorkerOpenCodeLiveService? workerLive = null,
+    IProjectAccess? access = null) : IDashboardService
 {
     public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
         GetSnapshotAsync(null, cancellationToken);
@@ -196,16 +197,24 @@ public sealed class DashboardService(
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
+        var visibleProjectIds = await access.VisibleProjectIdsOrAllAsync(cancellationToken);
+        if (visibleProjectIds is { Count: 0 })
+        {
+            return (null, []);
+        }
+
         // The board default is always an active project. An archived project may still be the
         // oldest row, but it is read-only history and must not become the visible board. An
         // explicit selection may still open an archived project as read-only history.
         var project = projectId is { } selectedProjectId
             ? await db.Projects.AsNoTracking().SingleOrDefaultAsync(
-                p => p.Id == selectedProjectId,
+                p => p.Id == selectedProjectId &&
+                     (visibleProjectIds == null || visibleProjectIds.Contains(p.Id)),
                 cancellationToken)
             : await db.Projects
                 .AsNoTracking()
                 .Where(p => p.ArchivedAt == null)
+                .Where(p => visibleProjectIds == null || visibleProjectIds.Contains(p.Id))
                 .OrderBy(p => p.CreatedAt)
                 .ThenBy(p => p.Id)
                 .FirstOrDefaultAsync(cancellationToken);
@@ -217,6 +226,7 @@ public sealed class DashboardService(
 
         var projects = await db.Projects
             .AsNoTracking()
+            .Where(p => visibleProjectIds == null || visibleProjectIds.Contains(p.Id))
             .OrderBy(p => p.CreatedAt)
             .ThenBy(p => p.Id)
             .Select(p => new ProjectSummary(p.Id, p.Name))
@@ -388,6 +398,12 @@ public sealed class DashboardService(
                     ?? "worker"))
             .ToArray();
 
+        var projectAccess = access is null
+            ? null
+            : await access.CheckAsync(project.Id, ProjectCapability.Read, cancellationToken);
+        var canManage = projectAccess?.IsAdmin ?? true;
+        var canReview = projectAccess?.CanReview ?? true;
+
         return (new DashboardSnapshot(
             project.Id,
             project.Name,
@@ -398,7 +414,9 @@ public sealed class DashboardService(
             new OpenCodeHealth(false, null, UiText.ProjectPanel.OpenCodeNotQueried),
             0,
             supervisor.Snapshot(),
-            projects),
+            projects,
+            CanManage: canManage,
+            CanReview: canReview),
             activeWorkers);
     }
 

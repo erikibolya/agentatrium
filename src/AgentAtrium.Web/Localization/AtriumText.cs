@@ -964,6 +964,21 @@ public class SettingsText
     public virtual string AgentDeskNegative => "Desk index must not be negative.";
     public virtual string AgentDeskTaken => "Desk {0} is already occupied by another agent.";
     public virtual string ChangeSavedNoRead => "The change was saved but the project could not be re-read.";
+    public virtual string People => "People with access";
+    public virtual string PeopleSubtitle => "Share the project and choose who may decide reviews";
+    public virtual string PeopleHint => "An administrator sees every project. A user sees only projects shared here. Review access lets a member approve or reject reviewer-approved work.";
+    public virtual string PeopleEmpty => "No one else has access to this project yet.";
+    public virtual string AddMember => "Share project";
+    public virtual string MemberAccount => "Account";
+    public virtual string MemberCanReview => "Can decide reviews";
+    public virtual string MemberSave => "Save access";
+    public virtual string MemberRemove => "Revoke access";
+    public virtual string MemberRemoveAria => "Revoke access for {0}";
+    public virtual string AdminBypass => "Administrator (all projects)";
+    public virtual string MemberReviewYes => "Review decisions allowed";
+    public virtual string MemberReviewNo => "Read and submit only";
+    public virtual string AdminOnlyPage => "This page is available to administrators only.";
+    public virtual string ProjectAccessDenied => "You do not have access to this project.";
 }
 
 public class ProjectsText
@@ -1389,6 +1404,15 @@ public class MessagesText
     public virtual string TaskRetryChanged => "The task changed while the retry was being applied; reload and try again.";
     public virtual string ProjectGoneWithId => "No project exists with id {0}.";
     public virtual string AutonomyAlreadyActive => "A session is already active for this project. Stop it from the banner before starting another one.";
+    public virtual string AdminOnly => "Only an administrator can perform this action.";
+    public virtual string ProjectAccessDenied => "You do not have access to this project.";
+    public virtual string ReviewPermissionRequired =>
+        "Your project membership does not include review decisions. Ask an administrator to grant review access.";
+    public virtual string MemberAccountRequired => "Choose an account to share the project with.";
+    public virtual string MemberAccountMissing => "That account does not exist.";
+    public virtual string MemberSaved => "Project access saved.";
+    public virtual string MemberRemoved => "Project access revoked.";
+    public virtual string MemberMissing => "That account has no access to this project.";
 }
 
 /// <summary>

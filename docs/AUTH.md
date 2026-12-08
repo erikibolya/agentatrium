@@ -246,6 +246,12 @@ human-facing and follow the cookie gate. Worker tokens are stored only as hashes
 The `AddAccountsAndOwnership` migration adds `Accounts`, nullable `Projects.OwnerAccountId` and
 `TaskItems.OwnerAccountId`, their indexes and `ON DELETE SET NULL` foreign keys. It does not rewrite
 or drop existing project/task rows. Ownership is filled by the bootstrap run after the migration.
+
+The later `AddProjectMemberships` migration adds the unique `(ProjectId, AccountId)` membership
+relation, `CanReview` and the created/updated audit columns. The bootstrap/recovery run inserts a
+`CanReview=true` membership for the bootstrap admin for every existing project. See
+[`PROJECT_ACCESS.md`](PROJECT_ACCESS.md) for the role/membership model, the share/revoke runbook and
+the endpoint table.
 The migration is additive and sits in the normal chain: migrations added later on the integration
 branch (for example the worker-hardware and remediation-chat tables) apply after it against the same
 merged snapshot. The migration test applies `Initial`, inserts an old-shaped project and task,
@@ -291,7 +297,9 @@ The auth acceptance tests are in:
   unavailable.
 - `tests/AgentAtrium.Tests/Database/AccountMigrationTests.cs` — migration preserves old rows,
   bootstrap assigns them, and the EF model still matches the latest migration snapshot after the
-  auth, localization, worker-hardware and remediation-chat changes.
+  auth, localization, worker-hardware, remediation-chat and project-membership changes.
+- `tests/AgentAtrium.Tests/Web/ProjectAuthorizationTests.cs` — admin bypass, member-only project
+  reads, forged project/run ids, `CanReview` on review decisions, and administrator-only sharing.
 
 See `docs/TESTING.md` for the full inventory.
 

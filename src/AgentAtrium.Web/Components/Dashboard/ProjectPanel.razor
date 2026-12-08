@@ -41,14 +41,14 @@
             <div class="flex items-center justify-between gap-2">
                 <p id="project-panel-team-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.Team</p>
                 <div class="flex items-center gap-1.5">
-                    @if (OnBoost.HasDelegate)
+                    @if (CanManage && OnBoost.HasDelegate)
                     {
                         <button type="button"
                                 data-testid="boost-button-sidebar"
                                 class="rounded-lg border border-amber-300/30 bg-amber-300/10 px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/60"
                                 @onclick="BoostAsync">Boost</button>
                     }
-                    @if (OnHire.HasDelegate)
+                    @if (CanManage && OnHire.HasDelegate)
                     {
                         <button type="button"
                                 data-testid="hire-button-sidebar"
@@ -79,7 +79,7 @@
 
         <section data-testid="project-panel-supervisor" class="mt-7" aria-labelledby="project-panel-supervisor-heading">
             <p id="project-panel-supervisor-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.Supervisor</p>
-            <LoopPanel ProjectId="ProjectId" />
+            <LoopPanel ProjectId="ProjectId" CanManage="CanManage" />
         </section>
 
         <section data-testid="project-panel-opencode" class="mt-7" aria-labelledby="project-panel-opencode-heading">
@@ -180,6 +180,9 @@
     [Parameter] public EventCallback<Guid> OnSelectAgent { get; set; }
 
     /// <summary>Opens the Hire flow from the team heading; absent when the host has no roster.</summary>
+    /// <summary>Hire and boost are administrator actions; the callbacks stay available for tests.</summary>
+    [Parameter] public bool CanManage { get; set; } = true;
+
     [Parameter] public EventCallback OnHire { get; set; }
 
     /// <summary>Opens the short-lived externalist boost; absent when the host does not offer it.</summary>

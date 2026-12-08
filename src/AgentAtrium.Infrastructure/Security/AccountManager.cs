@@ -79,6 +79,22 @@ public sealed class AccountManager
         return await db.Accounts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == accountId, cancellationToken);
     }
 
+    /// <summary>
+    /// The explicit bootstrap administrator, if one exists. Startup backfill uses it after the
+    /// one-time bootstrap configuration has been removed, so an existing installation still gets
+    /// a membership row for every pre-auth project.
+    /// </summary>
+    public async Task<Account?> FindBootstrapAdminAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+        return await db.Accounts
+            .AsNoTracking()
+            .Where(row => row.IsBootstrapAdmin && row.Role == AccountRole.Admin)
+            .OrderBy(row => row.CreatedAt)
+            .ThenBy(row => row.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
     public async Task<Account?> FindByEmailAsync(string? email, CancellationToken cancellationToken = default)
     {
         if (!AccountValidation.TryNormalizeEmail(email, out var normalized, out _))
@@ -346,7 +362,7 @@ public sealed class AccountManager
 
         if (isBootstrapAdmin)
         {
-            await AssignUnownedWorkAsync(db, account.Id, cancellationToken);
+            await AssignUnownedWorkAsync(db, account.Id, _time.GetUtcNow(), cancellationToken);
         }
 
         return RegistrationResult.Success(account);
@@ -371,6 +387,7 @@ public sealed class AccountManager
     private static async Task AssignUnownedWorkAsync(
         AtriumDbContext db,
         Guid adminId,
+        DateTimeOffset now,
         CancellationToken cancellationToken)
     {
         // Existing pre-auth projects and tasks are preserved; only a null owner is filled in.
@@ -384,6 +401,10 @@ public sealed class AccountManager
             .ExecuteUpdateAsync(
                 setters => setters.SetProperty(x => x.OwnerAccountId, adminId),
                 cancellationToken);
+
+        // Admin authorization bypasses membership, but the bootstrap admin still gets an explicit
+        // row for every existing project so the installation's sharing history is complete.
+        await ProjectMembershipBackfill.EnsureAdminMembershipsAsync(db, adminId, now, cancellationToken);
     }
 
     private static bool IsUniqueViolation(DbUpdateException exception) =>

@@ -1460,20 +1460,27 @@ only the cookie.
 | Unknown email and wrong password return the same status | `AccountManagerTests.Authenticate_ReturnsTheSameStatusForAnUnknownEmailAndAWrongPassword` | ✅ |
 | Password change replaces the old password and rotates the stamp | `AccountManagerTests.ChangePassword_RotatesTheStampAndReplacesTheOldPassword` | ✅ |
 | Sign-out-everywhere rotates the stamp | `AccountManagerTests.RotateSecurityStamp_InvalidatesEveryExistingCookieStamp` | ✅ |
-| First boot creates one Admin and assigns existing project/task ownership | `AdminBootstrapTests.Bootstrap_CreatesExactlyOneAdminAndAssignsExistingProjectAndTask` | ✅ |
+| First boot creates one Admin, assigns existing project/task ownership and shares every existing project with the admin | `AdminBootstrapTests.Bootstrap_CreatesExactlyOneAdminAndAssignsExistingProjectAndTask` | ✅ |
 | Bootstrap cannot create a second Admin; open registration stays `User` | `AdminBootstrapTests.Bootstrap_CannotCreateASecondAdminAndOpenRegistrationStaysAUser` | ✅ |
-| Recovery promotes/resets an existing account without creating another | `AdminBootstrapTests.Recovery_PromotesAnExistingAccountAndRotatesItsCredentialsWithoutCreatingAnother` | ✅ |
+| Recovery promotes/resets an existing account without creating another and backfills the admin memberships | `AdminBootstrapTests.Recovery_PromotesAnExistingAccountAndRotatesItsCredentialsWithoutCreatingAnother` | ✅ |
+| Admin bypasses membership and reads every project; a User reads only shared projects and cannot change the loop | `ProjectAuthorizationTests.Admin_ReadsEveryProject_WhileAMemberReadsOnlySharedOnes` | ✅ |
+| A forged project or run id is 404 for project reads, run reads, review decisions and service-level task writes; no task row is created | `ProjectAuthorizationTests.ForgedProjectAndRunIds_AreRejectedWithoutLeakingTheProject` | ✅ |
+| `CanReview` gates review decisions: a reader gets 403 and sees `CanDecide=false`, a reviewer and an admin reach the coordinator; a member can create a task | `ProjectAuthorizationTests.CanReview_GatesReviewDecisions_AndMembershipGatesTheTaskService` | ✅ |
+| The project directory and settings read return only shared projects; a member cannot update another project's settings | `ProjectAuthorizationTests.ProjectDirectoryAndSettings_HideAnotherProjectsData` | ✅ |
+| Membership sharing and revocation is administrator-only; the unique user/project row is updated, not duplicated, and revocation removes access | `ProjectAuthorizationTests.MembershipService_SharesAndRevokes_OnlyForAnAdministrator` | ✅ |
 | Disabled bootstrap leaves the account table empty | `AdminBootstrapTests.DisabledBootstrap_LeavesTheAccountTableEmpty` | ✅ |
 | Bootstrap fails startup instead of booting without an administrator when the database is unreachable | `AdminBootstrapTests.Bootstrap_StopsStartupWhenTheDatabaseIsUnavailable` | ✅ |
 | Account migration preserves old project/task rows and bootstrap assigns ownership | `AccountMigrationTests.AccountMigration_PreservesExistingProjectsAndTasksAndBootstrapAssignsOwnership` | ✅ |
-| The EF model still matches the latest merged migration snapshot, including the auth, localization, worker-hardware and remediation-chat changes, so the combined migration chain cannot drift | `AccountMigrationTests.Model_MatchesTheLatestMigrationSnapshot` | ✅ |
+| The EF model still matches the latest merged migration snapshot, including the auth, localization, worker-hardware, remediation-chat and project-membership changes, so the combined migration chain cannot drift | `AccountMigrationTests.Model_MatchesTheLatestMigrationSnapshot` | ✅ |
+| The project-membership migration creates the unique user/project key and audit columns | `AccountMigrationTests.Model_MatchesTheLatestMigrationSnapshot` | ✅ |
 | Machine maintenance surface returns 401 without its deployment key | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` and `MaintenanceApiTests` | ✅ |
 | The MCP machine surface returns its own 401 instead of a login redirect and accepts its bearer token without the app cookie | `AuthWebTests.McpMachineSurface_Returns401InsteadOfALoginRedirect_AndAcceptsItsOwnToken` | ✅ |
 | An MCP path that overlaps an app or framework route is rejected at startup | `AtriumMcpAuthTests.McpPathOverAnAppRoute_IsRejectedAtStartup` | ✅ |
 | Every real page route derived from the `@page` directives, including `/office-preview` and the board root, is reserved and rejected as the MCP path | `AtriumMcpAuthTests.McpPathOverEveryRealPageRoute_IsRejectedAtStartup` | ✅ |
 
 See `docs/AUTH.md` for the password policy, cookie settings, bootstrap/recovery runbook and the
-anonymous allowlist.
+anonymous allowlist, and `docs/PROJECT_ACCESS.md` for the Admin/User roles, project membership,
+`CanReview`, and the share/revoke runbook.
 
 ## 8. Localization and generated assets
 

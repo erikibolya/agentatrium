@@ -47,6 +47,14 @@ public sealed class AdminBootstrapTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(account.Id, task.OwnerAccountId);
         Assert.Equal("Existing project", project.Name);
         Assert.Equal("Existing task", task.Title);
+
+        // Existing projects are shared with the bootstrap admin explicitly, so a later demotion
+        // or an audit of sharing still sees the original access.
+        var membership = await db.ProjectMemberships.AsNoTracking().SingleAsync();
+        Assert.Equal(account.Id, membership.AccountId);
+        Assert.Equal(projectId, membership.ProjectId);
+        Assert.True(membership.CanReview);
+        Assert.Equal(account.Id, membership.CreatedByAccountId);
     }
 
     [Fact]
@@ -129,6 +137,51 @@ public sealed class AdminBootstrapTests(PostgresFixture fixture) : DatabaseTestB
         Assert.All(
             await db.TaskItems.AsNoTracking().ToListAsync(),
             task => Assert.Equal(stored.Id, task.OwnerAccountId));
+        Assert.All(
+            await db.ProjectMemberships.AsNoTracking().ToListAsync(),
+            membership =>
+            {
+                Assert.Equal(stored.Id, membership.AccountId);
+                Assert.True(membership.CanReview);
+            });
+    }
+
+    [Fact]
+    public async Task DisabledBootstrap_StillSharesAProjectAddedAfterTheFirstStartWithTheBootstrapAdmin()
+    {
+        await SeedWorkAsync();
+        await CreateBootstrap(Security(new AtriumBootstrapOptions
+        {
+            Enabled = true,
+            Email = "admin@example.com",
+            DisplayName = "First Admin",
+            Password = AdminPassword
+        })).EnsureAsync();
+
+        Guid lateProjectId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var lateProject = new Project
+            {
+                Name = "Late project",
+                RepoPath = "/tmp/late-project",
+                DefaultBranch = "dev",
+                CreatedAt = DateTimeOffset.UtcNow
+            };
+            db.Projects.Add(lateProject);
+            await db.SaveChangesAsync();
+            lateProjectId = lateProject.Id;
+        }
+
+        // After the one-time configuration is removed, the explicit bootstrap admin still gets a
+        // membership for a project that predates the membership rows.
+        var outcome = await CreateBootstrap(Security(new AtriumBootstrapOptions())).EnsureAsync();
+        Assert.Equal(AdminBootstrapOutcome.Disabled, outcome);
+
+        await using var check = Database.CreateDbContext();
+        var admin = await check.Accounts.AsNoTracking().SingleAsync(row => row.IsBootstrapAdmin);
+        Assert.True(await check.ProjectMemberships.AnyAsync(row =>
+            row.ProjectId == lateProjectId && row.AccountId == admin.Id && row.CanReview));
     }
 
     [Fact]

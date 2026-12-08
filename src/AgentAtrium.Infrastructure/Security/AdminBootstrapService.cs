@@ -57,6 +57,26 @@ public sealed class AdminBootstrapService(
         var plan = BuildPlan();
         if (plan is null)
         {
+            // The one-time bootstrap configuration is normally removed after the first start.
+            // The explicit bootstrap admin still keeps its membership rows for pre-auth projects,
+            // because an installation that predates project membership must remain usable. A
+            // database outage here is not a hard startup requirement: the normal bootstrap is
+            // disabled, so log it and let the app report the read failure like any other page.
+            try
+            {
+                var bootstrapAdmin = await accounts.FindBootstrapAdminAsync(cancellationToken);
+                if (bootstrapAdmin is not null)
+                {
+                    await AssignUnownedWorkAsync(bootstrapAdmin.Id, cancellationToken);
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(
+                    exception,
+                    "Could not backfill project memberships for the bootstrap admin while the bootstrap is disabled.");
+            }
+
             return AdminBootstrapOutcome.Disabled;
         }
 
@@ -188,13 +208,19 @@ public sealed class AdminBootstrapService(
             .ExecuteUpdateAsync(
                 setters => setters.SetProperty(x => x.OwnerAccountId, adminId),
                 cancellationToken);
+        var memberships = await ProjectMembershipBackfill.EnsureAdminMembershipsAsync(
+            db,
+            adminId,
+            DateTimeOffset.UtcNow,
+            cancellationToken);
 
-        if (projects > 0 || tasks > 0)
+        if (projects > 0 || tasks > 0 || memberships > 0)
         {
             logger.LogInformation(
-                "Assigned {ProjectCount} existing projects and {TaskCount} existing tasks to the bootstrap admin.",
+                "Assigned {ProjectCount} existing projects and {TaskCount} existing tasks to the bootstrap admin and added {MembershipCount} project memberships.",
                 projects,
-                tasks);
+                tasks,
+                memberships);
         }
     }
 

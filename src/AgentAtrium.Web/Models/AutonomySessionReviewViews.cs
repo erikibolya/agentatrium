@@ -123,13 +123,16 @@ public sealed record AutonomyFeatureView(
     AutonomyFeatureRisk Risk,
     AutonomyDecisionKind? RecommendedDecision,
     string RecommendationReason,
-    IReadOnlyList<ReviewScreenshot> Screenshots)
+    IReadOnlyList<ReviewScreenshot> Screenshots,
+    bool CanReview = true)
 {
     /// <summary>
     /// The exact eligibility rule for the page's controls: the task is in Review, this is the
-    /// latest succeeded run, the reviewer approved it and no decision is persisted yet.
+    /// latest succeeded run, the reviewer approved it, the member has review permission and no
+    /// decision is persisted yet.
     /// </summary>
     public bool CanDecide =>
+        CanReview &&
         IsLatestRun &&
         TaskStatus == WorkItemStatus.Review &&
         RunStatus is AgentAtrium.Core.Domain.RunStatus.Succeeded &&

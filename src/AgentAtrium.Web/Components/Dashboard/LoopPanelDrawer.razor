@@ -52,6 +52,7 @@
 
                 <LoopPanel @ref="_panel"
                            ProjectId="ProjectId"
+                           CanManage="CanManage"
                            TestId="loop-panel-narrow"
                            IdPrefix="narrow-"
                            ActionPrefix="narrow-" />
@@ -62,6 +63,9 @@
 
 @code {
     [Parameter] public Guid? ProjectId { get; set; }
+
+    /// <summary>False for a regular member: loop status stays readable, actions are hidden.</summary>
+    [Parameter] public bool CanManage { get; set; } = true;
 
     private bool _open;
     private LoopPanel? _panel;

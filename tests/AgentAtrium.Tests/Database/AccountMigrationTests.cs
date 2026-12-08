@@ -54,6 +54,15 @@ public sealed class AccountMigrationTests(PostgresFixture fixture) : DatabaseTes
         Assert.True(await SchemaCatalog.TableExistsAsync(temp.ConnectionString, "Accounts"));
         Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "Projects", "OwnerAccountId"));
         Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "TaskItems", "OwnerAccountId"));
+        Assert.True(await SchemaCatalog.TableExistsAsync(temp.ConnectionString, "ProjectMemberships"));
+        Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "ProjectMemberships", "CanReview"));
+        Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "ProjectMemberships", "CreatedAt"));
+        Assert.True(await SchemaCatalog.ColumnExistsAsync(temp.ConnectionString, "ProjectMemberships", "UpdatedAt"));
+        var membershipIndexes = await SchemaCatalog.IndexesAsync(temp.ConnectionString, "ProjectMemberships");
+        Assert.Contains(
+            membershipIndexes,
+            index => index.Key == "ux_project_memberships_project_account" &&
+                     index.Value.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase));
 
         var security = new AtriumSecurityOptions
         {
@@ -88,6 +97,11 @@ public sealed class AccountMigrationTests(PostgresFixture fixture) : DatabaseTes
             Assert.Equal(account.Id, task.OwnerAccountId);
             Assert.Equal("Existing project", project.Name);
             Assert.Equal("Existing task", task.Title);
+
+            var membership = await db.ProjectMemberships.AsNoTracking().SingleAsync();
+            Assert.Equal(account.Id, membership.AccountId);
+            Assert.Equal(project.Id, membership.ProjectId);
+            Assert.True(membership.CanReview);
         }
     }
 

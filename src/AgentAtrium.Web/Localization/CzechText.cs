@@ -1072,6 +1072,21 @@ public sealed class CzechSettingsText : SettingsText
     public override string AgentDeskNegative => "Index stolu nesmí být záporný.";
     public override string AgentDeskTaken => "Stůl {0} už obsadil jiný agent.";
     public override string ChangeSavedNoRead => "Změna byla uložena, ale projekt se nepodařilo znovu načíst.";
+    public override string People => "Lidé s přístupem";
+    public override string PeopleSubtitle => "Sdílejte projekt a určete, kdo může rozhodovat o revizích";
+    public override string PeopleHint => "Administrátor vidí každý projekt. Uživatel vidí jen projekty zde sdílené. Přístup k revizím umožňuje členovi schválit nebo odmítnout recenzentem schválenou práci.";
+    public override string PeopleEmpty => "K tomuto projektu zatím nemá nikdo další přístup.";
+    public override string AddMember => "Sdílet projekt";
+    public override string MemberAccount => "Účet";
+    public override string MemberCanReview => "Může rozhodovat o revizích";
+    public override string MemberSave => "Uložit přístup";
+    public override string MemberRemove => "Odvolat přístup";
+    public override string MemberRemoveAria => "Odvolat přístup pro {0}";
+    public override string AdminBypass => "Administrátor (všechny projekty)";
+    public override string MemberReviewYes => "Rozhodování o revizích povoleno";
+    public override string MemberReviewNo => "Jen čtení a zadávání";
+    public override string AdminOnlyPage => "Tato stránka je dostupná pouze administrátorům.";
+    public override string ProjectAccessDenied => "K tomuto projektu nemáte přístup.";
 }
 
 public sealed class CzechProjectsText : ProjectsText
@@ -1488,4 +1503,13 @@ public sealed class CzechMessagesText : MessagesText
     public override string TaskRetryChanged => "Úkol se změnil během opakování; načtěte znovu a zkuste to.";
     public override string ProjectGoneWithId => "Neexistuje žádný projekt s id {0}.";
     public override string AutonomyAlreadyActive => "Pro tento projekt už běží relace. Než spustíte další, zastavte ji v banneru.";
+    public override string AdminOnly => "Tuto akci může provést pouze administrátor.";
+    public override string ProjectAccessDenied => "K tomuto projektu nemáte přístup.";
+    public override string ReviewPermissionRequired =>
+        "Vaše členství v projektu nezahrnuje rozhodování o revizích. Požádejte administrátora o přístup k revizím.";
+    public override string MemberAccountRequired => "Vyberte účet, se kterým chcete projekt sdílet.";
+    public override string MemberAccountMissing => "Takový účet neexistuje.";
+    public override string MemberSaved => "Přístup k projektu uložen.";
+    public override string MemberRemoved => "Přístup k projektu odvolán.";
+    public override string MemberMissing => "Tento účet nemá k projektu přístup.";
 }

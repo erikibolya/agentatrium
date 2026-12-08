@@ -2,6 +2,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Localization;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgentAtrium.Web.Services;
@@ -15,7 +16,8 @@ public sealed class TemporaryBoostService(
     IDbContextFactory<AtriumDbContext> factory,
     SupervisorSignal signal,
     SupervisorEvents events,
-    TimeProvider time)
+    TimeProvider time,
+    IProjectAccess? access = null)
 {
     public const int MaxAgents = 8;
     public const int MinMinutes = 5;
@@ -28,6 +30,11 @@ public sealed class TemporaryBoostService(
         int durationMinutes,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.HireAgent, cancellationToken))
+        {
+            return TemporaryBoostResult.Failed(UiText.Messages.AdminOnly);
+        }
+
         if (count is < 1 or > MaxAgents)
         {
             return TemporaryBoostResult.Failed($"A boost can add 1 to {MaxAgents} externalists.");

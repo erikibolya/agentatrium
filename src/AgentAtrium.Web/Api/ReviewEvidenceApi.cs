@@ -1,5 +1,6 @@
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgentAtrium.Web.Api;
@@ -30,10 +31,19 @@ public static class ReviewEvidenceApi
 
         group.MapGet("/", async (
             Guid runId,
+            HttpContext context,
             IDbContextFactory<AtriumDbContext> factory,
             IReviewEvidenceStore evidence,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeRunAsync(
+                    runId,
+                    ProjectCapability.Read,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             if (!await RunExistsAsync(factory, runId, cancellationToken))
             {
                 return Results.NotFound();
@@ -54,10 +64,19 @@ public static class ReviewEvidenceApi
         group.MapGet("/{fileName}", async (
             Guid runId,
             string fileName,
+            HttpContext context,
             IDbContextFactory<AtriumDbContext> factory,
             IReviewEvidenceStore evidence,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeRunAsync(
+                    runId,
+                    ProjectCapability.Read,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             if (!await RunExistsAsync(factory, runId, cancellationToken))
             {
                 return Results.NotFound();

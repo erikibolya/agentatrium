@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Autonomy;
+using AgentAtrium.Web.Services;
 
 namespace AgentAtrium.Web.Api;
 
@@ -36,9 +37,18 @@ public static class AutonomyReportApi
 
         group.MapGet("/", async (
             Guid sessionId,
+            HttpContext context,
             IAutonomyReportService reports,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeAutonomySessionAsync(
+                    sessionId,
+                    ProjectCapability.Read,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             var result = await reports.GetAsync(sessionId, cancellationToken);
             return result.Succeeded
                 ? Results.Ok(AutonomyReportResponse.From(result.Report!))
@@ -47,9 +57,18 @@ public static class AutonomyReportApi
 
         group.MapPost("/regenerate", async (
             Guid sessionId,
+            HttpContext context,
             IAutonomyReportService reports,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeAutonomySessionAsync(
+                    sessionId,
+                    ProjectCapability.ManageLoop,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             var result = await reports.RegenerateAsync(sessionId, cancellationToken);
             return result.Succeeded
                 ? Results.Ok(AutonomyReportResponse.From(result.Report!))

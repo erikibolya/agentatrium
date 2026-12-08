@@ -4,6 +4,7 @@ using AgentAtrium.Core.Reviews;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Localization;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -20,6 +21,9 @@ public enum AutonomyReviewError
     NotEligible,
     Conflict,
     MergeFailed,
+
+    /// <summary>The member has no review permission for the project.</summary>
+    Forbidden,
     Unexpected
 }
 
@@ -73,7 +77,8 @@ public sealed class AutonomySessionReviewService(
     IReviewEvidenceStore evidence,
     IRunEventSink events,
     TimeProvider time,
-    ILogger<AutonomySessionReviewService> logger) : IAutonomySessionReviewService
+    ILogger<AutonomySessionReviewService> logger,
+    IProjectAccess? access = null) : IAutonomySessionReviewService
 {
     public const string RejectedEventType = "autonomy.review.rejected";
     private const int NoteCapBytes = 4 * 1024;
@@ -83,6 +88,24 @@ public sealed class AutonomySessionReviewService(
         Guid sessionId,
         CancellationToken cancellationToken = default)
     {
+        if (access is not null)
+        {
+            var read = await access.CheckAutonomySessionAsync(
+                sessionId,
+                ProjectCapability.Read,
+                cancellationToken);
+            if (!read.Allowed)
+            {
+                return null;
+            }
+        }
+
+        var canReview = access is null ||
+            (await access.CheckAutonomySessionAsync(
+                sessionId,
+                ProjectCapability.ReviewDecision,
+                cancellationToken)).Allowed;
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         var session = await db.AutonomySessions
@@ -154,7 +177,8 @@ public sealed class AutonomySessionReviewService(
                 risk,
                 recommendation.Decision,
                 recommendation.Reason,
-                screenshots));
+                screenshots,
+                canReview));
         }
 
         return new AutonomySessionReviewView(
@@ -199,6 +223,24 @@ public sealed class AutonomySessionReviewService(
             return AutonomyReviewOutcome.Failed(
                 AutonomyReviewError.Validation,
                 "decision must be approve, reject or request-changes.");
+        }
+
+        if (access is not null)
+        {
+            var check = await access.CheckAutonomySessionAsync(
+                sessionId,
+                ProjectCapability.ReviewDecision,
+                cancellationToken);
+            if (!check.Allowed)
+            {
+                return check.Error is ProjectAccessError.NotMember or ProjectAccessError.ProjectNotFound
+                    ? AutonomyReviewOutcome.Failed(
+                        AutonomyReviewError.SessionNotFound,
+                        $"No autonomy session exists with id {sessionId}.")
+                    : AutonomyReviewOutcome.Failed(
+                        AutonomyReviewError.Forbidden,
+                        UiText.Messages.ReviewPermissionRequired);
+            }
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);

@@ -90,7 +90,8 @@ public sealed record RunDetail(
     Guid TaskId = default,
     Guid AgentId = default,
     Guid ProjectId = default,
-    Guid? AutonomySessionId = null)
+    Guid? AutonomySessionId = null,
+    bool CanReview = true)
 {
     /// <summary>
     /// A human may decide only while the task is still in Review, the run is Succeeded, the
@@ -99,6 +100,7 @@ public sealed record RunDetail(
     /// autonomy feature is decided on its session review page, never on the run page.
     /// </summary>
     public bool CanDecide =>
+        CanReview &&
         IsLatestRun &&
         AutonomySessionId is null &&
         Review is { Verdict: ReviewVerdict.Approve } &&

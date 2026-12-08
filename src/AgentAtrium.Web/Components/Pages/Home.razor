@@ -29,9 +29,9 @@ else if (_snapshot is null)
 {
     <div class="flex min-h-screen items-center justify-center bg-[#0b1120] px-6">
         <div class="max-w-md rounded-2xl border border-[#334155] bg-[#111827] p-6 text-center">
-            <p class="font-mono text-[11px] uppercase tracking-[0.24em] @(EmptyIsError ? "text-amber-300" : "text-[#38bdf8]")">@(EmptyIsError ? UiText.Board.ReadFailed : UiText.Board.EmptyAtrium)</p>
-            <h1 class="mt-3 text-[22px] font-semibold text-white">@(EmptyIsError ? UiText.Board.BoardCouldNotBeRead : UiText.Board.NoProject)</h1>
-            <p class="mt-2 text-[14px] leading-6 text-[#94a3b8]">@EmptyMessage</p>
+            <p class="font-mono text-[11px] uppercase tracking-[0.24em] @(EmptyIsError || _projectAccessDenied ? "text-amber-300" : "text-[#38bdf8]")">@(EmptyIsError ? UiText.Board.ReadFailed : _projectAccessDenied ? UiText.Messages.ProjectAccessDenied : UiText.Board.EmptyAtrium)</p>
+            <h1 class="mt-3 text-[22px] font-semibold text-white">@(EmptyIsError ? UiText.Board.BoardCouldNotBeRead : _projectAccessDenied ? UiText.Messages.ProjectAccessDenied : UiText.Board.NoProject)</h1>
+            <p class="mt-2 text-[14px] leading-6 text-[#94a3b8]">@(_projectAccessDenied ? UiText.Settings.ProjectAccessDenied : EmptyMessage)</p>
             <p class="mt-2 text-[13px] leading-5 text-[#94a3b8]">@UiText.Board.ReadOnlyHint @RefreshHint</p>
             <p class="mt-4 inline-flex items-center gap-2 rounded-full border px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.16em] @LiveTone"
                data-testid="live-indicator"
@@ -52,11 +52,14 @@ else
                    OnBoard="ShowBoardAsync"
                    OnOffice="ShowOfficeAsync">
             <Actions>
-                <button type="button"
-                        data-testid="boost-button-header"
-                        class="rounded-xl border border-amber-300/35 bg-amber-300/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/70"
-                        @onclick="OpenBoostAsync">Boost</button>
-                <AutonomyDevelopmentDialog Projects="Snapshot.Projects" ProjectId="Snapshot.ProjectId" />
+                @if (CanManage)
+                {
+                    <button type="button"
+                            data-testid="boost-button-header"
+                            class="rounded-xl border border-amber-300/35 bg-amber-300/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-amber-200 transition hover:border-amber-300/70"
+                            @onclick="OpenBoostAsync">Boost</button>
+                    <AutonomyDevelopmentDialog Projects="Snapshot.Projects" ProjectId="Snapshot.ProjectId" />
+                }
             </Actions>
         </AppHeader>
 
@@ -75,7 +78,7 @@ else
 
         @* The banner reads the persisted autonomy session through AutonomySessionService. It renders
            nothing when the project has no session, so the board never invents one. *@
-        <AutonomySessionBanner ProjectId="Snapshot.ProjectId" RefreshToken="_autonomyRefreshToken" />
+        <AutonomySessionBanner ProjectId="Snapshot.ProjectId" CanManage="CanManage" RefreshToken="_autonomyRefreshToken" />
 
         <div class="flex flex-1 overflow-hidden">
             @if (_view != "desk")
@@ -83,6 +86,7 @@ else
                 <ProjectPanel Snapshot="Snapshot"
                               ProjectId="Snapshot.ProjectId"
                               SelectedAgentId="_selectedAgentId"
+                              CanManage="CanManage"
                               OnSelectAgent="SelectAgentFromPanel"
                               OnHire="OpenHireAsync"
                               OnBoost="OpenBoostAsync"
@@ -478,7 +482,7 @@ else
 
         @* Below lg the project sidebar (and its loop panel) is hidden. This drawer is the
            narrow-screen doorway to the same LoopPanel and therefore the same durable state. *@
-        <LoopPanelDrawer ProjectId="Snapshot.ProjectId" />
+        <LoopPanelDrawer ProjectId="Snapshot.ProjectId" CanManage="CanManage" />
 
         @if (_showNewTask)
         {
@@ -671,6 +675,7 @@ else
     [Parameter] public TimeSpan RefreshInterval { get; set; } = TimeSpan.FromSeconds(3);
 
     private DashboardSnapshot? _snapshot;
+    private bool _projectAccessDenied;
     private bool _loading = true;
     private string _view = "board";
     private string _boardTab = "queued";
@@ -737,6 +742,9 @@ else
     private bool _disposed;
 
     private DashboardSnapshot Snapshot => _snapshot!;
+
+    /// <summary>Only an administrator may hire, boost or change the loop from the board.</summary>
+    private bool CanManage => _snapshot?.CanManage == true;
 
     private string PageTitleText => _view switch
     {
@@ -945,11 +953,25 @@ else
             if (snapshot is null)
             {
                 // A reachable database without a project is an empty board, not a stale or
-                // invented one. Drop the old board and its selection.
+                // invented one. An explicit project that the account may not read is a denial,
+                // never an existence confirmation.
+                _projectAccessDenied = false;
+                if (ProjectId is { } requested &&
+                    Services.GetService<IProjectAccess>() is { } access)
+                {
+                    var decision = await access.CheckAsync(
+                        requested,
+                        ProjectCapability.Read,
+                        cancellationToken);
+                    _projectAccessDenied = !decision.Allowed &&
+                        decision.Error is not ProjectAccessError.ProjectNotFound;
+                }
+
                 ClearBoard();
             }
             else
             {
+                _projectAccessDenied = false;
                 await ApplySnapshotAsync(snapshot, cancellationToken);
                 _lastGoodAt = DateTimeOffset.Now;
             }
@@ -1084,7 +1106,9 @@ else
             return;
         }
 
-        var viewer = Services.GetService<IFailureViewerAccess>()?.Viewer ?? FailureViewer.LocalAdmin;
+        var viewer = Services.GetService<IFailureViewerAccess>() is { } viewerAccess
+            ? await viewerAccess.GetViewerAsync(cancellationToken)
+            : FailureViewer.LocalAdmin;
 
         try
         {

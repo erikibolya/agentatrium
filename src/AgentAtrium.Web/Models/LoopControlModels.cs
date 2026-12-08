@@ -26,7 +26,10 @@ public enum LoopControlError
     None,
     ProjectNotFound,
     InvalidState,
-    Conflict
+    Conflict,
+
+    /// <summary>The caller can read the project but is not an administrator for this loop action.</summary>
+    Forbidden
 }
 
 /// <summary>The durable loop row together with the runtime evidence the board shows.</summary>

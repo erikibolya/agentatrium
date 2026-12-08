@@ -193,9 +193,18 @@ public static class AutonomySessionReviewApi
 
         sessions.MapGet("/{sessionId:guid}", async (
             Guid sessionId,
+            HttpContext context,
             IAutonomySessionReviewService reviews,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeAutonomySessionAsync(
+                    sessionId,
+                    ProjectCapability.Read,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             var view = await reviews.GetAsync(sessionId, cancellationToken);
             return view is null
                 ? Results.NotFound(new AutonomyReviewErrorResponse(
@@ -208,9 +217,18 @@ public static class AutonomySessionReviewApi
             Guid sessionId,
             Guid taskId,
             AutonomyReviewDecisionRequest request,
+            HttpContext context,
             IAutonomySessionReviewService reviews,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeAutonomySessionAsync(
+                    sessionId,
+                    ProjectCapability.ReviewDecision,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             if (!TryParseDecision(request.Decision, out var decision))
             {
                 return Results.BadRequest(new AutonomyReviewErrorResponse(
@@ -295,6 +313,11 @@ public static class AutonomySessionReviewApi
             new AutonomyReviewErrorResponse(
                 "conflict",
                 outcome.Message ?? "Another decision already won.")),
+        AutonomyReviewError.Forbidden => Results.Json(
+            new AutonomyReviewErrorResponse(
+                "forbidden",
+                outcome.Message ?? "Your project membership does not include review decisions."),
+            statusCode: StatusCodes.Status403Forbidden),
         AutonomyReviewError.MergeFailed => Results.Conflict(
             new AutonomyReviewErrorResponse(
                 "merge_failed",

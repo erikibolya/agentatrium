@@ -60,7 +60,7 @@ public sealed class UiPolishContractTests
 
         Assert.Contains("<ProjectPanel Snapshot=\"Snapshot\"", home);
         Assert.Contains("hidden h-full w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]/70 lg:flex", panelFile);
-        Assert.Contains("<LoopPanelDrawer ProjectId=\"Snapshot.ProjectId\" />", home);
+        Assert.Contains("<LoopPanelDrawer ProjectId=\"Snapshot.ProjectId\" CanManage=\"CanManage\" />", home);
 
         Assert.Contains("lg:hidden", drawer);
         Assert.Contains("data-testid=\"loop-drawer-toggle\"", drawer);

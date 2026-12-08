@@ -43,6 +43,9 @@ public sealed class Account
     public DateTimeOffset? LastLoginAt { get; set; }
 
     public DateTimeOffset? PasswordChangedAt { get; set; }
+
+    /// <summary>Projects this account may access as a regular user. Administrators bypass this list.</summary>
+    public List<ProjectMembership> ProjectMemberships { get; set; } = [];
 }
 
 /// <summary>The two account roles in the authentication foundation. Project permissions follow later.</summary>
