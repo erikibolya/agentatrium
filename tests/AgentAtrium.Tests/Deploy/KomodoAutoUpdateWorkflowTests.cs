@@ -1,44 +1,37 @@
-using System.Diagnostics;
-
 namespace AgentAtrium.Tests.Deploy;
 
 /// <summary>
-/// The Komodo trigger is a deployment contract: the drain runs before the image push, the trigger
-/// runs after it, the hook must be signed, and neither an unconfigured secret nor a Komodo outage
-/// may turn a green publish red. These tests keep the workflow, the script and the runbook aligned.
+/// The manual Komodo trigger is a legacy, gated path. CI publishes only; the Holly gate is the
+/// deployer. These tests keep the workflow from reintroducing an ungated webhook and keep the
+/// manual script's signing and drain contract aligned with its runbook.
 /// </summary>
 public sealed class KomodoAutoUpdateWorkflowTests
 {
     [Fact]
-    public void CiWorkflow_TriggersKomodoAfterTheImagePushOnDevOnly()
+    public void CiWorkflow_DoesNotTriggerKomodoOutsideTheHollyGate()
     {
-        var workflow = ReadRepoFile(".github/workflows/ci.yml");
+        var workflow = DeployScriptHarness.ReadRepoFile(".github/workflows/ci.yml");
 
         var buildImage = workflow.IndexOf("name: Build image", StringComparison.Ordinal);
         var pushImage = workflow.IndexOf("name: Push image", StringComparison.Ordinal);
-        var trigger = workflow.IndexOf("name: Trigger Komodo auto-update", StringComparison.Ordinal);
 
         Assert.True(buildImage >= 0, "The publish job must build the image.");
         Assert.True(pushImage > buildImage, "The image must be pushed only after a successful build.");
-        Assert.True(trigger > pushImage, "The Komodo trigger must run after the image push.");
 
-        var triggerStep = workflow[trigger..];
-        Assert.Contains("if: github.ref == 'refs/heads/dev'", triggerStep);
-        Assert.Contains("continue-on-error: true", triggerStep);
-        Assert.Contains(
-            "KOMODO_AUTO_UPDATE_WEBHOOK_URL: ${{ secrets.KOMODO_AUTO_UPDATE_WEBHOOK_URL }}",
-            triggerStep);
-        Assert.Contains(
-            "KOMODO_AUTO_UPDATE_WEBHOOK_SECRET: ${{ secrets.KOMODO_AUTO_UPDATE_WEBHOOK_SECRET }}",
-            triggerStep);
-        Assert.Contains("run: bash deploy/komodo/trigger-auto-update.sh", triggerStep);
-        Assert.DoesNotContain("KOMODO_AUTO_UPDATE_WEBHOOK_URL: http", triggerStep);
+        // A webhook from CI would restart the app outside the drain. The Holly gate owns the
+        // deploy, and Global Auto Update is disabled.
+        Assert.DoesNotContain("name: Trigger Komodo auto-update", workflow);
+        Assert.DoesNotContain("KOMODO_AUTO_UPDATE_WEBHOOK_URL", workflow);
+        Assert.DoesNotContain("KOMODO_AUTO_UPDATE_WEBHOOK_SECRET", workflow);
+        Assert.DoesNotContain("KOMODO_WEBHOOK_BODY", workflow);
+        Assert.DoesNotContain("ATRIUM_MAINTENANCE_DRAINED", workflow);
+        Assert.Contains("deploy/komodo/holly-deploy-gate.md", workflow);
     }
 
     [Fact]
     public void CiWorkflow_RunsTheSigningSelfTestOnEveryPullRequest()
     {
-        var workflow = ReadRepoFile(".github/workflows/ci.yml");
+        var workflow = DeployScriptHarness.ReadRepoFile(".github/workflows/ci.yml");
 
         Assert.Contains(
             "run: bash deploy/komodo/trigger-auto-update.sh --self-test",
@@ -48,7 +41,7 @@ public sealed class KomodoAutoUpdateWorkflowTests
     [Fact]
     public void TriggerScript_IsSignedAndFailsClosedOnTheDrainGate()
     {
-        var script = ReadRepoFile("deploy/komodo/trigger-auto-update.sh");
+        var script = DeployScriptHarness.ReadRepoFile("deploy/komodo/trigger-auto-update.sh");
 
         Assert.Contains("X-Hub-Signature-256", script);
         Assert.Contains("openssl dgst -sha256 -hmac", script);
@@ -60,12 +53,16 @@ public sealed class KomodoAutoUpdateWorkflowTests
         Assert.Contains("2??)", script);
         Assert.Contains("exit 0", script);
         Assert.Contains("exit 1", script);
+        Assert.Contains("ATRIUM_MAINTENANCE_DRAINED", script);
+        Assert.Contains("atrium-maintenance.sh", script);
+        Assert.Contains("abort", script);
+        Assert.Contains("STILL PAUSED", script);
     }
 
     [Fact]
     public void SigningSelfTest_MatchesTheGithubWebhookHmac()
     {
-        var result = RunScript(["--self-test"]);
+        var result = DeployScriptHarness.RunScript("deploy/komodo/trigger-auto-update.sh", ["--self-test"]);
 
         Assert.True(
             result.ExitCode == 0,
@@ -76,12 +73,15 @@ public sealed class KomodoAutoUpdateWorkflowTests
     [Fact]
     public void TriggerScript_WithoutConfiguration_WarnsAndExitsZero()
     {
-        var result = RunScript([], new Dictionary<string, string>
-        {
-            ["KOMODO_AUTO_UPDATE_WEBHOOK_URL"] = string.Empty,
-            ["KOMODO_AUTO_UPDATE_WEBHOOK_SECRET"] = string.Empty,
-            ["KOMODO_AUTO_UPDATE_ENABLED"] = "true",
-        });
+        var result = DeployScriptHarness.RunScript(
+            "deploy/komodo/trigger-auto-update.sh",
+            [],
+            new Dictionary<string, string>
+            {
+                ["KOMODO_AUTO_UPDATE_WEBHOOK_URL"] = string.Empty,
+                ["KOMODO_AUTO_UPDATE_WEBHOOK_SECRET"] = string.Empty,
+                ["KOMODO_AUTO_UPDATE_ENABLED"] = "true",
+            });
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("::warning::", result.Stdout);
@@ -89,9 +89,9 @@ public sealed class KomodoAutoUpdateWorkflowTests
     }
 
     [Fact]
-    public void Runbook_DocumentsSetupRotationDisableAndTheScheduleFallback()
+    public void Runbook_DocumentsSetupRotationDisableAndTheSingleDeployerRule()
     {
-        var runbook = ReadRepoFile("deploy/komodo/auto-update.md");
+        var runbook = DeployScriptHarness.ReadRepoFile("deploy/komodo/auto-update.md");
 
         foreach (var token in new[]
                  {
@@ -102,105 +102,13 @@ public sealed class KomodoAutoUpdateWorkflowTests
                      "disable",
                      "15-minute",
                      "X-Hub-Signature-256",
+                     "holly-deploy-gate",
+                     "Global Auto Update",
+                     "one deployer",
+                     "auto_update = false",
                  })
         {
             Assert.Contains(token, runbook, StringComparison.OrdinalIgnoreCase);
         }
-    }
-
-    private static (int ExitCode, string Stdout, string Stderr) RunScript(
-        string[] arguments,
-        IReadOnlyDictionary<string, string>? environment = null)
-    {
-        var bash = FindBash();
-        Assert.True(bash is not null, "The Komodo trigger script needs bash (Git Bash on Windows).");
-
-        var start = new ProcessStartInfo(bash!)
-        {
-            WorkingDirectory = RepoRoot(),
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        start.ArgumentList.Add("deploy/komodo/trigger-auto-update.sh");
-        foreach (var argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
-
-        if (environment is not null)
-        {
-            foreach (var (key, value) in environment)
-            {
-                start.Environment[key] = value;
-            }
-        }
-
-        using var process = Process.Start(start);
-        Assert.NotNull(process);
-        var stdout = process!.StandardOutput.ReadToEnd();
-        var stderr = process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        return (process.ExitCode, stdout, stderr);
-    }
-
-    private static string? FindBash()
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            return "bash";
-        }
-
-        // Use the Git Bash on PATH, not C:\Windows\System32\bash.exe (WSL) or the
-        // WindowsApps alias, which would run the script in a different environment.
-        foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
-                 .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (!directory.Contains("Git", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var candidate = Path.Combine(directory, "bash.exe");
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        foreach (var candidate in new[]
-                 {
-                     @"C:\Program Files\Git\bin\bash.exe",
-                     @"C:\Program Files\Git\usr\bin\bash.exe",
-                     @"C:\Program Files (x86)\Git\bin\bash.exe",
-                 })
-        {
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        return null;
-    }
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null &&
-               !File.Exists(Path.Combine(directory.FullName, "AgentAtrium.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        Assert.NotNull(directory);
-        return directory!.FullName;
-    }
-
-    private static string ReadRepoFile(string relativePath)
-    {
-        var path = Path.Combine(RepoRoot(), relativePath.Replace('/', Path.DirectorySeparatorChar));
-        Assert.True(File.Exists(path), $"Expected repository file {relativePath} at {path}.");
-        return File.ReadAllText(path);
     }
 }

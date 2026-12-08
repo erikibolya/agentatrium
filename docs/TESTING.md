@@ -1177,24 +1177,43 @@ The integration tests start their own `postgres:17` container through Testcontai
 5. `npm ci` + `npm run build` in `web/`
 6. `npm test` in `web/` (Node's test runner on the shared canvas geometry)
 7. asset existence check
-8. `bash deploy/komodo/trigger-auto-update.sh --self-test` (checks the Komodo webhook HMAC
-   against a known vector before any dev merge can use it)
+8. `bash deploy/komodo/trigger-auto-update.sh --self-test` (checks the manual Komodo webhook HMAC
+   against a known vector)
 9. `bash deploy/komodo/atrium-maintenance.sh --self-test` (checks the drain status parsing the
    deploy gate depends on)
+10. `bash deploy/komodo/holly-deploy-gate.sh --self-test` (checks the GHCR/image parser, the
+    immutable digest reference the deploy command pulls, state file round-trip, the unwritable
+    state-directory refusal, the single-deployer verdict parsing and the single-run lock)
+11. `bash deploy/komodo/komodo-schedule.sh --self-test` (checks the Komodo `UpdateProcedure`
+    request bodies, the `schedule_enabled` response parser and the procedure-id guard used by the
+    single-deployer rule)
 
-A green push to `dev`, `main` or a `v*` tag then runs `publish-image`. The app-wide drain runs
-**before** the image build and push: a denied or timed-out drain fails the job, no new image is
-published, and the scheduled Komodo Global Auto Update has nothing new to pull. Only after a
-`Ready` drain does CI build and push the image and (for `dev`) send the signed webhook; the trigger
-then waits for the new process to report `Resumed`. An unset `ATRIUM_MAINTENANCE_URL` fails closed,
-including the pre-drained CI path. If the webhook is lost after the publish, the drain stays paused
-(never aborted) until the scheduled or manual deploy starts the new app. A build failure
-aborts/resumes the drain because the push never started; a failed or cancelled push keeps it paused
-because the tag may already be new. Release (`main`/tag) publishes use the same gate, so an
-auto-pulling stable stack cannot restart mid-run either. `MaintenanceDeployGateTests` keeps the
-drain-before-build order, every-ref gating, the fail-closed trigger, the finish/unknown-push
-cleanup, the gated Holly wrapper and the runbook (including the first-deploy bootstrap) from
-drifting; `MaintenanceCoordinatorTests` and `MaintenanceApiTests` cover the wait, in-memory pending
+A green push to `dev`, `main` or a `v*` tag then runs `publish-image`: build and test, build the
+image without pushing, push the image tags, and write a run-summary hand-off. **CI is not the
+deployer and does not call the internal maintenance API.** GitHub-hosted runners cannot resolve the
+LAN/VPN-only `agent-atrium.ibolya.cz`; failing the publish on that unreachable host is the bug this
+design removes. The production restart is owned by `deploy/komodo/holly-deploy-gate.sh` on Holly:
+on every pass it first disables and verifies the Komodo Global Auto Update schedule through
+`deploy/komodo/komodo-schedule.sh` (exit `64` with `status=single-deployer-unverified`, before any
+drain, when that cannot be verified), probes that its state directory is writable (exit `73` before
+any drain otherwise), polls GHCR for a new digest, drains with wait, exports `ATRIUM_APP_IMAGE` as
+the drained `<repository>@sha256:<digest>` and runs the deploy command only on `Ready`. It then
+**polls** `GET /api/maintenance/status` for the whole verify window — a `docker compose up -d app`
+returns before ASP.NET listens, so a short unreachable window is a restart in progress, not a
+failure — until the new process reports `state=Resumed`, `resumedBy=startup` and
+`claimsBlocked=false`, polls the running image digest the same way, and only then records the
+digest. `resumedBy=startup` is the restart proof: the drain row's `instanceId` is its creator and
+the app never rewrites it on restart, so the gate does not compare it. A `Resumed` status without
+the startup marker (for example a previous explicit resume) is rejected as unproven. A verified
+deploy whose digest cannot be persisted exits `73` instead of reporting success, so the same image
+cannot be drained and restarted on every tick. A denied drain or a failed deploy with the old container still reachable
+leaves the old app running and releases the drain. The gate disables the live Komodo schedule
+itself and holds an atomic lock, so there is one deployer only; a re-enabled schedule is turned off
+again before the next deploy.
+
+`MaintenanceDeployGateTests`, `HollyDeployGateTests`, `KomodoAutoUpdateWorkflowTests` and the CI
+self-tests keep the workflow, the gate, the manual trigger and the runbooks aligned.
+`MaintenanceCoordinatorTests` and `MaintenanceApiTests` cover the drain wait, in-memory pending
 claim, timeout, pause-without-claim, gate rollback on a failed drain write and new-process resume
 paths.
 
@@ -1223,8 +1242,8 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | OpenCode Basic auth | A real OpenCode server requires HTTP Basic | All three clients carry the configured header; empty password sends none; health and run API reject wrong/empty credentials with 401; the password never appears in `OpenCodeOptions.ToString` |
 | Seed configuration | Preview first start | `AgentAtrium:Seed` overrides project name/path/branch/setup/verify, the model and agent name for every role, and can suppress demo tasks/runs/events; defaults unchanged when absent; invalid model or blank agent name rejected clearly before any database call; a seeded project is untouched on rerun |
 | Preview deployment | Build and start `deploy/preview` on Holly | Manual runbook `deploy/preview/komodo.md`; image builds with the SDK and exact-200 healthcheck; dedicated isolated OpenCode badge is live over Basic auth; `/api/health` answers through Traefik; private-range IP allowlist; dedicated git identity; project `AgentAtrium Preview`; worktrees under the preview clone |
-| Dev image publish → Komodo auto-update | Merge a green change to `dev` | `publish-image` runs the app-wide drain BEFORE the image build/push for every publish (`dev`, `main`, tags), so a denied drain publishes no new digest and the scheduled Global Auto Update cannot restart mid-run; only a `Ready` drain builds and pushes `ghcr.io/erikibolya/agentatrium:dev`, then the dev-only trigger sends a signed `X-Hub-Signature-256` request and waits for `Resumed`; an unset maintenance URL fails closed, including when the caller sets `ATRIUM_MAINTENANCE_DRAINED=1`; a lost webhook keeps the drain paused until the scheduled/manual deploy; a failed build aborts/resumes the drain because the push never started, while a failed/cancelled push keeps it paused because the tag may be new; the GHCR URL/secret are Actions secrets; `deploy/komodo/auto-update.md` covers setup, rotation and disabling; `KomodoAutoUpdateWorkflowTests`, `MaintenanceDeployGateTests` and the CI signing self-test cover the contract |
-| App-deploy drain | Call `POST /api/maintenance/drain` while a run and a reviewer session are live, resolve them one at a time, then deploy | `Draining` reports both counts and the paused project; an in-memory claim registered before its run row exists also holds the drain; the wait does not finish after only the run ends; it returns `Ready` with zero counts only after the reviewer verdict exists; `TimedOut` returns 409 with the remaining run ids and keeps loops `PausedForDeploy`; `abort`/`resume` restore the loop and clear the gate; a supervisor tick during the drain returns Idle without asking the work source; a new app instance resumes only deploy-paused loops and never a human pause; the CI drain runs before the image build/push and its cleanup aborts only when the push never started; the standalone trigger refuses to wake Komodo without a drain even when pre-drained; `gated-deploy.sh` runs a non-CI deploy command only after a `Ready` drain; `MaintenanceCoordinatorTests`, `MaintenanceApiTests` and `MaintenanceDeployGateTests` cover it (including the shell gate and wrapper against a loopback HTTP app) and `deploy/komodo/drain-before-deploy.md` documents the wiring, bootstrap and timeout/abort rule |
+| Dev image publish → Holly deploy gate | Merge a green change to `dev` | CI runs the build and tests, builds the image without pushing, pushes `ghcr.io/erikibolya/agentatrium:dev` and writes a run-summary hand-off. It never calls `ATRIUM_MAINTENANCE_URL` and never triggers Komodo, so an unreachable LAN/VPN host cannot fail the publish. The Holly gate (`deploy/komodo/holly-deploy-gate.sh`) refuses to drain when its state directory is unwritable (exit `73`), polls GHCR for a new digest, drains with wait, exports `ATRIUM_APP_IMAGE` as the drained digest so `docker compose pull app` pulls exactly that revision, runs the deploy command only on `Ready`, polls through a restart until the new process reports `Resumed` with `resumedBy=startup` and `claimsBlocked=false` (the drain row's `instanceId` is its creator and is not a restart proof), then polls the running digest, and records the digest in its state file; a verified deploy whose digest cannot be persisted exits `73` instead of reporting success. A denied drain runs no deploy and records `status=denied`; a failed deploy with the old container reachable aborts/resumes the drain and records `status=failed`. `HollyDeployGateTests` also covers a first deploy with no prior drain row, a denied drain followed by a successful retry, a failed deploy followed by a successful retry (each deploys once and does not restart again), and a `Resumed` status without the startup marker. On every pass the gate disables and verifies the Komodo Global Auto Update schedule (`komodo-schedule.sh`), refuses to deploy when that cannot be verified (`status=single-deployer-unverified`, exit `64`), and the lock refuses a second concurrent deployer and no schedule may run outside it. `holly-deploy-gate.md` covers installation, the writable StateDirectory, systemd units, the single-deployer guard, the runbook self-test and the failure table; `HollyDeployGateTests`, `FakeMaintenanceApp`/`FakeKomodo` (including a restart with a temporary unreachable window and a simulated re-enabled schedule) and the CI gate self-tests cover the contract |
+| App-deploy drain | Call `POST /api/maintenance/drain` while a run and a reviewer session are live, resolve them one at a time, then deploy | `Draining` reports both counts and the paused project; an in-memory claim registered before its run row exists also holds the drain; the wait does not finish after only the run ends; it returns `Ready` with zero counts only after the reviewer verdict exists; `TimedOut` returns 409 with the remaining run ids and keeps loops `PausedForDeploy`; `abort`/`resume` restore the loop and clear the gate; a supervisor tick during the drain returns Idle without asking the work source; a new app instance resumes only deploy-paused loops and never a human pause; `wait-reopened` requires the startup-recovery marker (`resumedBy=startup`) plus `Resumed` with `claimsBlocked=false`, accepts that success path after the restart, and rejects a `Resumed` row whose `resumedBy` is an explicit actor; `gated-deploy.sh` runs a one-off deploy command only after a `Ready` drain; the Holly gate refuses to deploy when the maintenance URL is unset or the gate is explicitly disabled, and never restarts on a denied/failed drain; `MaintenanceCoordinatorTests`, `MaintenanceApiTests`, `MaintenanceDeployGateTests` and `HollyDeployGateTests` cover it (including the shell gate and wrapper against a loopback HTTP app) and `deploy/komodo/drain-before-deploy.md` documents the API, wiring, bootstrap and timeout/abort rule |
 | Forwarded headers | Open the preview through Traefik | Direct HTTP redirects to `https://<host>:443`; `X-Forwarded-Proto: https` is honored and not redirected; only loopback and `ForwardedHeaders__KnownNetworks` (`172.28.0.0/16`) are trusted; the app publishes no host port |
 | Supervisor loop | Start a project loop | Paused or stopped loops stay idle without asking for work; the real queue work source claims one ready task and hands over the exact claim; a mismatched project or a claim-less item is ignored; a claim runs the executor and then the lifecycle and carries both results; an empty queue stops the loop with `QueueEmpty`, detail and the supervisor actor; the worker ticks on the poll interval, immediately bursts on `RanTask` until empty/NoWork/Stopped (bounded and yielding), reports worker id and the active task while the pipeline runs, records `error` on a failed tick and marks itself stopped on cancellation; expired leases are recovered on startup before the first claim and on the independent recovery interval even while the loop is Stopped, without claiming or stealing a live lease, and a failed recovery keeps the worker retrying |
 | Supervisor pipeline (M2 exit) | Start a loop with five ready tasks on a toy repo | Five tasks reach `Done`; five `Succeeded` runs carry verify evidence, commit, branch and retained worktree; five branches stay; the agent cost is added once per run; the agent ends `Idle` with `CurrentTask = null`; the loop stops `QueueEmpty`; a failed task retries and blocks through the same loop without stopping earlier |

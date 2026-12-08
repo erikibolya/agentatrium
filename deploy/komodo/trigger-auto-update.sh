@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 #
-# Trigger Komodo's Global Auto Update procedure (or a stack deploy) after a
-# successful dev image push.
+# Trigger Komodo's Global Auto Update procedure (or a stack deploy) for a manual, gated deploy.
 #
-# GitHub Actions runs this after "Push image" in .github/workflows/ci.yml.
-# The request is signed exactly like a GitHub push webhook: HMAC-SHA256 of the
-# raw JSON body in X-Hub-Signature-256, keyed with the Komodo webhook secret.
+# CI no longer runs this script. The production deployer is deploy/komodo/holly-deploy-gate.sh on
+# Holly: the GitHub-hosted runner cannot reach the LAN/VPN-only maintenance API, and the Komodo
+# Global Auto Update schedule must stay disabled so there is one deployer only. Keep this script for a
+# manual gated path, or use it as the Holly gate's deploy command with
+# ATRIUM_MAINTENANCE_DRAINED=1.
+#
+# The signing is identical to a GitHub push webhook: HMAC-SHA256 of the raw JSON body in
+# X-Hub-Signature-256, keyed with the Komodo webhook secret.
 #
 # Required environment for a real trigger:
 #   KOMODO_AUTO_UPDATE_WEBHOOK_URL     Komodo procedure/stack webhook URL (secret)
@@ -15,21 +19,18 @@
 #   KOMODO_AUTO_UPDATE_ENABLED   "false" disables the trigger without editing CI
 #   ATRIUM_MAINTENANCE_URL       base URL of the app's maintenance API (drain gate)
 #   ATRIUM_MAINTENANCE_TIMEOUT_SECONDS   drain wait budget, default 300
-#   ATRIUM_MAINTENANCE_DRAINED   "1" when the caller already drained before publishing the image
+#   ATRIUM_MAINTENANCE_DRAINED   "1" when the caller already drained before the deploy
 #   ATRIUM_MAINTENANCE_ENABLED   "false" explicitly skips the drain (bootstrap only)
 #
-# The safety contract lives in CI: the drain runs BEFORE the image is pushed, so a denied drain
-# leaves the previous image in GHCR and the scheduled Global Auto Update has nothing new to pull.
-# This script never drains before it is allowed to send the webhook:
-#   - with ATRIUM_MAINTENANCE_DRAINED=1 the drain already completed (the CI ordering);
+# This script never wakes Komodo without a drain:
+#   - with ATRIUM_MAINTENANCE_DRAINED=1 the caller already drained (the Holly gate path);
 #   - otherwise it performs the drain itself;
 #   - an unset URL while the gate is enabled is a hard error and no webhook is sent, even when
 #     the caller claims it already drained.
 #
-# If the webhook cannot be sent after a successful drain, the image is already in GHCR. The drain
-# deliberately stays paused instead of aborting: aborting would resume the loops and let the
-# scheduled Global Auto Update restart the app mid-run. The schedule (or a manual deploy) finishes
-# the deploy and the new process resumes the loops; see deploy/komodo/drain-before-deploy.md.
+# If the webhook cannot be sent after a successful drain, the app is still paused. The drain
+# deliberately stays paused instead of aborting: let the Holly gate (or a manual deploy) finish
+# and the new process resumes the loops. See deploy/komodo/holly-deploy-gate.md.
 #
 # Exit status is 0 for the best-effort post-publish path; only a missing drain gate is a hard
 # error (exit 1) so a workflow cannot silently deploy ungated.
@@ -87,7 +88,7 @@ esac
 enabled="${KOMODO_AUTO_UPDATE_ENABLED:-true}"
 case "$enabled" in
   false|FALSE|0|no|off)
-    echo "Komodo auto-update trigger is disabled (KOMODO_AUTO_UPDATE_ENABLED=$enabled); the 15-minute schedule remains the fallback."
+    echo "Komodo auto-update trigger is disabled (KOMODO_AUTO_UPDATE_ENABLED=$enabled); the old 15-minute schedule must stay disabled; the Holly deploy gate is the only deployer."
     exit 0
     ;;
 esac
@@ -96,12 +97,12 @@ url="${KOMODO_AUTO_UPDATE_WEBHOOK_URL:-}"
 secret="${KOMODO_AUTO_UPDATE_WEBHOOK_SECRET:-}"
 
 if [ -z "$url" ]; then
-  echo "::warning::KOMODO_AUTO_UPDATE_WEBHOOK_URL is not set; skipping the immediate Komodo trigger. The 15-minute schedule remains the fallback."
+  echo "::warning::KOMODO_AUTO_UPDATE_WEBHOOK_URL is not set; skipping the manual Komodo trigger. The old 15-minute schedule must stay disabled; the Holly deploy gate is the only deployer."
   exit 0
 fi
 
 if [ -z "$secret" ]; then
-  echo "::warning::KOMODO_AUTO_UPDATE_WEBHOOK_SECRET is not set; skipping the immediate Komodo trigger. The 15-minute schedule remains the fallback."
+  echo "::warning::KOMODO_AUTO_UPDATE_WEBHOOK_SECRET is not set; skipping the manual Komodo trigger. The old 15-minute schedule must stay disabled; the Holly deploy gate is the only deployer."
   exit 0
 fi
 
@@ -120,10 +121,11 @@ case "$gate_enabled" in
     fi
 
     if [ "$already_drained" = "1" ]; then
-      # CI drains before the push; a second drain here would be redundant. The URL is still
-      # required so this path cannot become an ungated deploy just because the caller set the flag.
+      # The Holly gate drained before it ran this deploy command; a second drain would be
+      # redundant. The URL is still required so this path cannot become an ungated deploy just
+      # because the caller set the flag.
       drained=1
-      echo "Atrium drain already completed before the image publish; not draining again."
+      echo "Atrium drain already completed before this deploy; not draining again."
     else
       echo "Draining active Atrium work before the Komodo deploy..."
       if ! ATRIUM_MAINTENANCE_URL="$maintenance_url" \
@@ -161,9 +163,9 @@ http_status="$(curl \
   --data-binary "$body")" || curl_exit=$?
 
 if [ "$curl_exit" -ne 0 ]; then
-  echo "::warning::Komodo auto-update webhook could not be reached (curl exit $curl_exit). The 15-minute schedule remains the fallback."
+  echo "::warning::Komodo auto-update webhook could not be reached (curl exit $curl_exit). The old 15-minute schedule must stay disabled; the Holly deploy gate is the only deployer."
   if [ "$drained" -eq 1 ]; then
-    echo "::warning::The image is already published and the Atrium drain is STILL PAUSED so the scheduled deploy cannot restart mid-run. Do not start a new deploy until the new image is running and GET /api/maintenance/status reports Resumed. If no deploy will happen, run deploy/komodo/atrium-maintenance.sh abort."
+    echo "::warning::The drain is STILL PAUSED. Do not start another deploy until the new image is running and GET /api/maintenance/status reports Resumed. If no deploy will happen, run deploy/komodo/atrium-maintenance.sh abort."
   fi
   exit 0
 fi
@@ -181,12 +183,12 @@ case "$http_status" in
     fi
     ;;
   *)
-    echo "::warning::Komodo auto-update webhook returned HTTP ${http_status:-unknown}. The 15-minute schedule remains the fallback."
+    echo "::warning::Komodo auto-update webhook returned HTTP ${http_status:-unknown}. The old 15-minute schedule must stay disabled; the Holly deploy gate is the only deployer."
     if [ -s "$response_file" ]; then
       echo "Komodo response: $(head -c 500 "$response_file")"
     fi
     if [ "$drained" -eq 1 ]; then
-      echo "::warning::The image is already published and the Atrium drain is STILL PAUSED so the scheduled deploy cannot restart mid-run. If the schedule is disabled and no deploy will happen, run deploy/komodo/atrium-maintenance.sh abort."
+      echo "::warning::The drain is STILL PAUSED. If no deploy will happen, run deploy/komodo/atrium-maintenance.sh abort."
     fi
     ;;
 esac

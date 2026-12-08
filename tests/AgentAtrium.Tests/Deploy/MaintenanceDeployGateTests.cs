@@ -1,111 +1,62 @@
-using System.Diagnostics;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Hosting.Server;
-using Microsoft.AspNetCore.Hosting.Server.Features;
-using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
-
 namespace AgentAtrium.Tests.Deploy;
 
 /// <summary>
-/// The deploy gate contract. The CI workflow must drain the app BEFORE it publishes the image, so
-/// a denied drain leaves no new digest for the scheduled Komodo Global Auto Update to pull. The
-/// shell scripts are exercised against a loopback HTTP app: the drain must be called, a denial must
-/// abort without waking Komodo, and a deploy that never published an image must release the drain.
+/// The deploy contract. CI must publish an image without calling an internal host it cannot
+/// reach, and the restart contract must stay in the drain API and the Holly-side gate. The shell
+/// scripts are exercised against a loopback HTTP app: a denial must run no deploy, a Ready drain
+/// must be the only path to the deploy command, and a manual wrapper must not wake Komodo without
+/// a drain.
 /// </summary>
 public sealed class MaintenanceDeployGateTests
 {
     [Fact]
-    public void CiWorkflow_DrainsBeforePublishingTheImage()
+    public void CiWorkflow_PublishesWithoutCallingTheInternalDrainHost()
     {
-        var workflow = ReadRepoFile(".github/workflows/ci.yml");
+        var workflow = DeployScriptHarness.ReadRepoFile(".github/workflows/ci.yml");
 
-        var drain = workflow.IndexOf("name: Drain active Atrium work before publishing", StringComparison.Ordinal);
         var build = workflow.IndexOf("name: Build image", StringComparison.Ordinal);
         var push = workflow.IndexOf("name: Push image", StringComparison.Ordinal);
-        var trigger = workflow.IndexOf("name: Trigger Komodo auto-update", StringComparison.Ordinal);
 
-        Assert.True(drain >= 0, "The workflow must run the app-wide drain in publish-image.");
-        Assert.True(build > drain, "The image build must run AFTER the drain.");
+        Assert.True(build >= 0, "The publish job must build the image.");
         Assert.True(push > build, "The publish must happen only after a successful build.");
-        Assert.True(trigger > push, "The Komodo trigger must run after the image was pushed.");
 
-        var drainStep = workflow[drain..build];
-        Assert.DoesNotContain("continue-on-error", drainStep);
-        Assert.Contains("atrium-maintenance.sh drain", drainStep);
-        // The gate is app-wide for every publish, not dev only. A main/tag publish must not leave
-        // an ungated digest for an auto-pulling stable stack to restart mid-run.
-        Assert.DoesNotContain("if: github.ref", drainStep);
-        Assert.Contains("every publish", workflow, StringComparison.Ordinal);
+        // The GitHub-hosted runner cannot resolve the LAN/VPN-only maintenance host. A drain step
+        // in CI is the bug this design removes, not a safety property.
+        Assert.DoesNotContain("atrium-maintenance.sh drain", workflow);
+        Assert.DoesNotContain("ATRIUM_MAINTENANCE_URL", workflow);
+        Assert.DoesNotContain("continue-on-error", workflow);
+        Assert.DoesNotContain("Trigger Komodo auto-update", workflow);
+        Assert.DoesNotContain("KOMODO_AUTO_UPDATE_WEBHOOK", workflow);
 
-        // Nothing may publish the image before the drain. If a push action or a raw docker push
-        // ran earlier, a denied drain would leave a fresh digest for the 15-minute Komodo Global
-        // Auto Update to pull, which is the exact restart this gate exists to prevent.
-        var beforeDrain = workflow[..drain];
-        Assert.DoesNotContain("docker/build-push-action", beforeDrain);
-        Assert.DoesNotContain("docker push", beforeDrain);
-
-        // The build is separate from the push so a build failure is provably "no image". The push
-        // step itself must not be best-effort: only a successful push may reach the trigger.
+        // Build before push, and the push is a real failure that the next green run repairs.
         var buildStep = workflow[build..push];
         Assert.Contains("push: false", buildStep);
         Assert.Contains("load: true", buildStep);
 
-        var pushStep = workflow[push..workflow.IndexOf("      # Best-effort and dev-only", StringComparison.Ordinal)];
+        var pushStep = workflow[push..];
         Assert.Contains("docker push", pushStep);
-        Assert.DoesNotContain("continue-on-error", pushStep);
         Assert.DoesNotContain("if: always()", pushStep);
 
-        Assert.Contains("ATRIUM_MAINTENANCE_DRAINED: '1'", workflow);
-        Assert.Contains("name: Release the drain when no image was published", workflow);
-        Assert.Contains("steps.push.outcome == 'skipped'", workflow);
-        Assert.DoesNotContain("github.ref == 'refs/heads/dev' && steps.push.outcome", workflow);
-        Assert.Contains("name: Keep the drain paused after an unknown publish outcome", workflow);
-        Assert.Contains("steps.push.outcome == 'failure'", workflow);
-        Assert.Contains("atrium-maintenance.sh finish", workflow);
+        // The gate self-test runs on every pull request; the gate itself is on Holly.
+        Assert.Contains("run: bash deploy/komodo/holly-deploy-gate.sh --self-test", workflow);
+        Assert.Contains("deploy/komodo/holly-deploy-gate.md", workflow);
     }
 
     [Fact]
-    public void CiWorkflow_PassesTheDrainGateConfigurationToTheDrainAndTrigger()
+    public void CiWorkflow_DocumentsTheDeployHandOff()
     {
-        var workflow = ReadRepoFile(".github/workflows/ci.yml");
+        var workflow = DeployScriptHarness.ReadRepoFile(".github/workflows/ci.yml");
 
-        Assert.Contains("ATRIUM_MAINTENANCE_URL: ${{ secrets.ATRIUM_MAINTENANCE_URL }}", workflow);
-        Assert.Contains(
-            "ATRIUM_MAINTENANCE_TIMEOUT_SECONDS: ${{ vars.ATRIUM_MAINTENANCE_TIMEOUT_SECONDS }}",
-            workflow);
-        Assert.Contains("run: bash deploy/komodo/atrium-maintenance.sh drain", workflow);
-        Assert.Contains("run: bash deploy/komodo/trigger-auto-update.sh", workflow);
-        Assert.Contains(
-            "run: bash deploy/komodo/atrium-maintenance.sh --self-test",
-            workflow);
+        Assert.Contains("name: Explain the deploy hand-off", workflow);
+        Assert.Contains("The Holly deploy gate polls GHCR", workflow);
+        Assert.Contains("disables the Global Auto Update schedule", workflow);
+        Assert.Contains("one deployer only", workflow, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public void TriggerScript_DrainsBeforeTheWebhookAndWaitsForTheResume()
+    public void MaintenanceScript_UsesTheDrainStatusAbortResumeAndReopenEndpoints()
     {
-        var trigger = ReadRepoFile("deploy/komodo/trigger-auto-update.sh");
-
-        var drain = trigger.IndexOf("bash \"$maintenance_script\" drain", StringComparison.Ordinal);
-        var webhook = trigger.IndexOf("--request POST \"$url\"", StringComparison.Ordinal);
-        var resume = trigger.IndexOf("wait-resumed", StringComparison.Ordinal);
-
-        Assert.True(drain >= 0, "The trigger must call the drain gate when the caller has not drained.");
-        Assert.True(webhook > drain, "The drain must run before the Komodo webhook.");
-        Assert.True(resume > webhook, "The new app resume must be observed after the deploy trigger.");
-        Assert.Contains("ATRIUM_MAINTENANCE_URL", trigger);
-        Assert.Contains("ATRIUM_MAINTENANCE_DRAINED", trigger);
-        Assert.Contains("atrium-maintenance.sh", trigger);
-        Assert.Contains("abort", trigger);
-        Assert.Contains("STILL PAUSED", trigger);
-    }
-
-    [Fact]
-    public void MaintenanceScript_UsesTheDrainStatusAbortAndResumeEndpoints()
-    {
-        var script = ReadRepoFile("deploy/komodo/atrium-maintenance.sh");
+        var script = DeployScriptHarness.ReadRepoFile("deploy/komodo/atrium-maintenance.sh");
 
         foreach (var token in new[]
                  {
@@ -116,7 +67,11 @@ public sealed class MaintenanceDeployGateTests
                      "TimedOut",
                      "reviewerSessionCount",
                      "activeRunCount",
+                     "instanceId",
+                     "claimsBlocked",
                      "wait_resumed",
+                     "wait_reopened",
+                     "snapshot",
                      "finish",
                      "bootstrap",
                      "--self-test",
@@ -130,7 +85,9 @@ public sealed class MaintenanceDeployGateTests
     [Fact]
     public void MaintenanceScript_ParsingSelfTestPasses()
     {
-        var result = RunScript("deploy/komodo/atrium-maintenance.sh", ["--self-test"]);
+        var result = DeployScriptHarness.RunScript(
+            "deploy/komodo/atrium-maintenance.sh",
+            ["--self-test"]);
 
         Assert.True(
             result.ExitCode == 0,
@@ -141,7 +98,7 @@ public sealed class MaintenanceDeployGateTests
     [Fact]
     public void MaintenanceScript_WithNoUrlFailsClosed()
     {
-        var result = RunScript(
+        var result = DeployScriptHarness.RunScript(
             "deploy/komodo/atrium-maintenance.sh",
             ["drain"],
             new Dictionary<string, string>
@@ -159,7 +116,7 @@ public sealed class MaintenanceDeployGateTests
     {
         await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Resumed");
 
-        var drain = RunScript(
+        var drain = DeployScriptHarness.RunScript(
             "deploy/komodo/atrium-maintenance.sh",
             ["drain"],
             app.Environment(TimeSpan.FromSeconds(5)));
@@ -167,7 +124,15 @@ public sealed class MaintenanceDeployGateTests
         Assert.Contains("ready", drain.Stdout, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(app.Calls, call => call == "POST /api/maintenance/drain");
 
-        var resumed = RunScript(
+        // The deploy restarts the app; the new process recovers the drain at startup. Without the
+        // restart the status would stay Ready, so wait-resumed must not pass yet.
+        using (var client = new HttpClient())
+        {
+            var flip = await client.PostAsync(app.BaseUrl + "/deploy-flip", content: null);
+            flip.EnsureSuccessStatusCode();
+        }
+
+        var resumed = DeployScriptHarness.RunScript(
             "deploy/komodo/atrium-maintenance.sh",
             ["wait-resumed"],
             app.Environment(TimeSpan.FromSeconds(5)));
@@ -177,13 +142,58 @@ public sealed class MaintenanceDeployGateTests
     }
 
     [Fact]
+    public async Task MaintenanceScript_WaitReopenedAcceptsAStartupRecovery()
+    {
+        await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Ready");
+
+        var drain = DeployScriptHarness.RunScript(
+            "deploy/komodo/atrium-maintenance.sh",
+            ["drain"],
+            app.Environment(TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, drain.ExitCode);
+
+        // The deploy restarts the app and the new process recovers the drain at startup.
+        using (var client = new HttpClient())
+        {
+            var flip = await client.PostAsync(app.BaseUrl + "/deploy-flip", content: null);
+            flip.EnsureSuccessStatusCode();
+        }
+
+        var result = DeployScriptHarness.RunScript(
+            "deploy/komodo/atrium-maintenance.sh",
+            ["wait-reopened"],
+            app.Environment(TimeSpan.FromSeconds(5)));
+
+        Assert.True(
+            result.ExitCode == 0,
+            $"wait-reopened must accept state=Resumed/resumedBy=startup/claimsBlocked=false. stdout: {result.Stdout} stderr: {result.Stderr}");
+        Assert.Contains("resumedBy=startup", result.Stdout, StringComparison.Ordinal);
+        Assert.Contains("deploy verified", result.Stdout, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task MaintenanceScript_WaitReopenedRequiresTheStartupRecoveryMarker()
+    {
+        await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Ready");
+
+        var result = DeployScriptHarness.RunScript(
+            "deploy/komodo/atrium-maintenance.sh",
+            ["wait-reopened"],
+            app.Environment(TimeSpan.FromSeconds(2)));
+
+        Assert.Equal(3, result.ExitCode);
+        Assert.Contains("resumedBy=startup", result.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("deploy verified", result.Stdout, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task MaintenanceScript_AbortsTheGateWhenTheDrainTimesOut()
     {
         await using var app = await FakeMaintenanceApp.StartAsync(
             drainState: "TimedOut",
             statusState: "TimedOut");
 
-        var result = RunScript(
+        var result = DeployScriptHarness.RunScript(
             "deploy/komodo/atrium-maintenance.sh",
             ["drain"],
             app.Environment(TimeSpan.FromSeconds(5)));
@@ -202,7 +212,7 @@ public sealed class MaintenanceDeployGateTests
     {
         await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Ready");
 
-        var result = RunScript(
+        var result = DeployScriptHarness.RunScript(
             "deploy/komodo/atrium-maintenance.sh",
             ["finish"],
             app.Environment(TimeSpan.FromSeconds(5)));
@@ -217,7 +227,7 @@ public sealed class MaintenanceDeployGateTests
     {
         await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Resumed");
 
-        var result = RunScript(
+        var result = DeployScriptHarness.RunScript(
             "deploy/komodo/atrium-maintenance.sh",
             ["finish"],
             app.Environment(TimeSpan.FromSeconds(5)));
@@ -231,13 +241,13 @@ public sealed class MaintenanceDeployGateTests
     {
         await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Resumed");
 
-        var environment = new Dictionary<string, string>(app.KomodoEnvironment(TimeSpan.FromSeconds(5)))
+        var environment = new Dictionary<string, string>(KomodoEnvironment(app, TimeSpan.FromSeconds(5)))
         {
             ["ATRIUM_MAINTENANCE_URL"] = string.Empty,
             ["ATRIUM_MAINTENANCE_ENABLED"] = "true"
         };
 
-        var result = RunScript("deploy/komodo/trigger-auto-update.sh", [], environment);
+        var result = DeployScriptHarness.RunScript("deploy/komodo/trigger-auto-update.sh", [], environment);
 
         Assert.NotEqual(0, result.ExitCode);
         Assert.Contains("Refusing to wake Komodo", result.Stdout, StringComparison.Ordinal);
@@ -247,19 +257,19 @@ public sealed class MaintenanceDeployGateTests
     [Fact]
     public async Task TriggerScript_RequiresTheDrainGateEvenWhenTheCallerClaimsItAlreadyDrained()
     {
-        // ATRIUM_MAINTENANCE_DRAINED=1 only says CI drained before the push. It must not turn a
-        // missing gate URL into an ungated deploy: without the URL the trigger cannot prove the
-        // drain or observe the resume, so it refuses to wake Komodo.
+        // ATRIUM_MAINTENANCE_DRAINED=1 only says the caller drained. It must not turn a missing
+        // gate URL into an ungated deploy: without the URL the trigger cannot prove the drain or
+        // observe the resume, so it refuses to wake Komodo.
         await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Resumed");
 
-        var environment = new Dictionary<string, string>(app.KomodoEnvironment(TimeSpan.FromSeconds(5)))
+        var environment = new Dictionary<string, string>(KomodoEnvironment(app, TimeSpan.FromSeconds(5)))
         {
             ["ATRIUM_MAINTENANCE_URL"] = string.Empty,
             ["ATRIUM_MAINTENANCE_ENABLED"] = "true",
             ["ATRIUM_MAINTENANCE_DRAINED"] = "1"
         };
 
-        var result = RunScript("deploy/komodo/trigger-auto-update.sh", [], environment);
+        var result = DeployScriptHarness.RunScript("deploy/komodo/trigger-auto-update.sh", [], environment);
 
         Assert.NotEqual(0, result.ExitCode);
         Assert.Contains("Refusing to wake Komodo", result.Stdout, StringComparison.Ordinal);
@@ -271,10 +281,10 @@ public sealed class MaintenanceDeployGateTests
     {
         await using var app = await FakeMaintenanceApp.StartAsync(drainState: "TimedOut", statusState: "TimedOut");
 
-        var result = RunScript(
+        var result = DeployScriptHarness.RunScript(
             "deploy/komodo/trigger-auto-update.sh",
             [],
-            app.KomodoEnvironment(TimeSpan.FromSeconds(5)));
+            KomodoEnvironment(app, TimeSpan.FromSeconds(5)));
 
         Assert.NotEqual(0, result.ExitCode);
         Assert.Contains(app.Calls, call => call == "POST /api/maintenance/drain");
@@ -283,16 +293,16 @@ public sealed class MaintenanceDeployGateTests
     }
 
     [Fact]
-    public async Task TriggerScript_DoesNotDrainAgainWhenCiAlreadyDrainedBeforeThePublish()
+    public async Task TriggerScript_DoesNotDrainAgainWhenTheCallerAlreadyDrained()
     {
         await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Resumed");
 
-        var environment = new Dictionary<string, string>(app.KomodoEnvironment(TimeSpan.FromSeconds(5)))
+        var environment = new Dictionary<string, string>(KomodoEnvironment(app, TimeSpan.FromSeconds(5)))
         {
             ["ATRIUM_MAINTENANCE_DRAINED"] = "1"
         };
 
-        var result = RunScript("deploy/komodo/trigger-auto-update.sh", [], environment);
+        var result = DeployScriptHarness.RunScript("deploy/komodo/trigger-auto-update.sh", [], environment);
 
         Assert.Equal(0, result.ExitCode);
         Assert.DoesNotContain(app.Calls, call => call == "POST /api/maintenance/drain");
@@ -303,8 +313,8 @@ public sealed class MaintenanceDeployGateTests
     [Fact]
     public async Task TriggerScript_KeepsTheDrainPausedWhenTheWebhookCannotBeSent()
     {
-        // The image is already published by CI. Aborting the drain would resume the loops and let
-        // the scheduled Global Auto Update restart the app mid-run, so the gate must stay paused.
+        // The deploy is already gated and the webhook is the manual path. The gate owns the
+        // recovery; the script must not abort a drain that the gate may still be using.
         await using var app = await FakeMaintenanceApp.StartAsync(
             drainState: "Ready",
             statusState: "Resumed");
@@ -317,10 +327,9 @@ public sealed class MaintenanceDeployGateTests
             ["ATRIUM_MAINTENANCE_DRAINED"] = "1"
         };
 
-        var result = RunScript("deploy/komodo/trigger-auto-update.sh", [], environment);
+        var result = DeployScriptHarness.RunScript("deploy/komodo/trigger-auto-update.sh", [], environment);
 
-        // The publish stays green: a missed webhook is a warning, not a failed build. The schedule
-        // performs the deploy and the new process resumes.
+        // The script stays best-effort; the drain is not aborted behind the gate's back.
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("STILL PAUSED", result.Stdout + result.Stderr, StringComparison.Ordinal);
         Assert.DoesNotContain(app.Calls, call => call == "POST /api/maintenance/abort");
@@ -331,9 +340,9 @@ public sealed class MaintenanceDeployGateTests
     {
         await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Resumed");
 
-        var result = RunScript(
+        var result = DeployScriptHarness.RunScript(
             "deploy/komodo/gated-deploy.sh",
-            ["--", "echo", "DEPLOY_COMMAND_RAN"],
+            ["--", "bash", "-c", $"echo DEPLOY_COMMAND_RAN; curl -fsS -X POST {app.BaseUrl}/deploy-flip >/dev/null"],
             app.Environment(TimeSpan.FromSeconds(5)));
 
         Assert.Equal(0, result.ExitCode);
@@ -347,7 +356,7 @@ public sealed class MaintenanceDeployGateTests
     {
         await using var app = await FakeMaintenanceApp.StartAsync(drainState: "TimedOut", statusState: "TimedOut");
 
-        var result = RunScript(
+        var result = DeployScriptHarness.RunScript(
             "deploy/komodo/gated-deploy.sh",
             ["--", "echo", "DEPLOY_COMMAND_RAN"],
             app.Environment(TimeSpan.FromSeconds(5)));
@@ -358,9 +367,9 @@ public sealed class MaintenanceDeployGateTests
     }
 
     [Fact]
-    public void Runbook_DocumentsTheKomodoWiringTimeoutAbortAndBootstrapBehaviour()
+    public void Runbook_DocumentsTheDrainApiTimeoutAbortBootstrapAndGate()
     {
-        var runbook = ReadRepoFile("deploy/komodo/drain-before-deploy.md");
+        var runbook = DeployScriptHarness.ReadRepoFile("deploy/komodo/drain-before-deploy.md");
 
         foreach (var token in new[]
                  {
@@ -378,244 +387,25 @@ public sealed class MaintenanceDeployGateTests
                      "bootstrap",
                      "startup",
                      "reviewer session",
-                     "single app replica"
+                     "single app replica",
+                     "holly-deploy-gate",
+                     "old container"
                  })
         {
             Assert.Contains(token, runbook, StringComparison.OrdinalIgnoreCase);
         }
     }
 
-    /// <summary>
-    /// Loopback Kestrel host that answers the maintenance contract and accepts a Komodo webhook.
-    /// The shell scripts are the code under test: this proves the deployer actually calls drain,
-    /// parses the state, refuses to wake Komodo on denial and does not abort a published deploy.
-    /// </summary>
-    private sealed class FakeMaintenanceApp : IAsyncDisposable
+    private static IReadOnlyDictionary<string, string> KomodoEnvironment(
+        FakeMaintenanceApp app,
+        TimeSpan timeout)
     {
-        private readonly WebApplication _app;
-        private readonly List<string> _calls = [];
-
-        private FakeMaintenanceApp(WebApplication app, string drainState, string statusState)
+        var environment = new Dictionary<string, string>(app.Environment(timeout))
         {
-            _app = app;
-            DrainState = drainState;
-            StatusState = statusState;
-        }
-
-        public string DrainState { get; }
-        public string StatusState { get; }
-        public string BaseUrl { get; private set; } = string.Empty;
-
-        public IReadOnlyList<string> Calls
-        {
-            get
-            {
-                lock (_calls)
-                {
-                    return _calls.ToArray();
-                }
-            }
-        }
-
-        public IReadOnlyDictionary<string, string> Environment(TimeSpan timeout) => new Dictionary<string, string>
-        {
-            ["ATRIUM_MAINTENANCE_URL"] = BaseUrl,
-            ["ATRIUM_MAINTENANCE_ENABLED"] = "true",
-            ["ATRIUM_MAINTENANCE_DRAINED"] = "0",
-            ["ATRIUM_MAINTENANCE_ACTOR"] = "deploy-gate-test",
-            ["ATRIUM_MAINTENANCE_TIMEOUT_SECONDS"] = Math.Max(1, (int)timeout.TotalSeconds).ToString(),
-            ["ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS"] = Math.Max(1, (int)timeout.TotalSeconds).ToString(),
-            ["ATRIUM_MAINTENANCE_POLL_SECONDS"] = "1"
+            ["KOMODO_AUTO_UPDATE_ENABLED"] = "true",
+            ["KOMODO_AUTO_UPDATE_WEBHOOK_URL"] = app.BaseUrl + "/komodo",
+            ["KOMODO_AUTO_UPDATE_WEBHOOK_SECRET"] = "test-secret"
         };
-
-        public IReadOnlyDictionary<string, string> KomodoEnvironment(TimeSpan timeout)
-        {
-            var environment = new Dictionary<string, string>(Environment(timeout))
-            {
-                ["KOMODO_AUTO_UPDATE_ENABLED"] = "true",
-                ["KOMODO_AUTO_UPDATE_WEBHOOK_URL"] = BaseUrl + "/komodo",
-                ["KOMODO_AUTO_UPDATE_WEBHOOK_SECRET"] = "test-secret"
-            };
-            return environment;
-        }
-
-        public static async Task<FakeMaintenanceApp> StartAsync(string drainState, string statusState)
-        {
-            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
-            {
-                EnvironmentName = "Development"
-            });
-            builder.WebHost.UseUrls("http://127.0.0.1:0");
-            builder.Logging.ClearProviders();
-
-            var app = builder.Build();
-            var fake = new FakeMaintenanceApp(app, drainState, statusState);
-
-            app.MapPost("/api/maintenance/drain", () =>
-            {
-                fake.Record("POST /api/maintenance/drain");
-                var ready = string.Equals(fake.DrainState, "Ready", StringComparison.Ordinal);
-                return Results.Json(
-                    new
-                    {
-                        state = fake.DrainState,
-                        activeRunCount = ready ? 0 : 1,
-                        reviewerSessionCount = 0,
-                        message = ready
-                            ? "No active run or reviewer session remains."
-                            : "Drain timed out with one active run."
-                    },
-                    statusCode: ready ? StatusCodes.Status200OK : StatusCodes.Status409Conflict);
-            });
-
-            app.MapGet("/api/maintenance/status", () =>
-            {
-                fake.Record("GET /api/maintenance/status");
-                return Results.Json(new
-                {
-                    state = fake.StatusState,
-                    activeRunCount = 0,
-                    reviewerSessionCount = 0,
-                    message = "status"
-                });
-            });
-
-            app.MapPost("/api/maintenance/abort", () =>
-            {
-                fake.Record("POST /api/maintenance/abort");
-                return Results.Json(new
-                {
-                    state = "Aborted",
-                    activeRunCount = 1,
-                    reviewerSessionCount = 0,
-                    message = "Deploy aborted; loops resumed."
-                });
-            });
-
-            app.MapPost("/komodo", () =>
-            {
-                fake.Record("POST /komodo");
-                return Results.StatusCode(StatusCodes.Status202Accepted);
-            });
-
-            await app.StartAsync();
-            var address = app.Services
-                .GetRequiredService<IServer>()
-                .Features
-                .Get<IServerAddressesFeature>()!
-                .Addresses
-                .Single();
-            fake.BaseUrl = new Uri(address).GetLeftPart(UriPartial.Authority);
-            return fake;
-        }
-
-        private void Record(string call)
-        {
-            lock (_calls)
-            {
-                _calls.Add(call);
-            }
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            await _app.StopAsync();
-            await _app.DisposeAsync();
-        }
-    }
-
-    private static (int ExitCode, string Stdout, string Stderr) RunScript(
-        string relativePath,
-        string[] arguments,
-        IReadOnlyDictionary<string, string>? environment = null)
-    {
-        var bash = FindBash();
-        Assert.True(bash is not null, "The deploy scripts need bash (Git Bash on Windows).");
-
-        var start = new ProcessStartInfo(bash!)
-        {
-            WorkingDirectory = RepoRoot(),
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        start.ArgumentList.Add(relativePath);
-        foreach (var argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
-
-        if (environment is not null)
-        {
-            foreach (var (key, value) in environment)
-            {
-                start.Environment[key] = value;
-            }
-        }
-
-        using var process = Process.Start(start);
-        Assert.NotNull(process);
-        var stdout = process!.StandardOutput.ReadToEnd();
-        var stderr = process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        return (process.ExitCode, stdout, stderr);
-    }
-
-    private static string? FindBash()
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            return "bash";
-        }
-
-        foreach (var directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
-                 .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (!directory.Contains("Git", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var candidate = Path.Combine(directory, "bash.exe");
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        foreach (var candidate in new[]
-                 {
-                     @"C:\Program Files\Git\bin\bash.exe",
-                     @"C:\Program Files\Git\usr\bin\bash.exe",
-                     @"C:\Program Files (x86)\Git\bin\bash.exe",
-                 })
-        {
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        return null;
-    }
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null &&
-               !File.Exists(Path.Combine(directory.FullName, "AgentAtrium.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        Assert.NotNull(directory);
-        return directory!.FullName;
-    }
-
-    private static string ReadRepoFile(string relativePath)
-    {
-        var path = Path.Combine(RepoRoot(), relativePath.Replace('/', Path.DirectorySeparatorChar));
-        Assert.True(File.Exists(path), $"Expected repository file {relativePath} at {path}.");
-        return File.ReadAllText(path);
+        return environment;
     }
 }
