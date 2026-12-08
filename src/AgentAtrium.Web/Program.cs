@@ -20,6 +20,7 @@ builder.Services.AddRazorComponents()
 builder.Services.AddAtriumHttpsRedirection();
 builder.Services.AddAtriumInfrastructure(builder.Configuration);
 builder.Services.AddAtriumSupervisor(builder.Configuration);
+builder.Services.AddAtriumLocalization();
 builder.Services.AddScoped<DashboardService>();
 builder.Services.AddScoped<IDashboardService>(services => services.GetRequiredService<DashboardService>());
 builder.Services.AddScoped<ProjectLifecycleService>();
@@ -36,6 +37,7 @@ builder.Services.AddScoped<IAutonomySessionService>(services => services.GetRequ
 builder.Services.AddScoped<ReviewService>();
 builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
+builder.Services.AddScoped<TemporaryBoostService>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
@@ -70,6 +72,11 @@ app.UseAtriumClientOrigin();
 // Behind Traefik the TLS connection ends at the proxy and the app is reached over HTTP. Consume
 // the forwarded scheme before HSTS/https redirection so an HTTPS request is not redirected again.
 app.UseAtriumForwardedHeaders();
+
+// An explicit ?lang= choice is persisted to the cookie and the singleton row before the request
+// culture is resolved, so the redirect and every later request render in that language.
+app.UseAtriumLanguageSelection();
+app.UseRequestLocalization();
 
 if (!app.Environment.IsDevelopment())
 {

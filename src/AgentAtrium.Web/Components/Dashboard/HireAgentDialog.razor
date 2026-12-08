@@ -1,4 +1,4 @@
-@using AgentAtrium.Core.Domain
+﻿@using AgentAtrium.Core.Domain
 @using AgentAtrium.Web.Models
 
 @* The primary hiring flow. It is deliberately small and game-like: pick a role, give the new
@@ -13,24 +13,24 @@
          @onclick:stopPropagation>
         <div class="flex items-start justify-between gap-3">
             <div>
-                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300">Recruiting desk</p>
-                <h2 id="hire-title" class="mt-1 text-[22px] font-semibold text-white">Hire an agent</h2>
+                <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-lime-300">@UiText.Hire.RecruitingDesk</p>
+                <h2 id="hire-title" class="mt-1 text-[22px] font-semibold text-white">@UiText.Hire.Title</h2>
                 <p class="mt-1 max-w-xl text-[12px] leading-5 text-slate-400">
-                    Every hire adds a desk to @ProjectName and one more parallel run for the chosen role.
+                    @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Hire.EveryHire, ProjectName)
                 </p>
             </div>
             <button type="button"
                     data-testid="hire-close"
                     class="rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-slate-400 transition hover:text-white"
-                    @onclick="CloseAsync">Close</button>
+                    @onclick="CloseAsync">@UiText.Common.Close</button>
         </div>
 
         <div class="mt-4 grid gap-4 lg:grid-cols-[1.15fr_0.85fr]">
             <div class="space-y-4">
                 <section aria-labelledby="hire-role-heading">
                     <div class="flex items-center justify-between gap-2">
-                        <h3 id="hire-role-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">1 · Choose a role</h3>
-                        <span class="font-mono text-[10px] text-slate-500">capacity grows by one</span>
+                        <h3 id="hire-role-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">@UiText.Hire.ChooseRole</h3>
+                        <span class="font-mono text-[10px] text-slate-500">@UiText.Hire.CapacityGrows</span>
                     </div>
                     <div class="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
                         @foreach (var role in Roles)
@@ -42,10 +42,10 @@
                                     data-selected="@(roleSelected ? "true" : "false")"
                                     class="rounded-2xl border p-2.5 text-left transition @(roleSelected ? "border-lime-300/60 bg-lime-300/10" : "border-[#334155] bg-[#111827] hover:border-[#38bdf8]/40")"
                                     @onclick="() => SelectRole(role)">
-                                <span class="block truncate text-[12px] font-semibold text-white">@role.Name</span>
-                                <span class="mt-0.5 block truncate font-mono text-[10px] text-slate-500">@AgentCount(role) agent(s) · @role.Model</span>
+                                <span class="block truncate text-[12px] font-semibold text-white">@UiText.Roles.Display(role.Name)</span>
+                                <span class="mt-0.5 block truncate font-mono text-[10px] text-slate-500">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Hire.AgentCount, AgentCount(role), role.Model)</span>
                                 <span class="mt-1.5 inline-flex rounded-full border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] @(roleSelected ? "border-lime-300/30 text-lime-200" : "border-white/10 text-slate-400")">
-                                    @(AgentCount(role)) to @(AgentCount(role) + 1)
+                                    @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Hire.AgentRange, AgentCount(role), AgentCount(role) + 1)
                                 </span>
                             </button>
                         }
@@ -53,7 +53,7 @@
                 </section>
 
                 <section aria-labelledby="hire-look-heading">
-                    <h3 id="hire-look-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">2 · Pick a look</h3>
+                    <h3 id="hire-look-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">@UiText.Hire.PickLook</h3>
                     <div class="mt-2 grid grid-cols-3 gap-2">
                         @foreach (var look in AgentAvatars.All)
                         {
@@ -74,16 +74,16 @@
 
                 <section aria-labelledby="hire-name-heading" class="grid gap-3 sm:grid-cols-2">
                     <div>
-                        <h3 id="hire-name-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">3 · Name</h3>
+                        <h3 id="hire-name-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">@UiText.Hire.Name</h3>
                         <input data-testid="hire-name"
                                class="mt-2 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-[13px] text-slate-100 outline-none transition focus:border-lime-300/40"
-                               placeholder="e.g. Wren"
+                               placeholder="@UiText.Hire.NamePlaceholder"
                                value="@_name"
                                @oninput="OnNameChanged" />
                         <p class="mt-1 font-mono text-[10px] @NameTone">@NameHint</p>
                     </div>
                     <div>
-                        <h3 class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">4 · Model</h3>
+                        <h3 class="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">@UiText.Hire.Model</h3>
                         <input data-testid="hire-model"
                                list="hire-model-options"
                                class="mt-2 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-[13px] text-slate-100 outline-none transition focus:border-lime-300/40"
@@ -96,13 +96,13 @@
                                 <option value="@option"></option>
                             }
                         </datalist>
-                        <p class="mt-1 font-mono text-[10px] text-slate-500">Empty uses the role model.</p>
+                        <p class="mt-1 font-mono text-[10px] text-slate-500">@UiText.Hire.ModelHint</p>
                     </div>
                 </section>
             </div>
 
             <aside class="rounded-2xl border border-[#334155] bg-[#111827] p-4" data-testid="hire-preview">
-                <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">Preview</p>
+                <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">@UiText.Hire.Preview</p>
                 <div class="mt-4 flex items-center gap-3">
                     <div class="grid h-20 w-16 place-items-center rounded-2xl border-2 border-[#0b1120] bg-[#0b1120]" style="box-shadow: inset 0 0 0 1px rgba(255,255,255,0.08)">
                         <AgentLook Avatar="@_avatar" Size="54" />
@@ -110,20 +110,20 @@
                     <div class="min-w-0">
                         <p data-testid="hire-preview-name" class="truncate text-[16px] font-semibold text-white">@PreviewName</p>
                         <p class="truncate text-[11px] text-slate-400">@PreviewRole</p>
-                        <p class="mt-1 font-mono text-[10px] uppercase tracking-[0.08em]" style="color:@PreviewColor">@PreviewLookName look</p>
+                        <p class="mt-1 font-mono text-[10px] uppercase tracking-[0.08em]" style="color:@PreviewColor">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Office.AgentLookAria, PreviewLookName)</p>
                     </div>
                 </div>
                 <dl class="mt-4 space-y-2 border-t border-[#334155] pt-3 font-mono text-[10px]">
                     <div class="flex items-center justify-between gap-2">
-                        <dt class="uppercase tracking-[0.08em] text-slate-500">Desk</dt>
+                        <dt class="uppercase tracking-[0.08em] text-slate-500">@UiText.Common.Desk</dt>
                         <dd class="text-slate-200">#@(NextDeskIndex + 1)</dd>
                     </div>
                     <div class="flex items-center justify-between gap-2">
-                        <dt class="uppercase tracking-[0.08em] text-slate-500">Role capacity</dt>
+                        <dt class="uppercase tracking-[0.08em] text-slate-500">@UiText.Hire.RoleCapacity</dt>
                         <dd data-testid="hire-preview-capacity" data-before="@AgentCount(SelectedRole)" data-after="@PreviewCapacity" class="text-lime-200">@PreviewCapacityLabel</dd>
                     </div>
                     <div class="flex items-center justify-between gap-2">
-                        <dt class="uppercase tracking-[0.08em] text-slate-500">Model</dt>
+                        <dt class="uppercase tracking-[0.08em] text-slate-500">@UiText.Common.Model</dt>
                         <dd class="max-w-[150px] truncate text-slate-200" title="@PreviewModel">@PreviewModel</dd>
                     </div>
                 </dl>
@@ -137,8 +137,8 @@
                         data-testid="hire-confirm"
                         disabled="@(Busy || !CanHire)"
                         class="mt-4 w-full rounded-xl border border-lime-300/40 bg-lime-300/15 px-3 py-2.5 text-[12px] font-semibold uppercase tracking-[0.12em] text-lime-100 transition hover:bg-lime-300/25 disabled:cursor-not-allowed disabled:opacity-40"
-                        @onclick="HireAsync">Hire @PreviewName</button>
-                <p class="mt-2 text-center font-mono text-[9px] uppercase tracking-[0.08em] text-slate-600">Persists immediately · wakes the supervisor</p>
+                        @onclick="HireAsync">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Hire.HireNamed, PreviewName)</button>
+                <p class="mt-2 text-center font-mono text-[9px] uppercase tracking-[0.08em] text-slate-600">@UiText.Hire.Persists</p>
             </aside>
         </div>
     </div>
@@ -174,16 +174,18 @@
 
     public string Model => _model;
 
-    public string PreviewName => string.IsNullOrWhiteSpace(_name) ? "New hire" : _name.Trim();
+    public string PreviewName => string.IsNullOrWhiteSpace(_name) ? UiText.Hire.NewHire : _name.Trim();
 
-    public string PreviewRole => SelectedRole?.Name ?? "Choose a role";
+    public string PreviewRole => SelectedRole is { } role ? UiText.Roles.Display(role.Name) : UiText.Hire.ChooseRolePlaceholder;
 
     public string PreviewLookName => AgentAvatars.Resolve(_avatar).Name;
 
     public string PreviewColor => AgentAvatars.Resolve(_avatar).Color;
 
     public string PreviewModel => string.IsNullOrWhiteSpace(_model)
-        ? (SelectedRole is { } role ? $"{role.Model} (role)" : "role model")
+        ? (SelectedRole is { } role
+            ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Hire.RoleModelSuffix, role.Model)
+            : UiText.Hire.RoleModel)
         : _model.Trim();
 
     public int NextDeskIndex
@@ -212,10 +214,10 @@
         AgentAvatars.IsValid(_avatar);
 
     private string NameHint => string.IsNullOrWhiteSpace(_name)
-        ? "Names are unique on this roster."
+        ? UiText.Hire.NameUnique
         : NameTaken(_name)
-            ? "That name is already on the roster."
-            : "Available.";
+            ? UiText.Hire.NameTaken
+            : UiText.Hire.NameAvailable;
 
     private string NameTone => NameTaken(_name) ? "text-amber-200" : "text-slate-500";
 

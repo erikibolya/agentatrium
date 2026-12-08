@@ -1,0 +1,65 @@
+{
+    "projectId": "88d053b9-4199-4f18-a4d7-8248dc9c8b78",
+    "projectName": "AgentAtrium",
+    "reviewMode": "Human",
+    "status": "Stopped",
+    "stopReason": "RepeatedFailure",
+    "stopDetail": "The last 3 terminal runs for the project all failed.",
+    "startedAt": "2026-12-08T04:30:33.847377+00:00",
+    "deadlineAt": "2026-12-08T12:30:33.847377+00:00",
+    "updatedAt": "2026-12-08T04:36:11.157951+00:00",
+    "updatedBy": "supervisor",
+    "lastHeartbeatAt": null,
+    "readyCount": 2,
+    "activeRunCount": 1,
+    "activeTask": {
+        "taskId": "f8362589-b1d4-489a-aeab-c65653c83189",
+        "title": "Review the database schema",
+        "runStatus": "WaitingForApproval",
+        "startedAt": "2026-12-08T04:05:32.723136+00:00"
+    },
+    "capacity": 6,
+    "projectCapacity": 6,
+    "roles": [
+        {
+            "role": "Designer",
+            "agents": 1,
+            "busy": 0,
+            "available": 1
+        },
+        {
+            "role": "Orchestrator",
+            "agents": 1,
+            "busy": 0,
+            "available": 1
+        },
+        {
+            "role": "Programmer",
+            "agents": 2,
+            "busy": 0,
+            "available": 2
+        },
+        {
+            "role": "QA",
+            "agents": 1,
+            "busy": 0,
+            "available": 1
+        },
+        {
+            "role": "Reviewer",
+            "agents": 1,
+            "busy": 1,
+            "available": 0
+        }
+    ],
+    "worker": {
+        "isAlive": true,
+        "workerId": "ERIK",
+        "status": "idle",
+        "lastTick": "2026-12-08T06:51:17.1195656+00:00",
+        "activeTaskId": null,
+        "activeTaskIds": [],
+        "activeCount": 0,
+        "capacity": 6
+    }
+}

@@ -1,0 +1,66 @@
+# Task: Design the office view
+
+You are the Builder for one task in one git worktree. Work only inside the worktree, follow the constraints below, and stop when the acceptance criteria are met.
+
+## Project
+
+- Name: AgentAtrium
+- Repository: D:\dev\agentatrium
+- Base branch: dev
+- Worktree: D:\dev\agentatrium\.atrium\worktrees\debc063f58664ecf856d43ff02220351
+
+## Task
+
+Design a top-down pixel office with desks, rooms, status rings and click targets.
+
+## Acceptance criteria
+
+A first layout with 6 desks, a meeting room and an approval desk.
+
+## Output language
+
+- Write every task title, description, acceptance criteria, review summary, findings and run summary in Czech (čeština). Write code, identifiers, log lines, commands and file paths unchanged.
+
+## Previous attempt
+
+This is attempt 3. The previous attempt did not pass.
+
+Previous failure reason: OpenCodeFailed
+
+Previous feedback:
+
+```
+OpenCode could not create a session: OpenCode create session failed with HTTP 401 (Unauthorized). Response body: {"_tag":"UnauthorizedError","message":"Authentication required"}
+```
+
+## Review evidence (visible UI changes)
+
+If this task changes something a person can see, capture at least one screenshot per changed view at a representative viewport and save it under:
+
+D:\dev\agentatrium\.atrium\worktrees\debc063f58664ecf856d43ff02220351\.agentatrium\evidence
+
+Write a `manifest.json` next to the images:
+
+```json
+{"items":[{"file":"office-1440.png","title":"Office at 1440 px","caption":"What changed and why."}]}
+```
+
+Use PNG, JPEG or WebP, at most 20 images and 5 MB per image. The folder is ignored by git; do not commit it. The reviewer and the human see the images with these captions. If the task has no visible change, skip this section.
+
+## Verify command
+
+Run this command in the worktree before you report done:
+
+```
+dotnet test AgentAtrium.slnx
+```
+
+## Hard constraints
+
+- Work only inside the worktree: D:\dev\agentatrium\.atrium\worktrees\debc063f58664ecf856d43ff02220351. Do not read or write files outside it.
+- Never push, merge, rebase shared branches, tag or change repository settings.
+- Never commit secrets, .env files, tokens or credentials.
+- Do not run destructive commands.
+- If a verify command is configured, run it and make it pass.
+- Commit your work with a conventional commit message.
+- End with a short summary: what changed, files touched, tests run, and anything left open.

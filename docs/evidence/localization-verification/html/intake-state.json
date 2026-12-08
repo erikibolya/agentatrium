@@ -1,0 +1,8 @@
+{
+  "lang": "cs",
+  "heading": "Nový požadavek",
+  "title": "Napište Arii",
+  "placeholder": "Co máme postavit? Přidejte snímky, soubory nebo kontext…",
+  "testids": ["new-task-message", "intake-paste-hint", "new-task-budget-row", "new-task-budget", "new-task-send"],
+  "acknowledged": "Odesláno Arii · orchestrátor plánuje úkoly."
+}

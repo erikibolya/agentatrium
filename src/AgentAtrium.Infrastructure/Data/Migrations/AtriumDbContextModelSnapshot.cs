@@ -79,6 +79,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<DateTimeOffset?>("StateChangedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("TemporaryUntil")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid?>("WorkerId")
                         .HasColumnType("uuid");
 
@@ -1071,6 +1074,26 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("Workers");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Localization.LanguageSetting", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Language")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)")
+                        .HasDefaultValue("en");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("LanguageSettings");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.AgentInstance", b =>

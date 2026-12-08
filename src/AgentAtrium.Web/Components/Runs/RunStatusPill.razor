@@ -1,4 +1,4 @@
-<span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] @Tone">
+﻿<span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] @Tone">
     <span class="h-1.5 w-1.5 rounded-full @Dot"></span>
     @Text
 </span>
@@ -8,14 +8,9 @@
 
     private string Text => Status switch
     {
-        RunStatus.Starting => "Starting",
-        RunStatus.Running => "Running",
-        RunStatus.WaitingForApproval => "Needs approval",
-        RunStatus.Succeeded => "Succeeded",
-        RunStatus.Failed => "Failed",
-        RunStatus.TimedOut => "Timed out",
-        RunStatus.Cancelled => "Cancelled",
-        _ => Status.ToString()
+        RunStatus.Starting => UiText.Status.Starting,
+        RunStatus.WaitingForApproval => UiText.ProjectPanel.NeedsApproval,
+        _ => UiText.Status.RunLabel(Status)
     };
 
     private string Tone => Status switch

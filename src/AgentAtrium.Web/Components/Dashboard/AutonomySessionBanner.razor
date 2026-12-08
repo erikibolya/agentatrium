@@ -1,4 +1,4 @@
-@using System.Globalization
+﻿@using System.Globalization
 @using Microsoft.Extensions.Logging
 @inject IAutonomySessionService Autonomy
 @inject TimeProvider Clock
@@ -10,7 +10,7 @@
     <div role="alert"
          data-testid="autonomy-banner-error"
          class="shrink-0 border-b border-amber-300/20 bg-amber-300/[0.06] px-4 py-2 text-[12px] leading-5 text-amber-100 lg:px-6">
-        Autonomy state could not be read: @_loadError
+        @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Autonomy.StateReadFailed, _loadError)
     </div>
 }
 else if (Session is { } session)
@@ -33,7 +33,7 @@ else if (Session is { } session)
                    data-timezone="@session.TimeZoneId"
                    class="truncate font-mono text-[11px] text-slate-200"
                    title="@WindowLabel">
-                    Window @WindowLabel
+                    @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Autonomy.Window, WindowLabel)
                 </p>
                 <p class="mt-0.5 truncate text-[11px] leading-4 text-slate-400" title="@session.Objective">
                     @session.Objective
@@ -42,32 +42,32 @@ else if (Session is { } session)
 
             <dl class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
                 <div>
-                    <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">Remaining</dt>
+                    <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.Autonomy.Remaining</dt>
                     <dd data-testid="@($"{TestId}-remaining")"
                         data-remaining-minutes="@RemainingMinutes"
                         class="font-mono text-slate-200">@RemainingLabel</dd>
                 </div>
                 <div>
-                    <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">Proposals</dt>
+                    <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.Autonomy.Proposals</dt>
                     <dd data-testid="@($"{TestId}-proposals")"
                         data-proposals="@session.ProposalCount"
                         data-max-proposals="@session.MaxProposals"
                         class="font-mono text-slate-200">@session.ProposalCount / @session.MaxProposals</dd>
                 </div>
                 <div>
-                    <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">Budget</dt>
+                    <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.Autonomy.Budget</dt>
                     <dd data-testid="@($"{TestId}-budget")"
                         data-spend="@session.SpendUsd.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)"
                         data-budget-cap="@session.BudgetCapUsd.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)"
                         class="font-mono text-slate-200">$@session.SpendUsd.ToString("0.00", CultureInfo.InvariantCulture) / $@session.BudgetCapUsd.ToString("0.00", CultureInfo.InvariantCulture)</dd>
                 </div>
                 <div class="min-w-0 max-w-[260px]">
-                    <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">Current task</dt>
+                    <dt class="font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">@UiText.Autonomy.CurrentTask</dt>
                     <dd data-testid="@($"{TestId}-task")"
                         data-task-id="@(session.CurrentTaskId?.ToString() ?? string.Empty)"
                         data-task-status="@(session.CurrentTaskStatus?.ToString() ?? string.Empty)"
                         class="truncate text-slate-200"
-                        title="@(session.CurrentTaskTitle ?? "No linked task yet")">@(session.CurrentTaskTitle ?? "No linked task yet")</dd>
+                        title="@(session.CurrentTaskTitle ?? UiText.Autonomy.NoLinkedTask)">@(session.CurrentTaskTitle ?? UiText.Autonomy.NoLinkedTask)</dd>
                 </div>
             </dl>
 
@@ -78,18 +78,18 @@ else if (Session is { } session)
                             data-testid="@($"{TestId}-stop")"
                             disabled="@_busy"
                             class="rounded-xl border border-red-300/30 bg-red-300/10 px-3 py-1.5 text-[11px] font-semibold text-red-100 transition hover:bg-red-300/20 disabled:cursor-not-allowed disabled:opacity-50"
-                            @onclick="StopAsync">Stop</button>
+                            @onclick="StopAsync">@UiText.Autonomy.Stop</button>
                 }
                 <a data-testid="@($"{TestId}-report-link")"
                    href="@session.ReportUrl"
-                   class="rounded-xl border border-white/15 bg-white/[0.04] px-3 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-white/30 hover:text-white">Report</a>
+                   class="rounded-xl border border-white/15 bg-white/[0.04] px-3 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:border-white/30 hover:text-white">@UiText.Autonomy.Report</a>
             </div>
         </div>
 
         @if (_board is { LoopStatus: LoopStatus.Paused })
         {
             <p data-testid="@($"{TestId}-paused")" class="mx-auto mt-1.5 max-w-[1700px] text-[11px] leading-4 text-amber-200">
-                Supervisor paused · this session cannot propose until the loop resumes.
+                @UiText.Autonomy.SupervisorPausedHint
             </p>
         }
 
@@ -184,7 +184,7 @@ else if (Session is { } session)
             }
             else
             {
-                _actionError = result.Message ?? "The autonomy session was not stopped.";
+                _actionError = result.Message ?? UiText.Autonomy.StopFailed;
                 if (result.Board is not null)
                 {
                     _loadVersion++;
@@ -195,7 +195,7 @@ else if (Session is { } session)
         catch (Exception ex)
         {
             Logger.LogError(ex, "Stopping the autonomy session for project {ProjectId} failed.", projectId);
-            _actionError = "The autonomy session was not stopped. Reload and try again.";
+            _actionError = UiText.Autonomy.StopFailedHint;
             await LoadAsync();
         }
         finally
@@ -238,7 +238,7 @@ else if (Session is { } session)
 
             Logger.LogWarning(ex, "Could not read autonomy state for project {ProjectId}.", projectId);
             _board = null;
-            _loadError = "The database did not answer.";
+            _loadError = UiText.Autonomy.DatabaseNoAnswer;
         }
     }
 
@@ -301,12 +301,12 @@ else if (Session is { } session)
 
     private string StateLabel => State switch
     {
-        AutonomyBannerState.Scheduled => "Scheduled",
-        AutonomyBannerState.Ending => "Ending",
-        AutonomyBannerState.ReportReady => "Report ready",
-        AutonomyBannerState.Stopped => "Stopped",
-        AutonomyBannerState.Refused => "Refused",
-        _ => "Active"
+        AutonomyBannerState.Scheduled => UiText.Autonomy.Scheduled,
+        AutonomyBannerState.Ending => UiText.Autonomy.Ending,
+        AutonomyBannerState.ReportReady => UiText.Autonomy.ReportReady,
+        AutonomyBannerState.Stopped => UiText.Autonomy.Stopped,
+        AutonomyBannerState.Refused => UiText.Autonomy.Refused,
+        _ => UiText.Autonomy.Active
     };
 
     private string Tone => State switch
@@ -346,7 +346,7 @@ else if (Session is { } session)
                 .ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
             var end = session.EndsAt is { } ends
                 ? TimeZoneInfo.ConvertTime(ends, zone).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
-                : "open";
+                : UiText.Autonomy.OpenWindow;
             return $"{start} → {end} {zone.Id}";
         }
     }

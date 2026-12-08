@@ -1,7 +1,8 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Text.Json;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Workers;
+using AgentAtrium.Web.Localization;
 using Microsoft.Extensions.Logging;
 
 namespace AgentAtrium.Web.Services;
@@ -201,7 +202,7 @@ public sealed class WorkerOpenCodeLiveService : IWorkerOpenCodeLiveService
         var live = JsonSerializer.Deserialize<WorkerOpenCodeLive>(json, JsonOptions);
         if (live is null)
         {
-            return Unreachable(worker, "The worker returned an empty live state.", _time.GetUtcNow());
+            return Unreachable(worker, UiText.ProjectPanel.WorkerEmptyState, _time.GetUtcNow());
         }
 
         return new WorkerLiveResult(worker.WorkerId, worker.WorkerName, live, Reachable: true);
@@ -215,7 +216,7 @@ public sealed class WorkerOpenCodeLiveService : IWorkerOpenCodeLiveService
             worker.WorkerId,
             worker.WorkerName,
             WorkerOpenCodeLive.Offline(
-                $"Worker '{worker.WorkerName}' OpenCode is unreachable: {message}",
+                string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerUnreachable, worker.WorkerName, message),
                 at),
             Reachable: false);
 
@@ -224,8 +225,11 @@ public sealed class WorkerOpenCodeLiveService : IWorkerOpenCodeLiveService
             worker.WorkerId,
             worker.WorkerName,
             WorkerOpenCodeLive.Offline(
-                $"Worker '{worker.WorkerName}' OpenCode has not answered the live probe " +
-                $"within {_options.FirstReadBound.TotalSeconds:0.#} s.",
+                string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                UiText.ProjectPanel.WorkerProbeLate,
+                worker.WorkerName,
+                _options.FirstReadBound.TotalSeconds.ToString("0.#", System.Globalization.CultureInfo.CurrentCulture)),
                 at),
             Reachable: false);
 

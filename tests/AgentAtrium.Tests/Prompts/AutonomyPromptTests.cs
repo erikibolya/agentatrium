@@ -21,6 +21,33 @@ public sealed class AutonomyPromptTests
     }
 
     [Fact]
+    public void GoalDescription_CzechOutputLanguage_CarriesTheCzechDirective()
+    {
+        var description = AutonomyPrompt.RenderGoalDescription("Zrychlit hledání.", "cs");
+
+        Assert.Contains("## Output language", description, StringComparison.Ordinal);
+        Assert.Contains("in Czech (čeština)", description, StringComparison.Ordinal);
+        Assert.Contains("task title", description, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GoalDescription_EnglishOutputLanguage_CarriesTheEnglishDirective()
+    {
+        var description = AutonomyPrompt.RenderGoalDescription("Speed up search.", "en");
+
+        Assert.Contains("## Output language", description, StringComparison.Ordinal);
+        Assert.Contains("in English.", description, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void GoalDescription_WithoutLanguage_KeepsTheDescriptionUnchanged()
+    {
+        var description = AutonomyPrompt.RenderGoalDescription("Speed up search.");
+
+        Assert.DoesNotContain("## Output language", description, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TaskPrompt_WithAutonomyRules_RendersTheGuardrails_AndANormalPromptDoesNot()
     {
         var normal = TaskPromptRenderer.Render(Input(null));

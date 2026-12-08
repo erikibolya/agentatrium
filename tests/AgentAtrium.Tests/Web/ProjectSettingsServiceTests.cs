@@ -395,31 +395,8 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
     public async Task SettingsPage_RendersThePersistedProjectAndSavesThroughTheRealFormMethod()
     {
         var seed = await SeedAsync();
-        var factory = Database.CreateFactory();
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
-        services.AddSingleton<TimeProvider>(TimeProvider.System);
-        services.AddSingleton(new SupervisorSignal(TimeProvider.System));
-        services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
-        services.AddSingleton<IOptions<SupervisorOptions>>(Options.Create(new SupervisorOptions
-        {
-            ReviewerRoleName = "Reviewer"
-        }));
-        services.AddSingleton<ProjectSettingsService>();
-        services.AddSingleton(ProjectLifecycleTestSupport.CreateService(factory, TimeProvider.System));
-        services.AddSingleton(new MetricsSettingsStore(factory, TimeProvider.System));
-        services.AddSingleton<AgentAtrium.Web.Services.IMetricsService>(provider =>
-            new MetricsService(
-                factory,
-                provider.GetRequiredService<MetricsSettingsStore>(),
-                TimeProvider.System));
-        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
-        services.AddSingleton<AgentAtrium.Web.Services.IProjectLifecycleService>(new UnavailableLifecycleService());
-        services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(new FakeJSRuntime());
-        services.AddSingleton<NavigationManager>(new StubNavigationManager());
 
-        await using var provider = services.BuildServiceProvider();
+        await using var provider = CreateSettingsPageProvider();
         await using var renderer = new ComponentTestRenderer(provider);
         var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
         {
@@ -514,6 +491,114 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-testid=\"settings-add-agent-panel\" open", html);
     }
 
+    [Fact]
+    public async Task SettingsPage_RendersCzechChromeAndKeepsTheTestIds()
+    {
+        var seed = await SeedAsync();
+        await SeedRoleLibraryAsync();
+        await using var provider = CreateSettingsPageProvider();
+        await using var renderer = new ComponentTestRenderer(provider);
+        var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            ["ProjectId"] = seed.Graph.Project.Id
+        });
+
+        var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+        var previousUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        string html;
+        try
+        {
+            var czech = System.Globalization.CultureInfo.GetCultureInfo("cs");
+            System.Globalization.CultureInfo.CurrentCulture = czech;
+            System.Globalization.CultureInfo.CurrentUICulture = czech;
+
+            var component = await renderer.RenderAsync<ProjectSettings>(parameters);
+            html = renderer.GetHtml(component.ComponentId);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previousCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = previousUiCulture;
+        }
+
+        // The page copy is Czech; the automation hooks keep their English data-testid names.
+        Assert.Contains("Nastavení projektu", html);
+        Assert.Contains("Uložit projekt", html);
+        Assert.Contains("Knihovna rolí", html);
+        Assert.Contains("data-testid=\"project-settings-page\"", html);
+        Assert.Contains("data-testid=\"settings-project-name\"", html);
+        Assert.Contains("data-testid=\"settings-save-project\"", html);
+        Assert.Contains("data-testid=\"settings-agent\"", html);
+        Assert.DoesNotContain("Project settings", html);
+        Assert.DoesNotContain("Save project", html);
+
+        // The role library cards use the same Czech display helper as the reviewer picker, so the
+        // persisted English identifiers never leak into the Czech page text.
+        Assert.Contains("data-testid=\"settings-role\"", html);
+        Assert.Contains(">Designér<", html);
+        Assert.Contains(">Programátor<", html);
+        Assert.Contains(">Recenzent<", html);
+        Assert.Contains(">Orchestrátor<", html);
+        Assert.DoesNotContain(">Designer<", html);
+        Assert.DoesNotContain(">Programmer<", html);
+        Assert.DoesNotContain(">Reviewer<", html);
+        Assert.DoesNotContain(">Orchestrator<", html);
+    }
+
+    [Fact]
+    public async Task SettingsPage_CzechCulture_RendersTheLifecycleLoadFailureInCzech()
+    {
+        var seed = await SeedAsync();
+        await using var provider = CreateSettingsPageProvider(new ThrowingArchivedDirectory());
+        await using var renderer = new ComponentTestRenderer(provider);
+        var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            ["ProjectId"] = seed.Graph.Project.Id
+        });
+
+        string html;
+        using (new CultureScope("cs"))
+        {
+            var component = await renderer.RenderAsync<ProjectSettings>(parameters);
+            await renderer.Dispatcher.InvokeAsync(component.Component.OpenDeleteAsync);
+            await renderer.Dispatcher.InvokeAsync(component.Component.RefreshUiAsync);
+            html = renderer.GetHtml(component.ComponentId);
+        }
+
+        // The lifecycle load failure renders the catalog sentence under the English test id.
+        Assert.Contains("data-testid=\"settings-error\"", html);
+        Assert.Contains("Možnosti životního cyklu projektu se nepodařilo načíst z databáze.", html);
+        Assert.DoesNotContain("The project lifecycle options could not be read from the database.", html);
+    }
+
+    private ServiceProvider CreateSettingsPageProvider(IProjectDirectory? directory = null)
+    {
+        var factory = Database.CreateFactory();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
+        services.AddSingleton<TimeProvider>(TimeProvider.System);
+        services.AddSingleton(new SupervisorSignal(TimeProvider.System));
+        services.AddSingleton(new SupervisorEvents(NullLogger<SupervisorEvents>.Instance));
+        services.AddSingleton<IOptions<SupervisorOptions>>(Options.Create(new SupervisorOptions
+        {
+            ReviewerRoleName = "Reviewer"
+        }));
+        services.AddSingleton<ProjectSettingsService>();
+        services.AddSingleton(new MetricsSettingsStore(factory, TimeProvider.System));
+        services.AddSingleton<AgentAtrium.Web.Services.IMetricsService>(provider =>
+            new MetricsService(
+                factory,
+                provider.GetRequiredService<MetricsSettingsStore>(),
+                TimeProvider.System));
+        services.AddSingleton(ProjectLifecycleTestSupport.CreateService(factory, TimeProvider.System));
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(directory ?? new EmptyProjectDirectory());
+        services.AddSingleton<AgentAtrium.Web.Services.IProjectLifecycleService>(new UnavailableLifecycleService());
+        services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(new FakeJSRuntime());
+        services.AddSingleton<NavigationManager>(new StubNavigationManager());
+        return services.BuildServiceProvider();
+    }
+
     private ProjectSettingsService CreateService() =>
         new(
             Database.CreateFactory(),
@@ -543,4 +628,64 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
     }
 
     private sealed record SettingsSeed(TaskGraph Graph, Role Reviewer);
+
+    /// <summary>Adds the seeded role library names the production seed installs on first start.</summary>
+    private async Task SeedRoleLibraryAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        var existing = await db.Roles.Select(role => role.Name).ToListAsync();
+        foreach (var name in new[] { "Orchestrator", "Designer", "Programmer" })
+        {
+            if (existing.Contains(name, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            db.Roles.Add(new Role
+            {
+                Name = name,
+                AgentName = name.ToLowerInvariant(),
+                SystemPrompt = $"{name} test role.",
+                PermissionsJson = "{}"
+            });
+        }
+
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>Active projects load; the archived half of the lifecycle options fails.</summary>
+    private sealed class ThrowingArchivedDirectory : IProjectDirectory
+    {
+        public Task<IReadOnlyList<ProjectOption>> ListAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<ProjectOption>>(
+            [
+                new ProjectOption(Guid.NewGuid(), "Alpha", "D:/repos/Alpha", "dev", "D:/worktrees")
+            ]);
+
+        public Task<IReadOnlyList<ProjectOption>> ListArchivedAsync(CancellationToken cancellationToken = default) =>
+            Task.FromException<IReadOnlyList<ProjectOption>>(
+                new InvalidOperationException("archived projects are unavailable"));
+    }
+
+    /// <summary>Applies one UI culture for the duration of the call and restores the previous one.</summary>
+    private sealed class CultureScope : IDisposable
+    {
+        private readonly System.Globalization.CultureInfo _previousCulture;
+        private readonly System.Globalization.CultureInfo _previousUiCulture;
+
+        public CultureScope(string culture)
+        {
+            var resolved = System.Globalization.CultureInfo.GetCultureInfo(culture);
+            _previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+            _previousUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+            System.Globalization.CultureInfo.CurrentCulture = resolved;
+            System.Globalization.CultureInfo.CurrentUICulture = resolved;
+        }
+
+        public void Dispose()
+        {
+            System.Globalization.CultureInfo.CurrentCulture = _previousCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = _previousUiCulture;
+        }
+    }
 }

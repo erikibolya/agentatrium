@@ -180,7 +180,7 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
             // The narrow office chrome keeps the status-ring info button, and its fixed overlay
             // dialog does not add a column or a row to the narrow layout.
             Assert.Contains("data-testid=\"ring-legend-trigger\"", home.Html);
-            Assert.Contains("aria-label=\"Status ring legend\"", home.Html);
+            Assert.Contains("aria-label=\"Status rings\"", home.Html);
             await home.ClickTestIdAsync("ring-legend-trigger");
             await home.WaitForAsync("data-testid=\"ring-legend-dialog\"");
             Assert.Contains("max-h-[calc(100vh-2rem)] w-full max-w-lg", home.Html);

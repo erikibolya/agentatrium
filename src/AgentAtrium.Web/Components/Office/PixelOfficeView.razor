@@ -1,4 +1,4 @@
-@using AgentAtrium.Core.Domain
+﻿@using AgentAtrium.Core.Domain
 @using AgentAtrium.Web.Components.Office
 @using AgentAtrium.Web.Models
 @inject IJSRuntime JS
@@ -15,7 +15,7 @@
             <div class="pointer-events-none absolute left-5 top-5 flex flex-col items-start gap-2">
                 <span data-testid="office-floor-label"
                       class="rounded-xl border border-[#334155] bg-[#111827]/92 px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-[#e2e8f0] shadow-lg">
-                    Floor 01 · Operations
+                    @UiText.Office.FloorLabel
                 </span>
                 <span class="rounded-lg border border-[#334155]/80 bg-[#111827]/80 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]">
                     @Snapshot.ProjectName
@@ -23,7 +23,7 @@
                 <span data-testid="office-room-legend"
                       data-decoration="true"
                       class="rounded-lg border border-[#334155]/80 bg-[#111827]/80 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]">
-                    Rooms are decoration. Coordination happens in tasks and review.
+                    @UiText.Office.RoomsDecoration
                 </span>
             </div>
 
@@ -31,7 +31,7 @@
                as accessible text, including the full name and role that the canvas may truncate. *@
             <ul data-testid="office-floor-roster"
                 class="sr-only"
-                aria-label="Office desk roster">
+                aria-label="@UiText.Office.RosterAria">
                 @foreach (var desk in FloorDesks)
                 {
                     <li data-testid="office-desk"
@@ -46,18 +46,18 @@
                         data-pose="@desk.Pose"
                         data-idle-actions="@IdleActions(desk)">
                         <span data-desk-name>@desk.Name</span>
-                        <span data-desk-role>@desk.Role</span>
-                        <span data-desk-tag>Desk @(desk.DeskIndex + 1)</span>
+                        <span data-desk-role>@UiText.Roles.Display(desk.Role)</span>
+                        <span data-desk-tag>@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Office.DeskTag, desk.DeskIndex + 1)</span>
                         <span data-desk-state>@OfficeDisplay.StateLabel(desk.State)</span>
-                        <span data-desk-task>@(desk.Task ?? "No current task")</span>
+                        <span data-desk-task>@(desk.Task ?? UiText.Office.NoCurrentTask)</span>
                         @if (desk.Idle is { } idle)
                         {
-                            <span data-desk-idle>@string.Join(", ", idle.Slots.Select(slot => slot.Label))</span>
+                            <span data-desk-idle>@string.Join(", ", idle.Slots.Select(IdleLabel))</span>
                         }
                         <button type="button"
                                 data-desk-select
                                 @onclick="() => SelectDeskAsync(desk.AgentId)">
-                            Select @desk.Name
+                            @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Office.SelectDesk, desk.Name)
                         </button>
                     </li>
                 }
@@ -72,21 +72,25 @@
                     <span data-approval-copy>@ApprovalDesk.Copy</span>
                     <button type="button"
                             data-approval-select
-                            @onclick="SelectApprovalDeskAsync">Select approval desk</button>
+                            @onclick="SelectApprovalDeskAsync">@UiText.Office.SelectApprovalDesk</button>
                     <button type="button"
                             data-approval-open-review
-                            @onclick="OpenBoardReviewAsync">Open board review</button>
+                            @onclick="OpenBoardReviewAsync">@UiText.Office.OpenBoardReview</button>
                 </li>
             </ul>
             <p data-testid="office-meeting-decoration"
                data-decoration="true"
                class="sr-only">
-                @OfficeFloor.MeetingRoom.Label room: @OfficeFloor.MeetingRoom.Note
+                @string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.Office.MeetingRoomLegend,
+                    UiText.Office.MeetingRoomLabel,
+                    UiText.Office.MeetingRoomNote)
             </p>
             <p data-testid="office-approval-announcer"
                aria-live="polite"
                class="sr-only">
-                Review gate: @ApprovalDesk.Copy
+                @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Office.ReviewGatePrefix, ApprovalDesk.Copy)
             </p>
 
             @if (_approvalSelected)
@@ -98,7 +102,7 @@
                     <p class="flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-200">
                         <span class="h-1.5 w-1.5 rounded-full @OfficeDisplay.ApprovalDot(ApprovalDesk.Count, EffectiveLiveState)"></span>
                         @ApprovalDesk.Label
-                        <span class="text-[#64748b]">· @ApprovalDesk.Subtitle · Selected</span>
+                        <span class="text-[#64748b]">· @ApprovalDesk.Subtitle · @UiText.Office.Selected</span>
                     </p>
                     <p data-testid="office-approval-selection-copy" class="mt-1 text-[11px] leading-4 text-[#cbd5e1]">
                         @ApprovalDesk.Copy
@@ -106,7 +110,7 @@
                     <button type="button"
                             data-office-action="open-board-review"
                             class="atrium-button mt-2 !px-2.5 !py-1.5 !text-[10px]"
-                            @onclick="OpenBoardReviewAsync">Open board review</button>
+                            @onclick="OpenBoardReviewAsync">@UiText.Office.OpenBoardReview</button>
                 </div>
             }
             else if (SelectedAgent is { } selectedAgent)
@@ -120,8 +124,8 @@
                         @selectedAgent.Name
                         <span class="text-[#64748b]">· @OfficeDisplay.StateLabel(selectedAgent.State)</span>
                     </p>
-                    <p class="mt-1 truncate text-[11px] text-[#cbd5e1]" title="@(selectedAgent.CurrentTask ?? "No current task")">
-                        @(selectedAgent.CurrentTask ?? "No current task")
+                    <p class="mt-1 truncate text-[11px] text-[#cbd5e1]" title="@(selectedAgent.CurrentTask ?? UiText.Office.NoCurrentTask)">
+                        @(selectedAgent.CurrentTask ?? UiText.Office.NoCurrentTask)
                     </p>
                 </div>
             }
@@ -133,19 +137,19 @@
                 <button type="button"
                         data-office-action="hire"
                         class="shrink-0 border border-lime-300/35 bg-lime-300/10 px-3 py-2 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-lime-200 transition hover:border-lime-300/60 hover:bg-lime-300/20"
-                        @onclick="HireAsync">+ Hire agent</button>
+                        @onclick="HireAsync">@UiText.Office.HireAgent</button>
             }
             <button type="button"
                     data-office-action="fit"
                     class="atrium-button shrink-0"
-                    @onclick="FitAsync">Fit</button>
+                    @onclick="FitAsync">@UiText.Office.Fit</button>
             <button type="button"
                     id="office-ring-legend-trigger"
                     data-testid="ring-legend-trigger"
-                    aria-label="Status ring legend"
+                    aria-label="@UiText.ProjectPanel.StatusRings"
                     aria-haspopup="dialog"
                     aria-expanded="@(_showRingLegend ? "true" : "false")"
-                    title="Status ring legend"
+                    title="@UiText.ProjectPanel.StatusRings"
                     class="atrium-button inline-flex shrink-0 items-center gap-1.5"
                     @onclick="OpenRingLegendAsync">
                 <span aria-hidden="true" class="grid h-4 w-4 place-items-center rounded-full border border-[#64748b] font-mono text-[10px] leading-none">i</span>
@@ -153,16 +157,16 @@
             </button>
             <button type="button"
                     data-office-action="zoom-out"
-                    aria-label="Zoom out"
+                    aria-label="@UiText.Office.ZoomOut"
                     class="atrium-button grid h-9 w-9 shrink-0 place-items-center !p-0 font-mono text-base"
                     @onclick="ZoomOutAsync">−</button>
             <button type="button"
                     data-office-action="zoom-in"
-                    aria-label="Zoom in"
+                    aria-label="@UiText.Office.ZoomIn"
                     class="atrium-button grid h-9 w-9 shrink-0 place-items-center !p-0 font-mono text-base"
                     @onclick="ZoomInAsync">+</button>
 
-            <span class="ml-auto hidden font-mono text-[10px] uppercase tracking-[0.08em] text-[#64748b] sm:block">Wheel zoom · drag to pan</span>
+            <span class="ml-auto hidden font-mono text-[10px] uppercase tracking-[0.08em] text-[#64748b] sm:block">@UiText.Office.WheelHint</span>
 
             <span data-testid="office-live"
                   data-live="@EffectiveLiveState"
@@ -249,10 +253,10 @@
 
     private string LiveTitle => EffectiveLiveState switch
     {
-        "paused" => "The board's last refresh failed; this is the last good snapshot and the read state is paused.",
-        "offline" => "The browser circuit is gone; the canvas is not live.",
-        "live" => "The board re-reads the dashboard on its refresh interval.",
-        _ => "The board has no successful snapshot yet."
+        "paused" => UiText.Office.PausedLastGood,
+        "offline" => UiText.Office.CircuitGone,
+        "live" => UiText.Office.ReReads,
+        _ => UiText.Office.NoSnapshotYet
     };
 
     /// <summary>
@@ -279,6 +283,22 @@
         desk.Idle is null
             ? string.Empty
             : string.Join(",", desk.Idle.Slots.Select(slot => slot.Id));
+
+    /// <summary>
+    /// The accessible roster shows a full sentence per idle activity, so the label follows the
+    /// selected UI language. The canvas keeps its own short labels through the payload's
+    /// <c>idle_*</c> keys; <see cref="OfficeFloor.LabelFor"/> stays the English fallback.
+    /// </summary>
+    private static string IdleLabel(OfficeIdleSlot slot) => slot.Activity switch
+    {
+        OfficeIdleActivity.Coffee => UiText.Office.IdleCoffee,
+        OfficeIdleActivity.LoungeNewspaper => UiText.Office.IdleLounge,
+        OfficeIdleActivity.Fridge => UiText.Office.IdleFridge,
+        OfficeIdleActivity.TableTennis => UiText.Office.IdleTableTennis,
+        OfficeIdleActivity.WaterCooler => UiText.Office.IdleWaterCooler,
+        OfficeIdleActivity.WindowGaze => UiText.Office.IdleWindow,
+        _ => slot.Label
+    };
 
     protected override void OnParametersSet()
     {
@@ -526,7 +546,7 @@
             {
                 id = agent.Id.ToString(),
                 name = agent.Name,
-                role = agent.Role,
+                role = UiText.Roles.Display(agent.Role),
                 state = agent.State.ToString(),
                 task = agent.CurrentTask,
                 deskIndex = agent.DeskIndex,
@@ -544,7 +564,7 @@
                 deskIndex = desk.DeskIndex,
                 agentId = desk.AgentId.ToString(),
                 name = desk.Name,
-                role = desk.Role,
+                role = UiText.Roles.Display(desk.Role),
                 avatar = desk.Avatar,
                 characterRow = AgentAvatars.RowFor(desk.Avatar),
                 state = desk.State.ToString(),
@@ -568,9 +588,37 @@
             meeting = new
             {
                 id = OfficeFloor.MeetingRoom.Id,
-                label = OfficeFloor.MeetingRoom.Label,
+                label = UiText.Office.MeetingRoomLabel,
                 decoration = OfficeFloor.MeetingRoom.Decoration,
-                note = OfficeFloor.MeetingRoom.Note
+                note = UiText.Office.MeetingRoomNote
+            },
+            labels = new Dictionary<string, string>
+            {
+                ["room_lounge"] = UiText.Office.Lounge,
+                ["room_kitchen"] = UiText.Office.Kitchen,
+                ["room_rec"] = UiText.Office.Rec,
+                ["room_meeting"] = UiText.Office.MeetingRoomLabel,
+                ["state_working"] = UiText.Status.Working,
+                ["state_thinking"] = UiText.Status.Thinking,
+                ["state_waiting"] = UiText.Status.NeedsYou,
+                ["state_error"] = UiText.Status.Error,
+                ["state_done"] = UiText.Status.Done,
+                ["state_idle"] = UiText.Status.Idle,
+                ["state_offline"] = UiText.Status.Offline,
+                ["live_live"] = UiText.Office.Live,
+                ["live_paused"] = UiText.Office.Paused,
+                ["live_offline"] = UiText.Office.Offline,
+                ["live_noread"] = UiText.Office.NoRead,
+                ["bubble_thinking"] = UiText.Office.Thinking,
+                ["bubble_waiting"] = UiText.ProjectPanel.NeedsApproval,
+                ["bubble_error"] = UiText.Status.Error,
+                ["bubble_done"] = UiText.Status.Done,
+                ["idle_coffee"] = UiText.Office.Coffee,
+                ["idle_lounge"] = UiText.Office.Lounge,
+                ["idle_fridge"] = UiText.Office.Fridge,
+                ["idle_water_cooler"] = UiText.Office.WaterCooler,
+                ["idle_window"] = UiText.Office.Window,
+                ["idle_table_tennis"] = UiText.Office.TableTennis
             },
             snapshotAt = snapshotAt?.ToUniversalTime().ToString("O")
         };

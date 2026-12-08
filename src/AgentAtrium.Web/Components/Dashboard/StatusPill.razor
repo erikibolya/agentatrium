@@ -1,4 +1,4 @@
-<span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] @Tone">
+﻿<span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] @Tone">
     <span class="h-1.5 w-1.5 rounded-full @Dot"></span>
     @Text
 </span>
@@ -7,16 +7,7 @@
     [Parameter, EditorRequired] public AgentState State { get; set; }
     [Parameter] public string? Label { get; set; }
 
-    private string Text => Label ?? State switch
-    {
-        AgentState.Working => "Working",
-        AgentState.Thinking => "Thinking",
-        AgentState.WaitingForApproval => "Needs you",
-        AgentState.Error => "Error",
-        AgentState.Done => "Done",
-        AgentState.Offline => "Offline",
-        _ => "Idle"
-    };
+    private string Text => Label ?? UiText.Status.AgentLabel(State);
 
     private string Tone => State switch
     {

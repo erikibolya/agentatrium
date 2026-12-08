@@ -410,7 +410,7 @@ public sealed class OfficeLayoutContractTests
         }
 
         Assert.Contains(
-            "label(scene, \"MEETING · DECORATION\", 1262, 140, 9,",
+            "canvasLabel(state, \"room_meeting\", \"MEETING · DECORATION\"), 1262, 140, 9,",
             renderer,
             StringComparison.Ordinal);
 

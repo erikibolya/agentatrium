@@ -406,11 +406,49 @@ public sealed class TaskPromptRendererTests
         Assert.Equal("input", exception.ParamName);
     }
 
+    [Fact]
+    public void Render_CzechOutputLanguage_CarriesTheCzechDirective()
+    {
+        var prompt = TaskPromptRenderer.Render(CreateInput(outputLanguage: "cs"));
+
+        Assert.Contains("## Output language", prompt);
+        Assert.Contains("in Czech (čeština)", prompt);
+        Assert.Contains("task title", prompt);
+        Assert.Contains("description", prompt);
+        Assert.Contains("acceptance criteria", prompt);
+        Assert.Contains("run summary", prompt);
+        Assert.Contains("Write code, identifiers, log lines, commands and file paths unchanged.", prompt);
+        Assert.DoesNotContain("in English.", prompt);
+        // The directive never touches the structured task contract around it.
+        Assert.Contains("## Task", prompt);
+        Assert.Contains("## Acceptance criteria", prompt);
+        Assert.Contains("## Verify command", prompt);
+    }
+
+    [Fact]
+    public void Render_EnglishOutputLanguage_CarriesTheEnglishDirective()
+    {
+        var prompt = TaskPromptRenderer.Render(CreateInput(outputLanguage: "en"));
+
+        Assert.Contains("## Output language", prompt);
+        Assert.Contains("in English.", prompt);
+        Assert.DoesNotContain("in Czech", prompt);
+    }
+
+    [Fact]
+    public void Render_WithoutOutputLanguage_KeepsThePromptUnchanged()
+    {
+        var prompt = TaskPromptRenderer.Render(CreateInput(outputLanguage: null));
+
+        Assert.DoesNotContain("## Output language", prompt);
+    }
+
     private static TaskPromptInput CreateInput(
         int attempt = 1,
         string? previousFailureReason = null,
         string? previousFeedback = null,
-        string? verifyCommand = VerifyCommand) =>
+        string? verifyCommand = VerifyCommand,
+        string? outputLanguage = null) =>
         new()
         {
             ProjectName = "AgentAtrium",
@@ -426,7 +464,8 @@ public sealed class TaskPromptRendererTests
             VerifyCommand = verifyCommand,
             Attempt = attempt,
             PreviousFailureReason = previousFailureReason,
-            PreviousFeedback = previousFeedback
+            PreviousFeedback = previousFeedback,
+            OutputLanguage = outputLanguage
         };
 
     private static string Normalize(string text) => text.Replace("\r\n", "\n");

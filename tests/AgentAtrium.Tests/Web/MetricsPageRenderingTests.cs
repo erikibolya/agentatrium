@@ -468,6 +468,7 @@ public sealed class MetricsPageRenderingTests
         services.AddLogging();
         services.AddSingleton(metrics);
         services.AddSingleton<IJSRuntime>(new FixedTimeZoneJs());
+        services.AddSingleton<NavigationManager>(new StubNavigationManager());
         return services.BuildServiceProvider();
     }
 

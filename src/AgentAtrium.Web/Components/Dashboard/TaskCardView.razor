@@ -1,4 +1,4 @@
-@using System.Globalization
+﻿@using System.Globalization
 @using AgentAtrium.Web.Models
 
 <button type="button"
@@ -8,28 +8,32 @@
     <div class="flex items-start justify-between gap-3">
         <div class="min-w-0">
             <p class="truncate text-[15px] font-semibold leading-5 text-white">@Task.Title</p>
-            <p class="mt-1 truncate text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">@Task.Role</p>
+            <p class="mt-1 truncate text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Roles.Display(Task.Role)</p>
             @if (Task.ChildTaskCount > 0)
             {
                 <span data-testid="task-goal-badge" class="mt-1.5 inline-flex items-center gap-1 rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] text-[#7dd3fc]">
-                    Goal · @Task.ChildTasksDone/@Task.ChildTaskCount done
+                    @string.Format(CultureInfo.CurrentCulture, UiText.Task.GoalDone, Task.ChildTasksDone, Task.ChildTaskCount)
                 </span>
             }
             @if (Task.ParentTaskId is not null)
             {
-                <span data-testid="task-parent-badge" title="Part of goal: @Task.ParentTitle" class="mt-1.5 inline-flex max-w-full items-center gap-1 truncate rounded-full border border-[#f472b6]/30 bg-[#f472b6]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] text-[#fbcfe8]">
-                    From goal · @(Task.ParentTitle ?? "delegated")
+                <span data-testid="task-parent-badge" title="@string.Format(CultureInfo.CurrentCulture, UiText.Board.PartOfGoalAria, Task.ParentTitle)" class="mt-1.5 inline-flex max-w-full items-center gap-1 truncate rounded-full border border-[#f472b6]/30 bg-[#f472b6]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] text-[#fbcfe8]">
+                    @string.Format(CultureInfo.CurrentCulture, UiText.Task.FromGoal, Task.ParentTitle ?? UiText.Task.DelegatedFallback)
                 </span>
             }
             @if (Task.StopReason is { } stopReason && stopReason != TaskStopReason.None)
             {
                 <span data-testid="task-stop-badge"
                       data-stop-reason="@stopReason"
-                      title="@StopDetail"
+                      title="@UiText.Task.PersistedStopReason"
                       class="mt-1.5 inline-flex max-w-full items-center gap-1 truncate rounded-full border px-2 py-0.5 font-mono text-[10px] uppercase tracking-[0.1em] @StopTone">@StopLabel</span>
                 @if (!string.IsNullOrWhiteSpace(Task.StopDetail))
                 {
-                    <p data-testid="task-stop-detail" class="mt-1 break-words text-[11px] leading-4 text-[#fca5a5]">@Task.StopDetail</p>
+                    @* Diagnostic prose stays on the element for the run page and automation; the
+                       visible explanation is the catalog copy in the selected language. *@
+                    <p data-testid="task-stop-detail"
+                       data-stop-detail="@Task.StopDetail"
+                       class="mt-1 break-words text-[11px] leading-4 text-[#fca5a5]">@UiText.Task.BlockedForReason</p>
                 }
             }
         </div>
@@ -44,7 +48,7 @@
             }
             else
             {
-                <span class="text-[12px] text-[#64748b]">Unassigned</span>
+                <span class="text-[12px] text-[#64748b]">@UiText.Task.Unassigned</span>
             }
         </div>
         <TaskTimingView Task="Task" Clock="Clock" LiveTickInterval="LiveTickInterval" />
@@ -57,10 +61,10 @@
                 <span data-testid="verify-badge"
                       data-verify="@VerifyState"
                       class="inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] @VerifyTone">@VerifyLabel</span>
-                <span class="truncate font-mono text-[10px] text-[#94a3b8]" title="@run.Id">run @ShortId(run.Id)</span>
+                <span class="truncate font-mono text-[10px] text-[#94a3b8]" title="@run.Id">@string.Format(CultureInfo.CurrentCulture, UiText.Task.RunBadge, ShortId(run.Id))</span>
             </div>
             <p class="mt-1.5 font-mono text-[10px] leading-4 text-[#94a3b8]">
-                #@run.Attempt · @run.Status · exit @(run.VerifyExitCode?.ToString(CultureInfo.InvariantCulture) ?? RunDisplay.Missing) · @RunDisplay.Cost(run.CostUsd)
+                #@run.Attempt · @UiText.Status.RunLabel(run.Status) · @string.Format(CultureInfo.CurrentCulture, UiText.Runs.ExitInline, run.VerifyExitCode?.ToString(CultureInfo.InvariantCulture) ?? RunDisplay.Missing) · @RunDisplay.Cost(run.CostUsd)
             </p>
             <p class="truncate font-mono text-[10px] leading-4 text-[#64748b]" title="@RunLocationTitle">
                 @RunDisplay.Text(run.BranchName) · @CommitShort · @EndedLabel
@@ -88,14 +92,14 @@
                     <span data-testid="review-badge"
                           data-review="@review.Verdict"
                           class="inline-flex items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] @review.VerdictTone">@review.VerdictLabel</span>
-                    <span class="truncate font-mono text-[10px] text-[#94a3b8]" title="@review.Summary">@review.Findings.Count finding@(review.Findings.Count == 1 ? "" : "s")</span>
+                    <span class="truncate font-mono text-[10px] text-[#94a3b8]" title="@review.Summary">@string.Format(CultureInfo.CurrentCulture, UiText.Review.FindingCount, review.Findings.Count)</span>
                 </div>
             }
         </div>
     }
     else
     {
-        <p data-testid="no-run" class="mt-3 font-mono text-[10px] uppercase tracking-[0.12em] text-[#64748b]">No run yet</p>
+        <p data-testid="no-run" class="mt-3 font-mono text-[10px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Task.NoRunYet</p>
     }
 </button>
 
@@ -116,16 +120,14 @@
         ? "border-[#38bdf8]/55 bg-[#38bdf8]/[0.08] shadow-[0_0_0_1px_rgba(56,189,248,0.16)]"
         : "border-[#334155] bg-[#172033] hover:border-[#475569] hover:bg-[#1e293b]";
 
-    private string StopDetail => Task.StopDetail ?? "This task is blocked for the persisted reason.";
-
     private string StopLabel => Task.StopReason switch
     {
-        TaskStopReason.BudgetExhausted => "blocked · budget exhausted",
-        TaskStopReason.MaxAttempts => "blocked · max attempts",
-        TaskStopReason.VerifyFailed => "blocked · verify failed",
-        TaskStopReason.HumanBlocked => "blocked · human",
+        TaskStopReason.BudgetExhausted => UiText.Task.BlockedBudget,
+        TaskStopReason.MaxAttempts => UiText.Task.BlockedAttempts,
+        TaskStopReason.VerifyFailed => UiText.Task.BlockedVerify,
+        TaskStopReason.HumanBlocked => UiText.Task.BlockedHuman,
         null or TaskStopReason.None => string.Empty,
-        var reason => "blocked · " + reason.ToString()
+        var reason => UiText.Task.BlockedPrefix + reason
     };
 
     private string StopTone => Task.StopReason == TaskStopReason.BudgetExhausted
@@ -142,9 +144,9 @@
 
     private string VerifyLabel => VerifyState switch
     {
-        "verified" => "verified",
-        "failed" => "verify failed",
-        _ => "no verify"
+        "verified" => UiText.Status.Verified,
+        "failed" => UiText.Status.VerifyFailed,
+        _ => UiText.Status.NoVerify
     };
 
     private string VerifyTone => VerifyState switch
@@ -160,13 +162,22 @@
 
     private string EndedLabel => Task.LatestRun switch
     {
-        { EndedAt: { } ended } => $"ended {ended.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)}",
-        { StartedAt: var started } => $"started {started.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)}",
+        { EndedAt: { } ended } => string.Format(
+            CultureInfo.CurrentCulture,
+            UiText.Task.RunEnded,
+            ended.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)),
+        { StartedAt: var started } => string.Format(
+            CultureInfo.CurrentCulture,
+            UiText.Task.RunStarted,
+            started.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)),
         _ => RunDisplay.Missing
     };
 
-    private string RunLocationTitle =>
-        $"branch {RunDisplay.Text(Task.LatestRun?.BranchName)} · commit {RunDisplay.Text(Task.LatestRun?.CommitSha)}";
+    private string RunLocationTitle => string.Format(
+        CultureInfo.CurrentCulture,
+        UiText.Task.BranchCommit,
+        RunDisplay.Text(Task.LatestRun?.BranchName),
+        RunDisplay.Text(Task.LatestRun?.CommitSha));
 
     private static string ShortId(Guid id) => id.ToString("N")[..8];
 }
