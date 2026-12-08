@@ -11,6 +11,9 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
+    <!-- Official MCP SDK. The server exposes a documented Streamable HTTP endpoint instead of a
+         hand-written JSON-RPC loop; the package is the maintained protocol implementation. -->
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
   </ItemGroup>
 
   <PropertyGroup>

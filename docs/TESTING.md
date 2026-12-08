@@ -1253,3 +1253,43 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Metrics charts | Dashboard trend charts | Completed, queue depth, queue wait, cost and utilization render as dependency-free SVG with a title/aria label and a screen-reader table; future buckets are omitted and no-data says so honestly |
 | Metrics hiring projection | Role demand vs capacity | Sustained capacity wait with enough sample recommends a hire with speedup, queue drain, confidence, assumptions, fixed+variable extra cost, a real cost/value break-even and budget check; idle, sufficient-capacity, retry-backoff-only and low-sample roles say `No hire needed`/`Not enough data`; the hire link opens settings with the role preselected |
 | Metrics settings | `/settings#metrics-thresholds` | Sample, lookback, sustained window, utilization, capacity-wait threshold, extra-agent count, fixed agent cost and task value are validated, persisted and re-read; invalid values write nothing |
+
+## 7. MCP read-only server
+
+The MCP endpoint is tested through a real loopback Kestrel host that maps the same
+`UseAtriumClientOrigin` capture, `UseAtriumMcpAuthentication` middleware and `MapAtriumMcp`
+endpoint as the application. The host
+uses the real read services, the real PostgreSQL database and a manual clock; it does not run the
+supervisor worker.
+
+| Feature | Test | Status |
+|---|---|---|
+| Closed read-only tool catalog and read-only annotations | `McpCatalogTests.ToolCatalog_IsExactlyTheReadOnlyAllowlist` | ✅ |
+| No mutation/control verb in a tool name | `McpCatalogTests.ToolCatalog_HasNoMutationOrControlVerb` | ✅ |
+| Tool type depends only on read services | `McpCatalogTests.ToolType_DependsOnlyOnReadServices` | ✅ |
+| Bearer exact-match and loopback-only fallback | `AtriumMcpAuthTests.ConfiguredToken_RequiresAnExactBearerMatch` / `NoToken_AcceptsOnlyLoopback` | ✅ |
+| Forwarded request cannot spoof the loopback fallback (`X-Forwarded-For: 127.0.0.1` from the proxy network) | `AtriumMcpAuthTests.SpoofedForwardedLoopback_FromAProxyNetworkPeer_IsStillRefused` / `NoToken_RefusesTheLoopbackFallbackForForwardedRequests` | ✅ |
+| Short configured token is a startup error | `AtriumMcpAuthTests.ShortConfiguredToken_IsRejectedAtStartup` | ✅ |
+| Real MCP handshake, server info and `tools/list` annotations | `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` | ✅ |
+| Missing/wrong bearer token refused before the transport | `McpServerTests.MissingOrWrongBearerToken_IsRefusedBeforeTheTransport` | ✅ |
+| No-token loopback preview boundary | `McpServerTests.NoTokenOnLoopback_UsesThePreviewBoundary` | ✅ |
+| No-token boundary refuses a forwarded request and still accepts the direct local call | `McpServerTests.NoTokenOnLoopback_RefusesAForwardedRequest` | ✅ |
+| Project/task filters (project, status, priority, role, parent, search), pagination, task acceptance and dependency detail | `McpServerTests.ProjectsAndTasks_ApplyFiltersSearchAndPagination` | ✅ |
+| Queue claimable/backoff/dependency/scope/exhausted/blocked/review/active groups | `McpServerTests.Queue_GroupsClaimableAndWaitStates` | ✅ |
+| Run filters, run/event pagination, secret-field exclusion and event payload redaction | `McpServerTests.Runs_ApplyFiltersAndScrubEventPayloads` | ✅ |
+| Agent roster with no token/permission fields; loop read creates no row | `McpServerTests.AgentsAndLoop_ReadPersistedState_AndCreatingNoLoopRowWritesNothing` | ✅ |
+| Persisted loop deadline and status | `McpServerTests.Loop_ReturnsPersistedStopReasonAndDeadline` | ✅ |
+| Persisted loop stop reason and detail | `McpServerTests.Loop_ReturnsThePersistedStopReasonAndDetail` | ✅ |
+| Persisted task transition timeline with `since` filter and empty page | `McpServerTests.TaskTransitions_ReadThePersistedTimeline` | ✅ |
+| Board active/done/goals/agents/loop from the dashboard snapshot | `McpServerTests.Board_ExposesActiveDoneGoalsAgentsAndLoop` | ✅ |
+| Metrics throughput, durations, utilization and hiring projection | `McpServerTests.Metrics_ReturnThroughputDurationsUtilizationAndHiring` | ✅ |
+| Empty database returns empty pages and an empty board | `McpServerTests.EmptyDatabase_ReturnsEmptyPagesAndAnEmptyBoard` | ✅ |
+| Resources list/read the guarantee and project data | `McpServerTests.Resources_ListAndReadTheReadOnlyGuaranteeAndProjects` | ✅ |
+| Unknown tool and unknown ids are typed errors and write nothing | `McpServerTests.UnknownToolAndUnknownIds_ReturnTypedErrorsWithoutWriting` | ✅ |
+| A real `McpClient` lists the catalog and calls a read tool | `McpServerTests.RealMcpClient_ListsToolsAndCallsAReadTool` | ✅ |
+
+Run only these tests with:
+
+```bash
+dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj --filter "FullyQualifiedName~Mcp"
+```

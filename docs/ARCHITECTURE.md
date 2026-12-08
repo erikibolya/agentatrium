@@ -258,6 +258,27 @@ task titles so the orchestrator can detect work that is already Done or already 
 
 `Project.DefaultWorkerId` and the optional `AgentInstance.WorkerId` route a run to a worker; `Run.WorkerId` records the actual choice. `WorkerOpenCodeRouter` implements `IOpenCodeRunApi`: it looks up the run by worktree/session, enqueues an OpenCode command in `WorkerCommands`, waits for the worker’s persisted result and falls back to the server-local OpenCode when no worker is assigned. The worker polls commands and calls its local OpenCode; its heartbeat extends the command lease. The board's live card uses the same bridge: `WorkerOpenCodeLiveService` sends `opencode.live` for every worker that owns an active run, and the worker runs `OpenCodeLiveProbe` against its own loopback server. The probe runs in its own worker lane so a run's long `opencode.wait` cannot starve it, and the app caches each answer briefly; an expired answer is served while a background read refreshes it, so a slow worker never stalls the board's render. The returned `WorkerOpenCodeLive` carries health, active sessions, current tools and the fetched time in the board's existing live shape. `WorkerPathMapper` converts the server worktree/repository/evidence paths to the worker-local paths for prompts; the worker applies the same mapping to the OpenCode session directory. Git worktree, verify, commit, reviewer read-only checks, merge and prune still run on the server, so a worker must see the shared worktree; a worker-owned worktree is the next slice documented in `docs/WORKERS.md`.
 
+### 3.14 Read-only MCP surface
+
+`AgentAtrium.Web/Mcp` hosts a read-only MCP server on the app's own Kestrel endpoint at `/mcp`
+(Streamable HTTP, stateless). It is a composition layer, not a second data path: the tools call
+`IDashboardService` for the board, `RunQueryService` for runs and events, the new `TaskQueryService`,
+`AgentQueryService`, `QueueQueryService`, `LoopQueryService` for the remaining reads,
+`IProjectDirectory` for projects and the existing `IMetricsService`/`MetricsDashboard` for metrics.
+There is no second metrics implementation: `atrium_get_metrics` maps its window onto a
+`MetricsQuery` and returns the dashboard read model. Every query is no-tracking and has no write
+path.
+
+The catalog is closed and generated from `AtriumMcpTools`; the read-only annotations and the
+constructor's read-service allowlist are asserted by `McpCatalogTests`. `LoopQueryService` reads the
+durable loop with `ProjectLoopStore.GetAsync` instead of `GetOrCreateAsync`, so an MCP read cannot
+create a loop row; the test proves the table stays empty. Authentication is a bearer token
+(`Atrium:Mcp:Token`, 24+ characters) or, without a token, a direct loopback connection only; the
+peer is captured before `UseForwardedHeaders`, so a proxied or forwarded request cannot spoof the
+loopback boundary. The middleware refuses before the transport. Run detail omits prompts, provider session ids, raw verify streams and worktree
+paths, and event payloads are scrubbed and bounded. Deployment, client configs and limits are in
+`docs/MCP.md`; metric definitions stay in `docs/METRICS.md`.
+
 ## 4. Key decisions
 
 ### ADR-001: Blazor Server, not Blazor WASM
@@ -314,6 +335,7 @@ A prompt like "keep going until the tasks are done" is not a loop. It cannot enf
 - OpenCode may require HTTP Basic auth. `OpenCode__Username` and `OpenCode__Password` configure all three HTTP clients (health, event stream, run API); an empty password sends no `Authorization` header. The password comes from the environment or a secret store, never from committed `appsettings`. `OpenCodeOptions.ToString()` masks it.
 - The preview deployment under `deploy/preview/` is deliberately unauthenticated and LAN/VPN-only. It is temporary: the M5 auth boundary must exist before the route is exposed publicly. It is not production-ready.
 - The loop control API (`/api/loop/...`), the maintenance drain API (`/api/maintenance/...`) and the review API (`/api/runs/{runId}/review...`) are unauthenticated local/LAN control surfaces in M3. They must not be exposed publicly before the M5 auth boundary.
+- The read-only MCP endpoint (`/mcp`) requires `Atrium:Mcp:Token` (24+ characters) for remote callers; without a token it accepts loopback only. It has no mutation tools and no loop-control tool. A deployment behind the proxy must set the token. Tokens are never committed; configure `Atrium__Mcp__Token` from the environment or secret store.
 - The human review merge is a local `git merge --no-ff` in the project's main checkout. It refuses `main`/`master`, a wrong branch, a dirty checkout and a stale run commit; a conflict is aborted. It does not push, force, open a PR or run CI; a remote merge/PR policy is later work. Reviewer sessions are read-only by role permissions and prompt, and the gate checks the worktree after the session; that check is not an OS sandbox.
 - The preview runs its own isolated OpenCode service with only the preview clone mounted. It must not use the shared OpenCode container (which mounts `/mnt/user` and the Docker socket) or the shared OpenCode network/config. The model auth file is mounted read-only; the shared config directory contains the shared server password and stays out of the stack.
 - Forwarded headers (`X-Forwarded-For`, `X-Forwarded-Proto`) are trusted only from loopback and the configured Traefik network (`ForwardedHeaders:KnownNetworks`, Holly default `172.28.0.0/16`). The app publishes no host port, but other containers on the private stack network can still reach it; they are outside the trusted ranges and cannot spoof the scheme. `HttpsPort` is explicit (443) so direct HTTP redirects work behind the TLS-terminating proxy. Never expose the app directly.

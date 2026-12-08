@@ -9,6 +9,7 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Api;
 using AgentAtrium.Web.Components;
 using AgentAtrium.Web.Infrastructure;
+using AgentAtrium.Web.Mcp;
 using AgentAtrium.Web.Services;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -48,6 +49,10 @@ builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>(
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
 
+// Read-only MCP surface for external AI clients. It reuses the dashboard, run, task, queue and
+// metrics read services and is guarded by the bearer-token/loopback middleware below.
+builder.Services.AddAtriumMcp(builder.Configuration);
+
 // Worker-owned git/verify. Projects without an assigned worker still use the local services.
 builder.Services.AddSingleton<GitWorktreeService>();
 builder.Services.AddSingleton<WorkerGitWorktreeService>();
@@ -57,6 +62,10 @@ builder.Services.AddSingleton<WorkerCommandRunner>();
 builder.Services.AddSingleton<ICommandRunner>(services => services.GetRequiredService<WorkerCommandRunner>());
 
 var app = builder.Build();
+
+// Capture the raw peer address before forwarded headers rewrite it. The MCP loopback boundary
+// trusts only a direct local connection, never a spoofed X-Forwarded-For from the proxy network.
+app.UseAtriumClientOrigin();
 
 // Behind Traefik the TLS connection ends at the proxy and the app is reached over HTTP. Consume
 // the forwarded scheme before HSTS/https redirection so an HTTPS request is not redirected again.
@@ -78,6 +87,10 @@ if (!app.Environment.IsDevelopment())
 
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
 app.UseAntiforgery();
+
+// The MCP endpoint is a read-only external surface. The guard runs before the transport so an
+// unauthenticated tools/list or tools/call never reaches a tool.
+app.UseAtriumMcpAuthentication();
 
 app.MapStaticAssets();
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok", service = "agentatrium" }));
@@ -107,6 +120,9 @@ app.MapWorkerApi();
 // Scheduled autonomy control. Start/stop/status only; the scheduler itself runs in the supervisor
 // background worker and never bypasses the normal queue or review gate.
 app.MapAutonomyApi();
+
+// Streamable HTTP MCP endpoint at the configured path (default /mcp). The catalog is read-only.
+app.MapAtriumMcp();
 
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();

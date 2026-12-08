@@ -1,3 +1,4 @@
+using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Web.Models;
@@ -10,6 +11,15 @@ namespace AgentAtrium.Web.Services;
 /// no-tracking context and never writes. Missing task or agent rows render as
 /// <see cref="RunDisplay.Missing"/> instead of inventing data.
 /// </summary>
+public sealed record RunListQuery(
+    Guid? ProjectId = null,
+    Guid? TaskId = null,
+    Guid? AgentId = null,
+    string? Status = null,
+    DateTimeOffset? Since = null,
+    int Limit = ReadPaging.DefaultLimit,
+    int Offset = 0);
+
 public sealed class RunQueryService(
     IDbContextFactory<AtriumDbContext> factory,
     IReviewEvidenceStore? evidence = null) : IRunQueryService
@@ -26,9 +36,137 @@ public sealed class RunQueryService(
             query = query.Where(run => run.Task.ProjectId == selectedProject);
         }
 
-        var runs = await query
+        return await ProjectAsync(
+            db,
+            query.OrderByDescending(run => run.StartedAt).ThenByDescending(run => run.Id),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// The filtered, paged run list used by the MCP surface. It reuses the same projection as the
+    /// history page so status, agent, task and approval evidence cannot drift between the two.
+    /// </summary>
+    public async Task<PageResult<RunListItem>> ListPageAsync(
+        RunListQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+
+        var (limit, offset) = ReadPaging.Normalize(query.Limit, query.Offset);
+        var status = ParseStatus(query.Status);
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var runs = db.Runs.AsNoTracking();
+
+        if (query.ProjectId is { } projectId)
+        {
+            runs = runs.Where(run => run.Task.ProjectId == projectId);
+        }
+
+        if (query.TaskId is { } taskId)
+        {
+            runs = runs.Where(run => run.TaskId == taskId);
+        }
+
+        if (query.AgentId is { } agentId)
+        {
+            runs = runs.Where(run => run.AgentInstanceId == agentId);
+        }
+
+        if (status is { } selectedStatus)
+        {
+            runs = runs.Where(run => run.Status == selectedStatus);
+        }
+
+        if (query.Since is { } since)
+        {
+            runs = runs.Where(run => run.StartedAt >= since);
+        }
+
+        var total = await runs.CountAsync(cancellationToken);
+
+        var ids = await runs
             .OrderByDescending(run => run.StartedAt)
             .ThenByDescending(run => run.Id)
+            .Skip(offset)
+            .Take(limit)
+            .Select(run => run.Id)
+            .ToListAsync(cancellationToken);
+
+        if (ids.Count == 0)
+        {
+            return new PageResult<RunListItem>([], total, limit, offset);
+        }
+
+        var projected = await ProjectAsync(
+            db,
+            db.Runs.AsNoTracking().Where(run => ids.Contains(run.Id)),
+            cancellationToken);
+
+        var byId = projected.ToDictionary(run => run.Id);
+        var items = ids
+            .Where(byId.ContainsKey)
+            .Select(id => byId[id])
+            .ToArray();
+
+        return new PageResult<RunListItem>(items, total, limit, offset);
+    }
+
+    /// <summary>
+    /// Reads one run's event timeline with an optional event-type filter. An unknown run is a typed
+    /// read error; an existing run with no events returns an empty page.
+    /// </summary>
+    public async Task<PageResult<RunEventLine>> ListEventsAsync(
+        Guid runId,
+        string? type,
+        int limit,
+        int offset,
+        CancellationToken cancellationToken = default)
+    {
+        var (normalizedLimit, normalizedOffset) = ReadPaging.Normalize(limit, offset);
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        if (!await db.Runs.AsNoTracking().AnyAsync(run => run.Id == runId, cancellationToken))
+        {
+            throw new AtriumReadException($"Run '{runId}' was not found.");
+        }
+
+        var events = db.RunEvents.AsNoTracking().Where(runEvent => runEvent.RunId == runId);
+        if (!string.IsNullOrWhiteSpace(type))
+        {
+            var eventType = type.Trim();
+            events = events.Where(runEvent => runEvent.Type == eventType);
+        }
+
+        var total = await events.CountAsync(cancellationToken);
+
+        var items = await events
+            .OrderBy(runEvent => runEvent.CreatedAt)
+            .ThenBy(runEvent => runEvent.Id)
+            .Skip(normalizedOffset)
+            .Take(normalizedLimit)
+            .Select(runEvent => new RunEventLine(
+                runEvent.Id,
+                runEvent.Type,
+                runEvent.PayloadJson,
+                runEvent.CreatedAt))
+            .ToListAsync(cancellationToken);
+
+        return new PageResult<RunEventLine>(
+            items,
+            total,
+            normalizedLimit,
+            normalizedOffset);
+    }
+
+    private static async Task<IReadOnlyList<RunListItem>> ProjectAsync(
+        AtriumDbContext db,
+        IQueryable<Run> query,
+        CancellationToken cancellationToken)
+    {
+        var runs = await query
             .Select(run => new
             {
                 run.Id,
@@ -39,7 +177,11 @@ public sealed class RunQueryService(
                 run.StartedAt,
                 run.EndedAt,
                 run.CostUsd,
-                run.FailureReason
+                run.Tokens,
+                run.FailureReason,
+                run.CommitSha,
+                run.BranchName,
+                run.VerifyExitCode
             })
             .ToListAsync(cancellationToken);
 
@@ -52,7 +194,13 @@ public sealed class RunQueryService(
         var tasks = await db.TaskItems
             .AsNoTracking()
             .Where(task => taskIds.Contains(task.Id))
-            .Select(task => new { task.Id, task.Title })
+            .Select(task => new
+            {
+                task.Id,
+                task.Title,
+                task.ProjectId,
+                ProjectName = task.Project.Name
+            })
             .ToListAsync(cancellationToken);
 
         var agentIds = runs.Select(run => run.AgentInstanceId).Distinct().ToList();
@@ -68,7 +216,7 @@ public sealed class RunQueryService(
             })
             .ToListAsync(cancellationToken);
 
-        var taskTitles = tasks.ToDictionary(task => task.Id, task => task.Title);
+        var taskById = tasks.ToDictionary(task => task.Id);
         var agentById = agents.ToDictionary(agent => agent.Id);
 
         var runIds = runs.Select(run => run.Id).ToList();
@@ -107,14 +255,14 @@ public sealed class RunQueryService(
 
         return runs.Select(run =>
         {
-            taskTitles.TryGetValue(run.TaskId, out var taskTitle);
+            taskById.TryGetValue(run.TaskId, out var task);
             agentById.TryGetValue(run.AgentInstanceId, out var agent);
             reviewByRun.TryGetValue(run.Id, out var review);
             decisionByRun.TryGetValue(run.Id, out var decision);
 
             return new RunListItem(
                 run.Id,
-                RunDisplay.Text(taskTitle),
+                RunDisplay.Text(task?.Title),
                 RunDisplay.Text(agent?.DisplayName),
                 RunDisplay.Text(agent?.Initials),
                 string.IsNullOrWhiteSpace(agent?.Color) ? "#334155" : agent.Color,
@@ -126,8 +274,36 @@ public sealed class RunQueryService(
                 run.CostUsd,
                 run.FailureReason,
                 review,
-                decision);
+                decision,
+                run.TaskId,
+                task?.ProjectId ?? Guid.Empty,
+                run.AgentInstanceId,
+                task?.ProjectName,
+                run.Tokens,
+                run.CommitSha,
+                run.BranchName,
+                run.VerifyExitCode);
         }).ToArray();
+    }
+
+    private static AgentAtrium.Core.Domain.RunStatus? ParseStatus(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        if (Enum.TryParse<AgentAtrium.Core.Domain.RunStatus>(
+                value.Trim(),
+                ignoreCase: true,
+                out var status) &&
+            Enum.IsDefined(status))
+        {
+            return status;
+        }
+
+        throw new AtriumReadException(
+            $"Unknown run status '{value}'. Valid values: {string.Join(", ", Enum.GetNames<AgentAtrium.Core.Domain.RunStatus>())}.");
     }
 
     /// <summary>
@@ -278,6 +454,9 @@ public sealed class RunQueryService(
             decision,
             latestRunId == run.Id,
             screenshots,
-            workerName);
+            workerName,
+            run.TaskId,
+            run.AgentInstanceId,
+            task?.ProjectId ?? Guid.Empty);
     }
 }
