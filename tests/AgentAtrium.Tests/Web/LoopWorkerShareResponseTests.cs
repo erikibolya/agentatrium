@@ -77,4 +77,55 @@ public sealed class LoopWorkerShareResponseTests
         Assert.False(draining.Eligible);
         Assert.False(draining.Waiting);
     }
+
+    [Fact]
+    public void From_CarriesTheResolvedProjectNameFromTheStatusShares()
+    {
+        var snapshot = new SupervisorSnapshot(
+            true,
+            "worker-1",
+            "running",
+            Now,
+            null,
+            ActiveTaskIds: [],
+            Capacity: 2,
+            ProjectLoads:
+            [
+                new SupervisorProjectShare(ProjectId, Slots: 1, Active: 1),
+                new SupervisorProjectShare(WaitingId, Slots: 1, Active: 0)
+            ]);
+
+        var view = new LoopStatusView(
+            ProjectId,
+            "alpha",
+            ReviewMode.Human,
+            LoopStatus.Running,
+            null,
+            null,
+            Now,
+            null,
+            Now,
+            ProjectLoopActors.Human,
+            Now,
+            ReadyCount: 0,
+            ActiveRunCount: 0,
+            ActiveTask: null,
+            ProjectCapacity: 1,
+            RoleCapacities: [],
+            Worker: snapshot,
+            ProjectShares:
+            [
+                new ProjectShareView(ProjectId, "alpha", Slots: 1, Active: 1, Waiting: false, Eligible: true, IsCurrentProject: true),
+                new ProjectShareView(WaitingId, "voice-pilot", Slots: 1, Active: 0, Waiting: true, Eligible: true, IsCurrentProject: false)
+            ]);
+
+        var response = LoopStatusResponse.From(view);
+
+        // The API carries the same names the panel renders, so a payload consumer can explain why
+        // a project is waiting instead of showing bare ids.
+        Assert.Equal("alpha", response.Worker.ProjectShares.Single(share => share.ProjectId == ProjectId).ProjectName);
+        var waiting = response.Worker.ProjectShares.Single(share => share.ProjectId == WaitingId);
+        Assert.Equal("voice-pilot", waiting.ProjectName);
+        Assert.True(waiting.Waiting);
+    }
 }

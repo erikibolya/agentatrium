@@ -95,16 +95,20 @@ The pool width is the persisted roster, not a setting:
   the builder slots still held by projects that are no longer eligible (a paused/stopped project
   or one excluded for this pass whose run is still draining); the remaining budget is split so
   every eligible running project receives `budget / projectCount` slots and the first
-  `budget % projectCount` projects (oldest first) receive one extra. A project may therefore never
-  take every slot while another eligible project waits, even when a paused project's long run
-  occupies part of the pool. With more projects than slots the oldest projects receive the slots
-  first, and a project with zero slots is reported as waiting; a lone project receives the whole
-  capacity. A project that returns `NoWork` or `Idle` (paused/stopped) is excluded for the rest of
-  the pass and its share is released to the remaining projects; a `RanTask` completion clears the
-  exclusions because it may release a dependency or the next same-scope task. When the draining
-  project's run ends, its reserved slot joins the next allocation. The policy is a pure function
-  of the ordered project ids, the in-flight counts and the capacity, so it is deterministic and
-  covered by `SupervisorFairShareTests`.
+  `budget % projectCount` projects in **rotation order** receive one extra. The rotation offset
+  starts at the oldest project and advances on every completed pipeline, so a project that waited
+  in one decision receives the guaranteed or spare slot in the next one instead of staying at zero
+  forever; the same order and offset always produce the same shares, so the policy is deterministic
+  rather than random. A project may therefore never take every slot while another eligible project
+  waits, even when a paused project's long run occupies part of the pool. With more projects than
+  slots the first projects in rotation order receive the slots, and a project with zero slots is
+  reported as waiting; a lone project receives the whole capacity. A project that returns `NoWork`
+  or `Idle` (paused/stopped) is excluded for the rest of the pass and its share is released to the
+  remaining projects; a `RanTask` completion clears the exclusions because it may release a
+  dependency or the next same-scope task. When the draining project's run ends, its reserved slot
+  joins the next allocation. The policy is a pure function of the ordered project ids, the
+  in-flight counts, the capacity and the rotation offset, so it is deterministic and covered by
+  `SupervisorFairShareTests`.
 - A capacity change (a hire raises the roster total) is re-read while the pool is busy on
   `SupervisorWorker.CapacityRefreshInterval` (1 s). The next scheduling decision allocates the new
   slot to the waiting project; runs already in flight are not cancelled or restarted. Pausing or
@@ -116,7 +120,10 @@ The pool width is the persisted roster, not a setting:
   plus a row for an ineligible project whose run still holds a slot (`Eligible: false`,
   `Slots: 0`, the held `Active` count). `SupervisorSnapshot.WaitingProjects` names the projects
   that want a pipeline they do not hold, including a ready project that received zero slots
-  because there are more ready projects than free slots.
+  because there are more ready projects than free slots. The loop panel renders the same plan under
+  **Pool shares**, with the project names resolved in one query by `LoopControlService`, so a human
+  can see which project holds a slot, which one is `waiting · no slot` and which one is `draining`
+  after a pause/stop. The plan is the last scheduling decision, not a durable reservation.
 - The queue enforces the stricter per-role and per-agent limit atomically. A role with N agents can
   run N tasks of that role concurrently, each claimed task reserves one idle agent
   (`TaskItems.ClaimedAgentId`), and an agent never holds two active runs (queue predicate plus
@@ -1045,6 +1052,7 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
 | `src/AgentAtrium.Infrastructure/Data/ProjectLoopStore.cs` | human loop transitions and `TryStopAsync` |
 | `src/AgentAtrium.Infrastructure/Git/GitWorktreeService.cs` | worktree, commit, merge, integration, prune |
 | `src/AgentAtrium.Web/Api/LoopApi.cs`, `ReviewApi.cs`, `ReviewEvidenceApi.cs` | unauthenticated local/LAN control surface |
+| `src/AgentAtrium.Web/Services/LoopControlService.cs`, `Components/Dashboard/LoopPanel.razor` | loop status view, resolved project names for the pool-share plan and the rendered **Pool shares** section |
 
 Relevant tests: `tests/AgentAtrium.Tests/Supervisor/SupervisorLoopTests.cs` (gates, queue-empty,
 budgets, repeated failure), `SupervisorPipelineTests.cs`, `SupervisorPoolTests.cs`,

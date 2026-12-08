@@ -53,6 +53,68 @@ public sealed class SupervisorFairShareTests
     }
 
     [Fact]
+    public void Allocate_CapacitySmallerThanProjectCount_RotatesTheGuaranteedSlot()
+    {
+        // The next scheduling decision starts at the middle project, so a project that waited in
+        // the previous pass is not permanently starved by the oldest-first order.
+        var shares = SupervisorFairShare.Allocate(
+            [Oldest, Middle, Newest],
+            capacity: 2,
+            rotationOffset: 1);
+
+        Assert.Equal(0, shares.Single(share => share.ProjectId == Oldest).Slots);
+        Assert.Equal(1, shares.Single(share => share.ProjectId == Middle).Slots);
+        Assert.Equal(1, shares.Single(share => share.ProjectId == Newest).Slots);
+        Assert.True(shares.Single(share => share.ProjectId == Oldest).Waiting);
+    }
+
+    [Fact]
+    public void Allocate_RotationOffsetMovesTheSpareSlot()
+    {
+        var shares = SupervisorFairShare.Allocate(
+            [Oldest, Newest],
+            capacity: 3,
+            rotationOffset: 1);
+
+        Assert.Equal(1, shares.Single(share => share.ProjectId == Oldest).Slots);
+        Assert.Equal(2, shares.Single(share => share.ProjectId == Newest).Slots);
+    }
+
+    [Fact]
+    public void Allocate_NormalisesANegativeOrOverflowingRotationOffset()
+    {
+        var negative = SupervisorFairShare.Allocate(
+            [Oldest, Middle, Newest],
+            capacity: 2,
+            rotationOffset: -1);
+        var overflowing = SupervisorFairShare.Allocate(
+            [Oldest, Middle, Newest],
+            capacity: 2,
+            rotationOffset: 2);
+
+        Assert.Equal(1, negative.Single(share => share.ProjectId == Newest).Slots);
+        Assert.Equal(
+            negative.Select(share => share.Slots),
+            overflowing.Select(share => share.Slots));
+    }
+
+    [Fact]
+    public void ChooseNext_WithRotation_ServesTheProjectThatWaited()
+    {
+        var inFlight = new Dictionary<Guid, int>();
+
+        var first = SupervisorFairShare.ChooseNext([Oldest, Middle, Newest], inFlight, 2, rotationOffset: 1);
+        Assert.Equal(Middle, first);
+        inFlight[first!.Value] = 1;
+
+        var second = SupervisorFairShare.ChooseNext([Oldest, Middle, Newest], inFlight, 2, rotationOffset: 1);
+        Assert.Equal(Newest, second);
+        inFlight[second!.Value] = 1;
+
+        Assert.Null(SupervisorFairShare.ChooseNext([Oldest, Middle, Newest], inFlight, 2, rotationOffset: 1));
+    }
+
+    [Fact]
     public void Allocate_WithAPausedProjectHoldingASlot_ReservesThatSlotBeforeTheSplit()
     {
         // The paused project's long run still uses one of the three pool slots. The two ready

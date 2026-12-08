@@ -51,7 +51,30 @@ public sealed record LoopStatusView(
     decimal ProjectBudgetUsd = 0m,
     decimal? DailyBudgetUsd = null,
     decimal ProjectSpentUsd = 0m,
-    decimal SpentTodayUsd = 0m);
+    decimal SpentTodayUsd = 0m,
+    IReadOnlyList<ProjectShareView>? ProjectShares = null)
+{
+    /// <summary>
+    /// The fair-share plan from the last scheduling decision with human-readable project names. A
+    /// status built without worker evidence (a direct test view or an older caller) has no shares
+    /// and the panel hides the section rather than inventing one.
+    /// </summary>
+    public IReadOnlyList<ProjectShareView> Shares => ProjectShares ?? [];
+}
+
+/// <summary>
+/// One project's builder share in the live pool, named so the loop panel can tell a human which
+/// project holds a slot and which one is waiting. <see cref="IsCurrentProject"/> marks the project
+/// the panel is rendered for.
+/// </summary>
+public sealed record ProjectShareView(
+    Guid ProjectId,
+    string ProjectName,
+    int Slots,
+    int Active,
+    bool Waiting,
+    bool Eligible,
+    bool IsCurrentProject);
 
 public sealed record LoopActiveTask(
     Guid TaskId,

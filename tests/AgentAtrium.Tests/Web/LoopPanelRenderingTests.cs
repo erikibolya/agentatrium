@@ -383,6 +383,73 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
     }
 
     [Fact]
+    public async Task RunningLoop_RendersThePoolSharePlanWithProjectNames()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running, readyTasks: 1);
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var otherName = $"voice-pilot-{suffix}";
+        var drainingName = $"archived-{suffix}";
+        Guid otherId;
+        Guid drainingId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var other = new Project
+            {
+                Name = otherName,
+                RepoPath = "/tmp/agentatrium-tests",
+                DefaultBranch = "dev"
+            };
+            var draining = new Project
+            {
+                Name = drainingName,
+                RepoPath = "/tmp/agentatrium-tests",
+                DefaultBranch = "dev"
+            };
+            db.Projects.AddRange(other, draining);
+            await db.SaveChangesAsync();
+            otherId = other.Id;
+            drainingId = draining.Id;
+        }
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        state.MarkAlive("worker-1");
+        state.SetCapacity(3);
+        state.SetProjectLoads(
+        [
+            new SupervisorProjectShare(otherId, Slots: 2, Active: 2),
+            new SupervisorProjectShare(graph.Project.Id, Slots: 0, Active: 0),
+            new SupervisorProjectShare(drainingId, Slots: 0, Active: 1, Eligible: false)
+        ]);
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id, state, time);
+
+        // The pool plan is visible on the board, with the project names resolved from the database,
+        // so a human can see which project holds the slots and why this project is waiting.
+        Assert.Contains("data-testid=\"loop-shares\"", host.Html);
+        Assert.Contains("Pool shares", host.Html);
+        Assert.Contains("3 slots", host.Html);
+        Assert.Contains(otherName, host.Html);
+        Assert.Contains("2/2 active", host.Html);
+
+        Assert.Contains($"data-project=\"{otherId}\"", host.Html);
+        Assert.Contains($"data-project=\"{graph.Project.Id}\"", host.Html);
+        Assert.Contains("data-waiting=\"true\"", host.Html);
+        Assert.Contains("waiting · no slot", host.Html);
+
+        // A paused project that is still draining a run keeps its row and its held slot visible.
+        Assert.Contains(drainingName, host.Html);
+        Assert.Contains("data-project=\"" + drainingId + "\"", host.Html);
+        Assert.Contains("data-eligible=\"false\"", host.Html);
+        Assert.Contains("draining 1", host.Html);
+
+        Assert.Contains($"data-current-project=\"true\"", host.Html);
+        Assert.Contains("Every ready project gets a guaranteed slot", host.Html);
+    }
+
+    [Fact]
     public async Task MissingProject_RendersNoLoopControlsAndSaysWhy()
     {
         await using var host = await LoopPanelHost.StartAsync(Database, projectId: null);

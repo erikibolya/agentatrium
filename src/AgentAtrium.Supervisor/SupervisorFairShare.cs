@@ -35,8 +35,11 @@ public sealed record SupervisorProjectShare(
 /// </para>
 /// <list type="bullet">
 /// <item>A project alone may use every slot (its share is the whole eligible capacity).</item>
-/// <item>With more projects than slots, the oldest projects receive the slots first; the policy is
-/// deterministic and repeatable, not random.</item>
+/// <item>With more projects than slots, the guaranteed slots and the spare slots follow a rotating
+/// order: the caller passes a <c>rotationOffset</c> that advances on every scheduling decision, so a
+/// project that waited behind older projects in one pass is first in line in the next one. The
+/// policy stays deterministic and repeatable, not random: the same order and offset always produce
+/// the same shares. The offset defaults to zero, which is the plain oldest-first order.</item>
 /// <item>Pausing, stopping or excluding a project removes it from the next allocation, so its share
 /// is released to the remaining projects without touching runs already in flight.</item>
 /// <item>A project that is no longer eligible but still has a pipeline in flight keeps that slot
@@ -57,9 +60,11 @@ public static class SupervisorFairShare
     /// Splits the builder capacity across the ordered eligible projects. Slots held by an ineligible
     /// project's in-flight pipeline are reserved first, then the remaining capacity is divided so
     /// that every eligible project receives <c>budget / count</c> slots and the first
-    /// <c>budget % count</c> projects (oldest first) receive one extra. When the eligible capacity is
-    /// smaller than the project count, the later projects receive zero and stay waiting until an
-    /// older project releases a slot.
+    /// <c>budget % count</c> projects in rotation order receive one extra. The rotation starts at
+    /// <paramref name="rotationOffset"/>, which the caller advances on each scheduling decision so
+    /// the project that waited last time is served first this time. When the eligible capacity is
+    /// smaller than the project count, the projects outside the rotation window receive zero and
+    /// stay waiting until a served project releases a slot.
     /// </summary>
     /// <param name="orderedProjectIds">Eligible projects, oldest first.</param>
     /// <param name="capacity">The roster-derived total pool width.</param>
@@ -68,10 +73,15 @@ public static class SupervisorFairShare
     /// Their slots are deducted from the capacity offered to the eligible projects and reported as
     /// ineligible rows in the returned plan.
     /// </param>
+    /// <param name="rotationOffset">
+    /// Position in <paramref name="orderedProjectIds"/> that receives the first guaranteed slot and
+    /// the first spare slot. Zero is the plain oldest-first order; a negative value is normalised.
+    /// </param>
     public static IReadOnlyList<SupervisorProjectShare> Allocate(
         IReadOnlyList<Guid> orderedProjectIds,
         int capacity,
-        IReadOnlyDictionary<Guid, int>? inFlightByProject = null)
+        IReadOnlyDictionary<Guid, int>? inFlightByProject = null,
+        int rotationOffset = 0)
     {
         var eligible = new HashSet<Guid>(orderedProjectIds);
         var heldByIneligible = 0;
@@ -108,14 +118,20 @@ public static class SupervisorFairShare
         // A paused project's long run therefore cannot silently disappear from the split.
         var budget = Math.Max(0, capacity - heldByIneligible);
         var shares = new List<SupervisorProjectShare>(orderedProjectIds.Count + ineligibleRows.Count);
-        var baseSlots = budget / orderedProjectIds.Count;
-        var remainder = budget % orderedProjectIds.Count;
+        var projectCount = orderedProjectIds.Count;
+        var baseSlots = budget / projectCount;
+        var remainder = budget % projectCount;
 
-        for (var index = 0; index < orderedProjectIds.Count; index++)
+        // The rotation moves the guaranteed/spare slots across the ordered projects. Normalising
+        // here keeps every caller from having to wrap the offset and makes the split repeatable.
+        var offset = ((rotationOffset % projectCount) + projectCount) % projectCount;
+
+        for (var index = 0; index < projectCount; index++)
         {
+            var position = (index - offset + projectCount) % projectCount;
             shares.Add(new SupervisorProjectShare(
                 orderedProjectIds[index],
-                baseSlots + (index < remainder ? 1 : 0)));
+                baseSlots + (position < remainder ? 1 : 0)));
         }
 
         shares.AddRange(ineligibleRows);
@@ -128,12 +144,14 @@ public static class SupervisorFairShare
     /// largest deficit wins; an equal deficit is broken by the caller's order (oldest project first).
     /// The effective share excludes slots already held by ineligible projects, so a draining paused
     /// run cannot let the oldest eligible project take every remaining slot while a newer eligible
-    /// project waits.
+    /// project waits. Pass the same <paramref name="rotationOffset"/> used for the published plan so
+    /// the choice and the status never disagree.
     /// </summary>
     public static Guid? ChooseNext(
         IReadOnlyList<Guid> orderedProjectIds,
         IReadOnlyDictionary<Guid, int> inFlightByProject,
-        int capacity)
+        int capacity,
+        int rotationOffset = 0)
     {
         if (orderedProjectIds.Count == 0 || capacity <= 0)
         {
@@ -146,7 +164,7 @@ public static class SupervisorFairShare
             return null;
         }
 
-        var shares = Allocate(orderedProjectIds, capacity, inFlightByProject);
+        var shares = Allocate(orderedProjectIds, capacity, inFlightByProject, rotationOffset);
         Guid? best = null;
         var bestDeficit = 0;
 
@@ -172,17 +190,19 @@ public static class SupervisorFairShare
         }
 
         // Defensive fallback: every eligible project is at (or above) its effective share yet the
-        // pool still has a free slot. The least busy eligible project gets the spare, oldest first
-        // on a tie. With the effective-capacity split above this is normally unreachable.
+        // pool still has a free slot. The least busy eligible project gets the spare, in rotation
+        // order on a tie. With the effective-capacity split above this is normally unreachable.
+        var count = orderedProjectIds.Count;
+        var offset = ((rotationOffset % count) + count) % count;
         return orderedProjectIds
             .Select((projectId, index) => new
             {
                 ProjectId = projectId,
-                Index = index,
+                Position = (index - offset + count) % count,
                 Active = Math.Max(0, inFlightByProject.GetValueOrDefault(projectId))
             })
             .OrderBy(row => row.Active)
-            .ThenBy(row => row.Index)
+            .ThenBy(row => row.Position)
             .Select(row => (Guid?)row.ProjectId)
             .First();
     }

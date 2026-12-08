@@ -76,6 +76,14 @@ public sealed class SupervisorWorker(
     /// </summary>
     private bool _passHadFailure;
 
+    /// <summary>
+    /// Rotation cursor for the fair-share allocation. It advances on every completed pipeline, so
+    /// the scheduling decisions of a long pass rotate which project receives the guaranteed and
+    /// spare slots instead of permanently serving the oldest projects. It is process state, not a
+    /// persisted setting: a restart starts again at the oldest project, which is deterministic.
+    /// </summary>
+    private int _shareRotation;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var workerId = options.Value.WorkerId;
@@ -164,8 +172,9 @@ public sealed class SupervisorWorker(
     /// Each builder pipeline is bound to exactly one project (<see cref="SupervisorLoop.ExecuteOnceAsync(Guid, CancellationToken)"/>).
     /// The worker owns the project allocation, so two pipelines started together cannot both pick the
     /// same oldest project and leave another project waiting: the first allocation gives every
-    /// eligible project one guaranteed slot, and spare slots go to the largest deficit, oldest
-    /// project first. Slots still held by a project that is no longer eligible are reserved before
+    /// eligible project one guaranteed slot, and spare slots go to the largest deficit in rotation
+    /// order (oldest first, then the offset advances on each completion). Slots still held by a
+    /// project that is no longer eligible are reserved before
     /// the eligible projects are split, so a draining paused run cannot let the oldest ready
     /// project take every free slot while a newer ready project waits. A project that returns
     /// <see cref="LoopOutcomeKind.NoWork"/> or <see cref="LoopOutcomeKind.Idle"/> is excluded for
@@ -222,7 +231,8 @@ public sealed class SupervisorWorker(
                     .ToArray();
 
                 var inFlightByProject = BuildBuilderCounts(inFlight);
-                PublishSharePlan(eligible, inFlightByProject, builderBudget);
+                var rotationOffset = _shareRotation;
+                PublishSharePlan(eligible, inFlightByProject, builderBudget, rotationOffset);
 
                 // Fill every free builder slot with the project that most needs it. The pool owns
                 // this decision, so the order is deterministic even when several pipelines start
@@ -238,7 +248,8 @@ public sealed class SupervisorWorker(
                     var next = SupervisorFairShare.ChooseNext(
                         eligible,
                         BuildBuilderCounts(inFlight),
-                        builderBudget);
+                        builderBudget,
+                        rotationOffset);
                     if (next is not { } projectId)
                     {
                         break;
@@ -268,7 +279,7 @@ public sealed class SupervisorWorker(
 
                 // Publish again with the pipelines actually started so the status shows which
                 // project is running and which still waits for a slot.
-                PublishSharePlan(eligible, BuildBuilderCounts(inFlight), builderBudget);
+                PublishSharePlan(eligible, BuildBuilderCounts(inFlight), builderBudget, rotationOffset);
             }
 
             if (inFlight.Count == 0)
@@ -290,6 +301,11 @@ public sealed class SupervisorWorker(
             inFlight.Remove(finished);
             var outcome = await completed;
             last = outcome;
+
+            // Advance the rotation on every completion. The next refill therefore serves the
+            // project that waited behind the older ones, so a long pass cannot permanently starve
+            // the newest ready project when there are more ready projects than slots.
+            _shareRotation = (_shareRotation + 1) % 1_000_003;
 
             switch (outcome.Kind)
             {
@@ -324,17 +340,24 @@ public sealed class SupervisorWorker(
     /// <summary>
     /// Publishes the current per-project share plan to the status. The plan includes the project
     /// order, the slots it was granted and the pipelines already occupying them, so a human can see
-    /// that a project is waiting because the older project holds the spare slot.
+    /// that a project is waiting because an older project holds the spare slot. The same rotation
+    /// offset used for the next <see cref="SupervisorFairShare.ChooseNext"/> is passed in so the
+    /// published plan and the actual choices always agree.
     /// </summary>
     private void PublishSharePlan(
         IReadOnlyList<Guid> eligibleProjects,
         IReadOnlyDictionary<Guid, int> inFlightByProject,
-        int capacity)
+        int capacity,
+        int rotationOffset)
     {
         // Pass the in-flight counts so the plan shows (a) the slots reserved by projects that are
         // no longer eligible and (b) the effective capacity left for the ready projects. The plan
         // therefore matches the decision ChooseNext makes in the same pass.
-        var plan = SupervisorFairShare.Allocate(eligibleProjects, capacity, inFlightByProject)
+        var plan = SupervisorFairShare.Allocate(
+                eligibleProjects,
+                capacity,
+                inFlightByProject,
+                rotationOffset)
             .Select(share => share with
             {
                 Active = Math.Max(0, inFlightByProject.GetValueOrDefault(share.ProjectId))

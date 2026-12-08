@@ -276,6 +276,38 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         await pool.WaitAsync(WaitTimeout);
     }
 
+    [Fact]
+    public async Task MoreProjectsThanSlots_TheWaitingProjectGetsTheNextFreedSlot()
+    {
+        // Capacity 2 with three ready projects: alpha and beta receive the first slots and gamma
+        // waits. When alpha's run ends, the scheduling decision rotates, so gamma (the newest
+        // project) receives the freed slot instead of alpha taking it straight back.
+        var alpha = await SeedProjectAsync("alpha", readyCount: 2, createdAt: Now.AddMinutes(-3), agentCount: 2);
+        var beta = await SeedProjectAsync("beta", readyCount: 2, createdAt: Now.AddMinutes(-2));
+        var gamma = await SeedProjectAsync("gamma", readyCount: 2, createdAt: Now.AddMinutes(-1));
+
+        var (worker, state, executor, _) = CreatePool(capacity: 2);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.DoesNotContain(executor.Claims, claim => claim.ProjectId == gamma.Project.Id);
+
+        var beforeRelease = state.Snapshot();
+        var waiting = beforeRelease.Loads.Single(load => load.ProjectId == gamma.Project.Id);
+        Assert.True(waiting.Waiting);
+        Assert.Equal(0, waiting.Slots);
+
+        Assert.True(executor.ReleaseProject(alpha.Project.Id));
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Single(executor.Claims, claim => claim.ProjectId == gamma.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Equal(2, executor.MaxConcurrent);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
     private (SupervisorWorker Worker, SupervisorState State, GatedRunExecutor Executor, SupervisorRunCoordinator Coordinator)
         CreatePool(
             int capacity,
