@@ -45,12 +45,14 @@ public sealed record SupervisorProjectShare(
 /// <item>A project alone may use every slot (its share is the whole eligible capacity).</item>
 /// <item>With more projects than slots, the guaranteed slots and the spare slots follow a rotating
 /// order: the caller passes a <c>rotationOffset</c> that points at the first project to serve, so a
-/// project that waited behind older projects in one pass is first in line in the next one. The
-/// worker points the offset at the first eligible project that received no slot in the plan it just
-/// filled, so the freed slot goes to the project that was actually waiting instead of back to the
-/// project that just finished. The policy stays deterministic and repeatable, not random: the same
-/// order and offset always produce the same shares. The offset defaults to zero, which is the plain
-/// oldest-first order.</item>
+/// project that waited behind older projects in one pass is first in line in the next one. After a
+/// decision the worker advances the offset to the project that follows the last one it served
+/// (<see cref="NextRotation"/>), so the freed slot goes to the next project in line instead of back
+/// to the project that just finished. When more projects are ready than there are slots, that same
+/// pointer walks the waiting projects one completion at a time instead of re-serving the head of a
+/// window whose tail never gets a turn. The policy stays deterministic and repeatable, not random:
+/// the same order and offset always produce the same shares. The offset defaults to zero, which is
+/// the plain oldest-first order.</item>
 /// <item>Pausing, stopping or excluding a project removes it from the next allocation, so its share
 /// is released to the remaining projects without touching runs already in flight.</item>
 /// <item>A project that is no longer eligible but still has a pipeline in flight keeps that slot
@@ -77,8 +79,9 @@ public static class SupervisorFairShare
     /// project's in-flight pipeline are reserved first, then the remaining capacity is divided so
     /// that every eligible project receives <c>budget / count</c> slots and the first
     /// <c>budget % count</c> projects in rotation order receive one extra. The rotation starts at
-    /// <paramref name="rotationOffset"/>, which the caller advances on each scheduling decision so
-    /// the project that waited last time is served first this time. When the eligible capacity is
+    /// <paramref name="rotationOffset"/>, which the caller moves with <see cref="NextRotation"/>
+    /// after each scheduling decision so the project that waited last time is served next. When the
+    /// eligible capacity is
     /// smaller than the project count, the projects outside the rotation window receive zero and
     /// stay waiting until a served project releases a slot.
     /// </summary>
@@ -152,6 +155,48 @@ public static class SupervisorFairShare
 
         shares.AddRange(ineligibleRows);
         return shares;
+    }
+
+    /// <summary>
+    /// Chooses the rotation offset for the next scheduling decision: the position in
+    /// <paramref name="orderedProjectIds"/> just after the project the decision served last.
+    /// </summary>
+    /// <remarks>
+    /// Pointing at the served project's successor (rather than back at the head of the window that
+    /// was just served) is what makes the rotation advance when there are more ready projects than
+    /// slots. A window can contain two projects while only one slot is free; if the offset stayed
+    /// at the window head, the head would win every completion and the window tail would never get a
+    /// turn. Stepping past the actually served project instead walks the waiting projects one
+    /// completion at a time, so every project receives a slot in turn. When the decision served
+    /// nothing (the pool was already full) the offset is kept, so the project that is next in line
+    /// stays next in line; a negative or overflowing offset is normalised.
+    /// </remarks>
+    /// <param name="orderedProjectIds">Eligible projects, oldest first.</param>
+    /// <param name="lastServedProject">The project that received the last builder slot, if any.</param>
+    /// <param name="rotationOffset">The offset used by the decision that just ran.</param>
+    public static int NextRotation(
+        IReadOnlyList<Guid> orderedProjectIds,
+        Guid? lastServedProject,
+        int rotationOffset = 0)
+    {
+        var count = orderedProjectIds.Count;
+        if (count == 0)
+        {
+            return 0;
+        }
+
+        if (lastServedProject is { } served)
+        {
+            for (var index = 0; index < count; index++)
+            {
+                if (orderedProjectIds[index] == served)
+                {
+                    return (index + 1) % count;
+                }
+            }
+        }
+
+        return ((rotationOffset % count) + count) % count;
     }
 
     /// <summary>

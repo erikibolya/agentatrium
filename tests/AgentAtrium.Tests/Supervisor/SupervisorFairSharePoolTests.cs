@@ -450,6 +450,59 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         await pool.WaitAsync(WaitTimeout);
     }
 
+    [Fact]
+    public async Task FourProjects_CapacityTwo_EveryProjectGetsItsTurnAcrossCompletions()
+    {
+        // The sustained fairness regression: four ready projects, two slots, and one completion per
+        // scheduling decision. A cursor that stays at the head of a two-project window re-serves the
+        // same two projects while the others stay at zero (the old policy produced 6/1/6/0 over 120
+        // completions). Every ready project must receive its own turn, and no project may renew its
+        // slot more than one extra time.
+        var alpha = await SeedProjectAsync("alpha", readyCount: 6, createdAt: Now.AddMinutes(-4));
+        var beta = await SeedProjectAsync("beta", readyCount: 6, createdAt: Now.AddMinutes(-3));
+        var gamma = await SeedProjectAsync("gamma", readyCount: 6, createdAt: Now.AddMinutes(-2));
+        var delta = await SeedProjectAsync("delta", readyCount: 6, createdAt: Now.AddMinutes(-1));
+        var projects = new[] { alpha, beta, gamma, delta };
+
+        var (worker, state, executor, _) = CreatePool(capacity: 2);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.Equal(2, executor.MaxConcurrent);
+
+        // Two projects hold the slots and the other two are visibly waiting. The plan is published
+        // with in-flight counts after the fill, so the zero-slot projects stay marked waiting in
+        // both publications.
+        var waiting = state.Snapshot().WaitingProjects;
+        Assert.Contains(gamma.Project.Id, waiting);
+        Assert.Contains(delta.Project.Id, waiting);
+
+        // One completion per decision, oldest pipeline first. The freed slot must rotate through the
+        // waiting projects instead of going back to the two that already ran.
+        const int completions = 16;
+        for (var step = 1; step <= completions; step++)
+        {
+            executor.ReleaseNext();
+            await executor.WaitForStartedAsync(2 + step).WaitAsync(WaitTimeout);
+        }
+
+        var claims = executor.Claims;
+        Assert.Equal(2 + completions, claims.Count);
+        Assert.Equal(2, executor.MaxConcurrent);
+
+        var counts = projects
+            .Select(project => claims.Count(claim => claim.ProjectId == project.Project.Id))
+            .ToArray();
+
+        Assert.All(
+            counts,
+            count => Assert.True(count > 0, "Every ready project must receive a builder slot."));
+        Assert.InRange(counts.Max() - counts.Min(), 0, 1);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
     private (SupervisorWorker Worker, SupervisorState State, GatedRunExecutor Executor, SupervisorRunCoordinator Coordinator)
         CreatePool(
             int capacity,

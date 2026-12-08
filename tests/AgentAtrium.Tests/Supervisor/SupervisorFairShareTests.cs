@@ -13,6 +13,7 @@ public sealed class SupervisorFairShareTests
     private static readonly Guid Middle = Guid.Parse("00000000-0000-0000-0000-000000000002");
     private static readonly Guid Newest = Guid.Parse("00000000-0000-0000-0000-000000000003");
     private static readonly Guid Paused = Guid.Parse("00000000-0000-0000-0000-0000000000ff");
+    private static readonly Guid Fourth = Guid.Parse("00000000-0000-0000-0000-000000000004");
 
     [Fact]
     public void Allocate_TwoProjectsAndCapacityTwo_GivesEveryProjectOneSlot()
@@ -151,6 +152,115 @@ public sealed class SupervisorFairShareTests
             new Dictionary<Guid, int> { [Oldest] = 1 },
             capacity: 2,
             rotationOffset: waitingIndex);
+
+        Assert.Equal(Newest, next);
+    }
+
+    [Fact]
+    public void NextRotation_PointsJustAfterTheProjectThatWasServed()
+    {
+        // The worker filled a plan that served the two oldest projects (offset 0, capacity 2), so
+        // the next decision starts at the third project instead of at the window head again.
+        Assert.Equal(
+            2,
+            SupervisorFairShare.NextRotation([Oldest, Middle, Newest], Middle));
+
+        // A window can wrap: the project after the newest one is the oldest.
+        Assert.Equal(
+            0,
+            SupervisorFairShare.NextRotation([Oldest, Middle, Newest], Newest));
+    }
+
+    [Fact]
+    public void NextRotation_WhenNothingWasServed_KeepsTheNextProjectInLine()
+    {
+        // The pool was already full, so the decision served nothing; the project that is next in
+        // line must stay next in line instead of the cursor moving on without serving it.
+        Assert.Equal(
+            2,
+            SupervisorFairShare.NextRotation([Oldest, Middle, Newest], lastServedProject: null, rotationOffset: 2));
+        Assert.Equal(
+            0,
+            SupervisorFairShare.NextRotation([Oldest, Middle, Newest], lastServedProject: null, rotationOffset: 3));
+    }
+
+    [Fact]
+    public void NextRotation_WithAnEmptyPlan_ReturnsTheOldestPosition()
+    {
+        Assert.Equal(0, SupervisorFairShare.NextRotation([], Oldest, rotationOffset: 2));
+    }
+
+    [Fact]
+    public void WithMoreReadyProjectsThanSlots_EveryWaitingProjectReceivesItsTurn()
+    {
+        // The starvation regression: capacity 2 with four ready projects. At every decision only
+        // one project can be served, and the window that contains the served project also contains
+        // a project that is still waiting. A cursor that stays at the window head re-serves the
+        // same two projects forever (the old behaviour produced A=6, B=1, C=6, D=0 over 120
+        // completions), so the cursor must step past the project that was actually served.
+        var projects = new[] { Oldest, Middle, Newest, Fourth };
+        var inFlight = new Dictionary<Guid, int>();
+        var running = new Queue<Guid>();
+        var served = projects.ToDictionary(projectId => projectId, _ => 0);
+        var rotation = 0;
+        const int capacity = 2;
+
+        // One scheduling decision: fill every free builder slot, then advance the rotation past the
+        // project that received the last slot, exactly like SupervisorWorker does.
+        void Decide()
+        {
+            Guid? lastServed = null;
+            while (inFlight.Values.Sum() < capacity)
+            {
+                var next = SupervisorFairShare.ChooseNext(projects, inFlight, capacity, rotation);
+                if (next is not { } projectId)
+                {
+                    break;
+                }
+
+                inFlight[projectId] = inFlight.GetValueOrDefault(projectId) + 1;
+                running.Enqueue(projectId);
+                served[projectId]++;
+                lastServed = projectId;
+            }
+
+            rotation = SupervisorFairShare.NextRotation(projects, lastServed, rotation);
+        }
+
+        Decide();
+        Assert.Equal(capacity, inFlight.Values.Sum());
+
+        // One completion per decision, oldest pipeline first. The finished project is ready again
+        // (RanTask), so nothing is excluded and all four keep competing for the two slots.
+        for (var start = capacity; start < 24; start++)
+        {
+            var finished = running.Dequeue();
+            inFlight[finished]--;
+            Decide();
+            Assert.Equal(capacity, inFlight.Values.Sum());
+        }
+
+        Assert.All(
+            projects,
+            projectId => Assert.True(
+                served[projectId] > 0,
+                $"Project {projectId} never received a builder slot while others renewed theirs."));
+        Assert.InRange(served.Values.Max() - served.Values.Min(), 0, 1);
+    }
+
+    [Fact]
+    public void NextRotation_AfterTheMiddleProjectFinishesFirst_ServesTheNewestWaitingProject()
+    {
+        // Capacity 2 with three projects: the first plan serves the two oldest and the rotation
+        // moves just past the middle project, which is exactly the newest project that waited.
+        var rotation = SupervisorFairShare.NextRotation([Oldest, Middle, Newest], Middle);
+        Assert.Equal(2, rotation);
+
+        var next = SupervisorFairShare.ChooseNext(
+            [Oldest, Middle, Newest],
+            new Dictionary<Guid, int> { [Oldest] = 1 },
+            capacity: 2,
+            rotationOffset: rotation);
 
         Assert.Equal(Newest, next);
     }
