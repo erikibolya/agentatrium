@@ -105,7 +105,8 @@ The suite uses a real `postgres:17` Testcontainers database, real git worktrees,
 
 ### Post-run output
 
-Filled in from the final verification run; see the commit message for the same figures.
+Exact output from attempt 11 on this tree. The filtered re-run reuses the full build's output and
+therefore passes `--no-build`.
 
 ```text
 dotnet build AgentAtrium.slnx
@@ -113,22 +114,24 @@ dotnet build AgentAtrium.slnx
 
 ```text
 Vytváření sestavení bylo úspěšně dokončeno.
-    0 upozornění
+    5 upozornění
     Počet chyb: 0
 
-Uplynulý čas 00:00:04.44
+Uplynulý čas 00:00:05.65
 ```
 
-A clean build also emits the four pre-existing `EF1002` interpolated-SQL warnings in
-`tests/AgentAtrium.Tests/Database/ProjectLifecycleTests.cs`; the final incremental build quoted
-above recompiles nothing and prints zero warnings and zero errors.
+All five warnings are pre-existing on `origin/dev`: four `EF1002` interpolated-SQL warnings in
+`tests/AgentAtrium.Tests/Database/ProjectLifecycleTests.cs` (lines 179, 188, 206, 208) and one
+`CS8604` nullable warning in `tests/AgentAtrium.Tests/Supervisor/ReviewGateTests.cs:957`. No
+warning comes from this branch; a rebuild that short-circuits on an unchanged tree prints
+`0 upozornění` with the same zero errors. The elapsed time varies slightly per run.
 
 ```text
 dotnet test AgentAtrium.slnx
 ```
 
 ```text
-Úspěšné!    - Neúspěšné:     0, Úspěšné:  1511, Přeskočeno:     0, Celkem:  1511, Doba trvání: 6 m 44 s - AgentAtrium.Tests.dll (net10.0)
+Úspěšné!    - Neúspěšné:     0, Úspěšné:  1511, Přeskočeno:     0, Celkem:  1511, Doba trvání: 6 m 37 s - AgentAtrium.Tests.dll (net10.0)
 ```
 
 ```text
@@ -136,7 +139,7 @@ dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~Autonomy"
 ```
 
 ```text
-Úspěšné!    - Neúspěšné:     0, Úspěšné:   235, Přeskočeno:     0, Celkem:   235, Doba trvání: 1 m 29 s - AgentAtrium.Tests.dll (net10.0)
+Úspěšné!    - Neúspěšné:     0, Úspěšné:   235, Přeskočeno:     0, Celkem:   235, Doba trvání: 1 m 15 s - AgentAtrium.Tests.dll (net10.0)
 ```
 
 ```text
@@ -144,19 +147,40 @@ npm run build --prefix web
 ```
 
 ```text
-WEB_Vytváření sestavení bylo úspěšně dokončeno.
-    0 upozornění
-    Počet chyb: 0
+> agentatrium-web@0.1.0 build
+> npm run build:css && npm run build:js
 
-Uplynulý čas 00:00:04.44
+> agentatrium-web@0.1.0 build:css
+> npx @tailwindcss/cli -i ./src/app.css -o ../src/AgentAtrium.Web/wwwroot/app.css --minify
+
+≈ tailwindcss v4.3.5
+
+Done in 153ms
+
+> agentatrium-web@0.1.0 build:js
+> esbuild src/office-pixel.ts --bundle --format=esm --outfile=../src/AgentAtrium.Web/wwwroot/js/office-pixel.js --minify
+
+  ..\src\AgentAtrium.Web\wwwroot\js\office-pixel.js  630.1kb
+
+Done in 195ms
 ```
+
+The build writes no diff in `wwwroot/app.css` or `wwwroot/js/office-pixel.js`, so the committed
+assets match the current Razor classes and the review page's utility classes were already built.
 
 ```text
 npm test --prefix web
 ```
 
 ```text
-WEB_Úspěšné!    - Neúspěšné:     0, Úspěšné:  1511, Přeskočeno:     0, Celkem:  1511, Doba trvání: 6 m 44 s - AgentAtrium.Tests.dll (net10.0)
+# tests 29
+# suites 0
+# pass 29
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 114.9622
 ```
 
 ## Review evidence
@@ -190,6 +214,7 @@ controls with the "never merges main or master" copy. The folder is ignored by g
 
 Attempts 1–9 verified the feature on an earlier task branch that integrated three sibling feature
 branches into a pre-merge base. That branch's product code was superseded by the autonomy work now
-on `dev`. Attempt 10 re-bases the review surface and the verification suite on `origin/dev`, adopts
-the shipped hosted window-end sweep, and re-runs the whole suite; the earlier attempt notes are no
-longer applicable to this tree and were replaced by this report.
+on `dev`. Attempt 10 re-based the review surface and the verification suite on `origin/dev` and
+adopted the shipped hosted window-end sweep. Attempt 11 re-ran the whole verification on that same
+base, fixed the review-page renderer harness so it supplies the shared app header's navigation
+manager and project directory, and recorded the exact build, test and asset output above.

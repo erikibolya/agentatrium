@@ -376,6 +376,7 @@ public sealed class AutonomySessionReviewRenderingTests(PostgresFixture fixture)
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(service);
+        AddShellServices(services);
         return new ComponentTestRenderer(services.BuildServiceProvider());
     }
 
@@ -384,7 +385,15 @@ public sealed class AutonomySessionReviewRenderingTests(PostgresFixture fixture)
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(service);
+        AddShellServices(services);
         return new ComponentTestRenderer(services.BuildServiceProvider());
+    }
+
+    /// <summary>The shared app header needs the same shell services the application provides.</summary>
+    private static void AddShellServices(IServiceCollection services)
+    {
+        services.AddSingleton<NavigationManager>(new StubNavigationManager());
+        services.AddSingleton<IProjectDirectory>(new EmptyProjectDirectory());
     }
 
     private static ParameterView PageParameters(Guid sessionId) =>
