@@ -18,6 +18,12 @@ session banner — already exists on `origin/dev` and is verified here unchanged
 this task (1–9) were written against a pre-merge branch that did not contain those revisions; this
 attempt re-bases the verification on the current `dev` and re-runs everything.
 
+The verification commands were last executed in attempt 16 against the tree at commit `f9807c5`
+(`docs: state the observed build warning variability in the autonomy verification`). The last
+product change is `649a1e8` (the banner/report navigation fix); every commit after it touches
+`docs/` only, so the runs below cover the shipped code exactly. This report was edited after that
+run, and the edit changes `docs/AUTONOMY-VERIFICATION.md` only.
+
 Nothing was pushed and nothing was merged into `dev` or `main`. All commits are local.
 
 ## What this branch adds
@@ -100,112 +106,106 @@ one link per page; it changes no state, endpoint or decision path.
 
 ## Commands and output
 
-Run from the worktree root on 2026-12-08, in this order. Exact output is quoted below after the
-final run (see "Post-run output").
+Every command below was run on the **verified tree** (`f9807c5`, the documentation-only commit after the
+last product change `649a1e8`) from the worktree root on 2026-12-08, in this order, and each raw log
+is kept under `.agentatrium/`:
 
-```text
-dotnet build AgentAtrium.slnx
-dotnet test AgentAtrium.slnx
-npm run build --prefix web
-npm test --prefix web
-```
-
-The suite uses a real `postgres:17` Testcontainers database, real git worktrees, the scripted
-`FakeOpenCodeServer` and `ManualTimeProvider` for the autonomy clock.
-
-### Attempt 14 re-verification
-
-Attempt 14 changed documentation only (the §10.2 note rule and the §9.1 `GET` read-model row). The
-same tree was re-verified on 2026-12-08:
-
-- `dotnet build AgentAtrium.slnx` — build succeeded, 0 errors. The warning count varies between
-  runs (0, 5 or 17) because it counts restore-time feed warnings as well as compiler warnings; see
-  "Build warnings vary between runs" under Post-run output.
-- `dotnet test AgentAtrium.slnx --no-build` — the first run was 1510/1511 because the pre-existing
-  timing test `ProcessCommandRunnerTests.RunAsync_ChildHoldingPipes_ReturnsPartialOutputWithinBoundedDrainTimeout`
-  measured 1246 ms against its 300–1200 ms window while the full suite was loading the host. It
-  passed alone in 635 ms, and the full rerun was green at 1511/1511 (7 m 4 s); the 235 autonomy
-  tests were green in that same run.
-- `npm run build --prefix web` — same output as below; `git status` showed no change to
-  `wwwroot/app.css` or `wwwroot/js/office-pixel.js`.
-
-Residual risk: the drain-timing test is host-load-sensitive on Windows and can exceed its upper
-bound under a loaded full-suite run; it is unrelated to autonomy and unchanged by this task.
-
-### Post-run output
-
-Exact output from attempt 13 on this tree. The filtered re-runs reuse the full build's output and
-therefore pass `--no-build`. The build block is one observed run; see "Build warnings vary between
-runs" for why the warning count is not stable.
-
-```text
-dotnet build AgentAtrium.slnx
-```
-
-```text
-Vytváření sestavení bylo úspěšně dokončeno.
-    5 upozornění
-    Počet chyb: 0
-
-Uplynulý čas 00:00:09.87
-```
-
-All five code warnings are pre-existing on `origin/dev`: four `EF1002` interpolated-SQL warnings in
-`tests/AgentAtrium.Tests/Database/ProjectLifecycleTests.cs` (lines 179, 188, 206, 208) and one
-`CS8604` nullable warning in `tests/AgentAtrium.Tests/Supervisor/ReviewGateTests.cs:957`. No warning
-comes from this branch. The elapsed time varies slightly per run.
-
-#### Build warnings vary between runs
-
-The header warning count is not a stable property of the tree, so no single number is correct for
-every run. Three counts were observed on the same commit:
-
-| Count | When | What is counted |
+| Command | Log | Result |
 |---|---|---|
-| 0 | Incremental build that short-circuits and skips restore (for example `--no-restore` after a warm build) | nothing |
-| 5 | Restore runs and the package sources are reachable | the five pre-existing code warnings above |
-| 17 | Restore runs while the private feed `https://gitea.vpn.actijobs.com/...` is unreachable | the five code warnings plus twelve `NU1900` "vulnerability data unavailable" warnings, two per restored project |
+| `dotnet build AgentAtrium.slnx` | `verify16-build.log` | exit 0, 0 errors |
+| `dotnet test AgentAtrium.slnx` (full suite, no filter) | `verify16-test-full.log` | exit 0, 1511 / 1511 passed, 0 skipped |
+| `dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~Autonomy"` | `verify16-test-autonomy.log` | exit 0, 235 / 235 passed |
+| `dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~AutonomyBoardRenderingTests\|FullyQualifiedName~AutonomySessionReview"` | `verify16-test-rendering.log` | exit 0, 55 / 55 passed |
+| `npm run build --prefix web` | `verify16-npm-build.log` | exit 0, no asset diff |
+| `npm test --prefix web` | `verify16-npm-test.log` | exit 0, 29 / 29 passed |
 
-The twelve `NU1900` lines are environment noise (a private NuGet feed is offline), not code
-warnings, and they disappear when that feed is reachable. A build that prints `0 upozornění` is a
-short-circuited rebuild of exactly the same tree and also reports `Počet chyb: 0`. The attempt-15
-re-run on 2026-12-08 with an unreachable feed printed:
+The command output below is copied verbatim from those logs; each log also ends with an `EXIT=0`
+marker written by the shell wrapper. The suite uses a real `postgres:17` Testcontainers database,
+real git worktrees, the scripted `FakeOpenCodeServer` and `ManualTimeProvider` for the autonomy
+clock.
+
+### Build
+
+```text
+dotnet build AgentAtrium.slnx
+```
 
 ```text
 Vytváření sestavení bylo úspěšně dokončeno.
-   17 upozornění
+
+    12 upozornění
     Počet chyb: 0
 
-Uplynulý čas 00:02:20.21
+Uplynulý čas 00:02:15.03
 ```
 
-and the 17 warnings were exactly the five code warnings above plus twelve `NU1900` restore warnings
-for `AgentAtrium.Supervisor`, `AgentAtrium.Worker.Core`, `AgentAtrium.Worker`,
-`AgentAtrium.Infrastructure`, `AgentAtrium.Web` and `AgentAtrium.Tests` (two each).
+All twelve warnings are `NU1900` ("vulnerability data unavailable") restore warnings, two per
+restored project, because the private feed `https://gitea.vpn.actijobs.com/...` was unreachable from
+this machine. No compiler warning is emitted on this tree by this command: the five pre-existing
+code warnings (four `EF1002` in `tests/AgentAtrium.Tests/Database/ProjectLifecycleTests.cs` lines
+179, 188, 206, 208 and one `CS8604` in `tests/AgentAtrium.Tests/Supervisor/ReviewGateTests.cs:957`)
+only appear when those projects recompile, and this run was incremental (only the test and web
+outputs were rebuilt after the prior build). See "Build warnings vary between runs" below.
+
+A second build was run on the documentation commit that added this paragraph, after a full
+recompile and restore, and it produced the 17-warning variant (log `verify16-build-final.log`):
+
+```text
+Vytváření sestavení bylo úspěšně dokončeno.
+
+    17 upozornění
+    Počet chyb: 0
+
+Uplynulý čas 00:00:07.10
+```
+
+The five re-emitted code warnings are the four `EF1002` lines in `ProjectLifecycleTests.cs`
+(179, 188, 206, 208) and the `CS8604` in `ReviewGateTests.cs:957`; the other twelve are the
+unreachable-feed `NU1900` restore warnings. Exit code 0 in both runs.
+
+### Full suite
 
 ```text
 dotnet test AgentAtrium.slnx
 ```
 
 ```text
-Úspěšné!    - Neúspěšné:     0, Úspěšné:  1511, Přeskočeno:     0, Celkem:  1511, Doba trvání: 7 m 40 s - AgentAtrium.Tests.dll (net10.0)
+Úspěšné!    - Neúspěšné:     0, Úspěšné:  1511, Přeskočeno:     0, Celkem:  1511, Doba trvání: 4 m 43 s - AgentAtrium.Tests.dll (net10.0)
 ```
+
+No filter, no `--no-build`: the run rebuilds whatever is stale, then executes every test in
+`AgentAtrium.Tests`, including the autonomy suite. It is green on the final tree. The previously
+noted `ProcessCommandRunnerTests` drain-timing flake did **not** recur in this run.
+
+### Autonomy filter
 
 ```text
 dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~Autonomy"
 ```
 
 ```text
-Úspěšné!    - Neúspěšné:     0, Úspěšné:   235, Přeskočeno:     0, Celkem:   235, Doba trvání: 1 m 30 s - AgentAtrium.Tests.dll (net10.0)
+Úspěšné!    - Neúspěšné:     0, Úspěšné:   235, Přeskočeno:     0, Celkem:   235, Doba trvání: 1 m 4 s - AgentAtrium.Tests.dll (net10.0)
 ```
+
+These 235 tests are the whole autonomy feature: schedule math and DST, state machine, schema,
+report service and API, runner stop conditions, the end-to-end pipeline, the review service and API,
+and the board/session rendering tests whose class names contain `Autonomy`.
+
+### Board and review rendering filter
 
 ```text
 dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~AutonomyBoardRenderingTests|FullyQualifiedName~AutonomySessionReview"
 ```
 
 ```text
-Úspěšné!    - Neúspěšné:     0, Úspěšné:    55, Přeskočeno:     0, Celkem:    55, Doba trvání: 1 m 18 s - AgentAtrium.Tests.dll (net10.0)
+Úspěšné!    - Neúspěšné:     0, Úspěšné:    55, Přeskočeno:     0, Celkem:    55, Doba trvání: 44 s - AgentAtrium.Tests.dll (net10.0)
 ```
+
+These 55 tests are the rendered UI paths: the start dialog, the persisted session banner (including
+the Report action that now opens the review page), every persisted session state, the review page,
+the feature card decisions and the run-surface guard.
+
+### Web assets
 
 ```text
 npm run build --prefix web
@@ -220,18 +220,22 @@ npm run build --prefix web
 
 ≈ tailwindcss v4.3.5
 
-Done in 165ms
+Done in 1s
 
 > agentatrium-web@0.1.0 build:js
 > esbuild src/office-pixel.ts --bundle --format=esm --outfile=../src/AgentAtrium.Web/wwwroot/js/office-pixel.js --minify
 
   ..\src\AgentAtrium.Web\wwwroot\js\office-pixel.js  630.1kb
 
-Done in 206ms
+Done in 651ms
 ```
 
-The build writes no diff in `wwwroot/app.css` or `wwwroot/js/office-pixel.js`, so the committed
-assets match the current Razor classes and the review page's utility classes were already built.
+`git status --short` was empty immediately after this command, so the regenerated
+`wwwroot/app.css` and `wwwroot/js/office-pixel.js` are byte-identical to the committed assets. The
+Razor classes of the review page and the banner link are therefore already in the committed CSS/JS;
+the check is not stale.
+
+### Web tests
 
 ```text
 npm test --prefix web
@@ -245,9 +249,25 @@ npm test --prefix web
 # cancelled 0
 # skipped 0
 # todo 0
-# duration_ms 227.4995
+# duration_ms 153.0161
 ```
 
+### Build warnings vary between runs
+
+The header warning count is not a stable property of the tree, so no single number is correct for
+every run. Counts observed on this commit:
+
+| Count | When | What is counted |
+|---|---|---|
+| 0 | Incremental build that short-circuits and skips restore (for example `--no-restore` after a warm build) | nothing |
+| 5 | A build that recompiles the affected projects while the package sources are reachable | the five pre-existing code warnings listed above |
+| 12 | A build that restores while the private feed is unreachable but does not recompile those projects | twelve `NU1900` restore warnings (two per project) and no code warning |
+| 17 | A build that both restores while the private feed is unreachable and recompiles the affected projects | the five code warnings plus the twelve `NU1900` warnings |
+
+The attempt-16 build quoted above is the 12 case; the full test run in the same session also restored
+(the same `NU1900` warnings appear at the top of `verify16-test-full.log`) and still passed. Every
+variant reports `Počet chyb: 0`, and none of these warnings comes from this branch: they are all
+pre-existing or environment noise.
 ## Review evidence
 
 `./.agentatrium/evidence/manifest.json` points at five 1440×1000 captures taken from the real
@@ -302,12 +322,13 @@ product or test code changed; the full suite, the autonomy filter and the combin
 rendering filter were re-run on the resulting tree and the exact output is quoted above.
 
 Attempt 14 corrected the §10.2 note rule (the note is optional only for approve, required for
-request changes and reject) and the §9.1 `GET` read-model row. Attempt 15 is documentation-only and
-addresses the attempt-14 reviewer nit: the attempt-14 note claimed the build emitted "the same five
-pre-existing warnings", while the reviewer's run of the same command printed 0. Both observations
-are correct for different states of the build, so the note now states that the warning count varies
-between runs and a new "Build warnings vary between runs" table explains the 0 / 5 / 17 counts. The
-verify command `dotnet build AgentAtrium.slnx` was re-run on this tree and succeeded with 0 errors
-(17 warnings: the five pre-existing code warnings plus twelve unreachable-feed `NU1900` warnings).
-`dotnet test AgentAtrium.slnx --no-build` on the same tree passed 1511/1511 (0 skipped, 10 m 30 s).
-No product, test, endpoint or state behaviour changed in attempt 15.
+request changes and reject) and the §9.1 `GET` read-model row. Attempt 15/16 is documentation-only:
+it explains why the build warning count varies between runs (the 0 / 5 / 12 / 17 table above) and
+replaces every previously quoted count with the output of a run on the **final** tree. The
+attempt-15 report quoted a 1511/1511 run whose log predated the last product change; that claim is
+withdrawn. Attempt 16 re-ran the complete verification on commit `f9807c5` and the logs
+`verify16-build.log`, `verify16-test-full.log`, `verify16-test-autonomy.log`,
+`verify16-test-rendering.log`, `verify16-npm-build.log` and `verify16-npm-test.log` are the evidence
+for every quoted block above: build exit 0 with 0 errors, full suite 1511/1511 in 4 m 43 s, autonomy
+filter 235/235 in 1 m 4 s, board/review rendering 55/55 in 44 s, web build exit 0 with no asset
+diff, web tests 29/29. No product, test, endpoint or state behaviour changed in attempts 15 or 16.
