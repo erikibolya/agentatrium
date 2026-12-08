@@ -592,6 +592,52 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
+    public async Task Ensure_RepairsACleanWorktreeLeftOnAnotherBranch()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+
+        var other = Git(repo, created.Path, "checkout", "-b", "chore/wrong-branch", ToyRepoFixture.BaseBranch);
+        Assert.True(other.Succeeded, other.ToString());
+        var wrong = Git(repo, created.Path, "rev-parse", "--abbrev-ref", "HEAD");
+        Assert.Equal("chore/wrong-branch", wrong.StandardOutput.Trim());
+
+        var ensured = await service.EnsureWithResultAsync(project, task);
+
+        Assert.Equal(WorktreeEnsureKind.Recreated, ensured.Kind);
+        Assert.Equal(created.Path, ensured.Handle.Path);
+        Assert.Equal(created.Branch, ensured.Handle.Branch);
+        var repaired = Git(repo, created.Path, "rev-parse", "--abbrev-ref", "HEAD");
+        Assert.True(repaired.Succeeded, repaired.ToString());
+        Assert.Equal(created.Branch, repaired.StandardOutput.Trim());
+    }
+
+    [Fact]
+    public async Task Ensure_KeepsADirtyWorktreeOnAnotherBranchForAHuman()
+    {
+        using var repo = new ToyRepoFixture();
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+        var created = await service.CreateAsync(project, task);
+
+        await File.WriteAllTextAsync(Path.Combine(created.Path, "uncommitted.txt"), "keep me\n");
+        var other = Git(repo, created.Path, "checkout", "-b", "chore/wrong-dirty", ToyRepoFixture.BaseBranch);
+        Assert.True(other.Succeeded, other.ToString());
+
+        var exception = await Assert.ThrowsAsync<WorktreeException>(
+            () => service.EnsureWithResultAsync(project, task));
+
+        Assert.Equal(WorktreeFailureReason.DuplicatePath, exception.Reason);
+        Assert.True(File.Exists(Path.Combine(created.Path, "uncommitted.txt")));
+        var current = Git(repo, created.Path, "rev-parse", "--abbrev-ref", "HEAD");
+        Assert.Equal("chore/wrong-dirty", current.StandardOutput.Trim());
+    }
+
+    [Fact]
     public async Task Ensure_AdoptsAWorktreeFromAnOldWorktreeRoot()
     {
         using var repo = new ToyRepoFixture();

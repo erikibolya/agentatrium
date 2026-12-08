@@ -242,6 +242,45 @@ public sealed class GitWorktreeService : IWorktreeService
                         WorktreeEnsureKind.Adopted);
                 }
 
+                // The deterministic path belongs to this task. A clean checkout left on another
+                // branch (an old integration checkout or a manual switch) must not fail every
+                // retry with DuplicatePath: switch it back to the task branch. Uncommitted work
+                // keeps the failure so a human can inspect it instead of silently discarding it.
+                var dirty = await IsDirtyCoreAsync(context.Path, cancellationToken);
+                if (!dirty)
+                {
+                    var branchExists = await BranchExistsAsync(
+                        context.RepositoryPath,
+                        context.Branch,
+                        cancellationToken);
+                    var checkout = branchExists
+                        ? await RunGitAsync(
+                            context.Path,
+                            ["checkout", context.Branch],
+                            cancellationToken)
+                        : await RunGitAsync(
+                            context.Path,
+                            ["checkout", "-b", context.Branch, context.BaseRef.Display],
+                            cancellationToken);
+
+                    if (checkout.Succeeded)
+                    {
+                        _logger.LogInformation(
+                            "Repaired worktree {WorktreePath} from branch {PreviousBranch} to {Branch}",
+                            context.Path,
+                            current,
+                            context.Branch);
+                        return new WorktreeEnsureResult(
+                            new WorktreeHandle(context.Path, context.Branch, context.BaseRef.Display),
+                            WorktreeEnsureKind.Recreated);
+                    }
+
+                    throw Failure(
+                        WorktreeFailureReason.CommandFailed,
+                        $"Worktree path '{context.Path}' is on branch '{current}' and could not be switched to '{context.Branch}'",
+                        checkout);
+                }
+
                 throw new WorktreeException(
                     WorktreeFailureReason.DuplicatePath,
                     $"Worktree path '{context.Path}' is on branch '{current}', not '{context.Branch}'.");
