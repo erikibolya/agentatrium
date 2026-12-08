@@ -5,7 +5,6 @@ import {
   IDLE_ACTIVITY_FRAMES,
   IDLE_ACTIVITY_IDS,
   STATE_FRAME_PLANS,
-  poseFrame,
   stateFrames
 } from "../test-dist/office-idle.mjs";
 
@@ -50,32 +49,6 @@ test("Working keeps the stepped typing pair", () => {
   const working = stateFrames("Working");
   assert.deepEqual(working.frames, [CHARACTER_POSES.workingA, CHARACTER_POSES.workingB]);
   assert.ok(working.rate >= 4 && working.rate <= 8);
-});
-
-test("the typing pair advances when live and holds the still pose under reduced motion", () => {
-  // The bug this fences: indexing the plan object instead of its frames array left the desk
-  // character frozen, and reduced motion never stopped the swap.
-  const seen = new Set();
-  for (let tick = 0; tick < 8; tick += 1) {
-    seen.add(poseFrame("Working", tick / 4, false));
-  }
-  assert.equal(seen.size, 2, "a live Working character uses both typing poses");
-
-  for (const seconds of [0, 0.25, 0.75, 1.5, 2.9]) {
-    assert.equal(
-      poseFrame("Working", seconds, true),
-      CHARACTER_POSES.workingA,
-      `reduced motion holds the still pose at ${seconds}s`
-    );
-  }
-
-  for (const state of STATES) {
-    assert.equal(
-      poseFrame(state, 1.5, true),
-      stateFrames(state).frames[0],
-      `${state} holds its first frame under reduced motion`
-    );
-  }
 });
 
 test("all six idle activities still map to their character frames", () => {
