@@ -217,7 +217,8 @@
                 {
                     <p data-testid="review-prune-error" class="mt-1 break-words text-[10px] leading-4 text-amber-200">Prune failed: @decision.PruneError</p>
                 }
-                @if (!decision.WorktreePruned || !decision.BranchDeleted)
+                @if ((!decision.WorktreePruned || !decision.BranchDeleted) &&
+                     Detail.AutonomySessionId is null)
                 {
                     <button type="button"
                             data-testid="review-retry-prune"
@@ -265,6 +266,13 @@
     {
         <p data-testid="review-pending-message" class="mt-2 text-[10px] leading-4 text-amber-200/80">
             The reviewer verdict is not recorded yet. The approve/reject controls unlock when the review gate writes its durable verdict (including a typed reviewer error).
+        </p>
+    }
+    else if (Detail.AutonomySessionId is { } autonomySessionId)
+    {
+        <p data-testid="review-autonomy-link" class="mt-2 text-[10px] leading-4 text-[#94a3b8]">
+            This run belongs to an autonomy session. Approve, reject and request changes happen only on the
+            <a href="/autonomy/sessions/@autonomySessionId" class="font-semibold text-[#7dd3fc] underline decoration-[#38bdf8]/40 underline-offset-2">autonomy session review page</a>.
         </p>
     }
     else if (Detail.Decision is null)

@@ -78,15 +78,18 @@ public sealed record RunDetail(
     ReviewDecisionEvidence? Decision = null,
     bool IsLatestRun = true,
     IReadOnlyList<ReviewScreenshot>? Screenshots = null,
-    string? WorkerName = null)
+    string? WorkerName = null,
+    Guid? AutonomySessionId = null)
 {
     /// <summary>
     /// A human may decide only while the task is still in Review, the run is Succeeded, the
     /// reviewer approved it, this run is the newest attempt and no decision is persisted. A
-    /// reviewer reject or error retries automatically and never offers a human approval.
+    /// reviewer reject or error retries automatically and never offers a human approval. An
+    /// autonomy feature is decided on its session review page, never on the run page.
     /// </summary>
     public bool CanDecide =>
         IsLatestRun &&
+        AutonomySessionId is null &&
         Review is { Verdict: ReviewVerdict.Approve } &&
         TaskStatus == WorkItemStatus.Review &&
         Status == RunStatus.Succeeded &&

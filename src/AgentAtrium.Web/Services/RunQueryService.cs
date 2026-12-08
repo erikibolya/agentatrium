@@ -278,6 +278,7 @@ public sealed class RunQueryService(
             decision,
             latestRunId == run.Id,
             screenshots,
-            workerName);
+            workerName,
+            task?.AutonomySessionId);
     }
 }

@@ -70,6 +70,22 @@ public sealed class ReviewService(
         string? feedback = null,
         CancellationToken cancellationToken = default)
     {
+        await using (var db = await factory.CreateDbContextAsync(cancellationToken))
+        {
+            var autonomySessionId = await db.Runs
+                .AsNoTracking()
+                .Where(row => row.Id == runId)
+                .Select(row => row.Task.AutonomySessionId)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (autonomySessionId is { } sessionId)
+            {
+                return ReviewDecisionResult.Failure(
+                    ReviewDecisionError.Conflict,
+                    $"This run belongs to autonomy session {sessionId}; decide the feature on /autonomy/sessions/{sessionId}.");
+            }
+        }
+
         var outcome = await decisions.DecideAsync(runId, decision, actor, feedback, cancellationToken);
         if (!outcome.Succeeded)
         {
@@ -112,6 +128,7 @@ public sealed class ReviewService(
             context.Task.Project.DefaultBranch,
             CanDecide: context.Task.Status == WorkItemStatus.Review &&
                        context.Run.Status == RunStatus.Succeeded &&
+                       context.Task.AutonomySessionId is null &&
                        reviewer?.Verdict == ReviewVerdict.Approve &&
                        decision is null,
             reviewer,
