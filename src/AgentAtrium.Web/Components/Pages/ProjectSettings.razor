@@ -290,7 +290,7 @@
                         </label>
                         <label class="md:col-span-1">
                             <span class="@LabelClass">@UiText.Settings.Desk</span>
-                            <input class="@InputClass" type="number" min="0" @bind="_newAgent.DeskIndex" />
+                            <input data-testid="settings-new-agent-desk" class="@InputClass" type="number" min="0" @bind="_newAgent.DeskIndex" />
                         </label>
                         <label class="md:col-span-1">
                             <span class="@LabelClass">@UiText.Settings.Colour</span>
@@ -652,7 +652,11 @@
             _roles.Add(new RoleDraft(role));
         }
 
-        var nextDesk = settings.Agents.Count == 0 ? 0 : settings.Agents.Max(agent => agent.DeskIndex) + 1;
+        // Active externalists physically occupy their desks until the boost ends and the unique
+        // (ProjectId, DeskIndex) index enforces it, so the add-agent prefill must count them too.
+        // Otherwise the form defaults to a temporary desk and the save is refused.
+        var deskOccupants = settings.Agents.Concat(settings.TemporaryAgents ?? []);
+        var nextDesk = deskOccupants.Any() ? deskOccupants.Max(agent => agent.DeskIndex) + 1 : 0;
         var requestedRole = HireRole ?? HireRoleQuery;
         var preselectedRole = requestedRole is { } hireRole && settings.Roles.Any(role => role.Id == hireRole)
             ? hireRole

@@ -131,6 +131,52 @@ public sealed class TemporaryBoostFlowTests(PostgresFixture fixture) : DatabaseT
             (await verify.TemporaryBoosts.AsNoTracking().SingleAsync(row => row.ProjectId == project.Id)).Status);
     }
 
+    [Fact]
+    public async Task StopAllFromTheDialog_EndsEveryActiveBoost()
+    {
+        var time = TimeProvider.System;
+        var (project, role) = await SeedProjectAsync(time);
+        var boostService = new TemporaryBoostService(
+            Database.CreateFactory(),
+            new SupervisorSignal(time),
+            new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+            time);
+
+        // Two boosts can run at once. The dialog's status is an aggregate, so one Stop action must
+        // end both instead of stopping the first and hiding the control while the other keeps
+        // consuming capacity.
+        var first = await boostService.StartAsync(
+            project.Id,
+            TemporaryBoostStartRequest.Duration(role.Id, 2, 30));
+        var second = await boostService.StartAsync(
+            project.Id,
+            TemporaryBoostStartRequest.Duration(role.Id, 2, 30));
+        Assert.True(first.Succeeded, first.Error);
+        Assert.True(second.Succeeded, second.Error);
+        Assert.Equal(2, second.Boost!.GrantedAgents);
+
+        await using var host = await BoostHost.StartAsync(Database.CreateFactory(), time, project.Id);
+        await host.WaitForAsync(html => html.Contains("data-testid=\"boost-button-header\"", StringComparison.Ordinal));
+        await host.ClickAsync("boost-button-header");
+        await host.WaitForAsync(html => html.Contains("data-testid=\"temporary-boost-stop\"", StringComparison.Ordinal));
+
+        var html = host.Html;
+        Assert.Contains("4 temporary externalist(s) active", html);
+        Assert.Contains("2 active boosts", html);
+        Assert.Contains("One Stop action ends all 2 active boosts.", html);
+
+        await host.ClickAsync("temporary-boost-stop");
+        await host.WaitForAsync(html => html.Contains("Stopped 4 temporary externalist", StringComparison.Ordinal));
+
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(
+            2,
+            await verify.TemporaryBoosts.CountAsync(row =>
+                row.ProjectId == project.Id && row.Status == TemporaryBoostStatus.Stopped));
+        Assert.False(await verify.Agents.AnyAsync(agent =>
+            agent.ProjectId == project.Id && agent.TemporaryBoostId != null));
+    }
+
     private async Task<(Project Project, Role Role)> SeedProjectAsync(
         TimeProvider time,
         int readyTasks = 0)

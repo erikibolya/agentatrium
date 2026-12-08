@@ -757,6 +757,105 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task SettingsPage_AddAgentPrefillSkipsActiveTemporaryDesks()
+    {
+        var project = await SeedProjectAsync("Boosted add", DateTimeOffset.UtcNow.AddDays(-1));
+        Guid roleId;
+        await using (var db = Database.CreateDbContext())
+        {
+            var suffix = Guid.NewGuid().ToString("N");
+            var role = new Role
+            {
+                Name = "boost-add-role-" + suffix,
+                AgentName = "build",
+                Model = "fake/fake-model",
+                SystemPrompt = "test",
+                PermissionsJson = "{}"
+            };
+            roleId = role.Id;
+            db.Roles.Add(role);
+            db.Agents.Add(new AgentInstance
+            {
+                ProjectId = project.Id,
+                RoleId = role.Id,
+                DisplayName = "Permanent One",
+                Initials = "PO",
+                Color = "#b8f36b",
+                Avatar = AgentAvatars.Default.Id,
+                DeskIndex = 0,
+                State = AgentState.Idle,
+                StateChangedAt = DateTimeOffset.UtcNow
+            });
+
+            var boost = new TemporaryBoost
+            {
+                ProjectId = project.Id,
+                Mode = TemporaryBoostMode.Duration,
+                Status = TemporaryBoostStatus.Active,
+                RequestedAgents = 2,
+                GrantedAgents = 2,
+                Roles = [new TemporaryBoostRoleAllocation(role.Id, role.Name, 2)],
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(30),
+                CreatedAt = DateTimeOffset.UtcNow,
+                StatusChangedAt = DateTimeOffset.UtcNow
+            };
+            db.TemporaryBoosts.Add(boost);
+
+            for (var index = 1; index <= 2; index++)
+            {
+                db.Agents.Add(new AgentInstance
+                {
+                    ProjectId = project.Id,
+                    RoleId = role.Id,
+                    DisplayName = $"Externist {index + 1}",
+                    Initials = $"EX{index + 1}",
+                    Color = "#fbbf24",
+                    Avatar = AgentAvatars.Default.Id,
+                    DeskIndex = index,
+                    State = AgentState.Idle,
+                    StateChangedAt = DateTimeOffset.UtcNow,
+                    TemporaryBoostId = boost.Id,
+                    TemporaryUntil = boost.ExpiresAt
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var navigation = new StubNavigationManager();
+        await using var provider = CreateProvider(navigation);
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var page = await renderer.RenderAsync<ProjectSettings>(Parameters(project.Id));
+        await BoundedWait.UntilAsync(() => page.Component.CurrentSettings is not null, "settings to load");
+        await page.Component.RefreshUiAsync();
+
+        // Desks 0 (permanent) and 1-2 (active externalists) are occupied, so the prefill must
+        // offer desk 3 instead of colliding with an externalist and refusing the submit.
+        Assert.Equal(3, page.Component.NewAgentDraft.DeskIndex);
+        Assert.Contains("data-testid=\"settings-new-agent-desk\"", renderer.GetHtml(page.ComponentId));
+        Assert.Contains("value=\"3\"", renderer.GetHtml(page.ComponentId));
+
+        page.Component.NewAgentDraft.DisplayName = "New Permanent";
+        page.Component.NewAgentDraft.Initials = "NP";
+        page.Component.NewAgentDraft.RoleId = roleId;
+        await page.Component.AddAgentAsync();
+        await page.Component.RefreshUiAsync();
+
+        var settings = page.Component.CurrentSettings!;
+        var added = Assert.Single(settings.Agents, agent => agent.DisplayName == "New Permanent");
+        Assert.Equal(3, added.DeskIndex);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var stored = await db.Agents.AsNoTracking()
+                .SingleAsync(agent => agent.DisplayName == "New Permanent" && agent.ProjectId == project.Id);
+            Assert.Equal(3, stored.DeskIndex);
+            Assert.Null(stored.TemporaryBoostId);
+        }
+    }
+
+    [Fact]
     public async Task SettingsPage_DeleteDrivesTheSameDialogAndNavigatesToTheReplacement()
     {
         var only = await SeedProjectAsync("Only project", DateTimeOffset.UtcNow.AddDays(-2));

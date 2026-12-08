@@ -40,6 +40,8 @@ rule keeps the permanent surfaces honest:
 
 - the Hire dialog's capacity projection and duplicate-name check use the permanent roster only
   (its desk preview does count active externalist desks, so it agrees with the save),
+- the Settings "Add an agent" form prefills the next desk above both the permanent roster and the
+  active externalists, so its prefilled submit cannot collide with a temporary desk,
 - the "cannot remove the last agent" guard counts permanent agents only,
 - a generated externalist name never blocks a permanent hire.
 
@@ -95,6 +97,11 @@ capacity or appear in the office. A single stop or reaper pass can end several b
 saves, so parked desks are handed out by an in-memory cursor per project rather than re-reading the
 stored maximum; two retained boosts can never collide on the unique desk index. Restart recovery is
 the same evaluation over the same rows, not process memory.
+
+The board keeps one aggregate temporary-capacity card. Its single Stop action stops every active
+boost in the project (`StopAsync(projectId, null, ...)`), because the card sums the agents of all
+active boosts; stopping only the first would hide the control while the other kept claiming work.
+With more than one active boost the card says so and the button reads "Stop all".
 
 ## Audit and API
 

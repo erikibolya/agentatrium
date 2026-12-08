@@ -192,7 +192,12 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
     {
         var now = DateTimeOffset.UtcNow;
         var clock = new ManualTimeProvider(now);
-        var graph = await SeedGraphAsync(now, seedReadyTask: true, seedPermanentAgent: false);
+        // Two claimable tasks: after the reservation below is released, the expired externalist is
+        // idle and a Ready task still exists, so only the expiry boundary can refuse the claim.
+        var graph = await SeedGraphAsync(
+            now,
+            seedReadyTasks: 2,
+            seedPermanentAgent: false);
         var service = NewService(clock);
 
         var started = await service.StartAsync(
@@ -200,17 +205,22 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
             TemporaryBoostStartRequest.Duration(graph.Role.Id, 1, 15));
         Assert.True(started.Succeeded, started.Error);
 
+        // Reserve one task with the externalist, then release it, so the agent is idle again and
+        // no run history exists. Without the release the claim assertion below would be vacuous:
+        // the only task would already be Running and the only agent busy regardless of expiry.
         await using (var db = Database.CreateDbContext())
         {
             var queue = new DapperTaskQueue(Database.CreateFactory(), clock);
             var claim = await queue.TryClaimAsync(graph.Project.Id, "test", TimeSpan.FromMinutes(5));
             Assert.NotNull(claim);
             Assert.NotNull(claim!.ClaimedAgentId);
+            Assert.True(await queue.ReleaseAsync(claim));
         }
 
         clock.Advance(TimeSpan.FromMinutes(16));
 
-        // The queue sees the persisted boundary immediately: no new claim after expiry.
+        // The queue sees the persisted boundary immediately: two tasks are Ready and the
+        // externalist is idle, yet no new claim may be handed to an expired boost.
         await using (var db = Database.CreateDbContext())
         {
             var queue = new DapperTaskQueue(Database.CreateFactory(), clock);
@@ -224,17 +234,12 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
 
         await using (var db = Database.CreateDbContext())
         {
-            // The claim from before the boundary is still live, so its agent row is retained for
-            // the in-flight run (the run history needs it) but deactivated and moved off the
-            // permanent desk range. It must never be claimable again.
-            var retained = await db.Agents
-                .AsNoTracking()
-                .SingleAsync(agent => agent.TemporaryBoostId != null);
-            Assert.True(retained.TemporaryUntil <= clock.GetUtcNow());
-            Assert.True(retained.DeskIndex >= 100_000);
-            Assert.Equal(0, await db.Agents.CountAsync(agent =>
-                agent.TemporaryBoostId != null
-                && (agent.TemporaryUntil == null || agent.TemporaryUntil > clock.GetUtcNow())));
+            // No in-flight run, so cleanup removes the temporary rows and releases every desk.
+            Assert.False(await db.Agents.AnyAsync(agent => agent.TemporaryBoostId != null));
+            Assert.Equal(
+                2,
+                await db.TaskItems.CountAsync(task =>
+                    task.ProjectId == graph.Project.Id && task.Status == WorkItemStatus.Ready));
             var types = await db.TemporaryBoostEvents.AsNoTracking()
                 .Select(row => row.Type)
                 .ToListAsync();

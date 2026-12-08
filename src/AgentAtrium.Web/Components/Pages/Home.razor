@@ -1553,7 +1553,11 @@ else
         }
     }
 
-    /// <summary>Stops the active boost immediately; in-flight runs keep their sessions.</summary>
+    /// <summary>
+    /// Stops every active boost in the project immediately; in-flight runs keep their sessions.
+    /// The status card is an aggregate, so the single Stop action must target all of them rather
+    /// than only the first boost the aggregate happened to expose.
+    /// </summary>
     public async Task StopBoostAsync()
     {
         if (_boostBusy || Snapshot.ProjectId is not { } projectId)
@@ -1570,7 +1574,7 @@ else
                 ?? throw new InvalidOperationException("Temporary boost is not registered.");
             var result = await service.StopAsync(
                 projectId,
-                _boostActive?.Id,
+                null,
                 AgentAtrium.Core.Domain.TemporaryBoostActors.Human);
             if (!result.Succeeded)
             {

@@ -32,6 +32,12 @@
                             <p data-testid="temporary-boost-active-until" class="mt-0.5 text-[11px] text-amber-100/80">
                                 @ActiveSummary
                             </p>
+                            @if ((ActiveBoost.Boosts?.Count ?? 1) > 1)
+                            {
+                                <p data-testid="temporary-boost-stop-scope" class="mt-0.5 text-[11px] text-amber-100/80">
+                                    One Stop action ends all @ActiveBoost.Boosts!.Count active boosts.
+                                </p>
+                            }
                             @if (ActiveBoost.Warning is { } activeWarning)
                             {
                                 <p class="mt-1 text-[11px] text-amber-200">@activeWarning</p>
@@ -41,7 +47,7 @@
                                 data-testid="temporary-boost-stop"
                                 disabled="@Busy"
                                 class="shrink-0 rounded-xl border border-red-300/40 bg-red-300/10 px-3 py-1.5 text-[11px] font-semibold text-red-200 transition hover:border-red-300/70 disabled:opacity-50"
-                                @onclick="StopAsync">Stop now</button>
+                                @onclick="StopAsync">@((ActiveBoost.Boosts?.Count ?? 1) > 1 ? "Stop all" : "Stop now")</button>
                     </div>
                 </div>
             }
@@ -256,12 +262,34 @@
 
     private TemporaryBoostMode Mode { get; set; } = TemporaryBoostMode.Duration;
 
-    private string ActiveSummary =>
-        ActiveBoost is null
-            ? string.Empty
-            : ActiveBoost.Mode == TemporaryBoostMode.Duration && ActiveBoost.Until > DateTimeOffset.UtcNow
+    private string ActiveSummary
+    {
+        get
+        {
+            if (ActiveBoost is null)
+            {
+                return string.Empty;
+            }
+
+            var boosts = ActiveBoost.Boosts is { Count: > 0 } list ? list : null;
+            var count = boosts?.Count ?? 1;
+            if (count > 1)
+            {
+                var durationEnd = boosts!
+                    .Where(boost => boost.Mode == TemporaryBoostMode.Duration && boost.ExpiresAt is not null)
+                    .Select(boost => boost.ExpiresAt!.Value)
+                    .DefaultIfEmpty()
+                    .Max();
+                return durationEnd > DateTimeOffset.UtcNow
+                    ? $"{ActiveBoost.Agents} externalist(s) across {count} active boosts; duration boosts end by {durationEnd.ToLocalTime():HH:mm}."
+                    : $"{ActiveBoost.Agents} externalist(s) across {count} active boosts.";
+            }
+
+            return ActiveBoost.Mode == TemporaryBoostMode.Duration && ActiveBoost.Until > DateTimeOffset.UtcNow
                 ? $"Duration boost until {ActiveBoost.Until.ToLocalTime():HH:mm}."
                 : $"{ActiveBoost.Agents} externalist(s) working the task-set snapshot.";
+        }
+    }
 
     private string RoleMixLabel => Preview is null || Preview.RoleMix.Count == 0
         ? "None"
