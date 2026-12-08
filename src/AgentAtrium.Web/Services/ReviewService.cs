@@ -94,6 +94,7 @@ public sealed class ReviewService(
         ReviewDecisionFailure.InvalidState => ReviewDecisionError.InvalidState,
         ReviewDecisionFailure.Conflict => ReviewDecisionError.Conflict,
         ReviewDecisionFailure.MergeFailed => ReviewDecisionError.MergeFailed,
+        ReviewDecisionFailure.PreflightFailed => ReviewDecisionError.PreflightFailed,
         ReviewDecisionFailure.Validation => ReviewDecisionError.Validation,
         _ => ReviewDecisionError.Unexpected
     };

@@ -62,7 +62,14 @@ public enum LoopStopReason
     /// <summary>A deployment drain paused the loop; the next app process resumes it.</summary>
     PausedForDeploy,
     MaxAttempts,
-    UnexpectedError
+    UnexpectedError,
+
+    /// <summary>
+    /// Work is waiting but no task reached Done inside the configured no-progress window. The
+    /// cause is reported in the stop detail; automatic claims stay off until a human repairs it
+    /// and starts the loop again.
+    /// </summary>
+    NoProgress
 }
 
 public enum TaskStopReason
@@ -83,6 +90,13 @@ public enum TaskStopReason
 
     /// <summary>Autonomous review could not merge the approved run; a human must resolve the branch.</summary>
     ReviewMergeFailed,
+
+    /// <summary>
+    /// The project checkout was not ready when a review tried to merge: wrong branch, dirty
+    /// checkout, behind its remote or diverged from it. The task waits for a human; it is never
+    /// retried automatically against the same stale checkout.
+    /// </summary>
+    ReviewCheckoutNotReady,
 
     /// <summary>An autonomy goal returned a multi-task plan; the proposal was rejected.</summary>
     AutonomyMultiTaskRejected,
