@@ -37,6 +37,7 @@ public abstract class AtriumText
     public abstract StatusText Status { get; }
     public abstract RoleText Roles { get; }
     public abstract MessagesText Messages { get; }
+    public abstract FailureText Failure { get; }
 
     /// <summary>The catalog for a culture; anything unknown falls back to English.</summary>
     public static AtriumText For(CultureInfo? culture) =>
@@ -75,6 +76,7 @@ public static class UiText
     public static StatusText Status => Current.Status;
     public static RoleText Roles => Current.Roles;
     public static MessagesText Messages => Current.Messages;
+    public static FailureText Failure => Current.Failure;
 }
 
 public class CommonText
@@ -1366,4 +1368,111 @@ public class MessagesText
     public virtual string TaskRetryChanged => "The task changed while the retry was being applied; reload and try again.";
     public virtual string ProjectGoneWithId => "No project exists with id {0}.";
     public virtual string AutonomyAlreadyActive => "A session is already active for this project. Stop it from the banner before starting another one.";
+}
+
+/// <summary>
+/// The "Why this stopped" panel: one short cause sentence, bounded evidence and the next actions.
+/// Diagnostic values (commands, statuses, exit codes) stay English; the surrounding copy follows
+/// the UI culture.
+/// </summary>
+public class FailureText
+{
+    public virtual string WhyThisStopped => "Why this stopped";
+    public virtual string Evidence => "Evidence";
+    public virtual string NextSteps => "Next steps";
+    public virtual string RawDiagnostics => "Raw diagnostics";
+    public virtual string RawHint => "Collapsed by default. Secrets are redacted and long output is cut.";
+    public virtual string MissingExplanation => "No detailed failure explanation was available for this task.";
+
+    public virtual string CategoryCode => "Code";
+    public virtual string CategoryReview => "Review";
+    public virtual string CategoryBranch => "Branch";
+    public virtual string CategoryTimeout => "Timeout";
+    public virtual string CategoryBudget => "Budget";
+    public virtual string CategoryInfrastructure => "Infrastructure";
+    public virtual string CategoryConfiguration => "Configuration";
+    public virtual string CategoryCancelled => "Cancelled";
+    public virtual string CategoryUnknown => "Unknown";
+
+    public virtual string SummaryVerifyFailed => "The run failed its verify command (exit {0}), so the code did not pass its own check.";
+    public virtual string SummaryVerifyFailedNoExit => "The run failed at verify without a recorded exit code, so the check did not pass.";
+    public virtual string SummaryReviewRejected => "The reviewer rejected the run: {0}";
+    public virtual string SummaryReviewError => "The reviewer could not produce a verdict, so the review gate never passed.";
+    public virtual string SummaryBranchNotReady => "The merge checkout is not ready: {0}";
+    public virtual string SummaryMergeFailed => "The approved branch could not be merged into {0}.";
+    public virtual string SummaryWorktreeFailed => "The run worktree could not be created or reused.";
+    public virtual string SummaryTimeout => "The run timed out before it could finish.";
+    public virtual string SummaryBudget => "A budget limit was reached, so another attempt would keep spending.";
+    public virtual string SummaryInfrastructure => "The worker or OpenCode lane failed before the agent could finish.";
+    public virtual string SummaryConfiguration => "The task cannot run until its configuration is fixed.";
+    public virtual string SummaryCancelled => "The run was cancelled before it finished.";
+    public virtual string SummaryMaxAttempts => "The task used all {0} agent attempts without a passing result.";
+    public virtual string SummaryEmptyDiff => "The run finished without a code change.";
+    public virtual string SummaryNoRun => "No run was recorded for this task, so the stop reason is the only evidence.";
+    public virtual string SummaryUnexpected => "The last run ended with an unexpected error, so the records do not name a more specific cause.";
+    public virtual string SummarySessionDirectory => "The agent session ran outside the task worktree, so the run could not be trusted.";
+    public virtual string SummaryUnknown => "The records do not identify a single cause; inspect the raw diagnostics before retrying.";
+
+    public virtual string EvidenceLatestRun => "Latest run: {0} · attempt {1}";
+    public virtual string EvidenceNoRun => "No run is recorded for this task.";
+    public virtual string EvidenceFailureReason => "Failure reason: {0}";
+    public virtual string EvidenceVerify => "Verify: {0} · exit {1}";
+    public virtual string EvidenceVerifyNoExit => "Verify: {0} · no exit code recorded";
+    public virtual string EvidenceVerifyNoCommand => "Verify: no command was recorded.";
+    public virtual string EvidenceStderr => "stderr: {0}";
+    public virtual string EvidenceStdout => "stdout: {0}";
+    public virtual string EvidenceNoVerifyOutput => "No verify output was recorded.";
+    public virtual string EvidenceReviewer => "Reviewer: {0} · {1}";
+    public virtual string EvidenceReviewerFeedback => "Reviewer feedback: {0}";
+    public virtual string EvidenceReviewerSummary => "Reviewer summary: {0}";
+    public virtual string EvidenceReviewerFindings => "Reviewer findings: {0}";
+    public virtual string EvidenceDecisionError => "Review decision error: {0}";
+    public virtual string EvidenceBranch => "Run branch {0} · project default {1}";
+    public virtual string EvidenceWorktree => "Worktree: {0}";
+    public virtual string EvidenceCommit => "Commit: {0}";
+    public virtual string EvidenceCost => "Latest run cost ${0} · {1} tokens · {2}";
+    public virtual string EvidenceTaskSpend => "Task spend ${0} · cap {1}";
+    public virtual string EvidenceAttempts => "Agent attempts {0}/{1} · infrastructure failures {2}";
+    public virtual string EvidenceLease => "Lease {0} until {1}";
+    public virtual string EvidenceLeaseExpired => "Lease expired at {0}";
+    public virtual string EvidenceLeaseNone => "No lease is recorded.";
+    public virtual string EvidenceEvent => "{0} · {1} · {2}";
+    public virtual string EvidenceNoEvents => "No meaningful run events were recorded.";
+    public virtual string EvidenceStopDetail => "Stop detail: {0}";
+    public virtual string LabelLatestRun => "Latest run";
+    public virtual string LabelFailureReason => "Failure reason";
+    public virtual string LabelStopDetail => "Stop detail";
+    public virtual string LabelEvents => "Recent events";
+    public virtual string LabelBudget => "Budget and lease";
+    public virtual string LabelProjectBudget => "Project budget";
+    public virtual string LabelDailyBudget => "Daily budget";
+    public virtual string LabelLease => "Lease";
+
+    public virtual string BranchWrong => "the checkout is on the wrong branch";
+    public virtual string BranchDirty => "the checkout has uncommitted changes";
+    public virtual string BranchBehind => "the checkout is behind its remote";
+    public virtual string BranchDiverged => "the checkout diverged from its remote";
+    public virtual string BranchNotReady => "the checkout is not ready";
+    public virtual string NoCap => "no cap";
+    public virtual string NoReviewerFeedback => "no reviewer feedback was recorded";
+
+    public virtual string ActionFixVerify => "Fix the failing build or test, then retry.";
+    public virtual string ActionAddressReview => "Address the reviewer feedback, then retry with guidance.";
+    public virtual string ActionMergeBase => "Merge or rebase the current {0} into the task branch and repair the checkout.";
+    public virtual string ActionResetWorktree => "Reset or recreate the project checkout/worktree, then retry.";
+    public virtual string ActionSplitTimeout => "Split the task or extend the run timeout, then retry.";
+    public virtual string ActionRaiseBudget => "Raise the task, project or daily budget, then retry.";
+    public virtual string ActionRetryWithGuidance => "Retry with guidance that names the expected fix.";
+    public virtual string ActionFixInfrastructure => "Fix the worker or OpenCode lane, then retry.";
+    public virtual string ActionFixConfiguration => "Fix the role, prompt or verify command, then retry.";
+    public virtual string ActionInspect => "Inspect the run evidence before retrying.";
+    public virtual string ActionRetry => "Retry the task when the cause is addressed.";
+
+    public virtual string RetryDialogTitle => "Retry blocked task";
+    public virtual string RetryDialogHint => "The task returns to Ready with a fresh agent budget. Nothing else about the project changes.";
+    public virtual string GuidanceLabel => "Guidance for the next attempt (optional)";
+    public virtual string GuidancePlaceholder => "Name the failing check, the branch to use or what to change.";
+    public virtual string GuidanceTooLong => "Guidance must be at most {0} characters.";
+    public virtual string ConfirmRetry => "Retry task";
+    public virtual string DialogNoExplanation => "No detailed run evidence was recorded for this task. The persisted stop reason is shown above.";
 }
