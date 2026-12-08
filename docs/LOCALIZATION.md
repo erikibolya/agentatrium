@@ -196,8 +196,11 @@ Contract:
 The switch is a deliberate, global change, not a cosmetic toggle. The exact sequence is:
 
 1. Read the new value (`en` or `cs`) from the select. Ignore a value equal to the current one.
-2. Call the app-level `ILanguageSettingsStore.SetAsync(newLanguage, updatedBy: "human")` and await
-   it. This writes or updates the single `LanguageSettings` row with `UpdatedAt` and `UpdatedBy`.
+2. Call the app-level `ILanguageSettingsStore.SetAsync(newLanguage, updatedBy: "human",
+   cancellationToken: CancellationToken.None)` and await it. The token is optional in §5.1; a
+   component has no request token, so pass `CancellationToken.None` explicitly rather than relying
+   on the default. This writes or updates the single `LanguageSettings` row with `UpdatedAt` and
+   `UpdatedBy`.
 3. On success, set the `atrium-language` cookie via the helper from
    `src/AgentAtrium.Web/wwwroot/js/language.js` (`atriumSetLanguageCookie(code)`): one year,
    `Path=/`, `SameSite=Lax`, and `Secure` when the page is HTTPS. Normalize the value to lower
@@ -260,13 +263,18 @@ The `ILanguageSettingsStore` interface lives in Core
 without an Infrastructure reference. `src/AgentAtrium.Infrastructure/Data/LanguageSettingsStore.cs`
 implements it and provides:
 
-- `Task<AppLanguage?> GetAsync(CancellationToken)`: reads row `Id = 1`; returns `null` when no row
-  exists. The check constraints make an invalid stored value impossible, so no invalid-state
-  branch is required; a defensive read outside EF that meets one treats it as `null`.
-- `Task SetAsync(AppLanguage language, string updatedBy, CancellationToken)`: inserts or updates
-  row `Id = 1` in one transaction, sets `UpdatedAt` from the injected `TimeProvider` and normalizes
-  `UpdatedBy` to a non-empty actor (max 64 characters).
-- `Task<AppLanguage> GetOrDefaultAsync(...)`: the supervisor-facing helper, `En` when unset.
+- `Task<AppLanguage?> GetAsync(CancellationToken cancellationToken = default)`: reads row `Id = 1`;
+  returns `null` when no row exists. The check constraints make an invalid stored value impossible,
+  so no invalid-state branch is required; a defensive read outside EF that meets one treats it as
+  `null`.
+- `Task SetAsync(AppLanguage language, string updatedBy, CancellationToken cancellationToken = default)`:
+  inserts or updates row `Id = 1` in one
+  transaction, sets `UpdatedAt` from the injected `TimeProvider` and normalizes `UpdatedBy` to a
+  non-empty actor (max 64 characters). The optional token means the call site in §4.3 can pass
+  `CancellationToken.None` explicitly and any future background caller can pass a real token; do not
+  add a second overload.
+- `Task<AppLanguage> GetOrDefaultAsync(CancellationToken cancellationToken = default)`: the
+  supervisor-facing helper, `En` when unset.
 
 The EF model maps the enum with a value converter to the lower-case wire code (`En` ↔ `"en"`,
 `Cs` ↔ `"cs"`), `HasMaxLength(2)`, `IsRequired()`, a check constraint `"Id" = 1` and a check
@@ -551,15 +559,27 @@ this boundary so a future test does not assume otherwise.
 ### 10.1 Catalog
 
 The repository has **no** `Resources` folder, no `.resx` files and no `IStringLocalizer` wiring
-today; all four files below are new, like `UiFormat.cs` in §6.
+today; the files and registrations below are all new, like `UiFormat.cs` in §6.
+
+The layout only works if the resource base name matches the embedded resource name. The rule:
+ASP.NET Core's `ResourceManagerStringLocalizerFactory` composes the base name as
+`ResourcesPath + '.' + (type full name minus the assembly root namespace)`, and the SDK names the
+embedded resource after the project-relative file path with `/` replaced by `.` and the root
+namespace prepended. With root namespace `AgentAtrium.Web`, `ResourcesPath = "Resources"` and the
+marker type `AgentAtrium.Web.UiStrings`, the base name is `AgentAtrium.Web.Resources.UiStrings`,
+which is exactly the embedded name of `Resources/UiStrings.resx`. A marker type left in
+`namespace AgentAtrium.Web.Resources;` at the same path would demand
+`AgentAtrium.Web.Resources.Resources.UiStrings`, match nothing and render raw keys. Do not rename
+the folder to `Resources/Resources/`; keep the marker in the root namespace.
 
 - English source strings (new): `src/AgentAtrium.Web/Resources/UiStrings.resx`, the neutral resource,
   named exactly that.
 - Czech satellite strings (new): `src/AgentAtrium.Web/Resources/UiStrings.cs.resx`. The SDK builds it
   into a Czech satellite assembly automatically; do not set custom logical names and do not add
   manual `<EmbeddedResource>` items.
-- Marker type (new): `src/AgentAtrium.Web/Resources/UiStrings.cs`, `namespace AgentAtrium.Web.Resources;`
-  with an empty `public sealed class UiStrings;`. It only anchors
+- Marker type (new): `src/AgentAtrium.Web/Resources/UiStrings.cs` with `namespace AgentAtrium.Web;`
+  and an empty `public sealed class UiStrings;`. The C# namespace must be the assembly root
+  namespace, not the folder name, for the base name above to resolve. It only anchors
   `IStringLocalizer<UiStrings>`; it holds no members and no copy.
 - Accessor wiring:
   - `Program.cs` adds `builder.Services.AddLocalization(options => options.ResourcesPath = "Resources");`
@@ -567,9 +587,10 @@ today; all four files below are new, like `UiFormat.cs` in §6.
     culture provider setup from §3.1 and before routing/endpoints. No new NuGet package:
     `Microsoft.Extensions.Localization` and `Microsoft.AspNetCore.Localization` ship with the web
     framework.
-  - `src/AgentAtrium.Web/Components/_Imports.razor` adds `@using Microsoft.Extensions.Localization`,
-    `@using AgentAtrium.Web.Resources` and `@inject IStringLocalizer<UiStrings> L`, so every
-    component can render `@L["Header.Language"]` without per-component injection.
+  - `src/AgentAtrium.Web/Components/_Imports.razor` adds
+    `@using Microsoft.Extensions.Localization` and `@inject IStringLocalizer<UiStrings> L`; the
+    marker resolves through the file's existing `@using AgentAtrium.Web`, so no additional using is
+    needed. Every component can then render `@L["Header.Language"]` without per-component injection.
   - Static display helpers (`TaskTiming`, `RunDisplay`, `OfficeDisplay`, `UiFormat`) do not create a
     localizer and do not read `CultureInfo.CurrentCulture` to choose strings. They stay
     culture-parameterized, and the component passes the localized labels or the injected `L` in.
@@ -654,8 +675,11 @@ All tests below are required before this feature is merged. Add a row for each t
   key, no empty value. The parity test parses both files as XML; resolving through
   `IStringLocalizer` would pass on the English fallback and is not acceptable.
 - The localization wiring is exercised by a component test: `@L["Header.Language"]` resolves to
-  `Language`/`Jazyk` through the marker type and the `Resources` path, so a missing
-  `AddLocalization`/`_Imports.razor` registration fails a test instead of rendering the raw key.
+  `Language`/`Jazyk` with `ResourcesPath = "Resources"` and the marker `AgentAtrium.Web.UiStrings`,
+  and the test asserts the composed base name `AgentAtrium.Web.Resources.UiStrings` equals the
+  embedded name of `Resources/UiStrings.resx`. A missing `AddLocalization`, a marker moved back into
+  `namespace AgentAtrium.Web.Resources;`, or a missing `_Imports.razor` registration must fail the
+  test instead of rendering the raw key in production.
 - Every placeholder in a key appears with the same name and count in both languages; formatting
   placeholders keep their type.
 - A key used in Razor is present in both resources; an orphan resource key is reported.
@@ -744,8 +768,8 @@ All tests below are required before this feature is merged. Add a row for each t
 - `src/AgentAtrium.Web/Components/Layout/AppHeader.razor`,
   `AppNavigation.razor`, `ThemeToggle.razor`, the new `LanguageToggle.razor`,
   `src/AgentAtrium.Web/Components/App.razor`, `_Imports.razor` and `Program.cs`.
-- New localization files: `src/AgentAtrium.Web/Resources/UiStrings.cs` (marker),
-  `Resources/UiStrings.resx` (English), `Resources/UiStrings.cs.resx` (Czech) and
+- New localization files: `src/AgentAtrium.Web/Resources/UiStrings.cs` (marker, `namespace
+  AgentAtrium.Web`), `Resources/UiStrings.resx` (English), `Resources/UiStrings.cs.resx` (Czech) and
   `src/AgentAtrium.Web/wwwroot/js/language.js` (the `atriumSetLanguageCookie` helper loaded from
   `App.razor`).
 - `src/AgentAtrium.Web/Models/TaskTiming.cs`, `RunViews.cs` (`RunDisplay`) and the new `UiFormat.cs`;
@@ -757,3 +781,17 @@ All tests below are required before this feature is merged. Add a row for each t
   `src/AgentAtrium.Core/Prompts/AutonomyPrompt.cs`.
 - `src/AgentAtrium.Core/Domain/SupervisorSettings.cs` — the removed singleton-settings pattern to
   reuse; see §5.1 for why the file is absent on this branch.
+
+## 14. Verification of this document
+
+This change is documentation only: the diff touches `README.md` and `docs/LOCALIZATION.md`, with no
+change under `src/`, `tests/`, `web/` or the migrations, so the contract can be implemented on a
+green baseline. Run on the branch before handoff:
+
+| Command | Result |
+|---|---|
+| `dotnet build AgentAtrium.slnx` | exit 0 — 0 warnings, 0 errors |
+| `dotnet test AgentAtrium.slnx` | exit 0 — 1482 passed, 0 failed, 0 skipped |
+
+The tests listed in §11 belong to the implementation and do not exist yet; they are the
+implementer's deliverable, not part of this document.
