@@ -7,18 +7,34 @@ account model, the session cookie, the anonymous boundary, the first administrat
 
 Anonymous requests may reach only:
 
-- `GET /login` and `GET /register` (the auth pages and their static assets);
+- `GET /login` and `GET /register` (the auth pages themselves);
 - `POST /auth/login`, `POST /auth/register` and `POST /auth/logout`;
 - `GET /api/health`;
-- static assets under `/_framework`, `/_content`, `/_blazor`, `/js/`, `/css/`, `/office/` and
-  files with a static asset extension.
+- static **files** with a static asset extension (`.css`, `.js`, `.json`, images, fonts, …),
+  including `/js/`, `/css/`, `/office/*.png`, `/office/office-assets.json`, `/_framework`,
+  `/_content` and `/_blazor`.
+
+There is deliberately **no anonymous directory-prefix rule**. `/office/` is not a blanket entry:
+Blazor ignores a trailing slash, so `GET /office/` also matches the protected `/office` page. The
+office art in that folder stays anonymous only because each request names a file with a static
+asset extension (`.png` or the `.json` manifest). Never add a page route (or a prefix that contains
+one) to the allowlist.
 
 Every other page redirects to `/login?returnUrl=…`. Every other API returns `401`. The worker API
 and the maintenance API are machine surfaces: they are outside the cookie gate but each validates
 its own credential and returns `401` when it is missing or wrong.
 
-`AtriumAuthPaths` in `src/AgentAtrium.Web/Infrastructure/AtriumAuthPaths.cs` is the complete
-allowlist. Keep it small and review every addition.
+Authorization is enforced in two layers:
+
+1. `AtriumAuthPaths` in `src/AgentAtrium.Web/Infrastructure/AtriumAuthPaths.cs` is the HTTP gate
+   applied before endpoint routing. It is the complete anonymous allowlist; keep it small and review
+   every addition.
+2. `MapRazorComponents<App>()` is **not** marked `AllowAnonymous`. Every routable page carries the
+   `[Authorize]` attribute from `_Imports.razor`, which becomes endpoint metadata, so static SSR of
+   an app page is denied even if the path gate is widened. `/login` and `/register` are the only
+   pages that opt out with `[AllowAnonymous]`.
+   `AuthWebTests.EveryPageEndpoint_RequiresAuthorizationExceptTheTwoAuthPages` walks the endpoint
+   table and fails if any other page gains anonymous metadata.
 
 ## 2. Accounts
 
@@ -140,6 +156,13 @@ password, sets `IsBootstrapAdmin`, and assigns every existing project and task w
 null to that account. Existing rows are never deleted or recreated. A second start with a different
 bootstrap email does not create a second admin.
 
+If bootstrap or recovery is enabled and the database is **unavailable at startup**, the service logs
+a critical error and fails the host instead of coming up without its account table. This is
+deliberate: a silent boot would let open registration create the first (User) account and the
+one-time bootstrap would then skip forever, leaving the installation with no administrator. Fix or
+restore the database and start again; the bootstrap runs exactly once, when it actually succeeds.
+The same fail-fast applies to a missing, malformed or weak bootstrap password.
+
 After the first successful start:
 
 1. remove `AgentAtrium__Security__BootstrapAdmin__Password` and set
@@ -213,14 +236,19 @@ cannot reuse it.
 The auth acceptance tests are in:
 
 - `tests/AgentAtrium.Tests/Web/AuthWebTests.cs` — real forms, cookies, redirects, 401, duplicate
-  email, weak password, remember-me, safe return URL, antiforgery and password-change logout.
+  email, weak password, remember-me, safe return URL, antiforgery, password-change logout, the
+  anonymous boundary for every page route (including `/office/` and trailing-slash variants), the
+  anonymous office/framework assets and the endpoint-level `[Authorize]` check.
+- `tests/AgentAtrium.Tests/Web/AtriumAuthPathsTests.cs` — the allowlist unit cases: `/office/` and
+  other page paths are denied, only real asset files are anonymous.
 - `tests/AgentAtrium.Tests/Web/CircuitAuthTests.cs` — an open circuit is terminated when the
   security stamp rotates, both through the provider directly and through the real
   `/auth/sign-out-everywhere` form.
 - `tests/AgentAtrium.Tests/Database/AccountManagerTests.cs` — hash, duplicate, lockout, password
   change stamp and security-stamp rotation.
 - `tests/AgentAtrium.Tests/Database/AdminBootstrapTests.cs` — first admin, one-time bootstrap,
-  normal registration, recovery and work ownership.
+  normal registration, recovery, work ownership and the startup failure when the database is
+  unavailable.
 - `tests/AgentAtrium.Tests/Database/AccountMigrationTests.cs` — migration preserves old rows and
   bootstrap assigns them.
 

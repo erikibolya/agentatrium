@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Security;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -140,6 +141,43 @@ public sealed class AdminBootstrapTests(PostgresFixture fixture) : DatabaseTestB
 
         await using var db = Database.CreateDbContext();
         Assert.Equal(0, await db.Accounts.CountAsync());
+    }
+
+    [Fact]
+    public async Task Bootstrap_StopsStartupWhenTheDatabaseIsUnavailable()
+    {
+        // An unreachable database must not be treated as "no accounts": if the host came up, open
+        // registration could create the first (User) account and the one-time bootstrap would be
+        // skipped forever, leaving the installation without an administrator.
+        var security = Security(new AtriumBootstrapOptions
+        {
+            Enabled = true,
+            Email = "admin@example.com",
+            DisplayName = "First Admin",
+            Password = AdminPassword
+        });
+        var options = new DbContextOptionsBuilder<AtriumDbContext>()
+            .UseNpgsql(
+                "Host=127.0.0.1;Port=1;Database=atrium_unreachable;Username=atrium;Password=atrium;Timeout=2;Pooling=false")
+            .Options;
+        var manager = new AccountManager(
+            new UnreachableDbContextFactory(options),
+            new PasswordHasher<Account>(),
+            TimeProvider.System,
+            Options.Create(security));
+        var bootstrap = new AdminBootstrapService(
+            new UnreachableDbContextFactory(options),
+            manager,
+            Options.Create(security),
+            NullLogger<AdminBootstrapService>.Instance);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => bootstrap.StartAsync(CancellationToken.None));
+    }
+
+    private sealed class UnreachableDbContextFactory(DbContextOptions<AtriumDbContext> options)
+        : IDbContextFactory<AtriumDbContext>
+    {
+        public AtriumDbContext CreateDbContext() => new(options);
     }
 
     private async Task<(Guid ProjectId, Guid TaskId)> SeedWorkAsync()

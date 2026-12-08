@@ -2,6 +2,9 @@ using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Security;
 using AgentAtrium.Tests.Database;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Components.Endpoints;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -60,6 +63,112 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
         var register = await _client.GetAsync("/register");
         Assert.Equal(HttpStatusCode.OK, register.StatusCode);
         Assert.Contains("data-testid=\"register-form\"", await register.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task AnonymousRequests_ToEveryAppRouteIncludingTrailingSlash_AreRedirected()
+    {
+        // "/office/" is the regression this test exists for: Blazor ignores the trailing slash, so
+        // "/office/" renders the protected "/office" page. A directory-prefix allowlist would hand
+        // that page to an anonymous visitor. Every route below is an app route and must redirect.
+        string[] routes =
+        [
+            "/",
+            "/projects",
+            "/projects/",
+            "/office",
+            "/office/",
+            "/office-preview",
+            "/office-preview/",
+            "/account",
+            "/account/",
+            "/workers",
+            "/workers/",
+            "/runs",
+            "/runs/",
+            $"/runs/{Guid.NewGuid()}",
+            "/settings",
+            "/settings/",
+            $"/settings/{Guid.NewGuid()}",
+            $"/autonomy/{Guid.NewGuid()}",
+            "/Error",
+            "/not-found"
+        ];
+
+        foreach (var route in routes)
+        {
+            var response = await _client.GetAsync(route);
+
+            Assert.True(
+                response.StatusCode == HttpStatusCode.Redirect,
+                $"{route} returned {(int)response.StatusCode} instead of a redirect to login.");
+            Assert.True(
+                response.Headers.Location!.ToString().StartsWith("/login?returnUrl=", StringComparison.Ordinal),
+                $"{route} redirected to {response.Headers.Location} instead of login.");
+        }
+    }
+
+    [Fact]
+    public async Task AnonymousRequests_CanStillLoadOfficeAndFrameworkAssets()
+    {
+        // Static files stay reachable even though the "/office/" directory prefix is no longer a
+        // blanket allow: the page route and the art share a path segment.
+        foreach (var asset in new[] { "/office/office-assets.json", "/office/desk.png", "/js/theme.js", "/app.css" })
+        {
+            var response = await _client.GetAsync(asset);
+            Assert.True(
+                response.StatusCode == HttpStatusCode.OK,
+                $"{asset} returned {(int)response.StatusCode} for an anonymous client.");
+        }
+    }
+
+    [Fact]
+    public void EveryPageEndpoint_RequiresAuthorizationExceptTheTwoAuthPages()
+    {
+        // The path gate is the first layer. This is the second: every routable Razor component
+        // endpoint carries the [Authorize] metadata from _Imports.razor, so a widened allowlist
+        // cannot render a page anonymously. /login and /register are the only opt-outs.
+        var pageEndpoints = _factory.Services
+            .GetServices<EndpointDataSource>()
+            .SelectMany(source => source.Endpoints)
+            .Select(endpoint => endpoint as RouteEndpoint)
+            .Where(endpoint => endpoint?.Metadata.GetMetadata<ComponentTypeMetadata>() is not null)
+            .ToList();
+
+        Assert.NotEmpty(pageEndpoints);
+
+        foreach (var endpoint in pageEndpoints)
+        {
+            var route = endpoint!.RoutePattern.RawText ?? string.Empty;
+            var anonymousByDesign = route is "/login" or "/register";
+            var allowAnonymous = endpoint.Metadata.GetMetadata<IAllowAnonymous>() is not null;
+
+            Assert.True(
+                allowAnonymous == anonymousByDesign,
+                $"{route} has AllowAnonymous={allowAnonymous}; only /login and /register may be anonymous.");
+            if (!anonymousByDesign)
+            {
+                Assert.NotNull(endpoint.Metadata.GetMetadata<IAuthorizeData>());
+            }
+        }
+
+        // The shared circuit transport is not anonymous either. The login and registration pages
+        // are plain SSR forms, so an anonymous visitor never needs a circuit; the endpoint returns
+        // 401 instead of redirecting so the client fails cleanly.
+        var hub = _factory.Services
+            .GetServices<EndpointDataSource>()
+            .SelectMany(source => source.Endpoints)
+            .OfType<RouteEndpoint>()
+            .Single(endpoint => endpoint.RoutePattern.RawText == "/_blazor");
+        Assert.Null(hub.Metadata.GetMetadata<IAllowAnonymous>());
+    }
+
+    [Fact]
+    public async Task AnonymousCircuitTransport_IsRejectedWith401()
+    {
+        var negotiate = await _client.PostAsync("/_blazor/negotiate?negotiateVersion=1", content: null);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, negotiate.StatusCode);
     }
 
     [Fact]

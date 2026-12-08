@@ -34,17 +34,18 @@ public sealed class AdminBootstrapService(
         {
             await EnsureAsync(cancellationToken);
         }
-        catch (InvalidOperationException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            // A missing or weak bootstrap password is a configuration error. Fail startup
-            // loudly so a deployment cannot silently boot without its first administrator.
-            throw;
-        }
-        catch (Exception exception)
-        {
-            logger.LogWarning(
+            // The account table and the first administrator are a hard startup requirement. If the
+            // database is unreachable we must not come up with an empty account table: open
+            // registration could create the first (User) account and the one-time bootstrap would
+            // then be permanently skipped, leaving the installation with no administrator.
+            // Configuration errors (missing/weak bootstrap values) and database failures both
+            // stop the host so an operator sees the problem instead of a half-working install.
+            logger.LogCritical(
                 exception,
-                "Admin bootstrap could not run because the database is unavailable; the board will report the read failure until it is back.");
+                "Admin bootstrap failed. The application will not start without its configured first administrator.");
+            throw;
         }
     }
 

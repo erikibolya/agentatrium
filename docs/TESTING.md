@@ -1270,6 +1270,10 @@ only the cookie.
 | Feature | Test | Status |
 |---|---|---|
 | Anonymous pages redirect and anonymous APIs return 401 | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` | ✅ |
+| Every app route, including `/office/` and trailing-slash variants, redirects an anonymous client | `AuthWebTests.AnonymousRequests_ToEveryAppRouteIncludingTrailingSlash_AreRedirected` | ✅ |
+| Office and framework static files still load anonymously without a directory prefix rule | `AuthWebTests.AnonymousRequests_CanStillLoadOfficeAndFrameworkAssets` | ✅ |
+| Every page endpoint requires authorization; only `/login` and `/register` are anonymous | `AuthWebTests.EveryPageEndpoint_RequiresAuthorizationExceptTheTwoAuthPages` | ✅ |
+| The allowlist denies `/office/` and other page paths and allows only asset files | `AtriumAuthPathsTests.Allowlist_AllowsOnlyAuthHealthMachineRoutesAndStaticFiles` | ✅ |
 | Registration renders, posts the real form and stores a user with a password hash | `AuthWebTests.Register_ThroughTheRealForm_HashesPasswordCreatesUserAndLogoutClearsTheCookie` | ✅ |
 | A submitted `role=Admin` field is ignored; open registration stays `User` | `AuthWebTests.Registration_IgnoresASubmittedRoleAndCreatesANormalUser` | ✅ |
 | The expired-session login page explains why sign-in is required | `AuthWebTests.ExpiredLoginPage_ExplainsTheExpiredSession` | ✅ |
@@ -1289,6 +1293,7 @@ only the cookie.
 | Bootstrap cannot create a second Admin; open registration stays `User` | `AdminBootstrapTests.Bootstrap_CannotCreateASecondAdminAndOpenRegistrationStaysAUser` | ✅ |
 | Recovery promotes/resets an existing account without creating another | `AdminBootstrapTests.Recovery_PromotesAnExistingAccountAndRotatesItsCredentialsWithoutCreatingAnother` | ✅ |
 | Disabled bootstrap leaves the account table empty | `AdminBootstrapTests.DisabledBootstrap_LeavesTheAccountTableEmpty` | ✅ |
+| Bootstrap fails startup instead of booting without an administrator when the database is unreachable | `AdminBootstrapTests.Bootstrap_StopsStartupWhenTheDatabaseIsUnavailable` | ✅ |
 | Account migration preserves old project/task rows and bootstrap assigns ownership | `AccountMigrationTests.AccountMigration_PreservesExistingProjectsAndTasksAndBootstrapAssignsOwnership` | ✅ |
 | Machine maintenance surface returns 401 without its deployment key | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` and `MaintenanceApiTests` | ✅ |
 

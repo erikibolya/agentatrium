@@ -3,6 +3,8 @@ namespace AgentAtrium.Web.Infrastructure;
 /// <summary>
 /// The explicit anonymous allowlist for the HTTP boundary. Everything not listed here needs a
 /// valid authentication cookie (or a machine credential checked by the endpoint itself).
+/// This is the first of two layers: the page endpoints themselves also carry their
+/// <c>[Authorize]</c> metadata, so widening this list cannot expose a page on its own.
 /// </summary>
 public static class AtriumAuthPaths
 {
@@ -23,18 +25,19 @@ public static class AtriumAuthPaths
         "/_content"
     ];
 
-    private static readonly string[] AnonymousDirectories =
-    [
-        "/js/",
-        "/css/",
-        "/office/"
-    ];
-
+    /// <summary>
+    /// Static files (office art, scripts, styles, the office asset manifest, fingerprints) are
+    /// anonymous by extension. There is deliberately no directory-prefix rule: "/office/" also
+    /// matches the protected "/office" page route because Blazor ignores a trailing slash, and a
+    /// directory prefix would silently expose that page. A path without one of these extensions
+    /// always needs the cookie.
+    /// </summary>
     private static readonly string[] StaticAssetExtensions =
     [
         ".css",
         ".js",
         ".map",
+        ".json",
         ".png",
         ".jpg",
         ".jpeg",
@@ -60,14 +63,6 @@ public static class AtriumAuthPaths
         {
             if (value.Equals(prefix, StringComparison.OrdinalIgnoreCase)
                 || value.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        foreach (var directory in AnonymousDirectories)
-        {
-            if (value.StartsWith(directory, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }

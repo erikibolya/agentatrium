@@ -101,8 +101,13 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
             },
             OnRedirectToLogin = context =>
             {
-                if (context.Request.Path.StartsWithSegments("/api"))
+                if (context.Request.Path.StartsWithSegments("/api")
+                    || context.Request.Path.StartsWithSegments("/_blazor"))
                 {
+                    // API callers and the Blazor circuit transport get status codes, not a login
+                    // HTML page. An anonymous page never starts a circuit: the login and
+                    // registration pages are plain SSR forms, and every app page requires the
+                    // cookie before its endpoint renders.
                     context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                     return Task.CompletedTask;
                 }
@@ -122,7 +127,8 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
             },
             OnRedirectToAccessDenied = context =>
             {
-                if (context.Request.Path.StartsWithSegments("/api"))
+                if (context.Request.Path.StartsWithSegments("/api")
+                    || context.Request.Path.StartsWithSegments("/_blazor"))
                 {
                     context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return Task.CompletedTask;
@@ -208,9 +214,11 @@ if (!app.Environment.IsDevelopment())
 }
 
 // The status-code re-execution page is a Blazor page and therefore needs a session. API callers
-// get their real status code and JSON body instead of an HTML re-execution.
+// and the Blazor circuit transport get their real status code and JSON/empty body instead of an
+// HTML re-execution.
 app.UseWhen(
-    context => !context.Request.Path.StartsWithSegments("/api"),
+    context => !context.Request.Path.StartsWithSegments("/api")
+        && !context.Request.Path.StartsWithSegments("/_blazor"),
     branch => branch.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true));
 
 app.UseAuthentication();
@@ -268,12 +276,13 @@ app.MapAutonomyReportApi();
 app.MapWorkerApi();
 app.MapAutonomyApi();
 
-// The Blazor endpoint is shared by every page, so page protection is enforced by the HTTP gate
-// above and by AuthorizeRouteView for interactive navigation. APIs keep their own endpoint
-// policies and are not reachable anonymously because they are not in the path allowlist.
+// Each routable Razor component becomes its own endpoint, and the [Authorize] attribute from
+// _Imports.razor becomes endpoint metadata. The endpoint is deliberately NOT marked anonymous:
+// a page can only be reached anonymously when the page itself opts out with [AllowAnonymous]
+// (only /login and /register do). The path gate above is the first layer; this endpoint
+// authorization is the second, so widening the allowlist alone cannot expose a page.
 app.MapRazorComponents<App>()
-    .AddInteractiveServerRenderMode()
-    .AllowAnonymous();
+    .AddInteractiveServerRenderMode();
 
 app.Run();
 
