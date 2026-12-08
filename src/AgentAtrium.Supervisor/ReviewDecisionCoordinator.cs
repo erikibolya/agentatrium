@@ -1164,6 +1164,7 @@ public sealed class ReviewDecisionCoordinator(
                 verifyExitCode = verify?.ExitCode,
                 verifyTimedOut = verify?.TimedOut,
                 verifyDurationMs = verify is null ? (int?)null : (int)Math.Min(int.MaxValue, verify.Duration.TotalMilliseconds),
+                verifyStdout = verify is null ? null : Cap(verify.Stdout, 1024),
                 verifyStderr = verify is null ? null : Cap(verify.Stderr, 1024),
                 detail = Cap(detail, IntegrationDetailCapBytes),
                 branch = context.Run.BranchName,

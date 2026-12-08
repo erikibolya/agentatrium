@@ -818,6 +818,30 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
+    public async Task ResolveHandle_PrefersTheLocalIntegrationDefaultOverOrigin()
+    {
+        using var repo = new ToyRepoFixture();
+        var localSha = repo.RunGit("rev-parse", ToyRepoFixture.BaseBranch).StandardOutput.Trim();
+        var remote = repo.RunGit(
+            "update-ref",
+            $"refs/remotes/origin/{ToyRepoFixture.BaseBranch}",
+            localSha);
+        Assert.True(remote.Succeeded, remote.ToString());
+        var project = CreateProject(repo);
+        var task = CreateTask(project);
+        var service = CreateService();
+
+        var resolved = await service.ResolveHandleAsync(project, task);
+
+        // The reviewer merges into the project checkout, so the run must start from that same
+        // local default; origin only matters when the local branch is missing.
+        Assert.Equal(ToyRepoFixture.BaseBranch, resolved.BaseRef);
+        Assert.False(
+            resolved.BaseRef.StartsWith("origin/", StringComparison.Ordinal),
+            $"the local integration branch must win, got '{resolved.BaseRef}'");
+    }
+
+    [Fact]
     public async Task DiffStatAgainstBase_SeesWorkCommittedByTheAgent()
     {
         using var repo = new ToyRepoFixture();
