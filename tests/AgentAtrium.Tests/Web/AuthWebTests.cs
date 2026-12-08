@@ -2,11 +2,13 @@ using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Security;
 using AgentAtrium.Tests.Database;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Endpoints;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace AgentAtrium.Tests.Web;
 
@@ -328,6 +330,40 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
             returnUrl: "//evil.example",
             rememberMe: false);
         Assert.Equal("/", hostile.Headers.Location!.ToString());
+    }
+
+    [Fact]
+    public async Task Login_CookieIsHttpOnlySameSiteLaxAndSessionScopedByDefault()
+    {
+        await CreateAccountAsync("cookie@example.com");
+        using var client = _factory.CreateNoRedirectClient();
+        var token = await AuthFormHelpers.GetTokenAsync(client, "/login");
+
+        var response = await PostLoginAsync(client, token, "cookie@example.com", Password, rememberMe: false);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var authCookie = AuthCookieHeader(response);
+        Assert.NotNull(authCookie);
+
+        // The session cookie is script-inaccessible, scoped to the whole site and sent on the
+        // top-level auth POSTs (Lax). Test hosts run on plain HTTP with RequireSecureCookie=false,
+        // so Secure is deliberately absent here; production sets it through configuration.
+        Assert.Contains("httponly", authCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("samesite=lax", authCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("path=/", authCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("secure", authCookie, StringComparison.OrdinalIgnoreCase);
+
+        // Without remember-me the ticket is a session cookie: no persistent Expires/Max-Age.
+        Assert.DoesNotContain("expires=", authCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("max-age=", authCookie, StringComparison.OrdinalIgnoreCase);
+
+        // The cookie handler itself is configured for a sliding 8-hour session, so an active
+        // operator is not signed out mid-work while an idle browser still expires.
+        var cookieOptions = _factory.Services
+            .GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+            .Get(CookieAuthenticationDefaults.AuthenticationScheme);
+        Assert.True(cookieOptions.SlidingExpiration);
+        Assert.Equal(TimeSpan.FromHours(8), cookieOptions.ExpireTimeSpan);
     }
 
     [Fact]
