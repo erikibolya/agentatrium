@@ -30,13 +30,17 @@ public sealed class QueueQueryService(
         var project = await db.Projects
             .AsNoTracking()
             .Where(candidate => candidate.Id == projectId)
-            .Select(candidate => new { candidate.Name })
+            .Select(candidate => new { candidate.Name, candidate.ArchivedAt })
             .SingleOrDefaultAsync(cancellationToken);
 
         if (project is null)
         {
             throw new AtriumReadException($"Project '{projectId}' was not found.");
         }
+
+        // The claim predicate excludes archived projects, so the read model must too: an archived
+        // project has no claimable row even when a persisted task is still Ready.
+        var archived = project.ArchivedAt is not null;
 
         var tasks = await db.TaskItems
             .AsNoTracking()
@@ -77,6 +81,7 @@ public sealed class QueueQueryService(
         var nextReadyAt = await queue.GetNextReadyAtAsync(projectId, cancellationToken);
 
         var claimable = new List<QueueTaskRead>();
+        var archivedWaits = new List<QueueTaskRead>();
         var backoff = new List<QueueTaskRead>();
         var dependencyWaits = new List<QueueTaskRead>();
         var scopeWaits = new List<QueueTaskRead>();
@@ -104,7 +109,17 @@ public sealed class QueueQueryService(
                 case WorkItemStatus.Ready:
                 {
                     var wait = WaitReason(task, byId, tasks, now);
-                    if (wait is null)
+                    if (wait is null && archived)
+                    {
+                        archivedWaits.Add(ToQueueTask(
+                            task,
+                            byId,
+                            false,
+                            new QueueWait(
+                                QueueWaitKind.Archived,
+                                "The project is archived; the queue will not claim it.")));
+                    }
+                    else if (wait is null)
                     {
                         claimable.Add(ToQueueTask(task, byId, true, null));
                     }
@@ -137,9 +152,11 @@ public sealed class QueueQueryService(
             projectId,
             project.Name,
             now,
+            archived,
             readyCount,
             nextReadyAt,
             claimable.Count,
+            archivedWaits.Count,
             backoff.Count,
             dependencyWaits.Count,
             scopeWaits.Count,
@@ -148,6 +165,7 @@ public sealed class QueueQueryService(
             review.Count,
             active.Count,
             claimable.Take(pageSize).ToArray(),
+            archivedWaits.Take(pageSize).ToArray(),
             backoff.Take(pageSize).ToArray(),
             dependencyWaits.Take(pageSize).ToArray(),
             scopeWaits.Take(pageSize).ToArray(),
@@ -252,7 +270,8 @@ public sealed class QueueQueryService(
         Backoff,
         Dependency,
         Scope,
-        Attempts
+        Attempts,
+        Archived
     }
 
     private sealed record QueueWait(QueueWaitKind Kind, string Message);

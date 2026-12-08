@@ -198,7 +198,7 @@ public sealed class AtriumMcpTools(
         Idempotent = true,
         OpenWorld = false,
         UseStructuredContent = true)]
-    [Description("Returns ready/claimable, backoff, dependency-wait, scope-wait, blocked, review and active tasks with counts. Read-only.")]
+    [Description("Returns ready/claimable, archived-project, backoff, dependency-wait, scope-wait, blocked, review and active tasks with counts. Read-only.")]
     public async Task<QueueStatusRead> GetQueue(
         [Description("Project id (GUID).")] Guid projectId,
         [Description("Maximum rows per category, 1-200. Default 100.")] int limit = 100,

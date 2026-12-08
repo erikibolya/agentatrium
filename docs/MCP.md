@@ -159,7 +159,7 @@ Every tool is annotated with `readOnlyHint: true`, `destructiveHint: false` and
 | `atrium_list_tasks` | Task summaries | `projectId?`, `status?`, `priority?`, `role?`, `parentTaskId?`, `search?`, `includeDone`, `limit`, `offset` |
 | `atrium_get_task` | Task detail: acceptance, dependencies, dependents, work scope, recent runs | `taskId` |
 | `atrium_get_board` | Same snapshot the board renders: active tasks, done tasks, goals, agents, loop, supervisor | `projectId?` |
-| `atrium_get_queue` | Claimable, backoff, dependency wait, scope wait, attempts exhausted, blocked, review and active tasks | `projectId`, `limit` |
+| `atrium_get_queue` | Claimable, archived-project, backoff, dependency wait, scope wait, attempts exhausted, blocked, review and active tasks | `projectId`, `limit` |
 | `atrium_list_runs` | Persisted runs | `projectId?`, `taskId?`, `agentId?`, `status?`, `since?`, `limit`, `offset` |
 | `atrium_get_run` | One run, bounded recent events, review and decision evidence | `runId` |
 | `atrium_list_run_events` | One run's event timeline | `runId`, `type?`, `limit`, `offset` |
@@ -202,6 +202,10 @@ Resources:
   complete paged timeline.
 - Task detail includes at most 20 recent runs.
 - Queue categories are individually capped by `limit`; the counts cover the full set.
+- `atrium_get_queue` mirrors the claim predicate. `projectArchived` is `true` for an archived
+  project, `readyCount` and `claimableCount` are then both `0`, and persisted `Ready` rows that
+  would otherwise be claimable appear under `archived` with a wait reason instead of `claimable`.
+  The read model and the authoritative `CountReadyAsync` therefore agree in every project state.
 
 ## 5. Errors
 
@@ -311,7 +315,7 @@ Limitations:
 | Auth refusal before the transport | `McpServerTests.MissingOrWrongBearerToken_IsRefusedBeforeTheTransport` |
 | Loopback preview boundary and forwarded-request refusal | `McpServerTests.NoTokenOnLoopback_UsesThePreviewBoundary`, `McpServerTests.NoTokenOnLoopback_RefusesAForwardedRequest` |
 | Project/task filters (project, status, priority, role, parent, search), pagination and task detail | `McpServerTests.ProjectsAndTasks_ApplyFiltersSearchAndPagination` |
-| Queue categories, stop reason and dependency/scope waits | `McpServerTests.Queue_GroupsClaimableAndWaitStates` |
+| Queue categories, stop reason, dependency/scope waits and the archived-project equality | `McpServerTests.Queue_GroupsClaimableAndWaitStates`, `McpServerTests.Queue_ForAnArchivedProject_ReportsNoClaimableRowsAndMatchesReadyCount` |
 | Run filters, run/event pagination, secret exclusion and event redaction | `McpServerTests.Runs_ApplyFiltersAndScrubEventPayloads` |
 | Agent roster/no secrets and loop read without creating a row | `McpServerTests.AgentsAndLoop_ReadPersistedState_AndCreatingNoLoopRowWritesNothing` |
 | Persisted loop deadline and status | `McpServerTests.Loop_ReturnsPersistedStopReasonAndDeadline` |

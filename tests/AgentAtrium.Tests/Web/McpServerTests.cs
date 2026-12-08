@@ -467,6 +467,46 @@ public sealed class McpServerTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Contains(
             queue.GetProperty("claimable").EnumerateArray(),
             task => task.GetProperty("id").GetGuid() == seed.Claimable.Id);
+
+        // The read model and the authoritative claim predicate must agree on what is claimable.
+        Assert.Equal(queue.GetProperty("readyCount").GetInt32(), queue.GetProperty("claimableCount").GetInt32());
+        Assert.False(queue.GetProperty("projectArchived").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Queue_ForAnArchivedProject_ReportsNoClaimableRowsAndMatchesReadyCount()
+    {
+        var seed = await SeedAsync();
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(candidate => candidate.Id == seed.Project.Id);
+            project.ArchivedAt = Now.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        await using var host = await AtriumMcpHost.StartAsync(Database, Token, Now);
+
+        var queue = await CallToolAsync(host.Client, "atrium_get_queue", new
+        {
+            projectId = seed.Project.Id,
+            limit = 50
+        });
+
+        Assert.True(queue.GetProperty("projectArchived").GetBoolean());
+        Assert.Equal(0, queue.GetProperty("readyCount").GetInt32());
+        Assert.Equal(0, queue.GetProperty("claimableCount").GetInt32());
+        Assert.Empty(queue.GetProperty("claimable").EnumerateArray());
+
+        // The claim predicate refuses an archived project, so the Ready rows must not be advertised
+        // as claimable. They keep their persisted Ready status and explain why they are parked.
+        Assert.Equal(queue.GetProperty("readyCount").GetInt32(), queue.GetProperty("claimableCount").GetInt32());
+        Assert.True(queue.GetProperty("archivedCount").GetInt32() >= 1);
+        Assert.All(queue.GetProperty("archived").EnumerateArray(), task =>
+        {
+            Assert.Equal("Ready", task.GetProperty("status").GetString());
+            Assert.False(task.GetProperty("claimable").GetBoolean());
+            Assert.Contains("archived", task.GetProperty("waitReason").GetString(), StringComparison.OrdinalIgnoreCase);
+        });
     }
 
     [Fact]
