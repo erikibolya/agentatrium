@@ -1105,6 +1105,19 @@ public class WorkersText
     public virtual string NameInvalid => "Worker name is required and must be at most {0} characters.";
     public virtual string NameTaken => "A worker named '{0}' already exists.";
     public virtual string Gone => "The worker no longer exists.";
+    public virtual string Hardware => "Hardware";
+    public virtual string SessionCapacity => "Session capacity";
+    public virtual string Recommended => "recommended";
+    public virtual string Effective => "effective";
+    public virtual string Override => "override";
+    public virtual string CapacityOverrideLabel => "Operator cap";
+    public virtual string CapacityOverrideHint => "Empty keeps the hardware recommendation. The scheduler never claims more sessions than this cap.";
+    public virtual string SaveOverride => "Save cap";
+    public virtual string ClearOverride => "Clear";
+    public virtual string CapacityOverrideSaved => "Session cap for '{0}' updated.";
+    public virtual string CapacityOverrideInvalid => "The operator cap must be between {0} and {1} sessions, or empty.";
+    public virtual string CapacityNotReported => "no hardware profile yet";
+    public virtual string CapacityFormula => "Recommendation formula";
 }
 
 public class ErrorsText

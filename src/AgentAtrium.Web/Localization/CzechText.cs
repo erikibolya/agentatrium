@@ -1066,6 +1066,19 @@ public sealed class CzechWorkersText : WorkersText
     public override string NameInvalid => "Název workera je povinný a může mít nejvýše {0} znaků.";
     public override string NameTaken => "Worker jménem '{0}' už existuje.";
     public override string Gone => "Worker už neexistuje.";
+    public override string Hardware => "Hardware";
+    public override string SessionCapacity => "Kapacita relací";
+    public override string Recommended => "doporučeno";
+    public override string Effective => "účinné";
+    public override string Override => "přepis";
+    public override string CapacityOverrideLabel => "Operátorský strop";
+    public override string CapacityOverrideHint => "Prázdné pole zachová doporučení hardwaru. Plánovač nikdy nevyžádá více relací, než kolik dovoluje tento strop.";
+    public override string SaveOverride => "Uložit strop";
+    public override string ClearOverride => "Vymazat";
+    public override string CapacityOverrideSaved => "Strop relací pro '{0}' byl upraven.";
+    public override string CapacityOverrideInvalid => "Operátorský strop musí být mezi {0} a {1} relacemi, nebo prázdný.";
+    public override string CapacityNotReported => "zatím žádný hardwarový profil";
+    public override string CapacityFormula => "Vzorec doporučení";
 }
 
 public sealed class CzechErrorsText : ErrorsText

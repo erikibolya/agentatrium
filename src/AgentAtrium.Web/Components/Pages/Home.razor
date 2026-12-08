@@ -592,7 +592,8 @@ else
         }
         else if (_showBoost && _boostSettings is not null)
         {
-            <TemporaryBoostDialog ProjectName="@Snapshot.ProjectName"
+            <TemporaryBoostDialog ProjectId="@(_boostSettings.ProjectId)"
+                                 ProjectName="@Snapshot.ProjectName"
                                  Roles="_boostSettings.Roles"
                                  Busy="@_boostBusy"
                                  Error="@_boostError"

@@ -206,6 +206,40 @@ public sealed class WorkerRuntimeLivenessTests
     }
 
     [Fact]
+    public async Task A_HardwareCapacityCappedRoster_DoesNotShrinkTheReservedReviewerLane()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        // The server sends a capped roster (one run session) but the reviewer lane is separate and
+        // must keep its configured width so a review never queues behind the builder cap.
+        var api = new QueueWorkerApiClient { AgentCapacity = 1 };
+        var executor = new BlockingOpenCodeExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 1,
+            OpenCodeReviewConcurrency = 2
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(1, runtime.OpenCodeLaneWidth);
+        Assert.Equal(2, runtime.OpenCodeReviewLaneWidth);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task ReviewerCommand_GetsASlotWhileEveryRunLaneSlotIsBusy()
     {
         using var directory = new TemporaryDirectory();

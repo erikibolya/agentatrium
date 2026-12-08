@@ -88,6 +88,41 @@ public sealed class DapperTaskQueue(
         """;
 
     /// <summary>
+    /// Blocks a candidate when the worker its agent targets already has its effective session
+    /// capacity fully claimed. The load is the project's <c>Running</c> tasks (the claim sets that
+    /// state in the same transaction) whose agent resolves to the same worker, plus any active run
+    /// row on the worker. Counting the claimed task rather than only <c>Runs</c> closes the window
+    /// between the claim and the executor inserting the run row, so a worker can never be
+    /// oversubscribed by a create-session storm.
+    /// </summary>
+    private const string WorkerCapacityPredicateSql = """
+        NOT EXISTS (
+            SELECT 1
+            FROM "Workers" AS cap_worker
+            WHERE cap_worker."Id" = COALESCE(
+                      a."WorkerId",
+                      (SELECT cap_project."DefaultWorkerId"
+                       FROM "Projects" AS cap_project
+                       WHERE cap_project."Id" = t."ProjectId"))
+              AND cap_worker."RevokedAt" IS NULL
+              AND cap_worker."EffectiveSessionCapacity" IS NOT NULL
+              AND (
+                  SELECT COUNT(*)
+                  FROM "TaskItems" AS busy_task
+                  JOIN "Agents" AS busy_agent
+                    ON busy_agent."Id" = busy_task."ClaimedAgentId"
+                  WHERE busy_task."Status" = 'Running'
+                    AND COALESCE(
+                            busy_agent."WorkerId",
+                            (SELECT busy_project."DefaultWorkerId"
+                             FROM "Projects" AS busy_project
+                             WHERE busy_project."Id" = busy_task."ProjectId"))
+                        = cap_worker."Id"
+              ) >= cap_worker."EffectiveSessionCapacity"
+        )
+        """;
+
+    /// <summary>
     /// Claims one task together with one idle agent of that task's role. The roster is the
     /// concurrency source: a role with N agents can have at most N claimed tasks, and an agent can
     /// hold at most one active run. An agent is idle when no other Running task reserved it and no
@@ -131,6 +166,7 @@ public sealed class DapperTaskQueue(
                   WHERE "Id" = @projectId
                     AND "ArchivedAt" IS NULL
               )
+              AND {WorkerCapacityPredicateSql}
             ORDER BY t."Priority" ASC, t."CreatedAt" ASC, t."Id" ASC, a."DeskIndex" ASC, a."Id" ASC
             LIMIT 1
             FOR UPDATE OF t, a SKIP LOCKED
@@ -275,6 +311,36 @@ public sealed class DapperTaskQueue(
           AND {ActiveProjectPredicateSql}
         GROUP BY COALESCE(role."Name", 'unassigned')
         ORDER BY MIN(t."Priority") ASC, MIN(t."CreatedAt") ASC, MIN(COALESCE(role."Name", 'unassigned'))
+        LIMIT 1;
+        """;
+
+    /// <summary>
+    /// Finds otherwise-claimable work that is waiting only because its worker is at capacity. The
+    /// caller reports the worker name and cap so the board can show a precise wait instead of a
+    /// generic claim race.
+    /// </summary>
+    private static readonly string WorkerCapacityBlockedReadySql = $"""
+        SELECT cap_worker."Name" AS "Worker",
+               COUNT(DISTINCT t."Id")::int AS "ReadyCount",
+               cap_worker."EffectiveSessionCapacity" AS "EffectiveCapacity"
+        FROM "TaskItems" AS t
+        JOIN "Agents" AS a
+          ON a."ProjectId" = t."ProjectId"
+         AND a."RoleId" = t."RoleId"
+         AND (a."TemporaryUntil" IS NULL OR a."TemporaryUntil" > @now)
+        JOIN "Workers" AS cap_worker
+          ON cap_worker."Id" = COALESCE(
+                 a."WorkerId",
+                 (SELECT cap_project."DefaultWorkerId"
+                  FROM "Projects" AS cap_project
+                  WHERE cap_project."Id" = t."ProjectId"))
+        WHERE t."ProjectId" = @projectId
+          AND t."AvailableAt" <= @now
+          AND {ClaimablePredicateSql}
+          AND NOT {WorkerCapacityPredicateSql}
+          AND {ActiveProjectPredicateSql}
+        GROUP BY cap_worker."Name", cap_worker."EffectiveSessionCapacity"
+        ORDER BY MIN(t."Priority") ASC, MIN(t."CreatedAt") ASC, cap_worker."Name"
         LIMIT 1;
         """;
 
@@ -598,6 +664,24 @@ public sealed class DapperTaskQueue(
     }
 
     /// <inheritdoc />
+    public async Task<WorkerCapacityReadyWork?> GetWorkerCapacityBlockedReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var row = await db.Database.GetDbConnection().QuerySingleOrDefaultAsync<WorkerCapacityRow>(
+            new CommandDefinition(
+                WorkerCapacityBlockedReadySql,
+                new { projectId, now = _time.GetUtcNow() },
+                cancellationToken: cancellationToken));
+
+        return row is null
+            ? null
+            : new WorkerCapacityReadyWork(row.Worker, row.ReadyCount, row.EffectiveCapacity);
+    }
+
+    /// <inheritdoc />
     public Task<int> RecoverExpiredAsync(
         Guid projectId,
         DateTimeOffset now,
@@ -909,6 +993,13 @@ public sealed class DapperTaskQueue(
     {
         public string Role { get; set; } = string.Empty;
         public int ReadyCount { get; set; }
+    }
+
+    private sealed class WorkerCapacityRow
+    {
+        public string Worker { get; set; } = string.Empty;
+        public int ReadyCount { get; set; }
+        public int EffectiveCapacity { get; set; }
     }
 
     private sealed class ExpiredRow

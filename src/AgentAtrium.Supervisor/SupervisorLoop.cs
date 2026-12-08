@@ -283,6 +283,26 @@ public sealed class SupervisorLoop(
                     return LoopOutcome.WaitingForRole(roleDetail);
                 }
 
+                // A Ready task can also be waiting only because its worker already serves its
+                // effective session capacity. That is not an empty queue and not a claim race:
+                // report the full worker and keep the task Ready instead of starting a session
+                // that would queue behind the worker's bounded lane and time out.
+                var capacityBlocked = await queue.GetWorkerCapacityBlockedReadyAsync(
+                    projectId,
+                    cancellationToken);
+                if (capacityBlocked is { } fullWorker)
+                {
+                    var capacityDetail = fullWorker.ReadyCount == 1
+                        ? $"1 ready task waits for the '{fullWorker.Worker}' worker lane; its effective session capacity of {fullWorker.EffectiveCapacity} is full."
+                        : $"{fullWorker.ReadyCount} ready tasks wait for the '{fullWorker.Worker}' worker lane; its effective session capacity of {fullWorker.EffectiveCapacity} is full.";
+                    logger.LogDebug(
+                        "Project {ProjectId} has ready work waiting for the full worker lane {Worker} (capacity {Capacity}); the task stays Ready.",
+                        projectId,
+                        fullWorker.Worker,
+                        fullWorker.EffectiveCapacity);
+                    return LoopOutcome.WaitingForWorkerLane(capacityDetail);
+                }
+
                 // The claim source saw nothing. A Ready row only held back by AvailableAt is still
                 // work: wait for the backoff instead of turning the retry into a queue-empty stop.
                 var nextReadyAt = await queue.GetNextReadyAtAsync(projectId, cancellationToken);

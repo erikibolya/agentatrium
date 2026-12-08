@@ -68,4 +68,121 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
         var capacity = await ProjectRoleCapacity.ReadAsync(capacityDb, project.Id);
         Assert.Empty(capacity);
     }
+
+    [Fact]
+    public async Task Start_ReducesTheBoostToTheWorkersRemainingSessionCapacity()
+    {
+        var time = TimeProvider.System;
+        var suffix = Guid.NewGuid().ToString("N");
+        await using var db = Database.CreateDbContext();
+        var worker = new WorkerNode
+        {
+            Name = "boost-worker-" + suffix,
+            TokenHash = Guid.NewGuid().ToString("N"),
+            EffectiveSessionCapacity = 3,
+            RecommendedSessionCapacity = 3,
+            LastSeenAt = time.GetUtcNow()
+        };
+        var project = new Project
+        {
+            Name = "boost-capped-" + suffix,
+            RepoPath = "/tmp/boost-capped-" + suffix,
+            DefaultBranch = "dev",
+            DefaultWorkerId = worker.Id,
+            CreatedAt = time.GetUtcNow()
+        };
+        var role = new Role
+        {
+            Name = "boost-capped-role-" + suffix,
+            AgentName = "build",
+            SystemPrompt = "test",
+            PermissionsJson = "{}"
+        };
+        db.AddRange(worker, project, role);
+        db.Agents.Add(new AgentInstance
+        {
+            Project = project,
+            Role = role,
+            DisplayName = "Permanent",
+            Initials = "P",
+            Color = "#ffffff",
+            DeskIndex = 0
+        });
+        await db.SaveChangesAsync();
+
+        var service = new TemporaryBoostService(
+            Database.CreateFactory(),
+            new SupervisorSignal(time),
+            new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+            time);
+
+        var capacity = await service.GetCapacityAsync(project.Id);
+        Assert.Equal(3, capacity.EffectiveSessions);
+        Assert.Equal(1, capacity.ExistingAgents);
+        Assert.Equal(2, capacity.AvailableSessions);
+
+        var started = await service.StartAsync(project.Id, role.Id, 5, 30);
+
+        Assert.True(started.Succeeded, started.Error);
+        Assert.Equal(2, started.Count);
+        Assert.Equal(5, started.RequestedCount);
+        Assert.Equal(3, started.EffectiveCapacity);
+        Assert.True(started.WasReduced);
+
+        await using var verify = Database.CreateDbContext();
+        Assert.Equal(3, await verify.Agents.CountAsync(agent => agent.ProjectId == project.Id));
+    }
+
+    [Fact]
+    public async Task Start_RefusesABoostWhenTheWorkerIsAlreadyFull()
+    {
+        var time = TimeProvider.System;
+        var suffix = Guid.NewGuid().ToString("N");
+        await using var db = Database.CreateDbContext();
+        var worker = new WorkerNode
+        {
+            Name = "full-worker-" + suffix,
+            TokenHash = Guid.NewGuid().ToString("N"),
+            EffectiveSessionCapacity = 1,
+            RecommendedSessionCapacity = 1,
+            LastSeenAt = time.GetUtcNow()
+        };
+        var project = new Project
+        {
+            Name = "boost-full-" + suffix,
+            RepoPath = "/tmp/boost-full-" + suffix,
+            DefaultBranch = "dev",
+            DefaultWorkerId = worker.Id,
+            CreatedAt = time.GetUtcNow()
+        };
+        var role = new Role
+        {
+            Name = "boost-full-role-" + suffix,
+            AgentName = "build",
+            SystemPrompt = "test",
+            PermissionsJson = "{}"
+        };
+        db.AddRange(worker, project, role);
+        db.Agents.Add(new AgentInstance
+        {
+            Project = project,
+            Role = role,
+            DisplayName = "Only",
+            Initials = "O",
+            Color = "#ffffff",
+            DeskIndex = 0
+        });
+        await db.SaveChangesAsync();
+
+        var service = new TemporaryBoostService(
+            Database.CreateFactory(),
+            new SupervisorSignal(time),
+            new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
+            time);
+
+        var started = await service.StartAsync(project.Id, role.Id, 2, 30);
+
+        Assert.False(started.Succeeded);
+        Assert.Contains("already uses", started.Error, StringComparison.OrdinalIgnoreCase);
+    }
 }

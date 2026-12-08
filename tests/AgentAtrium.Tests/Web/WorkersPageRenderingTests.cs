@@ -29,7 +29,17 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
                 "ERIK-PC",
                 "Windows 11",
                 "0.1.0",
-                [new WorkerRepositoryInfo("AgentAtrium", "AgentAtrium", @"D:\dev\AgentAtrium")])));
+                [new WorkerRepositoryInfo("AgentAtrium", "AgentAtrium", @"D:\dev\AgentAtrium")],
+                Hardware: new WorkerHardwareProfile(
+                    LogicalCores: 16,
+                    PhysicalCores: 8,
+                    TotalRamBytes: 32L * 1024 * 1024 * 1024,
+                    AvailableRamBytes: 32L * 1024 * 1024 * 1024,
+                    GpuName: null,
+                    GpuVramBytes: null,
+                    OperatingSystem: "Windows 11",
+                    Architecture: "X64",
+                    CapturedAt: clock.GetUtcNow()))));
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -48,6 +58,23 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
         Assert.Contains("erik-pc", html);
         Assert.Contains("Online", html);
         Assert.Contains("AgentAtrium", html);
+        Assert.Contains("data-testid=\"worker-hardware\"", html);
+        Assert.Contains("8 physical", html);
+        Assert.Contains("data-testid=\"worker-capacity\"", html);
+        Assert.Contains("recommended 6", html);
+        Assert.Contains("effective 6", html);
+
+        // The operator can lower the cap from the page; the rendered value must follow the
+        // persisted effective capacity, not just the button handler.
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            component.Component.SetCapacityDraft(existing.Worker!.Id, "2");
+            await component.Component.SaveCapacityOverrideAsync(existing.Worker.Id);
+            await component.Component.SetParametersAsync(ParameterView.Empty);
+        });
+        var afterOverride = renderer.GetHtml(component.ComponentId);
+        Assert.Contains("effective 2", afterOverride);
+        Assert.Contains("override 2", afterOverride);
 
         await renderer.Dispatcher.InvokeAsync(async () =>
         {

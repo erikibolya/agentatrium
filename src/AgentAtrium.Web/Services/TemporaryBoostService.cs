@@ -55,6 +55,22 @@ public sealed class TemporaryBoostService(
             return TemporaryBoostResult.Failed("The selected role does not exist.");
         }
 
+        // A boost adds logical agents, not physical sessions. When the project's worker reports an
+        // effective session capacity, the boost may not push the roster past it: the extra agents
+        // would only queue behind the worker lane and could produce create-session timeouts.
+        var capacity = await ReadCapacityAsync(db, project, cancellationToken);
+        if (capacity.EffectiveSessions is { } effective && capacity.AvailableSessions <= 0)
+        {
+            return TemporaryBoostResult.Failed(
+                $"The project worker can serve {effective} concurrent session(s); the roster already uses {capacity.ExistingAgents}. The boost was not started.");
+        }
+
+        var requested = count;
+        if (capacity.EffectiveSessions is not null)
+        {
+            count = Math.Min(count, capacity.AvailableSessions);
+        }
+
         var now = time.GetUtcNow();
         var until = now.AddMinutes(durationMinutes);
         var nextDesk = await db.Agents
@@ -87,7 +103,64 @@ public sealed class TemporaryBoostService(
         signal.Signal();
         events.NotifyChanged();
 
-        return new TemporaryBoostResult(null, count, role.Name, until);
+        return new TemporaryBoostResult(
+            null,
+            count,
+            role.Name,
+            until,
+            RequestedCount: requested,
+            EffectiveCapacity: capacity.EffectiveSessions);
+    }
+
+    /// <summary>
+    /// The worker cap that applies to a temporary boost in this project. A project without a
+    /// worker has no physical cap from this service: the local OpenCode lane remains the limit.
+    /// </summary>
+    public async Task<TemporaryBoostCapacity> GetCapacityAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var project = await db.Projects
+            .AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == projectId && row.ArchivedAt == null, cancellationToken);
+        return project is null
+            ? new TemporaryBoostCapacity(null, 0, MaxAgents)
+            : await ReadCapacityAsync(db, project, cancellationToken);
+    }
+
+    private async Task<TemporaryBoostCapacity> ReadCapacityAsync(
+        AtriumDbContext db,
+        Project project,
+        CancellationToken cancellationToken)
+    {
+        if (project.DefaultWorkerId is not { } workerId)
+        {
+            return new TemporaryBoostCapacity(null, 0, MaxAgents);
+        }
+
+        var effective = await db.Workers
+            .AsNoTracking()
+            .Where(worker => worker.Id == workerId && worker.RevokedAt == null)
+            .Select(worker => worker.EffectiveSessionCapacity)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        if (effective is not > 0)
+        {
+            return new TemporaryBoostCapacity(null, 0, MaxAgents);
+        }
+
+        var existing = await db.Agents
+            .CountAsync(
+                agent => agent.ProjectId == project.Id
+                    && (agent.WorkerId == null || agent.WorkerId == workerId)
+                    && agent.Project.ArchivedAt == null,
+                cancellationToken);
+
+        return new TemporaryBoostCapacity(
+            effective,
+            existing,
+            Math.Clamp(effective.Value - existing, 0, MaxAgents));
     }
 
     public async Task<TemporaryBoostResult> StopAsync(
@@ -152,12 +225,26 @@ public sealed record TemporaryBoostResult(
     string? Error,
     int Count,
     string? Role,
-    DateTimeOffset? Until)
+    DateTimeOffset? Until,
+    int? RequestedCount = null,
+    int? EffectiveCapacity = null)
 {
     public bool Succeeded => Error is null;
 
+    /// <summary>True when the worker cap lowered the number of externalists actually hired.</summary>
+    public bool WasReduced => RequestedCount is { } requested && Count < requested;
+
     public static TemporaryBoostResult Failed(string error) => new(error, 0, null, null);
 }
+
+/// <summary>The worker session budget that limits a temporary boost.</summary>
+/// <param name="EffectiveSessions">The worker cap, or null when no worker bounds the project.</param>
+/// <param name="ExistingAgents">Project agents already assigned to that worker.</param>
+/// <param name="AvailableSessions">How many extra agents the cap still allows, at most the boost maximum.</param>
+public sealed record TemporaryBoostCapacity(
+    int? EffectiveSessions,
+    int ExistingAgents,
+    int AvailableSessions);
 
 public sealed record TemporaryBoostStatus(
     int Agents,

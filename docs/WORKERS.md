@@ -135,6 +135,51 @@ Evidence capture is still server-side: a worker-owned worktree's `.agentatrium/e
 
 On Windows, a merge can succeed while prune fails with `Permission denied` because the local OpenCode server still holds the worktree directory for the builder or reviewer session. The decision records `merged=true` with `pruneError`; do not redo the merge. Close the session (or restart the local OpenCode server), then retry prune. A second retry after the first `git worktree remove` partially succeeded can report "is not a working tree" because git removed the registration before failing on the files; the folder can then be deleted manually. Closing the session before prune is the next fix.
 
+## Hardware discovery and the effective session cap
+
+A worker reports a hardware profile and the app never schedules more sessions than the machines
+that run them can serve. The probe is cheap and bounded: it reads the runtime's logical core count,
+the physical core count when the platform exposes it (`/proc/cpuinfo` on Linux), total/available
+memory, the OS and architecture, and an optional NVIDIA GPU through a two-second `nvidia-smi` query
+when the tool is present. It never benchmarks, never blocks a heartbeat (the profile is cached and
+refreshed every 10 minutes), and never reports a GPU the host did not name.
+
+The recommended capacity is conservative and deliberately simple:
+
+```
+physical = profile.PhysicalCores                       // when reported
+physical = ceil(profile.LogicalCores / 2)              // otherwise: assume SMT
+cpuSlots = max(1, physical - 2)                        // keep two cores for the OS/worker/verify
+ramSource = AvailableRamBytes ?? TotalRamBytes
+ramSlots = max(1, (ramSource - 4 GiB) / 4 GiB)         // keep 4 GiB reserve, 4 GiB/session
+gpuSlots = GpuVramBytes / 8 GiB                        // only when a GPU was actually detected
+recommended = clamp(min(cpuSlots, ramSlots, gpuSlots), 1, 12)
+```
+
+An operator can set a per-worker cap on `/workers`. The effective cap is the override when one is
+configured, otherwise the recommendation; both values (and the formula) are shown on the worker
+card, so nothing changes silently. Clearing the override returns to the recommendation. A cap above
+the recommendation is accepted as an explicit operator choice (up to 64), which is why the page
+shows both numbers.
+
+The cap is enforced in three places:
+
+- **Heartbeat.** The response carries the recommended and effective capacity; `AgentCapacity` is
+  the roster total capped by the effective value, so a hire never widens a worker past its hardware.
+- **Claims.** The durable claim joins the agent's worker (its `WorkerId` override or the project's
+  `DefaultWorkerId`) and refuses the task while the worker's `Running` tasks already equal its
+  effective capacity. The task stays `Ready`; the supervisor reports `waiting for worker lane` with
+  the worker name and cap instead of starting a `createSession` that would queue and time out. The
+  reviewer and live lanes keep their own reserved workers, so a review is not blocked by a full
+  run lane.
+- **Pool width.** `HardwareAwareSupervisorCapacity` reads the roster on every refill and caps the
+  total pool at the sum of the online workers' effective capacities (or the roster when no worker
+  reports hardware yet). Two workers add capacity independently; a revoked worker stops counting.
+
+A temporary boost still adds logical agents for one role, but the service reduces the requested
+count to the project worker's remaining capacity and refuses a boost when the worker is already
+full. The boost dialog shows the cap and the available slots before the operator starts it.
+
 ## Tray app
 
 Build and run:

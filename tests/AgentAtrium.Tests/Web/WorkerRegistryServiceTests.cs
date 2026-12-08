@@ -168,6 +168,116 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task HeartbeatAsync_PersistsTheHardwareProfileAndTheRecommendation()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+
+        var response = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(
+                "ERIK-PC",
+                "Windows 11",
+                "0.1.0",
+                [],
+                Hardware: FakeHardware()));
+
+        Assert.NotNull(response);
+        Assert.Equal(6, response!.RecommendedSessionCapacity);
+        Assert.Equal(6, response.EffectiveSessionCapacity);
+        // One active agent on an empty roster: the server never sends a lane wider than the cap.
+        Assert.Equal(1, response.AgentCapacity);
+
+        var worker = Assert.Single(await service.GetAllAsync());
+        Assert.NotNull(worker.Hardware);
+        Assert.Equal(8, worker.Hardware!.PhysicalCores);
+        Assert.Equal(6, worker.RecommendedSessionCapacity);
+        Assert.Equal(6, worker.EffectiveSessionCapacity);
+        Assert.Null(worker.SessionCapacityOverride);
+    }
+
+    [Fact]
+    public async Task SetCapacityOverrideAsync_BeatsTheRecommendationAndCanBeCleared()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+        await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: FakeHardware()));
+
+        var lowered = await service.SetCapacityOverrideAsync(created.Worker!.Id, 2);
+
+        Assert.True(lowered.Succeeded, lowered.Error);
+        Assert.Equal(2, lowered.Worker!.EffectiveSessionCapacity);
+        Assert.Equal(6, lowered.Worker.RecommendedSessionCapacity);
+        Assert.Equal(2, lowered.Worker.SessionCapacityOverride);
+
+        // A later heartbeat must not overwrite the operator's safe limit.
+        var heartbeat = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: FakeHardware()));
+        Assert.Equal(2, heartbeat!.EffectiveSessionCapacity);
+
+        var cleared = await service.SetCapacityOverrideAsync(created.Worker.Id, null);
+
+        Assert.True(cleared.Succeeded, cleared.Error);
+        Assert.Null(cleared.Worker!.SessionCapacityOverride);
+        Assert.Equal(6, cleared.Worker.EffectiveSessionCapacity);
+    }
+
+    [Fact]
+    public async Task SetCapacityOverrideAsync_RejectsAnUnsafeValueInsteadOfSilentlyChangingIt()
+    {
+        var service = CreateService(new ManualTimeProvider(ClockNow));
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+
+        var tooHigh = await service.SetCapacityOverrideAsync(
+            created.Worker!.Id,
+            WorkerHardwareCapacity.MaxOverrideSessions + 1);
+
+        Assert.False(tooHigh.Succeeded);
+        Assert.Contains("between", tooHigh.Error, StringComparison.OrdinalIgnoreCase);
+
+        var stored = Assert.Single(await service.GetAllAsync());
+        Assert.Null(stored.SessionCapacityOverride);
+    }
+
+    [Fact]
+    public async Task HeartbeatAsync_KeepsTheKnownProfileForAnOlderWorkerWithoutHardware()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+        await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: FakeHardware()));
+
+        var response = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, []));
+
+        Assert.Equal(6, response!.RecommendedSessionCapacity);
+        Assert.Equal(6, response.EffectiveSessionCapacity);
+    }
+
+    private static WorkerHardwareProfile FakeHardware() => new(
+        LogicalCores: 16,
+        PhysicalCores: 8,
+        TotalRamBytes: 32L * 1024 * 1024 * 1024,
+        AvailableRamBytes: 32L * 1024 * 1024 * 1024,
+        GpuName: null,
+        GpuVramBytes: null,
+        OperatingSystem: "Windows 11",
+        Architecture: "X64",
+        CapturedAt: ClockNow);
+
+    [Fact]
     public async Task CreateAsync_RejectsADuplicateName()
     {
         var service = CreateService(new ManualTimeProvider(ClockNow));

@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -38,6 +39,56 @@ public sealed class RosterSupervisorCapacity(
                 cancellationToken);
 
         return Math.Max(1, count);
+    }
+}
+
+/// <summary>
+/// The production pool width: the roster total, capped by the sum of the effective session
+/// capacities the registered workers report. A hire still raises capacity, but only while the
+/// machines that run the sessions have room; once every worker is at its limit the pool stops
+/// claiming and the extra tasks stay Ready and wait visibly.
+/// </summary>
+/// <remarks>
+/// A worker that has not reported hardware yet has no effective capacity and does not constrain the
+/// pool, so an old worker keeps its previous behaviour until it upgrades. A deployment with no
+/// workers at all (server-local OpenCode) also keeps the roster-only behaviour. The per-worker
+/// claim guard in the queue is the hard limit; this provider only keeps the pool from starting more
+/// pipelines than the cluster can serve.
+/// </remarks>
+public sealed class HardwareAwareSupervisorCapacity(
+    IDbContextFactory<AtriumDbContext> factory) : ISupervisorCapacity
+{
+    public async Task<int> GetCapacityAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        var roster = await db.Agents
+            .AsNoTracking()
+            .CountAsync(
+                agent => agent.Project.ArchivedAt == null
+                    && (agent.TemporaryUntil == null || agent.TemporaryUntil > now),
+                cancellationToken);
+
+        roster = Math.Max(1, roster);
+
+        var onlineSince = now.AddSeconds(-WorkerTokens.OnlineSeconds);
+        var capacities = await db.Workers
+            .AsNoTracking()
+            .Where(worker => worker.RevokedAt == null
+                && worker.LastSeenAt != null
+                && worker.LastSeenAt >= onlineSince
+                && worker.EffectiveSessionCapacity != null
+                && worker.EffectiveSessionCapacity > 0)
+            .Select(worker => worker.EffectiveSessionCapacity!.Value)
+            .ToListAsync(cancellationToken);
+
+        if (capacities.Count == 0)
+        {
+            return roster;
+        }
+
+        var clusterCapacity = capacities.Sum(capacity => (long)capacity);
+        return (int)Math.Max(1, Math.Min(roster, clusterCapacity));
     }
 }
 

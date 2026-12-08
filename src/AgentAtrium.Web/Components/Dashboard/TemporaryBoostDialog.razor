@@ -1,5 +1,6 @@
 @using AgentAtrium.Web.Models
 @using AgentAtrium.Web.Services
+@inject TemporaryBoostService Boost
 
 <div class="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/70 p-4"
      data-testid="temporary-boost-dialog">
@@ -45,10 +46,21 @@
                         <input data-testid="temporary-boost-count"
                                type="number"
                                min="1"
-                               max="@TemporaryBoostService.MaxAgents"
+                               max="@MaxCount"
                                class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
                                @bind="_count" />
                     </label>
+
+                    @if (_capacity?.EffectiveSessions is { } effective)
+                    {
+                        <p data-testid="temporary-boost-capacity" class="rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-3 py-2 text-[11px] leading-5 text-amber-100">
+                            The worker cap is @effective session(s); @_capacity.ExistingAgents already assigned.
+                            @if (_capacity.AvailableSessions < TemporaryBoostService.MaxAgents)
+                            {
+                                <text>The boost may add at most @_capacity.AvailableSessions.</text>
+                            }
+                        </p>
+                    }
 
                     <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
                         Duration
@@ -74,10 +86,10 @@
                             @onclick="CloseAsync">Cancel</button>
                     <button type="button"
                             data-testid="temporary-boost-start"
-                            disabled="@Busy"
+                            disabled="@(Busy || BoostBlocked)"
                             class="rounded-xl bg-amber-300 px-4 py-2 text-[12px] font-semibold text-[#111827] disabled:opacity-50"
                             @onclick="StartAsync">
-                        @(Busy ? "Starting…" : "Start boost")
+                        @(Busy ? "Starting…" : BoostBlocked ? "Worker full" : "Start boost")
                     </button>
                 </div>
             }
@@ -85,6 +97,7 @@
     </div>
 
 @code {
+    [Parameter] public Guid ProjectId { get; set; }
     [Parameter] public string ProjectName { get; set; } = string.Empty;
     [Parameter] public IReadOnlyList<RoleSettingsView> Roles { get; set; } = [];
     [Parameter] public bool Busy { get; set; }
@@ -95,6 +108,35 @@
     private Guid _roleId;
     private int _count = 2;
     private int _minutes = 30;
+    private TemporaryBoostCapacity? _capacity;
+
+    private int MaxCount => _capacity?.EffectiveSessions is null
+        ? TemporaryBoostService.MaxAgents
+        : Math.Clamp(_capacity.AvailableSessions, 1, TemporaryBoostService.MaxAgents);
+
+    /// <summary>True when the worker has no room, so the start button is disabled instead of failing.</summary>
+    private bool BoostBlocked =>
+        _capacity?.EffectiveSessions is not null && _capacity.AvailableSessions <= 0;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (ProjectId != Guid.Empty)
+        {
+            try
+            {
+                _capacity = await Boost.GetCapacityAsync(ProjectId);
+                if (_capacity.EffectiveSessions is not null && _capacity.AvailableSessions > 0)
+                {
+                    _count = Math.Min(_count, _capacity.AvailableSessions);
+                }
+            }
+            catch (Exception)
+            {
+                // A cap read failure must not hide the boost; the server still clamps on start.
+                _capacity = null;
+            }
+        }
+    }
 
     protected override void OnParametersSet()
     {
@@ -109,5 +151,5 @@
     private Task StartAsync() =>
         _roleId == Guid.Empty
             ? Task.CompletedTask
-            : OnStart.InvokeAsync(new TemporaryBoostInput(_roleId, Math.Clamp(_count, 1, TemporaryBoostService.MaxAgents), _minutes));
+            : OnStart.InvokeAsync(new TemporaryBoostInput(_roleId, Math.Clamp(_count, 1, MaxCount), _minutes));
 }

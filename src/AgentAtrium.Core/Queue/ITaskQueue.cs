@@ -122,6 +122,17 @@ public interface ITaskQueue
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Returns the first otherwise-claimable <see cref="WorkItemStatus.Ready"/> task that is held
+    /// back only because its worker's effective session capacity is already fully claimed, or
+    /// <c>null</c> when no Ready task targets a full worker. The supervisor uses this to keep the
+    /// loop Running with an explicit "waiting for the worker lane" reason instead of treating the
+    /// row as a claim race or letting a create-session storm start.
+    /// </summary>
+    Task<WorkerCapacityReadyWork?> GetWorkerCapacityBlockedReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Reclaims tasks whose lease expired before <paramref name="now"/>. Only tasks that are still
     /// <see cref="WorkItemStatus.Running"/> and hold a lease are considered, so rows that never had
     /// one (for example demo seed data) are untouched. The orphaned active run is marked
@@ -149,3 +160,16 @@ public interface ITaskQueue
 /// <param name="Role">The role the queued work needs.</param>
 /// <param name="ReadyCount">How many otherwise-claimable tasks are waiting on that role.</param>
 public sealed record UnstaffedReadyWork(string Role, int ReadyCount);
+
+/// <summary>
+/// A Ready task that cannot be claimed because the worker it targets has reached its effective
+/// session capacity. The worker name and its cap are reported so the board can say which machine is
+/// full instead of showing a generic wait.
+/// </summary>
+/// <param name="Worker">The worker name the blocked work targets.</param>
+/// <param name="ReadyCount">How many otherwise-claimable tasks wait on that worker.</param>
+/// <param name="EffectiveCapacity">The worker's effective session cap at read time.</param>
+public sealed record WorkerCapacityReadyWork(
+    string Worker,
+    int ReadyCount,
+    int EffectiveCapacity);
