@@ -98,10 +98,11 @@ already-open circuit keep its old claims after a password change or "sign out ev
   `AtriumCircuitAuthSignal`, so every live circuit for that account revalidates immediately.
 
 When the check fails the circuit is switched to an anonymous principal. `AuthorizeRouteView`
-unmounts the protected page and `RedirectToLogin` performs a full navigation, so the stale circuit
-cannot keep invoking `LoopControlService`, `ReviewDecisionService` or any other application service.
-The periodic check is the safety net for a stamp change that did not come through an auth endpoint
-(for example the recovery/bootstrapping service).
+unmounts the protected page and `RedirectToLogin` performs a full navigation to
+`/login?returnUrl=…&expired=1`, so the stale circuit cannot keep invoking `LoopControlService`,
+`ReviewDecisionService` or any other application service and the operator sees the same expired
+session message as a rejected cookie. The periodic check is the safety net for a stamp change that
+did not come through an auth endpoint (for example the recovery/bootstrapping service).
 
 Expired or rejected cookies redirect to `/login?returnUrl=…&expired=1`; the page shows
 "Your session expired. Sign in again."

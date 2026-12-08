@@ -1271,6 +1271,8 @@ only the cookie.
 |---|---|---|
 | Anonymous pages redirect and anonymous APIs return 401 | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` | ✅ |
 | Registration renders, posts the real form and stores a user with a password hash | `AuthWebTests.Register_ThroughTheRealForm_HashesPasswordCreatesUserAndLogoutClearsTheCookie` | ✅ |
+| A submitted `role=Admin` field is ignored; open registration stays `User` | `AuthWebTests.Registration_IgnoresASubmittedRoleAndCreatesANormalUser` | ✅ |
+| The expired-session login page explains why sign-in is required | `AuthWebTests.ExpiredLoginPage_ExplainsTheExpiredSession` | ✅ |
 | Duplicate email uses the generic validation path and weak passwords create no account | `AuthWebTests.DuplicateEmailAndWeakPassword_AreRejectedWithoutCreatingAnAccount` | ✅ |
 | Remember-me sets a persistent cookie; safe local return URLs only | `AuthWebTests.Login_HonoursRememberMeAndOnlyRedirectsToLocalReturnUrls` | ✅ |
 | Auth forms reject a request without an antiforgery token | `AuthWebTests.AuthForms_RequireAForgeryToken` | ✅ |

@@ -202,6 +202,40 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Registration_IgnoresASubmittedRoleAndCreatesANormalUser()
+    {
+        // The rendered form has no role field. An attacker can still POST one; the server must
+        // not read it, so open registration can never mint an administrator.
+        var token = await AuthFormHelpers.GetTokenAsync(_client, "/register");
+        var response = await _client.PostAsync(
+            "/auth/register",
+            AuthFormHelpers.Form(
+                token,
+                ("displayName", "Role Probe"),
+                ("email", "role-probe@example.com"),
+                ("password", Password),
+                ("confirmPassword", Password),
+                ("role", "Admin"),
+                ("returnUrl", "/")));
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var account = await ReadAccountAsync("role-probe@example.com");
+        Assert.Equal(AccountRole.User, account.Role);
+        Assert.False(account.IsBootstrapAdmin);
+    }
+
+    [Fact]
+    public async Task ExpiredLoginPage_ExplainsTheExpiredSession()
+    {
+        var page = await _client.GetAsync("/login?expired=1&returnUrl=%2Faccount");
+
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        var html = WebUtility.HtmlDecode(await page.Content.ReadAsStringAsync());
+        Assert.Contains("Your session expired. Sign in again.", html, StringComparison.Ordinal);
+        Assert.Contains("data-testid=\"login-form\"", html);
+    }
+
+    [Fact]
     public async Task AuthForms_RequireAForgeryToken()
     {
         await CreateAccountAsync("no-csrf@example.com");

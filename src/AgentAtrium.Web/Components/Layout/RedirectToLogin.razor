@@ -13,8 +13,12 @@
     protected override void OnInitialized()
     {
         var relative = "/" + Navigation.ToBaseRelativePath(Navigation.Uri);
+
+        // This component renders only after a live circuit lost its authentication state (a
+        // rotated stamp or a role change), not on an ordinary anonymous page request, which the
+        // HTTP gate stops earlier. Mark the redirect so the sign-in page explains why it appeared.
         Navigation.NavigateTo(
-            "/login?returnUrl=" + Uri.EscapeDataString(relative),
+            "/login?returnUrl=" + Uri.EscapeDataString(relative) + "&expired=1",
             forceLoad: true);
     }
 }
