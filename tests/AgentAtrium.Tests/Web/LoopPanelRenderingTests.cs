@@ -98,6 +98,10 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         LoopStopReason.RepeatedFailure,
         "Repeated failures",
         "The last 3 terminal runs for the project all failed.")]
+    [InlineData(
+        LoopStopReason.NoProgress,
+        "No progress",
+        "No task reached Done in the last 60 minute(s) (since 2026-12-01 08:30:00 UTC); repair the checkout and Start.")]
     public async Task StoppedLoop_RendersEverySupervisorStopGateReason(
         LoopStopReason reason,
         string label,

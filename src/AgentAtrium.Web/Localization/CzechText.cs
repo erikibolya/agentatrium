@@ -377,6 +377,7 @@ public sealed class CzechLoopText : LoopText
     public override string PausedByHuman => "Pozastaveno člověkem";
     public override string StoppedByHuman => "Zastaveno člověkem";
     public override string PausedForDeploy => "Pozastaveno kvůli nasazení";
+    public override string NoProgress => "Bez pokroku";
     public override string HumansOnly => "Lidské schválení";
     public override string FullAutonomy => "Plná autonomie";
     public override string HumanModeHint => "Recenzentem schválené běhy čekají na vás. Zamítnutí a chyby recenzenta se opakují automaticky.";
@@ -1130,6 +1131,7 @@ public sealed class CzechStatusText : StatusText
     public override string StopEmptyDiff => "Prázdný diff";
     public override string StopSessionDirectory => "Adresář relace";
     public override string StopReviewMergeFailed => "Sloučení selhalo";
+    public override string StopReviewCheckoutNotReady => "Checkout není připraven";
     public override string StopNone => "Zastaveno";
     public override string StopOther => "Blokováno";
     public override string Stopped => "Zastaveno";

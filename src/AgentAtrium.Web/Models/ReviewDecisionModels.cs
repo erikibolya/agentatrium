@@ -40,6 +40,10 @@ public enum ReviewDecisionError
     InvalidState,
     Conflict,
     MergeFailed,
+
+    /// <summary>The project checkout is not a safe merge target: wrong branch, dirty, behind or diverged.</summary>
+    PreflightFailed,
+
     Validation,
     Unexpected
 }

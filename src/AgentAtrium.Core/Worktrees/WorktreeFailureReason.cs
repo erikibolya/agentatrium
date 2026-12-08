@@ -57,6 +57,18 @@ public enum WorktreeFailureReason
     /// <summary>The run branch tip no longer matches the commit the human approved.</summary>
     StaleCommit,
 
+    /// <summary>
+    /// The project checkout is behind the remote-tracking ref of its default branch. Merging would
+    /// integrate reviewed work into a stale base, so it is refused until the checkout is synced.
+    /// </summary>
+    BehindRemote,
+
+    /// <summary>
+    /// The project checkout and its remote-tracking default branch have both moved (ahead and
+    /// behind). A human must reconcile them before a reviewed branch can be merged.
+    /// </summary>
+    DivergedFromRemote,
+
     /// <summary>Git reported a merge conflict. The merge was aborted and the checkout kept clean.</summary>
     MergeConflict,
 
