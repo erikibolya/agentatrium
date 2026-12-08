@@ -99,7 +99,8 @@ Details:
 
 1. a custom cookie provider for `atrium-language` (not the default `.AspNetCore.Culture` cookie,
    whose `c=...|uic=...` format does not apply here);
-2. a custom provider that reads the `LanguageSettings` row from the request's scoped services;
+2. a custom provider that reads the `LanguageSettings` row from the request's services (the
+   singleton store in §5.1);
 3. the standard `AcceptLanguageHeaderRequestCultureProvider`;
 4. `DefaultRequestCulture = en-GB` and supported cultures `en-GB`, `cs-CZ`.
 
@@ -252,12 +253,28 @@ public sealed class LanguageSettings
 }
 ```
 
-This is the singleton settings pattern requested by the task. **Important:** the pattern file named
-by the task, `src/AgentAtrium.Core/Domain/SupervisorSettings.cs`, may still be present on your
-branch even though commit `e228901` moved supervisor concurrency to per-role roster capacity. Do
-not extend, rename or resurrect it as the home of the language, and do not bring `MaxConcurrentRuns`
-back. Copy its shape only: one row with a fixed id, `UpdatedAt`, `UpdatedBy`, read on every
-supervisor wake, written only by a human action. The new table is `LanguageSettings` only.
+This is the singleton settings pattern requested by the task, quoted from a file that **is no longer
+on this branch**: commit `e228901` ("derive supervisor capacity from the roster and add hiring")
+deleted `src/AgentAtrium.Core/Domain/SupervisorSettings.cs` together with
+`src/AgentAtrium.Supervisor/SupervisorSettingsStore.cs` and
+`tests/AgentAtrium.Tests/Supervisor/SupervisorSettingsStoreTests.cs`, replacing the global
+concurrency row with per-role roster capacity. Do not resurrect any of them, do not re-add
+`MaxConcurrentRuns`, and do not put the language row in that shape's old home. The shape to copy,
+from `e228901^`, is:
+
+```csharp
+public sealed class SupervisorSettings
+{
+    public int Id { get; set; } = SupervisorConcurrencyLimits.SingletonId;
+    public int MaxConcurrentRuns { get; set; } = SupervisorConcurrencyLimits.Default;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public string UpdatedBy { get; set; } = ProjectLoopActors.Migration;
+}
+```
+
+One row with a fixed id, `UpdatedAt`, `UpdatedBy`, read on every supervisor wake, written only by a
+human action. The new table is `LanguageSettings` only; roster capacity stays the concurrency
+mechanism and no supervisor settings row returns.
 
 The `ILanguageSettingsStore` interface lives in Core
 (`src/AgentAtrium.Core/Localization/ILanguageSettingsStore.cs`) so the supervisor can depend on it
@@ -276,6 +293,23 @@ implements it and provides:
   add a second overload.
 - `Task<AppLanguage> GetOrDefaultAsync(CancellationToken cancellationToken = default)`: the
   supervisor-facing helper, `En` when unset.
+
+**Registration and lifetime.** `LanguageSettingsStore` is registered exactly once, as a singleton,
+in `src/AgentAtrium.Infrastructure/DependencyInjection.cs` (`AddAtriumInfrastructure`) next to the
+existing `services.AddSingleton<MaintenanceDrainStore>();` line:
+`services.AddSingleton<ILanguageSettingsStore, LanguageSettingsStore>();`. It holds only the
+injected `IDbContextFactory<AtriumDbContext>` and `TimeProvider`, opens a context per call and caches
+no language value, so the singleton is safe for both hosts and still reads the row on every call. A
+test that needs a stub registers its own `ILanguageSettingsStore` after `AddAtriumInfrastructure`
+(the later registration wins in the single-service resolution the supervisor uses); it does not
+re-register the concrete store.
+No second registration is added: `src/AgentAtrium.Web/Program.cs` (line 20, `AddAtriumInfrastructure`)
+resolves it for the request-culture provider in §3.1 and for `LanguageToggle`'s direct `SetAsync`
+call, and `src/AgentAtrium.Supervisor/DependencyInjection.cs` (`AddAtriumSupervisor`, which already
+imports `AgentAtrium.Infrastructure.Data` for `IDbContextFactory`) resolves the same singleton for
+`SupervisorLoop`, `RunExecutor`, `ReviewGate` and `AutonomySessionRunner`. A host that builds the
+supervisor without `AddAtriumInfrastructure` (a host-only test) must register the store explicitly
+before `AddAtriumSupervisor`; nothing constructs it by hand or substitutes a cached value.
 
 The EF model maps the enum with a value converter to the lower-case wire code (`En` ↔ `"en"`,
 `Cs` ↔ `"cs"`), `HasMaxLength(2)`, `IsRequired()`, a check constraint `"Id" = 1` and a check
@@ -780,8 +814,12 @@ All tests below are required before this feature is merged. Add a row for each t
   `src/AgentAtrium.Core/Reviews/ReviewPromptRenderer.cs`,
   `src/AgentAtrium.Core/Prompts/OrchestratorPromptRenderer.cs`,
   `src/AgentAtrium.Core/Prompts/AutonomyPrompt.cs`.
-- `src/AgentAtrium.Core/Domain/SupervisorSettings.cs` — the existing singleton-settings shape to
-  copy (one fixed-id row with `UpdatedAt`/`UpdatedBy`); do not extend or resurrect it. See §5.1.
+- `src/AgentAtrium.Core/Domain/SupervisorSettings.cs` — **deleted by `e228901`**, along with
+  `src/AgentAtrium.Supervisor/SupervisorSettingsStore.cs` and its tests; §5.1 quotes the former shape
+  to copy (one fixed-id row with `UpdatedAt`/`UpdatedBy`) and forbids resurrecting it.
+- `src/AgentAtrium.Infrastructure/DependencyInjection.cs` (`AddAtriumInfrastructure`, the single
+  registration point) and `src/AgentAtrium.Supervisor/DependencyInjection.cs`
+  (`AddAtriumSupervisor`, the supervisor consumer) — see §5.1.
 
 ## 14. Verification of this document
 
