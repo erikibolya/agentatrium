@@ -171,14 +171,17 @@ public class BoardText
     public virtual string Floor => "Floor 01 / Operations";
     public virtual string Subtitle => "A live operations floor for autonomous agents. Board first, office second, real OpenCode sessions underneath.";
     public virtual string Search => "Search";
-    public virtual string SearchTitle => "Search active tasks · Ctrl/Cmd+K";
+    public virtual string SearchTitle => "Search queued and in-progress tasks · Ctrl/Cmd+K";
     public virtual string NewTask => "New task";
-    public virtual string ActiveTab => "Active";
+    public virtual string QueuedTab => "Queued";
+    public virtual string ProgressTab => "In progress";
     public virtual string DoneTab => "Done";
-    public virtual string ActiveHint => "Everything that is not finished yet · review and blocked first";
+    public virtual string QueuedHint => "Backlog and ready work · priority first";
+    public virtual string ProgressHint => "Review and blocked first · then running";
     public virtual string DoneHint => "Newest first · shipped this cycle";
     public virtual string BoardTasksAria => "Board tasks";
-    public virtual string EmptyActive => "No active tasks.";
+    public virtual string EmptyQueued => "Nothing queued yet.";
+    public virtual string EmptyProgress => "Nothing in progress.";
     public virtual string EmptyDone => "Nothing has shipped yet.";
     public virtual string SelectedTask => "Selected task";
     public virtual string PartOfGoal => "Part of goal · ";
@@ -312,20 +315,20 @@ public class PriorityText
 public class SearchText
 {
     public virtual string FindWork => "Find work";
-    public virtual string Title => "Search active tasks";
+    public virtual string Title => "Search queued and in-progress tasks";
     public virtual string Description => "Title, description, acceptance criteria, role, agent or parent goal. Done and cancelled work stays out.";
-    public virtual string Placeholder => "Search the active board…";
-    public virtual string SuggestionsAria => "Active task suggestions";
+    public virtual string Placeholder => "Search queued and in-progress tasks…";
+    public virtual string SuggestionsAria => "Queued and in-progress task suggestions";
     public virtual string Results => "Results";
     public virtual string Enter => "Enter";
     public virtual string Esc => "Esc";
     public virtual string TitlePrefix => "Title prefix";
     public virtual string MatchedField => "Matched field";
-    public virtual string NoResults => "No active task matches.";
+    public virtual string NoResults => "No queued or in-progress task matches.";
     public virtual string Hint => "↑/↓ move · Enter select · Esc close";
     public virtual string ResultCount(int count) => count == 1 ? "1 result" : $"{count} results";
-    public virtual string EmptyHint => "Type to search the active board. Try a task title, an agent name or a word from the acceptance criteria.";
-    public virtual string NoResultsQuery => "No active task matches \"{0}\". Done and cancelled tasks are never searched.";
+    public virtual string EmptyHint => "Type to search queued and in-progress tasks. Try a task title, an agent name or a word from the acceptance criteria.";
+    public virtual string NoResultsQuery => "No queued or in-progress task matches \"{0}\". Done and cancelled tasks are never searched.";
     public virtual string Navigate => "navigate";
     public virtual string Select => "select";
     public virtual string CloseHint => "close";
