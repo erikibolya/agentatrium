@@ -216,6 +216,12 @@ internal sealed class FixedSupervisorCapacity(int capacity) : ISupervisorCapacit
 
     public Task<int> GetCapacityAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(Math.Max(1, Capacity));
+
+    // These pool tests assert a global width directly. No per-project roster is supplied, so the
+    // worker must keep the historical even split instead of inventing a project cap of zero.
+    public Task<IReadOnlyDictionary<Guid, int>> GetProjectCapacitiesAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyDictionary<Guid, int>>(new Dictionary<Guid, int>());
 }
 
 /// <summary>
