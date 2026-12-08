@@ -251,6 +251,9 @@ public sealed class DashboardService(
                 t.ParentTaskId,
                 t.StopReason,
                 t.StopDetail,
+                t.Attempts,
+                t.AgentAttempts,
+                t.MaxAttempts,
                 ParentTitle = t.ParentTask != null ? t.ParentTask.Title : null,
                 LatestRun = t.Runs
                     .Where(r => r.Task.ProjectId == project.Id)
@@ -368,7 +371,10 @@ public sealed class DashboardService(
                 childStats.TryGetValue(t.Id, out var childRunning) ? childRunning.Running : 0,
                 t.AcceptanceCriteria,
                 t.StopReason,
-                t.StopDetail)));
+                t.StopDetail,
+                t.Attempts,
+                t.AgentAttempts,
+                t.MaxAttempts)));
 
         var activeWorkers = tasks
             .Where(t => t.LatestRun is { } run &&

@@ -53,7 +53,8 @@ public sealed class SupervisorWorker(
     TimeProvider time,
     ILogger<SupervisorWorker> logger,
     ISupervisorCapacity? capacity = null,
-    MaintenanceGate? maintenanceGate = null) : BackgroundService
+    MaintenanceGate? maintenanceGate = null,
+    AttemptBudgetWatchdog? attemptWatchdog = null) : BackgroundService
 {
     /// <summary>
     /// The minimum number of pipelines one poll or signal may start. The real wake budget is the
@@ -398,6 +399,10 @@ public sealed class SupervisorWorker(
     /// </summary>
     private async Task PreparePoolPassAsync(CancellationToken cancellationToken)
     {
+        // Block any exhausted Ready/stale Running row before a claim is attempted. The claim
+        // predicate would skip it silently, which is exactly the "idle Atrium with an exhausted
+        // task" failure; the watchdog turns it into a visible Needs Attention card first.
+        await RunAttemptBudgetWatchdogAsync(cancellationToken);
         await RunReconcileAsync(cancellationToken);
 
         var restarted = await keepAlive.RestartAsync(cancellationToken);
@@ -554,9 +559,10 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
-    /// Runs one lease-recovery attempt. A queue or database failure has already been logged and
-    /// recorded by <see cref="SupervisorRecovery"/>; the worker stays alive and retries on the next
-    /// recovery interval. Cancellation is the shutdown path.
+    /// Runs one lease-recovery attempt, then sweeps the attempt budget. Recovery can turn an
+    /// expired lease into an infrastructure requeue (which gives the agent attempt back) or into an
+    /// infrastructure block; the watchdog then applies the separate agent-budget invariant to every
+    /// remaining Ready or stale Running row. Neither failure stops the worker.
     /// </summary>
     private async Task RunRecoveryAsync(CancellationToken stoppingToken)
     {
@@ -572,6 +578,36 @@ public sealed class SupervisorWorker(
         {
             logger.LogWarning(
                 "Supervisor lease recovery failed; the worker stays alive and retries on the next recovery interval.");
+        }
+
+        await RunAttemptBudgetWatchdogAsync(stoppingToken);
+    }
+
+    /// <summary>
+    /// Runs one attempt-budget sweep. A failure is logged and retried on the next tick; it never
+    /// stops the worker or rolls back lease recovery. A test or host-only wiring without the
+    /// watchdog simply skips it.
+    /// </summary>
+    private async Task RunAttemptBudgetWatchdogAsync(CancellationToken stoppingToken)
+    {
+        if (attemptWatchdog is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await attemptWatchdog.EnforceAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Attempt-budget enforcement failed; the worker stays alive and retries on the next tick.");
         }
     }
 
@@ -590,6 +626,10 @@ public sealed class SupervisorWorker(
         {
             return LoopOutcome.Idle;
         }
+
+        // Exhausted Ready rows are blocked before the claim and keep-alive reads, so the board
+        // never looks idle while an unclaimable task waits.
+        await RunAttemptBudgetWatchdogAsync(cancellationToken);
 
         // A stale Error left by an older build or a crash is repaired on every tick. The task keeps
         // its stop reason; only the agent's availability is corrected.

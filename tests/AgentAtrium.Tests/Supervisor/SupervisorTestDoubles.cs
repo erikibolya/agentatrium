@@ -820,6 +820,12 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
         CancellationToken cancellationToken = default) =>
         inner.BlockAsync(claim, reason, detail, cancellationToken);
 
+    public Task<int> EnforceAttemptBudgetAsync(
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default) =>
+        inner.EnforceAttemptBudgetAsync(projectId, now, cancellationToken);
+
     public Task<int> CountReadyAsync(
         Guid projectId,
         CancellationToken cancellationToken = default) =>

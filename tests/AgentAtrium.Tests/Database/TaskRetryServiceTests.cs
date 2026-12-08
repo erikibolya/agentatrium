@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
@@ -77,6 +78,14 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(TaskRetryActors.Human, payload.RootElement.GetProperty("actor").GetString());
         Assert.Equal("VerifyFailed", payload.RootElement.GetProperty("previousStopReason").GetString());
         Assert.Contains("needs a human", payload.RootElement.GetProperty("previousStopDetail").GetString()!);
+        // The audit names both the old and new budget, so a human can see exactly what the retry
+        // changed. Attempts (the claim sequence) is unchanged; only the agent budget is extended.
+        Assert.Equal(3, payload.RootElement.GetProperty("previousAttempts").GetInt32());
+        Assert.Equal(3, payload.RootElement.GetProperty("previousAgentAttempts").GetInt32());
+        Assert.Equal(3, payload.RootElement.GetProperty("previousMaxAttempts").GetInt32());
+        Assert.Equal(3, payload.RootElement.GetProperty("newAttempts").GetInt32());
+        Assert.Equal(0, payload.RootElement.GetProperty("newAgentAttempts").GetInt32());
+        Assert.Equal(3, payload.RootElement.GetProperty("newMaxAttempts").GetInt32());
         Assert.False(payload.RootElement.GetProperty("loopRestarted").GetBoolean());
     }
 
@@ -126,6 +135,37 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(
             4,
             await db.Runs.CountAsync(candidate => candidate.TaskId == graph.Task.Id));
+    }
+
+    [Fact]
+    public async Task RetryBlocked_RepairsANonPositiveMaximumSoTheRowIsClaimable()
+    {
+        var graph = await SeedGraphAsync();
+        await UpdateTaskAsync(
+            graph.Task.Id,
+            task =>
+            {
+                // Hand-repaired data: 0 would make AgentAttempts = 0 still unclaimable (0 >= 0).
+                task.Status = WorkItemStatus.Blocked;
+                task.Attempts = 2;
+                task.AgentAttempts = 0;
+                task.MaxAttempts = 0;
+                task.StopReason = TaskStopReason.MaxAttempts;
+            });
+
+        Assert.True((await CreateService().RetryBlockedAsync(graph.Task.Id)).Succeeded);
+
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal(0, task.AgentAttempts);
+        Assert.Equal(TaskAttemptBudget.DefaultMaxAttempts, task.MaxAttempts);
+
+        var claim = await new DapperTaskQueue(Database.CreateFactory(), new ManualTimeProvider(Now))
+            .TryClaimAsync(graph.Project.Id, "retry-test", TimeSpan.FromMinutes(5));
+        Assert.NotNull(claim);
+        Assert.Equal(graph.Task.Id, claim.TaskId);
+        Assert.Equal(3, claim.Attempt);
+        Assert.Equal(1, claim.Task.AgentAttempts);
     }
 
     [Fact]

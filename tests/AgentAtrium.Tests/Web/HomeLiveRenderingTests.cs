@@ -2133,6 +2133,11 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains("Verify failed", rendered);
         Assert.Contains("data-testid=\"needs-attention-detail\"", html);
         Assert.Contains("Attempt 2 of 3 ended Failed", rendered);
+        Assert.Contains("data-testid=\"needs-attention-attempts\"", html);
+        // The panel shows the normal agent budget, never the monotonic claim sequence.
+        Assert.Contains("data-agent-attempts=\"3\"", html);
+        Assert.Contains("data-max-attempts=\"3\"", html);
+        Assert.Contains("agent attempts 3 / 3", rendered);
         Assert.Contains("data-testid=\"needs-attention-retry\"", html);
         Assert.Contains("Retry", rendered);
         Assert.Contains("A blocked task needs a human", rendered);
@@ -2144,6 +2149,55 @@ public sealed class HomeLiveRenderingTests
 
         Assert.Equal([BlockedTaskId], retry.Calls);
         Assert.Contains("Retrying \"Blocked verify\"", WebUtility.HtmlDecode(host.Html));
+        Assert.DoesNotContain("data-testid=\"board-error\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_MaxAttemptsBlockedTask_RendersTheAttemptBudgetAndAWorkingRetry()
+    {
+        var blocked = new TaskCard(
+            BlockedTaskId,
+            "Spent the agent budget",
+            "Programmer",
+            WorkItemStatus.Blocked,
+            1,
+            "Milo",
+            "MI",
+            "#67e8f9",
+            Now.AddMinutes(-30),
+            "The task reached the agent budget.",
+            Now.AddHours(-2),
+            LatestRun: null,
+            StopReason: TaskStopReason.MaxAttempts,
+            StopDetail: "The agent attempt budget is exhausted after 3 of 3 attempts (claim sequence 4); the task was blocked instead of left Ready.",
+            AgentAttempts: 3,
+            MaxAttempts: 3);
+        var snapshot = BuildBlockedSnapshot() with
+        {
+            Tasks = BoardOrdering.Sort([blocked])
+        };
+        var retry = new RecordingTaskRetryService();
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot, snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            retry: retry);
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"needs-attention\"", html);
+        Assert.Contains("data-task-id=\"" + BlockedTaskId + "\"", html);
+        Assert.Contains("data-stop-reason=\"MaxAttempts\"", html);
+        Assert.Contains("Attempt budget exhausted", rendered);
+        Assert.Contains("data-testid=\"needs-attention-attempts\"", html);
+        Assert.Contains("agent attempts 3 / 3", rendered);
+        Assert.Contains("data-testid=\"needs-attention-retry\"", html);
+        Assert.Contains("Retry", rendered);
+
+        await host.InvokeAsync(() => host.Page.RetryBlockedTaskAsync(snapshot.Tasks.Single()));
+
+        Assert.Equal([BlockedTaskId], retry.Calls);
         Assert.DoesNotContain("data-testid=\"board-error\"", host.Html);
     }
 
@@ -2221,7 +2275,9 @@ public sealed class HomeLiveRenderingTests
             Now.AddHours(-2),
             LatestRun: null,
             StopReason: TaskStopReason.VerifyFailed,
-            StopDetail: "Attempt 2 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.");
+            StopDetail: "Attempt 2 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.",
+            AgentAttempts: 3,
+            MaxAttempts: 3);
 
         return BuildSnapshot(
             "Live project",
