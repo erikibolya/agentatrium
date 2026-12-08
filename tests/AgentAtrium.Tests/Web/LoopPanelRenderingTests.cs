@@ -388,16 +388,24 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         var graph = await SeedLoopAsync(LoopStatus.Running, readyTasks: 1);
 
         var suffix = Guid.NewGuid().ToString("N");
-        var otherName = $"voice-pilot-{suffix}";
+        var oldestName = $"voice-pilot-{suffix}";
+        var middleName = $"renovation-portal-{suffix}";
         var drainingName = $"archived-{suffix}";
-        Guid otherId;
+        Guid oldestId;
+        Guid middleId;
         Guid drainingId;
 
         await using (var db = Database.CreateDbContext())
         {
-            var other = new Project
+            var oldest = new Project
             {
-                Name = otherName,
+                Name = oldestName,
+                RepoPath = "/tmp/agentatrium-tests",
+                DefaultBranch = "dev"
+            };
+            var middle = new Project
+            {
+                Name = middleName,
                 RepoPath = "/tmp/agentatrium-tests",
                 DefaultBranch = "dev"
             };
@@ -407,34 +415,57 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
                 RepoPath = "/tmp/agentatrium-tests",
                 DefaultBranch = "dev"
             };
-            db.Projects.AddRange(other, draining);
+            db.Projects.AddRange(oldest, middle, draining);
             await db.SaveChangesAsync();
-            otherId = other.Id;
+            oldestId = oldest.Id;
+            middleId = middle.Id;
             drainingId = draining.Id;
         }
+
+        // Build the fixture from the real allocator instead of hand-writing shares. Capacity 3 with
+        // two free ready projects and a paused project still draining one run: the draining slot is
+        // reserved, so the two remaining slots go one each to voice-pilot and renovation-portal and
+        // this project waits. A hand-written 2/0 plan can never come out of Allocate and would show
+        // the monopolization the task forbids.
+        var eligible = new[] { oldestId, middleId, graph.Project.Id };
+        var inFlight = new Dictionary<Guid, int>
+        {
+            [oldestId] = 1,
+            [middleId] = 1,
+            [graph.Project.Id] = 0,
+            [drainingId] = 1
+        };
+        var plan = SupervisorFairShare
+            .Allocate(eligible, capacity: 3, inFlightByProject: inFlight)
+            .Select(share => share with { Active = inFlight.GetValueOrDefault(share.ProjectId) })
+            .ToArray();
+
+        Assert.Equal(1, plan.Single(share => share.ProjectId == oldestId).Slots);
+        Assert.Equal(1, plan.Single(share => share.ProjectId == middleId).Slots);
+        Assert.Equal(0, plan.Single(share => share.ProjectId == graph.Project.Id).Slots);
+        Assert.Equal(3, plan.Sum(share => share.Active));
 
         var time = new ManualTimeProvider(Now);
         var state = new SupervisorState(time);
         state.MarkAlive("worker-1");
         state.SetCapacity(3);
-        state.SetProjectLoads(
-        [
-            new SupervisorProjectShare(otherId, Slots: 2, Active: 2),
-            new SupervisorProjectShare(graph.Project.Id, Slots: 0, Active: 0),
-            new SupervisorProjectShare(drainingId, Slots: 0, Active: 1, Eligible: false)
-        ]);
+        state.SetProjectLoads(plan);
 
         await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id, state, time);
 
         // The pool plan is visible on the board, with the project names resolved from the database,
-        // so a human can see which project holds the slots and why this project is waiting.
+        // so a human can see which project holds the slots and why this project is waiting. No
+        // single project holds more than one of the free builder slots.
         Assert.Contains("data-testid=\"loop-shares\"", host.Html);
         Assert.Contains("Pool shares", host.Html);
         Assert.Contains("3 slots", host.Html);
-        Assert.Contains(otherName, host.Html);
-        Assert.Contains("2/2 active", host.Html);
+        Assert.Contains(oldestName, host.Html);
+        Assert.Contains(middleName, host.Html);
+        Assert.Contains("1/1 active", host.Html);
+        Assert.DoesNotContain("2/2 active", host.Html);
 
-        Assert.Contains($"data-project=\"{otherId}\"", host.Html);
+        Assert.Contains($"data-project=\"{oldestId}\"", host.Html);
+        Assert.Contains($"data-project=\"{middleId}\"", host.Html);
         Assert.Contains($"data-project=\"{graph.Project.Id}\"", host.Html);
         Assert.Contains("data-waiting=\"true\"", host.Html);
         Assert.Contains("waiting · no slot", host.Html);
@@ -446,7 +477,7 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.Contains("draining 1", host.Html);
 
         Assert.Contains($"data-current-project=\"true\"", host.Html);
-        Assert.Contains("Every ready project gets a guaranteed slot", host.Html);
+        Assert.Contains("Ready projects share the pool", host.Html);
     }
 
     [Fact]

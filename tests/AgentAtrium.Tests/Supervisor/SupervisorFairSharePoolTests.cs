@@ -249,6 +249,66 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
     }
 
     [Fact]
+    public async Task DurableRosterHire_StartsTheWaitingProject_WhileTheActiveRunKeepsGoing()
+    {
+        // alpha holds the only agent, so the real RosterSupervisorCapacity is 1 and beta waits
+        // behind alpha even though its ready work is claimable once it has an agent. Inserting a
+        // real AgentInstance (the row the hire flow persists) raises the roster to 2 on the next
+        // scheduling decision, so beta starts while alpha's run is still in flight. This exercises
+        // the durable roster path rather than mutating the in-memory capacity double.
+        var alpha = await SeedProjectAsync("alpha", readyCount: 2, createdAt: Now.AddMinutes(-2));
+        var beta = await SeedProjectAsync(
+            "beta",
+            readyCount: 2,
+            createdAt: Now.AddMinutes(-1),
+            agentCount: 0);
+
+        var time = new ManualTimeProvider(Now);
+        var (worker, state, executor, _) = CreatePool(
+            capacity: 1,
+            time: time,
+            capacitySource: new RosterSupervisorCapacity(Database.CreateFactory()));
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
+        Assert.Single(executor.Claims);
+        Assert.Equal(alpha.Project.Id, executor.Claims[0].ProjectId);
+        Assert.DoesNotContain(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.False(pool.IsCompleted);
+        Assert.Equal(1, state.Snapshot().Capacity);
+
+        // Persist the hire while alpha's run is still going.
+        await using (var db = Database.CreateDbContext())
+        {
+            db.Agents.Add(new AgentInstance
+            {
+                ProjectId = beta.Project.Id,
+                RoleId = beta.Role.Id,
+                DisplayName = "beta builder",
+                Initials = "B",
+                Color = "#ffffff",
+                DeskIndex = 0
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await time.WaitForTimersAsync(1).WaitAsync(WaitTimeout);
+        time.Advance(SupervisorWorker.CapacityRefreshInterval);
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+
+        Assert.Equal(2, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.Equal(2, executor.MaxConcurrent);
+        Assert.Equal(2, state.Snapshot().Capacity);
+        Assert.False(pool.IsCompleted);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
     public async Task ReviewLane_StillRunsWhileBuildersFromBothProjectsOccupyThePool()
     {
         var alpha = await SeedProjectAsync("alpha", readyCount: 1, createdAt: Now.AddMinutes(-3));
@@ -433,29 +493,23 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
             SystemPrompt = "test",
             PermissionsJson = "{}"
         };
-        var agent = new AgentInstance
-        {
-            Project = project,
-            Role = role,
-            DisplayName = $"{name} builder",
-            Initials = name[..1].ToUpperInvariant(),
-            Color = "#ffffff",
-            DeskIndex = 0
-        };
 
-        db.AddRange(project, role, agent);
+        db.AddRange(project, role);
 
-        for (var index = 1; index < agentCount; index++)
+        AgentInstance? agent = null;
+        for (var index = 0; index < agentCount; index++)
         {
-            db.Agents.Add(new AgentInstance
+            var created = new AgentInstance
             {
                 Project = project,
                 Role = role,
-                DisplayName = $"{name} builder {index + 1}",
+                DisplayName = index == 0 ? $"{name} builder" : $"{name} builder {index + 1}",
                 Initials = name[..1].ToUpperInvariant(),
                 Color = "#ffffff",
                 DeskIndex = index
-            });
+            };
+            db.Agents.Add(created);
+            agent ??= created;
         }
 
         for (var index = 0; index < readyCount; index++)
@@ -511,7 +565,7 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         db.Runs.Add(new Run
         {
             TaskId = task.Id,
-            AgentInstanceId = project.Agent.Id,
+            AgentInstanceId = project.Agent!.Id,
             Status = RunStatus.Succeeded,
             Attempt = 1,
             StartedAt = Now.AddMinutes(-10),
@@ -520,5 +574,5 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         await db.SaveChangesAsync();
     }
 
-    private sealed record SeededProject(Project Project, Role Role, AgentInstance Agent);
+    private sealed record SeededProject(Project Project, Role Role, AgentInstance? Agent);
 }
