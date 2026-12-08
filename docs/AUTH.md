@@ -271,7 +271,8 @@ The auth acceptance tests are in:
 - `tests/AgentAtrium.Tests/Database/AdminBootstrapTests.cs` — first admin, one-time bootstrap,
   normal registration, recovery, work ownership and the startup failure when the database is
   unavailable.
-- `tests/AgentAtrium.Tests/Database/AccountMigrationTests.cs` — migration preserves old rows and
-  bootstrap assigns them.
+- `tests/AgentAtrium.Tests/Database/AccountMigrationTests.cs` — migration preserves old rows,
+  bootstrap assigns them, and the EF model still matches the latest migration snapshot after the
+  auth and localization changes.
 
 See `docs/TESTING.md` for the full inventory.

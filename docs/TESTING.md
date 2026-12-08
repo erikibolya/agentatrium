@@ -1334,18 +1334,18 @@ only the cookie.
 | Disabled bootstrap leaves the account table empty | `AdminBootstrapTests.DisabledBootstrap_LeavesTheAccountTableEmpty` | ✅ |
 | Bootstrap fails startup instead of booting without an administrator when the database is unreachable | `AdminBootstrapTests.Bootstrap_StopsStartupWhenTheDatabaseIsUnavailable` | ✅ |
 | Account migration preserves old project/task rows and bootstrap assigns ownership | `AccountMigrationTests.AccountMigration_PreservesExistingProjectsAndTasksAndBootstrapAssignsOwnership` | ✅ |
+| The EF model still matches the latest migration snapshot, including the auth and localization changes | `AccountMigrationTests.Model_MatchesTheLatestMigrationSnapshot` | ✅ |
 | Machine maintenance surface returns 401 without its deployment key | `AuthWebTests.AnonymousRequests_ReachOnlyAuthHealthAndStaticAssets` and `MaintenanceApiTests` | ✅ |
 | The MCP machine surface returns its own 401 instead of a login redirect and accepts its bearer token without the app cookie | `AuthWebTests.McpMachineSurface_Returns401InsteadOfALoginRedirect_AndAcceptsItsOwnToken` | ✅ |
-| An MCP path that overlaps an app or framework route is rejected at startup | `AtriumMcpAuthTests.McpPathOverAnAppRoute_IsRejectedAtStartup` |
+| An MCP path that overlaps an app or framework route is rejected at startup | `AtriumMcpAuthTests.McpPathOverAnAppRoute_IsRejectedAtStartup` | ✅ |
 | Every real page route derived from the `@page` directives, including `/office-preview` and the board root, is reserved and rejected as the MCP path | `AtriumMcpAuthTests.McpPathOverEveryRealPageRoute_IsRejectedAtStartup` | ✅ |
 
 See `docs/AUTH.md` for the password policy, cookie settings, bootstrap/recovery runbook and the
 anonymous allowlist.
 
-## 8. MCP read-only server
+## 8. Localization and generated assets
 
 The test assembly pins `CultureInfo.CurrentUICulture` to English in `TestCulture` (a module initializer), so a host whose OS or `DOTNET_CLI_UI_LANGUAGE` is Czech still gets deterministic English assertions. Localization tests set and restore the culture explicitly.
-
 
 Supervisor-generated `StopDetail`/`Feedback` records (for example `RunLifecycle.cs`, `RunExecutor.cs`, `ReviewDecisionCoordinator.cs` and `SupervisorLoop.cs`) are persisted diagnostic prose, not catalog copy, and stay English. The board renders the catalog sentence for the blocked row and keeps the raw diagnostic only in `data-stop-detail`; the run detail still shows it under feedback as evidence. The review evidence notice and the reviewer error fallbacks follow the same rule: the visible line is catalog copy and the service text lives on `data-evidence-notice`, `data-review-summary` and `data-review-error`. The localization verification report lists the exact strings and the test that covers the board's visible path.
 

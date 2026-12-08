@@ -91,6 +91,16 @@ public sealed class AccountMigrationTests(PostgresFixture fixture) : DatabaseTes
         }
     }
 
+    [Fact]
+    public async Task Model_MatchesTheLatestMigrationSnapshot()
+    {
+        // The auth migration and the localization migration landed independently; if either model
+        // change missed the snapshot, a fresh deployment would create a schema the EF model does
+        // not match. EF compares the runtime model with the last migration and fails here.
+        await using var db = Database.CreateDbContext();
+        Assert.False(db.Database.HasPendingModelChanges());
+    }
+
     private static async Task MigrateToInitialAsync(AtriumDbContext db)
     {
         var initial = db.Database.GetMigrations()
