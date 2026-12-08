@@ -252,11 +252,12 @@ public sealed class LanguageSettings
 }
 ```
 
-This is the singleton settings pattern requested by the task. **Important:** the pattern's old
-home, `src/AgentAtrium.Core/Domain/SupervisorSettings.cs`, was removed in commit `e228901` when
-supervisor concurrency moved to per-role roster capacity. Do not resurrect `SupervisorSettings` or
-`MaxConcurrentRuns`; the shape to reuse is: one row with a fixed id, `UpdatedAt`, `UpdatedBy`, read
-on every supervisor wake, written only by a human action. The new table is `LanguageSettings` only.
+This is the singleton settings pattern requested by the task. **Important:** the pattern file named
+by the task, `src/AgentAtrium.Core/Domain/SupervisorSettings.cs`, may still be present on your
+branch even though commit `e228901` moved supervisor concurrency to per-role roster capacity. Do
+not extend, rename or resurrect it as the home of the language, and do not bring `MaxConcurrentRuns`
+back. Copy its shape only: one row with a fixed id, `UpdatedAt`, `UpdatedBy`, read on every
+supervisor wake, written only by a human action. The new table is `LanguageSettings` only.
 
 The `ILanguageSettingsStore` interface lives in Core
 (`src/AgentAtrium.Core/Localization/ILanguageSettingsStore.cs`) so the supervisor can depend on it
@@ -779,19 +780,21 @@ All tests below are required before this feature is merged. Add a row for each t
   `src/AgentAtrium.Core/Reviews/ReviewPromptRenderer.cs`,
   `src/AgentAtrium.Core/Prompts/OrchestratorPromptRenderer.cs`,
   `src/AgentAtrium.Core/Prompts/AutonomyPrompt.cs`.
-- `src/AgentAtrium.Core/Domain/SupervisorSettings.cs` — the removed singleton-settings pattern to
-  reuse; see §5.1 for why the file is absent on this branch.
+- `src/AgentAtrium.Core/Domain/SupervisorSettings.cs` — the existing singleton-settings shape to
+  copy (one fixed-id row with `UpdatedAt`/`UpdatedBy`); do not extend or resurrect it. See §5.1.
 
 ## 14. Verification of this document
 
-This change is documentation only: the diff touches `README.md` and `docs/LOCALIZATION.md`, with no
-change under `src/`, `tests/`, `web/` or the migrations, so the contract can be implemented on a
-green baseline. Run on the branch before handoff:
+This change is documentation only: the commits for this task touch only `README.md` and
+`docs/LOCALIZATION.md`, with no change under `src/`, `tests/`, `web/` or the migrations. Other
+`src/`/`docs/` changes visible in `git diff dev...HEAD` are inherited from the branch base, not
+part of this task, so the contract can be implemented on a green baseline. Run on the branch before
+handoff:
 
 | Command | Result |
 |---|---|
-| `dotnet build AgentAtrium.slnx` | exit 0 — 0 warnings, 0 errors |
-| `dotnet test AgentAtrium.slnx` | exit 0 — 1482 passed, 0 failed, 0 skipped |
+| `dotnet build AgentAtrium.slnx` | exit 0 — 0 errors, 5 pre-existing warnings (1 × CS8604 in `ReviewGateTests.cs`, 4 × EF1002 in `ProjectLifecycleTests.cs`); none introduced by this change |
+| `dotnet test AgentAtrium.slnx --no-build` | exit 0 — 1482 passed, 0 failed, 0 skipped |
 
 The tests listed in §11 belong to the implementation and do not exist yet; they are the
 implementer's deliverable, not part of this document.
