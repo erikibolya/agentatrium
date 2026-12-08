@@ -9,7 +9,7 @@
      height="@(Size * 4 / 3)"
      viewBox="0 0 12 16"
      role="img"
-     aria-label="@($"{Look.Name} look")"
+     aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Office.AgentLookAria, Look.Name)"
      shape-rendering="crispEdges"
      class="shrink-0">
     <rect x="3" y="1" width="6" height="5" fill="@Look.Color" />

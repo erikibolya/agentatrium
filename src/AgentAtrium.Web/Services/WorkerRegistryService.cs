@@ -1,6 +1,7 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Web.Localization;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgentAtrium.Web.Services;
@@ -63,7 +64,7 @@ public sealed class WorkerRegistryService(
             return new WorkerCreateResult(
                 null,
                 null,
-                $"Worker name is required and must be at most {MaxNameLength} characters.");
+                string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Workers.NameInvalid, MaxNameLength));
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
@@ -71,7 +72,10 @@ public sealed class WorkerRegistryService(
                 row => row.Name.ToLower() == cleaned.ToLower(),
                 cancellationToken))
         {
-            return new WorkerCreateResult(null, null, $"A worker named '{cleaned}' already exists.");
+            return new WorkerCreateResult(
+                null,
+                null,
+                string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Workers.NameTaken, cleaned));
         }
 
         var token = WorkerTokens.Create();
@@ -99,7 +103,7 @@ public sealed class WorkerRegistryService(
         var worker = await db.Workers.SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
         if (worker is null)
         {
-            return new WorkerMutationResult(null, "The worker no longer exists.");
+            return new WorkerMutationResult(null, UiText.Workers.Gone);
         }
 
         worker.RevokedAt ??= time.GetUtcNow();

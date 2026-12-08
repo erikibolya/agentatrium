@@ -1,4 +1,5 @@
-#pragma warning disable BL0006 // Test-only renderer walks the render tree directly.
+﻿#pragma warning disable BL0006 // Test-only renderer walks the render tree directly.
+using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
@@ -68,7 +69,7 @@ public sealed class PixelOfficeViewRenderingTests
         Assert.Contains("data-office-action=\"zoom-in\"", html);
         Assert.Contains("data-testid=\"office-live\"", html);
         Assert.Contains("data-live=\"live\"", html);
-        Assert.Contains("Floor 01 · Operations", html);
+        Assert.Contains("Floor 01 · Operations", System.Net.WebUtility.HtmlDecode(html));
         Assert.Contains("data-testid=\"office-selection\"", html);
         Assert.Contains($"data-agent-id=\"{selected}\"", html);
         Assert.Contains("Wire the OpenCode event stream", html);
@@ -778,6 +779,65 @@ public sealed class PixelOfficeViewRenderingTests
             Assert.Contains($"data-agent-id=\"{agent.Id}\"", host.Html);
             Assert.Contains(agent.Name, host.Html);
             Assert.Contains(agent.Role, host.Html);
+        }
+    }
+
+    [Fact]
+    public async Task RosterAndMeetingLegend_FollowTheUiCulture()
+    {
+        var snapshot = OfficeTestSupport.CreateSnapshot();
+
+        var czech = System.Net.WebUtility.HtmlDecode(await RenderOfficeHtmlAsync(snapshot, "cs"));
+        Assert.Contains("Káva v kuchyni", czech);
+        Assert.Contains("Noviny v odpočívárně", czech);
+        Assert.Contains("Návštěva lednice", czech);
+        Assert.Contains("Přestávka u vody", czech);
+        Assert.Contains("Pohled z okna", czech);
+        Assert.Contains("SCHŮZKA — místnost:", czech);
+        Assert.DoesNotContain("Coffee in the kitchen", czech);
+        Assert.DoesNotContain("Newspaper in the lounge", czech);
+        Assert.DoesNotContain(" room:", czech);
+
+        var english = System.Net.WebUtility.HtmlDecode(await RenderOfficeHtmlAsync(snapshot, "en"));
+        Assert.Contains("Coffee in the kitchen", english);
+        Assert.Contains("Newspaper in the lounge", english);
+        Assert.Contains("MEETING room:", english);
+        Assert.DoesNotContain("Káva v kuchyni", english);
+    }
+
+    private static async Task<string> RenderOfficeHtmlAsync(DashboardSnapshot snapshot, string cultureName)
+    {
+        var previousCulture = CultureInfo.CurrentCulture;
+        var previousUiCulture = CultureInfo.CurrentUICulture;
+        try
+        {
+            var culture = CultureInfo.GetCultureInfo(cultureName);
+            CultureInfo.CurrentCulture = culture;
+            CultureInfo.CurrentUICulture = culture;
+
+            var services = new ServiceCollection();
+            OfficeTestSupport.AddLoopServices(services);
+            services.AddSingleton<IJSRuntime>(new FakeJSRuntime());
+            await using var provider = services.BuildServiceProvider();
+            await using var renderer = new HtmlRenderer(provider, NullLoggerFactory.Instance);
+
+            return await renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                var output = await renderer.RenderComponentAsync<PixelOfficeView>(
+                    ParameterView.FromDictionary(new Dictionary<string, object?>
+                    {
+                        ["Snapshot"] = snapshot,
+                        ["SnapshotAt"] = OfficeTestSupport.Now,
+                        ["LiveState"] = "live",
+                        ["SelectedAgentId"] = snapshot.Agents[0].Id
+                    }));
+                return output.ToHtmlString();
+            });
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
+            CultureInfo.CurrentUICulture = previousUiCulture;
         }
     }
 

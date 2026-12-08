@@ -1,5 +1,6 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
+using AgentAtrium.Web.Localization;
 
 namespace AgentAtrium.Web.Models;
 
@@ -118,11 +119,11 @@ public static class DeskTranscriptDisplay
 
     public static string RoleLabel(OpenCodeTranscriptRole role) => role switch
     {
-        OpenCodeTranscriptRole.User => "You",
-        OpenCodeTranscriptRole.Assistant => "Agent",
-        OpenCodeTranscriptRole.System => "Session",
-        OpenCodeTranscriptRole.Tool => "Tool",
-        _ => "Message"
+        OpenCodeTranscriptRole.User => UiText.Desk.TranscriptUser,
+        OpenCodeTranscriptRole.Assistant => UiText.Desk.TranscriptAgent,
+        OpenCodeTranscriptRole.System => UiText.Desk.TranscriptSystem,
+        OpenCodeTranscriptRole.Tool => UiText.Desk.TranscriptTool,
+        _ => UiText.Desk.TranscriptMessage
     };
 
     public static string RoleChip(OpenCodeTranscriptRole role) => role switch
@@ -136,11 +137,11 @@ public static class DeskTranscriptDisplay
 
     public static string PartLabel(OpenCodeTranscriptPartKind kind) => kind switch
     {
-        OpenCodeTranscriptPartKind.Reasoning => "Thinking",
-        OpenCodeTranscriptPartKind.Tool => "Tool call",
-        OpenCodeTranscriptPartKind.Image => "Generated image",
-        OpenCodeTranscriptPartKind.Error => "Error",
-        _ => "Message"
+        OpenCodeTranscriptPartKind.Reasoning => UiText.Desk.PartThinking,
+        OpenCodeTranscriptPartKind.Tool => UiText.Desk.PartToolCall,
+        OpenCodeTranscriptPartKind.Image => UiText.Desk.PartGeneratedImage,
+        OpenCodeTranscriptPartKind.Error => UiText.Status.Error,
+        _ => UiText.Desk.TranscriptMessage
     };
 
     public static string ToolTone(string? status) => status?.ToLowerInvariant() switch
@@ -152,5 +153,5 @@ public static class DeskTranscriptDisplay
     };
 
     public static string ToolStatus(string? status) =>
-        string.IsNullOrWhiteSpace(status) ? "status unknown" : status;
+        string.IsNullOrWhiteSpace(status) ? UiText.Desk.ToolStatusUnknown : status;
 }

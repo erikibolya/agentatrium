@@ -14,6 +14,9 @@ public sealed record OrchestratorPromptInput
     public required string AcceptanceCriteria { get; init; }
     public required IReadOnlyList<OrchestratorRoleOption> Roles { get; init; }
     public IReadOnlyList<string> ExistingTasks { get; init; } = [];
+
+    /// <summary>The language the model must write the plan's prose in. Null keeps the prompt unchanged.</summary>
+    public string? OutputLanguage { get; init; }
 }
 
 /// <summary>
@@ -91,6 +94,12 @@ public static class OrchestratorPromptRenderer
         foreach (var role in input.Roles.OrderBy(role => role.Name, StringComparer.OrdinalIgnoreCase))
         {
             lines.Add($"- {role.Name}: {role.Purpose}");
+        }
+
+        var outputLanguage = PromptOutputLanguage.Directive(input.OutputLanguage);
+        if (outputLanguage.Length > 0)
+        {
+            lines.AddRange(["", "## Output language", "", outputLanguage]);
         }
 
         lines.AddRange(

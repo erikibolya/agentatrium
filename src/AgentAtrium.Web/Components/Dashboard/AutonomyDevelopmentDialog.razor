@@ -1,4 +1,4 @@
-@using Microsoft.Extensions.Logging
+﻿@using Microsoft.Extensions.Logging
 @using AgentAtrium.Core.Prompts
 @inject IAutonomySessionService Autonomy
 @inject TimeProvider Clock
@@ -9,7 +9,7 @@
             data-testid="autonomy-open"
             class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-violet-300/40 bg-violet-300/10 px-3.5 py-2 text-[12px] font-semibold text-violet-100 transition hover:border-violet-300/70 hover:bg-violet-300/15"
             @onclick="OpenAsync">
-        <span aria-hidden="true" class="text-[15px] leading-none">∞</span> Autonomous development
+        <span aria-hidden="true" class="text-[15px] leading-none">∞</span> @UiText.Autonomy.AutonomousDevelopment
     </button>
     @if (!_open && !string.IsNullOrWhiteSpace(_message))
     {
@@ -31,29 +31,29 @@
              @onclick:stopPropagation>
             <div class="flex items-start justify-between gap-3">
                 <div>
-                    <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-violet-300">Autonomy</p>
-                    <h2 id="autonomy-dialog-title" class="mt-1 text-[18px] font-semibold text-white">Autonomous development</h2>
+                    <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-violet-300">@UiText.Autonomy.Autonomy</p>
+                    <h2 id="autonomy-dialog-title" class="mt-1 text-[18px] font-semibold text-white">@UiText.Autonomy.AutonomousDevelopment</h2>
                     <p id="autonomy-dialog-description" class="mt-1 text-[12px] leading-5 text-[#94a3b8]">
-                        Schedule one session or a recurring cadence. Every proposal still waits for a human decision in Human review mode.
+                        @UiText.Autonomy.ScheduleHint
                     </p>
                 </div>
                 <button type="button"
                         data-testid="autonomy-cancel"
                         class="rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-[#94a3b8] transition hover:text-white"
-                        @onclick="CloseAsync">Close</button>
+                        @onclick="CloseAsync">@UiText.Common.Close</button>
             </div>
 
             @if (ProjectsForRender.Count == 0)
             {
                 <p role="alert" data-testid="autonomy-no-project" class="mt-4 rounded-xl border border-amber-300/25 bg-amber-300/[0.08] px-3 py-2 text-[12px] leading-5 text-amber-100">
-                    No project is persisted yet. Autonomy needs a project to own the session.
+                    @UiText.Autonomy.NoProject
                 </p>
             }
             else
             {
                 @if (_loading)
                 {
-                    <p data-testid="autonomy-loading" class="mt-4 text-[12px] leading-5 text-slate-400">Reading the project mode and session state…</p>
+                    <p data-testid="autonomy-loading" class="mt-4 text-[12px] leading-5 text-slate-400">@UiText.Autonomy.ReadingState</p>
                 }
                 else if (_statusError is not null)
                 {
@@ -66,7 +66,7 @@
                          data-testid="autonomy-blocking-message"
                          data-review-mode="@(_board?.ReviewMode.ToString() ?? string.Empty)"
                          class="mt-4 rounded-xl border border-red-300/25 bg-red-300/[0.08] px-3 py-2.5 text-[12px] leading-5 text-red-100">
-                        <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-red-200/80">Autonomy blocked</p>
+                        <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-red-200/80">@UiText.Autonomy.Blocked</p>
                         <p class="mt-1">@blocking</p>
                     </div>
                 }
@@ -76,7 +76,7 @@
                          data-testid="autonomy-active-session-message"
                          data-session-id="@(_board?.Session?.Id.ToString() ?? string.Empty)"
                          class="mt-4 rounded-xl border border-amber-300/25 bg-amber-300/[0.08] px-3 py-2.5 text-[12px] leading-5 text-amber-100">
-                        <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-amber-200/80">Session already running</p>
+                        <p class="font-mono text-[9px] uppercase tracking-[0.14em] text-amber-200/80">@UiText.Autonomy.SessionRunning</p>
                         <p class="mt-1">@AutonomyMessages.ActiveSession</p>
                     </div>
                 }
@@ -87,7 +87,7 @@
                          aria-live="assertive"
                          data-testid="autonomy-dialog-errors"
                          class="mt-4 rounded-xl border border-red-300/25 bg-red-300/[0.08] px-3 py-2.5 text-[12px] leading-5 text-red-100">
-                        <p class="font-semibold">Check the following before starting:</p>
+                        <p class="font-semibold">@UiText.Autonomy.CheckBeforeStart</p>
                         <ul class="mt-1 list-disc space-y-0.5 pl-5">
                             @foreach (var error in _errors)
                             {
@@ -99,7 +99,7 @@
 
                 <div class="mt-4 grid gap-3 md:grid-cols-2">
                     <label class="block md:col-span-2">
-                        <span class="@LabelClass">Project</span>
+                        <span class="@LabelClass">@UiText.Autonomy.ProjectLabel</span>
                         <select id="autonomy-project"
                                 data-testid="autonomy-project"
                                 class="@InputClass @(HasError("project") ? ErrorClass : string.Empty)"
@@ -114,7 +114,7 @@
                     </label>
 
                     <label class="block">
-                        <span class="@LabelClass">Start (wall clock)</span>
+                        <span class="@LabelClass">@UiText.Autonomy.StartWallClock</span>
                         <input id="autonomy-start"
                                data-testid="autonomy-start"
                                type="datetime-local"
@@ -125,7 +125,7 @@
                     </label>
 
                     <label class="block">
-                        <span class="@LabelClass">End (wall clock)</span>
+                        <span class="@LabelClass">@UiText.Autonomy.EndWallClock</span>
                         <input id="autonomy-end"
                                data-testid="autonomy-end"
                                type="datetime-local"
@@ -136,22 +136,22 @@
                     </label>
 
                     <label class="block">
-                        <span class="@LabelClass">Cadence</span>
+                        <span class="@LabelClass">@UiText.Autonomy.Cadence</span>
                         <select id="autonomy-cadence"
                                 data-testid="autonomy-cadence"
                                 class="@InputClass @(HasError("cadence") ? ErrorClass : string.Empty)"
                                 aria-invalid="@(HasError("cadence") ? "true" : "false")"
                                 @bind="_cadence">
-                            <option value="one-off">One-off</option>
-                            <option value="interval-30">Every 30 minutes</option>
-                            <option value="interval-60">Every 60 minutes</option>
-                            <option value="daily">Daily</option>
-                            <option value="weekly">Weekly</option>
+                            <option value="one-off">@UiText.Autonomy.OneOff</option>
+                            <option value="interval-30">@UiText.Autonomy.Every30</option>
+                            <option value="interval-60">@UiText.Autonomy.Every60</option>
+                            <option value="daily">@UiText.Autonomy.Daily</option>
+                            <option value="weekly">@UiText.Autonomy.Weekly</option>
                         </select>
                     </label>
 
                     <label class="block">
-                        <span class="@LabelClass">Timezone (IANA)</span>
+                        <span class="@LabelClass">@UiText.Autonomy.Timezone</span>
                         <select id="autonomy-timezone"
                                 data-testid="autonomy-timezone"
                                 class="@InputClass @(HasError("timezone") ? ErrorClass : string.Empty)"
@@ -165,7 +165,7 @@
                     </label>
 
                     <label class="block">
-                        <span class="@LabelClass">Budget cap (USD)</span>
+                        <span class="@LabelClass">@UiText.Autonomy.BudgetCap</span>
                         <input id="autonomy-budget"
                                data-testid="autonomy-budget"
                                type="number"
@@ -178,7 +178,7 @@
                     </label>
 
                     <label class="block">
-                        <span class="@LabelClass">Max proposals</span>
+                        <span class="@LabelClass">@UiText.Autonomy.MaxProposals</span>
                         <input id="autonomy-max-proposals"
                                data-testid="autonomy-max-proposals"
                                type="number"
@@ -191,12 +191,12 @@
                     </label>
 
                     <label class="block md:col-span-2">
-                        <span class="@LabelClass">Objective (optional)</span>
+                        <span class="@LabelClass">@UiText.Autonomy.Objective</span>
                         <textarea id="autonomy-objective"
                                   data-testid="autonomy-objective"
                                   rows="2"
                                   class="@InputClass resize-none"
-                                  placeholder="Propose one small, independently verifiable improvement…"
+                                  placeholder="@UiText.Autonomy.ObjectivePlaceholder"
                                   @bind="_objective"></textarea>
                     </label>
                 </div>
@@ -210,12 +210,12 @@
                     <div class="flex shrink-0 items-center gap-2">
                         <button type="button"
                                 class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:text-white"
-                                @onclick="CloseAsync">Cancel</button>
+                                @onclick="CloseAsync">@UiText.Common.Cancel</button>
                         <button type="button"
                                 data-testid="autonomy-submit"
                                 disabled="@(_busy || _loading || ProjectsForRender.Count == 0 || IsReviewModeBlocked || HasActiveSession)"
                                 class="rounded-xl border border-violet-300/40 bg-violet-300/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-violet-100 transition hover:border-violet-300/70 disabled:cursor-not-allowed disabled:opacity-40"
-                                @onclick="StartAsync">Start autonomy</button>
+                                @onclick="StartAsync">@UiText.Autonomy.StartAutonomy</button>
                     </div>
                 </div>
 
@@ -331,7 +331,7 @@
             }
 
             return _projectId is { } id
-                ? [new ProjectSummary(id, _board?.ProjectName ?? "Current project")]
+                ? [new ProjectSummary(id, _board?.ProjectName ?? UiText.Autonomy.CurrentProject)]
                 : [];
         }
     }
@@ -359,14 +359,14 @@
         : null;
 
     private string ReviewModeText => _board is null
-        ? "The project mode is read from PostgreSQL."
+        ? UiText.Autonomy.ModeReadFromDb
         : _board.ReviewMode == ReviewMode.Autonomous
-            ? "Autonomous review mode blocks autonomy. Switch Review mode to Human in Settings; this dialog never changes it silently."
+            ? UiText.Autonomy.AutonomousBlocked
             : HasActiveSession
                 ? AutonomyMessages.ActiveSession
                 : _board.CanStart
-                    ? "Human review mode. The session will be persisted and started through the autonomy API."
-                    : "This project cannot start an autonomy session right now.";
+                    ? UiText.Autonomy.HumanModeReady
+                    : UiText.Autonomy.CannotStart;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -482,7 +482,7 @@
         catch (Exception ex)
         {
             Logger.LogError(ex, "Starting autonomy for project {ProjectId} failed.", _projectId);
-            _errors = [new AutonomyFieldError("project", "The autonomy session was not started. Reload and try again.")];
+            _errors = [new AutonomyFieldError("project", UiText.Autonomy.StartFailedHint)];
         }
         finally
         {
@@ -509,7 +509,7 @@
         {
             Logger.LogWarning(ex, "Reading autonomy state for project {ProjectId} failed.", projectId);
             _board = null;
-            _statusError = "The project mode and session state could not be read. Reload and try again.";
+            _statusError = UiText.Autonomy.ReadFailedHint;
         }
         finally
         {

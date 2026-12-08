@@ -1,6 +1,7 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Web.Localization;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -54,7 +55,7 @@ public sealed class DeskTranscriptService(
         {
             return DeskTranscript.NoRun(
                 agentId,
-                "No active persisted run for this agent. The monitor stays empty until a real run starts.");
+                UiText.Desk.TranscriptNoRun);
         }
 
         if (string.IsNullOrWhiteSpace(run.OpenCodeSessionId))
@@ -68,7 +69,7 @@ public sealed class DeskTranscriptService(
                 run.StartedAt,
                 run.EndedAt,
                 sessionId: null,
-                "The active run has not persisted an OpenCode session id yet. No transcript can be read.");
+                UiText.Desk.TranscriptNoSession);
         }
 
         try
@@ -94,7 +95,7 @@ public sealed class DeskTranscriptService(
                 run.EndedAt,
                 messages,
                 transcript.IsTruncated
-                    ? $"Showing the newest {messages.Length} messages of the session."
+                    ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Desk.TranscriptTruncated, messages.Length)
                     : null,
                 transcript.FetchedAt);
         }
@@ -113,7 +114,7 @@ public sealed class DeskTranscriptService(
                 run.StartedAt,
                 run.EndedAt,
                 run.OpenCodeSessionId,
-                $"OpenCode no longer knows session '{run.OpenCodeSessionId}'. The persisted run remains the evidence.");
+                string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Desk.TranscriptUnknownSession, run.OpenCodeSessionId));
         }
         catch (OpenCodeUnavailableException ex)
         {
@@ -121,7 +122,7 @@ public sealed class DeskTranscriptService(
                 agentId,
                 run,
                 DeskTranscriptState.Unavailable,
-                $"OpenCode is unavailable: {Describe(ex)}");
+                string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Desk.TranscriptUnavailable, Describe(ex)));
         }
         catch (OpenCodeProtocolException ex)
         {
@@ -129,7 +130,7 @@ public sealed class DeskTranscriptService(
                 agentId,
                 run,
                 DeskTranscriptState.Error,
-                $"OpenCode returned an unreadable transcript: {Describe(ex)}");
+                string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Desk.TranscriptUnreadable, Describe(ex)));
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
@@ -137,7 +138,7 @@ public sealed class DeskTranscriptService(
                 agentId,
                 run,
                 DeskTranscriptState.Unavailable,
-                $"OpenCode is unavailable: {Describe(ex)}");
+                string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Desk.TranscriptUnavailable, Describe(ex)));
         }
     }
 
@@ -193,13 +194,13 @@ public sealed class DeskTranscriptService(
         return new DeskTranscriptPart(
             OpenCodeTranscriptPartKind.Image,
             available ? part.Text : part.Text ??
-                "Generated image unavailable: the OpenCode part has no URL or path.",
+                UiText.Desk.TranscriptImageUnavailable,
             part.Name,
             part.Status,
             part.Url,
             part.Path,
             available,
-            available ? null : "This image part carried no usable URL or path.");
+            available ? null : UiText.Desk.TranscriptImageNoSource);
     }
 
     private static string Describe(Exception exception) =>

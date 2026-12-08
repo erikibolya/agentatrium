@@ -1,4 +1,4 @@
-@page "/office-preview"
+﻿@page "/office-preview"
 @using System.Globalization
 @using AgentAtrium.Web.Components.Office
 @using AgentAtrium.Web.Models
@@ -6,14 +6,14 @@
 @inject ILogger<OfficePreview> Logger
 @implements IAsyncDisposable
 
-<PageTitle>AgentAtrium — Pixel office</PageTitle>
+<PageTitle>@UiText.Office.PreviewTitle</PageTitle>
 
 @if (_loading)
 {
     <div class="flex h-screen items-center justify-center bg-[#0b1120]">
         <div class="text-center">
             <div class="mx-auto grid h-10 w-10 animate-pulse place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120]">AA</div>
-            <p class="mt-4 font-mono text-[11px] uppercase tracking-[0.3em] text-[#94a3b8]">Opening the floor</p>
+            <p class="mt-4 font-mono text-[11px] uppercase tracking-[0.3em] text-[#94a3b8]">@UiText.Office.OpeningFloor</p>
         </div>
     </div>
 }
@@ -22,14 +22,14 @@ else if (_snapshot is null)
     <div class="flex h-screen items-center justify-center bg-[#0b1120] px-6">
         <div class="max-w-md rounded-2xl border border-[#334155] bg-[#111827] p-6 text-center">
             <p class="font-mono text-[11px] uppercase tracking-[0.24em] @(EmptyIsError ? "text-amber-300" : "text-[#38bdf8]")">
-                @(EmptyIsError ? "Read failed" : "Empty floor")
+                @(EmptyIsError ? UiText.Board.ReadFailed : UiText.Office.EmptyFloor)
             </p>
             <h1 class="mt-3 text-[22px] font-semibold text-white">
-                @(EmptyIsError ? "The office could not be read." : "No project is persisted yet.")
+                @(EmptyIsError ? UiText.Office.CouldNotRead : UiText.Board.NoProject)
             </h1>
             <p class="mt-2 text-[14px] leading-6 text-[#94a3b8]">@EmptyMessage</p>
             <p class="mt-2 text-[12px] leading-5 text-[#94a3b8]">
-                The office shows persisted state only. @RefreshHint
+                @UiText.Office.ShowPersistedOnly @RefreshHint
             </p>
             <p data-testid="office-preview-live"
                data-live="@LiveState"
@@ -38,7 +38,7 @@ else if (_snapshot is null)
                 @LiveText
             </p>
             <div class="mt-4">
-                <a href="/" class="inline-block rounded-xl border border-[#334155] bg-[#172033] px-3 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[#e2e8f0] transition hover:border-[#38bdf8]/50 hover:text-white">Back to board</a>
+                <a href="/" class="inline-block rounded-xl border border-[#334155] bg-[#172033] px-3 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[#e2e8f0] transition hover:border-[#38bdf8]/50 hover:text-white">@UiText.Office.BackToBoard</a>
             </div>
         </div>
     </div>
@@ -53,10 +53,10 @@ else
             <div role="alert"
                  data-testid="office-read-error"
                  class="shrink-0 border-b border-amber-300/20 bg-amber-300/[0.06] px-4 py-2 text-[12px] leading-5 text-amber-100">
-                Office refresh failed: @_refreshError
+                @UiText.Office.RefreshFailed @_refreshError
                 @if (_lastGoodAt is { } lastGood)
                 {
-                    <span class="text-amber-100/70"> · showing the last good snapshot from @OfficeDisplay.Timestamp(lastGood)</span>
+                    <span class="text-amber-100/70"> @UiText.Board.ShowingLastGood@OfficeDisplay.Timestamp(lastGood)</span>
                 }
             </div>
         }
@@ -108,25 +108,26 @@ else
 
     private string LiveText => _refreshError is not null
         ? _lastGoodAt is { } pausedAt
-            ? $"Paused · last update {OfficeDisplay.Timestamp(pausedAt)}"
-            : "Paused · no successful read"
+            ? string.Format(CultureInfo.CurrentCulture, UiText.Board.PausedLastUpdate, OfficeDisplay.Timestamp(pausedAt))
+            : UiText.Board.PausedNoRead
         : _snapshot is null
-            ? "No snapshot yet"
+            ? UiText.Board.NoSnapshot
             : _lastGoodAt is { } liveAt
-                ? $"Live · updated {OfficeDisplay.Timestamp(liveAt)}"
-                : "Waiting for the first read";
+                ? string.Format(CultureInfo.CurrentCulture, UiText.Board.LiveUpdated, OfficeDisplay.Timestamp(liveAt))
+                : UiText.Board.WaitingForFirstRead;
 
-    private string LiveTitle => _refreshError
-        ?? "The preview re-reads Postgres on its refresh interval.";
+    private string LiveTitle => _refreshError ?? UiText.Office.PreviewReReads;
 
     private bool EmptyIsError => _initialError is not null;
 
-    private string EmptyMessage => _initialError
-        ?? "The database answered but has no project to draw.";
+    private string EmptyMessage => _initialError ?? UiText.Office.PreviewEmpty;
 
     private string RefreshHint => RefreshInterval > TimeSpan.Zero
-        ? $"Retrying every {RefreshInterval.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture)} s."
-        : "Automatic refresh is disabled; reload to retry.";
+        ? string.Format(
+            CultureInfo.CurrentCulture,
+            UiText.Board.RetryingEvery,
+            RefreshInterval.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture))
+        : UiText.Board.RefreshDisabled;
 
     protected override async Task OnInitializedAsync()
     {

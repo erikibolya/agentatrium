@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="cs"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0b1120">
+    <base href="/">
+    
+    <script>try { if (localStorage.getItem("atrium-theme") === "light") document.documentElement.classList.add("light"); } catch (e) { }</script>
+    <link rel="stylesheet" href="app.lf6ntjbxtb.css" />
+    <link rel="stylesheet" href="AgentAtrium.Web.ffs1epntsk.styles.css" />
+    <script type="importmap">{
+  "imports": {
+    "./Components/Layout/ReconnectModal.razor.js": "./Components/Layout/ReconnectModal.cyz5k529gx.razor.js",
+    "./_framework/blazor.server.js": "./_framework/blazor.server.7d17r9czpp.js",
+    "./_framework/blazor.web.js": "./_framework/blazor.web.xmryko9e6j.js",
+    "./js/intake-paste.js": "./js/intake-paste.hmcrne1ev2.js",
+    "./js/office-pixel.js": "./js/office-pixel.rsvuxbyhkb.js",
+    "./js/project-lifecycle.js": "./js/project-lifecycle.ue0futs8f5.js",
+    "./js/task-search.js": "./js/task-search.vf6tokl3tv.js",
+    "./js/theme.js": "./js/theme.eyplzd5icf.js"
+  }
+}</script>
+    <!--Blazor:{"type":"server","prerenderId":"0b78c4e601b1409a83b7dc03f7b752fd","key":{"locationHash":"77D12F14A8105320B1AAED6AE7E689DA0EC4483270A645E84079EAA0FFDF550D:18","formattedComponentKey":""},"sequence":0,"descriptor":"CfDJ8REDACTED"}--><title>AgentAtrium &#x2014; Kancel&#xE1;&#x159;</title><!--Blazor:{"prerenderId":"0b78c4e601b1409a83b7dc03f7b752fd"}--></head>
+
+<body><!--Blazor:{"type":"server","prerenderId":"e7b7974de2194ec7a441b8c562fed4e4","key":{"locationHash":"AE318B0ABC8D5A38DBB07D8A0CEFCCB449D7B532A46AADBABEA5CBAB33E30692:21","formattedComponentKey":""},"sequence":1,"descriptor":"CfDJ8REDACTED"}--><div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased"><div class="flex h-screen flex-col overflow-hidden bg-[#0b1120]"><header data-testid="app-header" class="sticky top-0 z-40 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[#334155] bg-[#111827]/95 px-4 lg:px-6"><div aria-hidden="true" class="pointer-events-none absolute inset-0 -z-10 backdrop-blur"></div>
+    <a href="/" data-testid="app-brand" class="flex min-w-0 shrink-0 items-center gap-3"><div class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
+        <div class="hidden min-w-0 sm:block"><p class="truncate font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
+            <p class="truncate text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Provozn&#xED; patro AI</p></div></a>
+
+    <div class="min-w-0 flex-1 overflow-x-auto md:flex-none md:px-2"><nav data-testid="app-nav" aria-label="Hlavn&#xED;" class="flex w-full items-center gap-1 rounded-xl border border-[#334155] bg-[#0f172a] p-1 md:w-auto"><a href="/?project=88d053b9-4199-4f18-a4d7-8248dc9c8b78" data-testid="nav-board" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5" __internal_preventDefault_onclick>N&#xE1;st&#x11B;nka</a>
+
+    <a href="/office?project=88d053b9-4199-4f18-a4d7-8248dc9c8b78" data-testid="nav-office" aria-current="page" class="inline-flex items-center justify-center rounded-lg bg-[#38bdf8]/15 px-3 py-2 text-xs font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition md:px-3.5" __internal_preventDefault_onclick>Kancel&#xE1;&#x159;</a>
+
+    <a href="/runs?project=88d053b9-4199-4f18-a4d7-8248dc9c8b78" data-testid="nav-runs" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">B&#x11B;hy</a>
+
+    <a href="/projects" data-testid="nav-projects" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">Projekty</a>
+
+    <a href="/settings" data-testid="nav-settings" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">Nastaven&#xED;</a>
+
+    <a href="/workers" data-testid="nav-workers" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">Worke&#x159;i</a>
+
+    <button type="button" data-testid="theme-toggle" aria-label="P&#x159;epnout sv&#x11B;tl&#xFD; re&#x17E;im" title="P&#x159;epnout sv&#x11B;tl&#xFD; re&#x17E;im" class="inline-flex items-center justify-center rounded-lg border border-[#334155] px-2.5 py-2 text-[11px] font-medium text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white" onclick="atriumToggleTheme()">
+    ◐ Motiv</button>
+
+    <span data-testid="language-switcher" role="group" aria-label="Jazyk" class="ml-1 inline-flex items-center gap-0.5 rounded-lg border border-[#334155] p-0.5"><a href="/office?lang=en" data-testid="language-en" lang="en" aria-label="English" __internal_preventDefault_onclick class="inline-flex items-center justify-center rounded-md px-2 py-1.5 text-[11px] font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white">EN</a>
+        <a href="/office?lang=cs" data-testid="language-cs" lang="cs" aria-label="&#x10C;e&#x161;tina" aria-current="true" __internal_preventDefault_onclick class="inline-flex items-center justify-center rounded-md bg-[#38bdf8]/15 px-2 py-1.5 text-[11px] font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition">CS</a></span></nav></div>
+
+    <div class="flex shrink-0 items-center gap-2 sm:gap-3"><div data-testid="app-header-actions"><div class="inline-flex items-center gap-2"><button type="button" data-testid="autonomy-open" class="inline-flex shrink-0 items-center gap-2 rounded-xl border border-violet-300/40 bg-violet-300/10 px-3.5 py-2 text-[12px] font-semibold text-violet-100 transition hover:border-violet-300/70 hover:bg-violet-300/15"><span aria-hidden="true" class="text-[15px] leading-none">∞</span> Autonomn&#xED; v&#xFD;voj</button></div></div>
+        <a href="https://github.com/erikibolya/agentatrium" target="_blank" rel="noreferrer" data-testid="app-github" class="hidden rounded-xl border border-[#334155] px-3 py-2 text-xs text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">GitHub</a>
+        <div class="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[#334155] bg-[#172033] font-mono text-xs font-bold text-[#e2e8f0]">EI</div></div></header>
+
+        <div class="flex flex-1 overflow-hidden"><aside data-testid="project-panel" data-panel="project" class="hidden h-full w-[320px] shrink-0 flex-col overflow-hidden border-r border-[#334155] bg-[#0f172a]/70 lg:flex"><div data-testid="project-panel-project" class="border-b border-[#334155] p-5"><div class="flex items-center justify-between gap-2"><p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Projekt</p>
+            <span data-testid="live-indicator" data-live="live" title="N&#xE1;st&#x11B;nka znovu &#x10D;te Postgres v intervalu obnoven&#xED;." class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] font-medium uppercase tracking-[0.1em] border-[#a3e635]/25 bg-[#a3e635]/10 text-[#d9f99d]"><span class="h-1.5 w-1.5 rounded-full bg-[#a3e635]"></span>
+                &#x17D;iv&#x11B; &#xB7; aktualizov&#xE1;no 05:37:00</span></div>
+        <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4"><div class="flex items-start justify-between gap-2"><p class="text-[15px] font-semibold text-white">AgentAtrium</p>
+                <span class="rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-2 py-0.5 font-mono text-[11px] uppercase tracking-[0.1em] text-[#7dd3fc]">dev</span></div>
+            <p class="mt-1 truncate font-mono text-[11px] text-[#94a3b8]" title="D:\dev\agentatrium">D:\dev\agentatrium</p>
+            <div class="mt-4 grid grid-cols-2 gap-3"><div><p class="text-[22px] font-semibold text-white">6</p>
+                    <p class="text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Agenti</p></div>
+                <div><p class="text-[22px] font-semibold text-white">11</p>
+                    <p class="text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">&#xDA;koly</p></div></div></div></div>
+
+    <div class="flex-1 overflow-y-auto p-5 scrollbar-thin"><section data-testid="project-panel-team" aria-labelledby="project-panel-team-heading"><div class="flex items-center justify-between gap-2"><p id="project-panel-team-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">T&#xFD;m</p><button type="button" data-testid="hire-button-sidebar" class="rounded-lg border border-lime-300/30 bg-lime-300/10 px-2 py-1 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-lime-200 transition hover:border-lime-300/60">P&#x159;ijmout agenta</button></div>
+            <div class="mt-3 space-y-1.5"><button type="button" data-testid="project-panel-agent" data-agent-id="4e67cf0f-742f-4b28-8072-b7a1fb3b69e9" data-selected="false" class="flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition border-transparent hover:border-[#334155] hover:bg-[#172033]"><svg data-testid="agent-look" data-look="sprout" data-row="0" width="22" height="29" viewBox="0 0 12 16" role="img" aria-label="Vzhled Sprout" shape-rendering="crispEdges" class="shrink-0"><rect x="3" y="1" width="6" height="5" fill="#b8f36b"></rect>
+    <rect x="3" y="1" width="6" height="1" fill="#2b2622"></rect><rect x="2" y="6" width="8" height="1" fill="#2b2622"></rect>
+        <rect x="4" y="6" width="4" height="1" fill="#b8f36b"></rect><rect x="4" y="3" width="1" height="1" fill="#2b2622"></rect>
+    <rect x="7" y="3" width="1" height="1" fill="#2b2622"></rect>
+    <rect x="4" y="7" width="4" height="4" fill="#b8f36b"></rect>
+    <rect x="3" y="8" width="1" height="2" fill="#b8f36b"></rect>
+    <rect x="8" y="8" width="1" height="2" fill="#b8f36b"></rect>
+    <rect x="4" y="11" width="1" height="3" fill="#2b2622"></rect>
+    <rect x="7" y="11" width="1" height="3" fill="#2b2622"></rect>
+    <rect x="3" y="14" width="2" height="1" fill="#2b2622"></rect>
+    <rect x="7" y="14" width="2" height="1" fill="#2b2622"></rect></svg>
+                        <span class="min-w-0 flex-1 text-left"><span class="block truncate text-[13px] font-medium text-white">Aria</span>
+                            <span class="block truncate text-[11px] text-[#94a3b8]">Orchestr&#xE1;tor</span></span>
+                        <span class="h-2 w-2 shrink-0 rounded-full bg-[#64748b]"></span></button><button type="button" data-testid="project-panel-agent" data-agent-id="ac159eaf-0a4d-4485-848d-6862f7d3172e" data-selected="true" class="flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition border-[#38bdf8]/40 bg-[#38bdf8]/10"><svg data-testid="agent-look" data-look="tide" data-row="2" width="22" height="29" viewBox="0 0 12 16" role="img" aria-label="Vzhled Tide" shape-rendering="crispEdges" class="shrink-0"><rect x="3" y="1" width="6" height="5" fill="#67e8f9"></rect>
+    <rect x="3" y="1" width="6" height="1" fill="#2b2622"></rect><rect x="3" y="6" width="6" height="1" fill="#2b2622"></rect>
+        <rect x="4" y="1" width="4" height="1" fill="#fffdf4"></rect><rect x="4" y="3" width="1" height="1" fill="#2b2622"></rect>
+    <rect x="7" y="3" width="1" height="1" fill="#2b2622"></rect>
+    <rect x="4" y="7" width="4" height="4" fill="#67e8f9"></rect>
+    <rect x="3" y="8" width="1" height="2" fill="#67e8f9"></rect>
+    <rect x="8" y="8" width="1" height="2" fill="#67e8f9"></rect>
+    <rect x="4" y="11" width="1" height="3" fill="#2b2622"></rect>
+    <rect x="7" y="11" width="1" height="3" fill="#2b2622"></rect>
+    <rect x="3" y="14" width="2" height="1" fill="#2b2622"></rect>
+    <rect x="7" y="14" width="2" height="1" fill="#2b2622"></rect></svg>
+                        <span class="min-w-0 flex-1 text-left"><span class="block truncate text-[13px] font-medium text-white">Milo</span>
+                            <span class="block truncate text-[11px] text-[#94a3b8]">Program&#xE1;tor</span></span>
+                        <span class="h-2 w-2 shrink-0 rounded-full bg-[#a3e635]"></span></button><button type="button" data-testid="project-panel-agent" data-agent-id="3b11d0b8-c941-4666-bf5f-d3ea8bca4853" data-selected="false" class="flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition border-transparent hover:border-[#334155] hover:bg-[#172033]"><svg data-testid="agent-look" data-look="ember" data-row="1" width="22" height="29" viewBox="0 0 12 16" role="img" aria-label="Vzhled Ember" shape-rendering="crispEdges" class="shrink-0"><rect x="3" y="1" width="6" height="5" fill="#fbbf24"></rect>
+    <rect x="3" y="1" width="6" height="1" fill="#2b2622"></rect><rect x="3" y="6" width="6" height="1" fill="#2b2622"></rect>
+        <rect x="2" y="1" width="1" height="3" fill="#fbbf24"></rect>
+        <rect x="9" y="1" width="1" height="3" fill="#fbbf24"></rect><rect x="4" y="3" width="1" height="1" fill="#2b2622"></rect>
+    <rect x="7" y="3" width="1" height="1" fill="#2b2622"></rect>
+    <rect x="4" y="7" width="4" height="4" fill="#fbbf24"></rect>
+    <rect x="3" y="8" width="1" height="2" fill="#fbbf24"></rect>
+    <rect x="8" y="8" width="1" height="2" fill="#fbbf24"></rect>
+    <rect x="4" y="11" width="1" height="3" fill="#2b2622"></rect>
+    <rect x="7" y="11" width="1" height="3" fill="#2b2622"></rect>
+    <rect x="3" y="14" width="2" height="1" fill="#2b2622"></rect>
+    <rect x="7" y="14" width="2" height="1" fill="#2b2622"></rect></svg>
+                        <span class="min-w-0 flex-1 text-left"><span class="block truncate text-[13px] font-medium text-white">Nova</span>
+                            <span class="block truncate text-[11px] text-[#94a3b8]">Design&#xE9;r</span></span>
+                        <span class="h-2 w-2 shrink-0 rounded-full bg-[#64748b]"></span></button><button type="button" data-testid="project-panel-agent" data-agent-id="11a17c0e-9cac-4dad-94e2-fa0289830f48" data-selected="false" class="flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition border-transparent hover:border-[#334155] hover:bg-[#172033]"><svg data-testid="agent-look" data-look="ember" data-row="1" width="22" height="29" viewBox="0 0 12 16" role="img" aria-label="Vzhled Ember" shape-rendering="crispEdges" class="shrink-0"><rect x="3" y="1" width="6" height="5" fill="#fbbf24"></rect>
+    <rect x="3" y="1" width="6" height="1" fill="#2b2622"></rect><rect x="3" y="6" width="6" height="1" fill="#2b2622"></rect>
+        <rect x="2" y="1" width="1" height="3" fill="#fbbf24"></rect>
+        <rect x="9" y="1" width="1" height="3" fill="#fbbf24"></rect><rect x="4" y="3" width="1" height="1" fill="#2b2622"></rect>
+    <rect x="7" y="3" width="1" height="1" fill="#2b2622"></rect>
+    <rect x="4" y="7" width="4" height="4" fill="#fbbf24"></rect>
+    <rect x="3" y="8" width="1" height="2" fill="#fbbf24"></rect>
+    <rect x="8" y="8" width="1" height="2" fill="#fbbf24"></rect>
+    <rect x="4" y="11" width="1" height="3" fill="#2b2622"></rect>
+    <rect x="7" y="11" width="1" height="3" fill="#2b2622"></rect>
+    <rect x="3" y="14" width="2" height="1" fill="#2b2622"></rect>
+    <rect x="7" y="14" width="2" height="1" fill="#2b2622"></rect></svg>
+                        <span class="min-w-0 flex-1 text-left"><span class="block truncate text-[13px] font-medium text-white">Iris</span>
+                            <span class="block truncate text-[11px] text-[#94a3b8]">Recenzent</span></span>
+                        <span class="h-2 w-2 shrink-0 rounded-full bg-[#fbbf24]"></span></button><button type="button" data-testid="project-panel-agent" data-agent-id="e67a541b-d440-48bc-ade6-087e835e5f17" data-selected="false" class="flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition border-transparent hover:border-[#334155] hover:bg-[#172033]"><svg data-testid="agent-look" data-look="sprout" data-row="0" width="22" height="29" viewBox="0 0 12 16" role="img" aria-label="Vzhled Sprout" shape-rendering="crispEdges" class="shrink-0"><rect x="3" y="1" width="6" height="5" fill="#b8f36b"></rect>
+    <rect x="3" y="1" width="6" height="1" fill="#2b2622"></rect><rect x="2" y="6" width="8" height="1" fill="#2b2622"></rect>
+        <rect x="4" y="6" width="4" height="1" fill="#b8f36b"></rect><rect x="4" y="3" width="1" height="1" fill="#2b2622"></rect>
+    <rect x="7" y="3" width="1" height="1" fill="#2b2622"></rect>
+    <rect x="4" y="7" width="4" height="4" fill="#b8f36b"></rect>
+    <rect x="3" y="8" width="1" height="2" fill="#b8f36b"></rect>
+    <rect x="8" y="8" width="1" height="2" fill="#b8f36b"></rect>
+    <rect x="4" y="11" width="1" height="3" fill="#2b2622"></rect>
+    <rect x="7" y="11" width="1" height="3" fill="#2b2622"></rect>
+    <rect x="3" y="14" width="2" height="1" fill="#2b2622"></rect>
+    <rect x="7" y="14" width="2" height="1" fill="#2b2622"></rect></svg>
+                        <span class="min-w-0 flex-1 text-left"><span class="block truncate text-[13px] font-medium text-white">Sol</span>
+                            <span class="block truncate text-[11px] text-[#94a3b8]">Program&#xE1;tor</span></span>
+                        <span class="h-2 w-2 shrink-0 rounded-full bg-[#64748b]"></span></button><button type="button" data-testid="project-panel-agent" data-agent-id="d165dc8d-c51d-438c-80ef-fc34672a3867" data-selected="false" class="flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 transition border-transparent hover:border-[#334155] hover:bg-[#172033]"><svg data-testid="agent-look" data-look="tide" data-row="2" width="22" height="29" viewBox="0 0 12 16" role="img" aria-label="Vzhled Tide" shape-rendering="crispEdges" class="shrink-0"><rect x="3" y="1" width="6" height="5" fill="#67e8f9"></rect>
+    <rect x="3" y="1" width="6" height="1" fill="#2b2622"></rect><rect x="3" y="6" width="6" height="1" fill="#2b2622"></rect>
+        <rect x="4" y="1" width="4" height="1" fill="#fffdf4"></rect><rect x="4" y="3" width="1" height="1" fill="#2b2622"></rect>
+    <rect x="7" y="3" width="1" height="1" fill="#2b2622"></rect>
+    <rect x="4" y="7" width="4" height="4" fill="#67e8f9"></rect>
+    <rect x="3" y="8" width="1" height="2" fill="#67e8f9"></rect>
+    <rect x="8" y="8" width="1" height="2" fill="#67e8f9"></rect>
+    <rect x="4" y="11" width="1" height="3" fill="#2b2622"></rect>
+    <rect x="7" y="11" width="1" height="3" fill="#2b2622"></rect>
+    <rect x="3" y="14" width="2" height="1" fill="#2b2622"></rect>
+    <rect x="7" y="14" width="2" height="1" fill="#2b2622"></rect></svg>
+                        <span class="min-w-0 flex-1 text-left"><span class="block truncate text-[13px] font-medium text-white">Lina</span>
+                            <span class="block truncate text-[11px] text-[#94a3b8]">QA</span></span>
+                        <span class="h-2 w-2 shrink-0 rounded-full bg-[#64748b]"></span></button></div></section>
+
+        <section data-testid="project-panel-rings" class="mt-7" aria-labelledby="project-panel-rings-heading"><div class="flex items-center justify-between gap-2"><p id="project-panel-rings-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Stavov&#xE9; prstence</p>
+                <span class="font-mono text-[9px] uppercase tracking-[0.08em] text-[#64748b]">Prstenec &#xB7; &#x161;t&#xED;tek &#xB7; symbol</span></div>
+            <p class="mt-2 text-[11px] leading-4 text-[#94a3b8]">&#x160;t&#xED;tek nese stav; prstenec je rychl&#xE1; pom&#x16F;cka. Limetkov&#xFD; prstenec znamen&#xE1; v&#xFD;b&#x11B;r.</p>
+            <ul class="mt-3 space-y-1.5"><li data-ring-state="Offline" data-ring-glyph="-" class="flex items-center gap-2 rounded-lg border border-[#243044] bg-[#172033] px-2.5 py-1.5"><span class="h-3.5 w-3.5 shrink-0 rounded-md border-2" style="border-color:#64748b" aria-hidden="true"></span>
+                        <span class="w-16 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[#e2e8f0]">Offline</span>
+                        <span class="grid h-4 w-4 shrink-0 place-items-center rounded border border-[#334155] bg-[#0b1120] font-mono text-[9px] text-[#cbd5e1]" aria-hidden="true">-</span>
+                        <span class="min-w-0 truncate font-mono text-[9px] text-[#94a3b8]" title="&#x10D;&#xE1;rkovan&#xFD; prstenec 4/4 ve 2 px, 55 % &#xB7; klidn&#xFD;">&#x10D;&#xE1;rkovan&#xFD; prstenec 4/4 ve 2 px, 55 % &#xB7; klidn&#xFD;</span></li><li data-ring-state="Idle" data-ring-glyph="z" class="flex items-center gap-2 rounded-lg border border-[#243044] bg-[#172033] px-2.5 py-1.5"><span class="h-3.5 w-3.5 shrink-0 rounded-md border-2" style="border-color:#94a3b8" aria-hidden="true"></span>
+                        <span class="w-16 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[#e2e8f0]">Ne&#x10D;inn&#xFD;</span>
+                        <span class="grid h-4 w-4 shrink-0 place-items-center rounded border border-[#334155] bg-[#0b1120] font-mono text-[9px] text-[#cbd5e1]" aria-hidden="true">z</span>
+                        <span class="min-w-0 truncate font-mono text-[9px] text-[#94a3b8]" title="pln&#xFD; prstenec 2 px na 40 % &#xB7; klidn&#xFD;">pln&#xFD; prstenec 2 px na 40 % &#xB7; klidn&#xFD;</span></li><li data-ring-state="Thinking" data-ring-glyph="?" class="flex items-center gap-2 rounded-lg border border-[#243044] bg-[#172033] px-2.5 py-1.5"><span class="h-3.5 w-3.5 shrink-0 rounded-md border-2" style="border-color:#a78bfa" aria-hidden="true"></span>
+                        <span class="w-16 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[#e2e8f0]">P&#x159;em&#xFD;&#x161;l&#xED;</span>
+                        <span class="grid h-4 w-4 shrink-0 place-items-center rounded border border-[#334155] bg-[#0b1120] font-mono text-[9px] text-[#cbd5e1]" aria-hidden="true">?</span>
+                        <span class="min-w-0 truncate font-mono text-[9px] text-[#94a3b8]" title="pln&#xFD; prstenec 2 px na 85 % &#xB7; t&#x159;i rozlo&#x17E;en&#xE9; te&#x10D;ky">pln&#xFD; prstenec 2 px na 85 % &#xB7; t&#x159;i rozlo&#x17E;en&#xE9; te&#x10D;ky</span></li><li data-ring-state="Working" data-ring-glyph="&gt;" class="flex items-center gap-2 rounded-lg border border-[#243044] bg-[#172033] px-2.5 py-1.5"><span class="h-3.5 w-3.5 shrink-0 rounded-md border-2" style="border-color:#b8f36b" aria-hidden="true"></span>
+                        <span class="w-16 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[#e2e8f0]">Pracuje</span>
+                        <span class="grid h-4 w-4 shrink-0 place-items-center rounded border border-[#334155] bg-[#0b1120] font-mono text-[9px] text-[#cbd5e1]" aria-hidden="true">&gt;</span>
+                        <span class="min-w-0 truncate font-mono text-[9px] text-[#94a3b8]" title="pln&#xFD; prstenec 2 px na 90 % &#xB7; klidn&#xFD;">pln&#xFD; prstenec 2 px na 90 % &#xB7; klidn&#xFD;</span></li><li data-ring-state="WaitingForApproval" data-ring-glyph="!" class="flex items-center gap-2 rounded-lg border border-[#243044] bg-[#172033] px-2.5 py-1.5"><span class="h-3.5 w-3.5 shrink-0 rounded-md border-2" style="border-color:#fbbf24" aria-hidden="true"></span>
+                        <span class="w-16 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[#e2e8f0]">&#x10C;ek&#xE1; na v&#xE1;s</span>
+                        <span class="grid h-4 w-4 shrink-0 place-items-center rounded border border-[#334155] bg-[#0b1120] font-mono text-[9px] text-[#cbd5e1]" aria-hidden="true">!</span>
+                        <span class="min-w-0 truncate font-mono text-[9px] text-[#94a3b8]" title="pln&#xFD; prstenec 2 px &#x2B; vnit&#x159;n&#xED; linka 1 px &#xB7; pulz 2 s">pln&#xFD; prstenec 2 px &#x2B; vnit&#x159;n&#xED; linka 1 px &#xB7; pulz 2 s</span></li><li data-ring-state="Error" data-ring-glyph="x" class="flex items-center gap-2 rounded-lg border border-[#243044] bg-[#172033] px-2.5 py-1.5"><span class="h-3.5 w-3.5 shrink-0 rounded-md border-2" style="border-color:#f87171" aria-hidden="true"></span>
+                        <span class="w-16 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[#e2e8f0]">Chyba</span>
+                        <span class="grid h-4 w-4 shrink-0 place-items-center rounded border border-[#334155] bg-[#0b1120] font-mono text-[9px] text-[#cbd5e1]" aria-hidden="true">x</span>
+                        <span class="min-w-0 truncate font-mono text-[9px] text-[#94a3b8]" title="dvojit&#xFD; prstenec: vn&#x11B;j&#x161;&#xED; 1 px na 50 % &#x2B; vnit&#x159;n&#xED; 2 px &#xB7; jeden z&#xE1;blesk 300 ms">dvojit&#xFD; prstenec: vn&#x11B;j&#x161;&#xED; 1 px na 50 % &#x2B; vnit&#x159;n&#xED; 2 px &#xB7; jeden z&#xE1;blesk 300 ms</span></li><li data-ring-state="Done" data-ring-glyph="&#x2B;" class="flex items-center gap-2 rounded-lg border border-[#243044] bg-[#172033] px-2.5 py-1.5"><span class="h-3.5 w-3.5 shrink-0 rounded-md border-2" style="border-color:#34d399" aria-hidden="true"></span>
+                        <span class="w-16 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[#e2e8f0]">Hotovo</span>
+                        <span class="grid h-4 w-4 shrink-0 place-items-center rounded border border-[#334155] bg-[#0b1120] font-mono text-[9px] text-[#cbd5e1]" aria-hidden="true">&#x2B;</span>
+                        <span class="min-w-0 truncate font-mono text-[9px] text-[#94a3b8]" title="pln&#xFD; prstenec 2 px &#xB7; jedna fajfka 400 ms, potom klid">pln&#xFD; prstenec 2 px &#xB7; jedna fajfka 400 ms, potom klid</span></li><li data-ring-state="selection" class="flex items-center gap-2 rounded-lg border border-lime-300/30 bg-lime-300/[0.06] px-2.5 py-1.5"><span class="h-3.5 w-3.5 shrink-0 rounded-md border-2 border-[#b8f36b]" aria-hidden="true"></span>
+                    <span class="w-16 shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-lime-200">Vybr&#xE1;no</span>
+                    <span class="grid h-4 w-4 shrink-0 place-items-center rounded border border-[#334155] bg-[#0b1120] font-mono text-[9px] text-[#cbd5e1]" aria-hidden="true">*</span>
+                    <span class="min-w-0 truncate font-mono text-[9px] text-[#94a3b8]" title="limetkov&#xFD; prstenec stolu 3 px &#x2B; prstenec postavy 2 px &#x2B; zna&#x10D;ka &#xB7; pulz 1,257 s, p&#x159;i omezen&#xE9;m pohybu pln&#xFD;">Limetkov&#xFD; st&#x16F;l &#x2B; prstenec postavy a zna&#x10D;ka</span></li></ul></section>
+
+        <section data-testid="project-panel-supervisor" class="mt-7" aria-labelledby="project-panel-supervisor-heading"><p id="project-panel-supervisor-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Supervizor</p>
+            <div class="mt-3 rounded-2xl border border-white/10 bg-white/[0.02] p-4" data-testid="loop-panel"><div class="flex items-center justify-between gap-2"><span class="inline-flex items-center gap-2"><span class="h-1.5 w-1.5 rounded-full bg-lime-300" title="Supervizor ERIK je aktivn&#xED;"></span>
+                <span class="rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.12em] border-white/10 bg-white/[0.04] text-slate-300">Zastaveno</span></span>
+            <span class="font-mono text-[10px] text-slate-500" title="Posledn&#xED; tik supervizora">tik 05:36:59</span></div><dl class="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] leading-5"><div><dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Fronta</dt>
+                <dd class="text-slate-200">2 p&#x159;ipraven&#xFD;ch</dd></div>
+            <div><dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Aktivn&#xED; &#xFA;kol</dt>
+                <dd class="truncate text-slate-200" title="Review the database schema">Review the database schema</dd></div>
+            <div class="col-span-2"><dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Obnova lease</dt>
+                <dd class="text-slate-200" data-testid="loop-recovery">obnoveno 0 &#xB7; 05:36:33</dd></div></dl><div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2"><div class="flex items-center justify-between gap-2"><p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Kapacita soupisky</p>
+                <span data-testid="loop-concurrency" title="Aktivn&#xED; b&#x11B;hy v projektu / agenti v soupisce projektu" class="font-mono text-[10px] text-slate-300">1 / 6 aktivn&#xED;</span></div><ul data-testid="loop-role-capacity" class="mt-1.5 space-y-1"><li data-role="Designer" data-agents="1" data-busy="0" class="flex items-center justify-between gap-2 font-mono text-[10px] text-slate-400"><span class="truncate">Design&#xE9;r</span>
+                            <span class="text-lime-200">0/1 zanepr&#xE1;zdn&#x11B;no</span></li><li data-role="Orchestrator" data-agents="1" data-busy="0" class="flex items-center justify-between gap-2 font-mono text-[10px] text-slate-400"><span class="truncate">Orchestr&#xE1;tor</span>
+                            <span class="text-lime-200">0/1 zanepr&#xE1;zdn&#x11B;no</span></li><li data-role="Programmer" data-agents="2" data-busy="0" class="flex items-center justify-between gap-2 font-mono text-[10px] text-slate-400"><span class="truncate">Program&#xE1;tor</span>
+                            <span class="text-lime-200">0/2 zanepr&#xE1;zdn&#x11B;no</span></li><li data-role="QA" data-agents="1" data-busy="0" class="flex items-center justify-between gap-2 font-mono text-[10px] text-slate-400"><span class="truncate">QA</span>
+                            <span class="text-lime-200">0/1 zanepr&#xE1;zdn&#x11B;no</span></li><li data-role="Reviewer" data-agents="1" data-busy="1" class="flex items-center justify-between gap-2 font-mono text-[10px] text-slate-400"><span class="truncate">Recenzent</span>
+                            <span class="text-amber-200">1/1 zanepr&#xE1;zdn&#x11B;no</span></li></ul><p class="mt-1.5 text-[10px] leading-4 text-slate-500">Jeden b&#x11B;h na agenta. P&#x159;ijm&#x11B;te agenta a zvy&#x161;te kapacitu role.</p></div><div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2"><p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">D&#x16F;vod zastaven&#xED;</p>
+                <p class="mt-0.5 text-[11px] font-medium text-slate-200">Opakovan&#xE1; selh&#xE1;n&#xED;</p><p class="mt-1 text-[10px] leading-4 text-slate-500">The last 3 terminal runs for the project all failed.</p></div><div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2" data-testid="loop-budget"><p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Rozpo&#x10D;et</p>
+            <div class="mt-1 flex items-center justify-between gap-2"><span class="text-[11px] text-slate-400">Projekt</span>
+                <span data-testid="loop-budget-project" data-exhausted="false" class="font-mono text-[11px] text-slate-200">$4.42 / $25.00</span></div><p data-testid="loop-budget-daily" class="mt-1 text-[10px] leading-4 text-slate-500">Bez denn&#xED;ho limitu</p></div><div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2" data-testid="loop-review-mode-panel"><div class="flex items-center justify-between gap-2"><p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Schvalovac&#xED; br&#xE1;na</p>
+                <span data-testid="loop-review-mode" data-review-mode="Human" class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] border-white/10 bg-white/[0.04] text-slate-300">Lidsk&#xE9; schv&#xE1;len&#xED;</span></div>
+            <p class="mt-1 text-[10px] leading-4 text-slate-500">Recenzentem schv&#xE1;len&#xE9; b&#x11B;hy &#x10D;ekaj&#xED; na v&#xE1;s. Zam&#xED;tnut&#xED; a chyby recenzenta se opakuj&#xED; automaticky.</p>
+            <button type="button" data-loop-action="toggle-review-mode" class="mt-2 w-full rounded-xl border border-violet-300/30 bg-violet-300/10 px-2.5 py-1.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-violet-100 transition hover:border-violet-300/50 disabled:cursor-not-allowed disabled:opacity-40">Zapnout plnou autonomii</button></div><p class="mt-3 font-mono text-[9px] leading-4 text-slate-600">aktualizov&#xE1;no 05:36:11, autor supervisor &#xB7; term&#xED;n 13:30:33</p><div class="mt-3 flex gap-2"><button type="button" data-loop-action="start" class="w-full rounded-xl border border-lime-300/30 bg-lime-300/10 px-3 py-2 text-[11px] font-semibold text-lime-200 transition hover:bg-lime-300/20 disabled:cursor-not-allowed disabled:opacity-50">Spustit smy&#x10D;ku</button></div></div></section>
+
+        <section data-testid="project-panel-opencode" class="mt-7" aria-labelledby="project-panel-opencode-heading"><p id="project-panel-opencode-heading" class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">OpenCode</p>
+            <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4" data-testid="opencode-card"><div class="flex items-center gap-2"><span class="h-2 w-2 rounded-full bg-[#fbbf24]"></span>
+                    <span class="text-[13px] font-medium text-white">Offline</span>
+                    <span data-testid="opencode-stream-state" data-connected="false" class="ml-auto font-mono text-[10px] uppercase tracking-[0.1em] text-[#94a3b8]">Offline</span></div>
+                <p class="mt-2 text-[13px] leading-5 text-[#94a3b8]">&#x27;&lt;&#x27; is an invalid start of a value. Path: $ | LineNumber: 0 | BytePositionInLine: 0.</p><p class="mt-1 text-[11px] uppercase tracking-[0.14em] text-[#64748b]">0 aktivn&#xED;ch relac&#xED;</p><p data-testid="opencode-offline" class="mt-3 rounded-xl border border-dashed border-[#334155] px-3 py-2 text-[12px] leading-5 text-[#94a3b8]">OpenCode je offline. N&#xE1;st&#x11B;nka zobraz&#xED; posledn&#xED; zn&#xE1;m&#xFD; stav pouze tehdy, pokud existuje.</p></div></section></div></aside><main class="flex min-w-0 flex-1 overflow-hidden" data-testid="office"><div class="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#0b1120]" data-testid="pixel-office" data-layout="canvas"><div class="relative flex h-full min-h-0 min-w-0 flex-1 flex-col" data-testid="office-canvas-panel"><div class="relative min-h-0 flex-1 overflow-hidden"><div id="pixel-office-canvas" data-testid="pixel-office-canvas" class="absolute inset-0 touch-none select-none"></div>
+
+            <div class="pointer-events-none absolute left-5 top-5 flex flex-col items-start gap-2"><span data-testid="office-floor-label" class="rounded-xl border border-[#334155] bg-[#111827]/92 px-3 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-[#e2e8f0] shadow-lg">Patro 01 &#xB7; Provoz</span>
+                <span class="rounded-lg border border-[#334155]/80 bg-[#111827]/80 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]">AgentAtrium</span>
+                <span data-testid="office-room-legend" data-decoration="true" class="rounded-lg border border-[#334155]/80 bg-[#111827]/80 px-2.5 py-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]">M&#xED;stnosti jsou dekorace. Koordinace prob&#xED;h&#xE1; v &#xFA;kolech a revizi.</span></div>
+
+            <ul data-testid="office-floor-roster" class="sr-only" aria-label="Soupiska stol&#x16F; kancel&#xE1;&#x159;e"><li data-testid="office-desk" data-desk-index="0" data-avatar="sprout" data-seat="0" data-row="0" data-column="0" data-agent-id="4e67cf0f-742f-4b28-8072-b7a1fb3b69e9" data-state="Idle" data-at-desk="false" data-pose="idle" data-idle-actions="waterCooler,windowGaze,tableTennis,coffee,lounge,fridge"><span data-desk-name>Aria</span>
+                        <span data-desk-role>Orchestr&#xE1;tor</span>
+                        <span data-desk-tag>St&#x16F;l 1</span>
+                        <span data-desk-state>Ne&#x10D;inn&#xFD;</span>
+                        <span data-desk-task>&#x17D;&#xE1;dn&#xFD; aktu&#xE1;ln&#xED; &#xFA;kol</span><span data-desk-idle>P&#x159;est&#xE1;vka u vody, Pohled z okna, Stoln&#xED; tenis, K&#xE1;va v kuchyni, Noviny v odpo&#x10D;&#xED;v&#xE1;rn&#x11B;, N&#xE1;v&#x161;t&#x11B;va lednice</span><button type="button" data-desk-select>Vybrat Aria</button></li><li data-testid="office-desk" data-desk-index="1" data-avatar="tide" data-seat="1" data-row="0" data-column="1" data-agent-id="ac159eaf-0a4d-4485-848d-6862f7d3172e" data-state="Working" data-at-desk="true" data-pose="working" data-idle-actions=""><span data-desk-name>Milo</span>
+                        <span data-desk-role>Program&#xE1;tor</span>
+                        <span data-desk-tag>St&#x16F;l 2</span>
+                        <span data-desk-state>Pracuje</span>
+                        <span data-desk-task>Wire the OpenCode event stream</span><button type="button" data-desk-select>Vybrat Milo</button></li><li data-testid="office-desk" data-desk-index="2" data-avatar="ember" data-seat="2" data-row="0" data-column="2" data-agent-id="3b11d0b8-c941-4666-bf5f-d3ea8bca4853" data-state="Idle" data-at-desk="false" data-pose="idle" data-idle-actions="windowGaze,coffee,tableTennis,lounge,fridge,waterCooler"><span data-desk-name>Nova</span>
+                        <span data-desk-role>Design&#xE9;r</span>
+                        <span data-desk-tag>St&#x16F;l 3</span>
+                        <span data-desk-state>Ne&#x10D;inn&#xFD;</span>
+                        <span data-desk-task>&#x17D;&#xE1;dn&#xFD; aktu&#xE1;ln&#xED; &#xFA;kol</span><span data-desk-idle>Pohled z okna, K&#xE1;va v kuchyni, Stoln&#xED; tenis, Noviny v odpo&#x10D;&#xED;v&#xE1;rn&#x11B;, N&#xE1;v&#x161;t&#x11B;va lednice, P&#x159;est&#xE1;vka u vody</span><button type="button" data-desk-select>Vybrat Nova</button></li><li data-testid="office-desk" data-desk-index="3" data-avatar="ember" data-seat="3" data-row="0" data-column="3" data-agent-id="11a17c0e-9cac-4dad-94e2-fa0289830f48" data-state="WaitingForApproval" data-at-desk="true" data-pose="waiting" data-idle-actions=""><span data-desk-name>Iris</span>
+                        <span data-desk-role>Recenzent</span>
+                        <span data-desk-tag>St&#x16F;l 4</span>
+                        <span data-desk-state>&#x10C;ek&#xE1; na v&#xE1;s</span>
+                        <span data-desk-task>Review the database schema</span><button type="button" data-desk-select>Vybrat Iris</button></li><li data-testid="office-desk" data-desk-index="4" data-avatar="sprout" data-seat="4" data-row="1" data-column="0" data-agent-id="e67a541b-d440-48bc-ade6-087e835e5f17" data-state="Idle" data-at-desk="false" data-pose="idle" data-idle-actions="coffee,lounge,tableTennis,fridge,waterCooler,windowGaze"><span data-desk-name>Sol</span>
+                        <span data-desk-role>Program&#xE1;tor</span>
+                        <span data-desk-tag>St&#x16F;l 5</span>
+                        <span data-desk-state>Ne&#x10D;inn&#xFD;</span>
+                        <span data-desk-task>&#x17D;&#xE1;dn&#xFD; aktu&#xE1;ln&#xED; &#xFA;kol</span><span data-desk-idle>K&#xE1;va v kuchyni, Noviny v odpo&#x10D;&#xED;v&#xE1;rn&#x11B;, Stoln&#xED; tenis, N&#xE1;v&#x161;t&#x11B;va lednice, P&#x159;est&#xE1;vka u vody, Pohled z okna</span><button type="button" data-desk-select>Vybrat Sol</button></li><li data-testid="office-desk" data-desk-index="5" data-avatar="tide" data-seat="5" data-row="1" data-column="1" data-agent-id="d165dc8d-c51d-438c-80ef-fc34672a3867" data-state="Idle" data-at-desk="false" data-pose="idle" data-idle-actions="lounge,fridge,tableTennis,waterCooler,windowGaze,coffee"><span data-desk-name>Lina</span>
+                        <span data-desk-role>QA</span>
+                        <span data-desk-tag>St&#x16F;l 6</span>
+                        <span data-desk-state>Ne&#x10D;inn&#xFD;</span>
+                        <span data-desk-task>&#x17D;&#xE1;dn&#xFD; aktu&#xE1;ln&#xED; &#xFA;kol</span><span data-desk-idle>Noviny v odpo&#x10D;&#xED;v&#xE1;rn&#x11B;, N&#xE1;v&#x161;t&#x11B;va lednice, Stoln&#xED; tenis, P&#x159;est&#xE1;vka u vody, Pohled z okna, K&#xE1;va v kuchyni</span><button type="button" data-desk-select>Vybrat Lina</button></li><li data-testid="office-approval-desk" data-kind="approval" data-count="1" data-approval-live="live" data-paused="false" data-selected="false"><span data-approval-label>SCHV&#xC1;LEN&#xCD;</span>
+                    <span data-approval-subtitle>BR&#xC1;NA LIDSK&#xC9; KONTROLY</span>
+                    <span data-approval-copy>1 v revizi</span>
+                    <button type="button" data-approval-select>Vybrat schvalovac&#xED; st&#x16F;l</button>
+                    <button type="button" data-approval-open-review>Otev&#x159;&#xED;t revizi na n&#xE1;st&#x11B;nce</button></li></ul>
+            <p data-testid="office-meeting-decoration" data-decoration="true" class="sr-only">SCH&#x16E;ZKA &#x2014; m&#xED;stnost: Dekorace. Zasedac&#xED; m&#xED;stnost &#x2014; pouze dekorace. AgentAtrium sch&#x16F;zky nepl&#xE1;nuje ani nezaznamen&#xE1;v&#xE1;.</p>
+            <p data-testid="office-approval-announcer" aria-live="polite" class="sr-only">Schvalovac&#xED; br&#xE1;na: 1 v revizi</p><div data-testid="office-selection" data-agent-id="ac159eaf-0a4d-4485-848d-6862f7d3172e" data-state="Working" class="pointer-events-none absolute bottom-4 left-4 max-w-[min(520px,72%)] rounded-lg border border-lime-300/40 bg-[#111827]/92 px-3 py-2"><p class="flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-lime-200"><span class="h-1.5 w-1.5 rounded-full bg-[#a3e635]"></span>
+                        Milo
+                        <span class="text-[#64748b]">· Pracuje</span></p>
+                    <p class="mt-1 truncate text-[11px] text-[#cbd5e1]" title="Wire the OpenCode event stream">Wire the OpenCode event stream</p></div></div>
+
+        <div class="flex min-h-[58px] shrink-0 items-center gap-2 overflow-x-auto border-t border-[#334155] bg-[#111827] px-4 py-2"><button type="button" data-office-action="hire" class="shrink-0 border border-lime-300/35 bg-lime-300/10 px-3 py-2 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-lime-200 transition hover:border-lime-300/60 hover:bg-lime-300/20">&#x2B; P&#x159;ijmout agenta</button><button type="button" data-office-action="fit" class="atrium-button shrink-0">P&#x159;izp&#x16F;sobit</button>
+            <button type="button" data-office-action="zoom-out" aria-label="Odd&#xE1;lit" class="atrium-button grid h-9 w-9 shrink-0 place-items-center !p-0 font-mono text-base">−</button>
+            <button type="button" data-office-action="zoom-in" aria-label="P&#x159;ibl&#xED;&#x17E;it" class="atrium-button grid h-9 w-9 shrink-0 place-items-center !p-0 font-mono text-base">&#x2B;</button>
+
+            <span class="ml-auto hidden font-mono text-[10px] uppercase tracking-[0.08em] text-[#64748b] sm:block">Kole&#x10D;ko p&#x159;ibli&#x17E;uje &#xB7; ta&#x17E;en&#xED;m posouv&#xE1;te</span>
+
+            <span data-testid="office-live" data-live="live" title="N&#xE1;st&#x11B;nka znovu &#x10D;te dashboard v intervalu obnoven&#xED;." class="ml-2 inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.1em] border-[#a3e635]/25 bg-[#a3e635]/10 text-[#d9f99d]"><span class="h-1.5 w-1.5 rounded-full bg-[#a3e635]"></span>
+                &#x17D;iv&#x11B;
+                <span class="text-[#64748b]">05:37:00</span></span></div></div></div></main></div>
+
+        <div data-testid="loop-drawer" data-responsive="narrow" class="lg:hidden"><button type="button" data-testid="loop-drawer-toggle" aria-controls="loop-drawer-panel" aria-expanded="false" class="fixed bottom-4 right-4 z-40 inline-flex items-center gap-2 rounded-full border border-[#38bdf8]/40 bg-[#111827]/95 px-4 py-2.5 font-mono text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] shadow-[0_12px_36px_rgba(2,6,23,0.55)] backdrop-blur transition hover:border-[#38bdf8]/70 hover:text-white"><span class="h-2 w-2 shrink-0 rounded-full bg-[#38bdf8]"></span>
+        Ovl&#xE1;d&#xE1;n&#xED; smy&#x10D;ky</button></div></div></div>
+
+<div id="blazor-error-ui" data-nosnippet class="fixed bottom-4 left-4 right-4 z-50 hidden rounded-2xl border border-red-400/30 bg-red-950/90 p-4 text-[14px] text-red-100 shadow-2xl">N&#x11B;co se pokazilo. <a href="." class="underline">Znovu na&#x10D;&#xED;st</a>
+    <button type="button" class="float-right text-red-200" onclick="this.parentElement.style.display='none'">×</button></div>
+        <!--Blazor:{"prerenderId":"e7b7974de2194ec7a441b8c562fed4e4"}-->
+    <script type="module" src="Components/Layout/ReconnectModal.cyz5k529gx.razor.js" b-ve9oq57q4g></script>
+
+<dialog id="components-reconnect-modal" data-nosnippet b-ve9oq57q4g><div class="components-reconnect-container" b-ve9oq57q4g><div class="components-rejoining-animation" aria-hidden="true" b-ve9oq57q4g><div b-ve9oq57q4g></div>
+            <div b-ve9oq57q4g></div></div>
+        <p class="components-reconnect-first-attempt-visible" b-ve9oq57q4g>Znovu se p&#x159;ipojuji k serveru&#x2026;</p>
+        <p class="components-reconnect-repeated-attempt-visible" b-ve9oq57q4g>Op&#x11B;tovn&#xE9; p&#x159;ipojen&#xED; selhalo&#x2026; dal&#x161;&#xED; pokus za <span id="components-seconds-to-next-attempt" b-ve9oq57q4g></span> s.</p>
+        <p class="components-reconnect-failed-visible" b-ve9oq57q4g>Op&#x11B;tovn&#xE9; p&#x159;ipojen&#xED; selhalo. Zkuste to znovu nebo na&#x10D;t&#x11B;te str&#xE1;nku.</p>
+        <button id="components-reconnect-button" class="components-reconnect-failed-visible" b-ve9oq57q4g>Zkusit znovu</button>
+        <p class="components-pause-visible" b-ve9oq57q4g>Relaci pozastavil server.</p>
+        <p class="components-resume-failed-visible" b-ve9oq57q4g>Obnoven&#xED; relace selhalo. Zkuste to znovu nebo na&#x10D;t&#x11B;te str&#xE1;nku.</p>
+        <button id="components-resume-button" class="components-pause-visible components-resume-failed-visible" b-ve9oq57q4g>Pokra&#x10D;ovat</button></div></dialog>
+    <script src="_framework/blazor.web.xmryko9e6j.js"></script>
+    <script src="js/theme.eyplzd5icf.js"></script></body></html><!--Blazor-Server-Component-State:CfDJ8REDACTED>

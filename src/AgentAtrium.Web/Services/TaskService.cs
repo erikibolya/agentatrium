@@ -1,6 +1,7 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
+using AgentAtrium.Web.Localization;
 
 namespace AgentAtrium.Web.Services;
 
@@ -62,14 +63,14 @@ public sealed record TaskPriorityResult(
         new(TaskPriorityOutcome.Updated, priority, null);
 
     public static TaskPriorityResult Invalid() =>
-        new(TaskPriorityOutcome.Invalid, null, "Priority must be between 1 (highest) and 5.");
+        new(TaskPriorityOutcome.Invalid, null, UiText.Messages.PriorityRange);
 
     public static TaskPriorityResult NotFound() =>
-        new(TaskPriorityOutcome.NotFound, null, "This task no longer exists in the project.");
+        new(TaskPriorityOutcome.NotFound, null, UiText.Messages.TaskGone);
 
     public static TaskPriorityResult Terminal(int currentPriority) =>
         new(TaskPriorityOutcome.Terminal, currentPriority,
-            "Done and cancelled tasks cannot be reprioritised.");
+            UiText.Messages.TaskTerminalPriority);
 }
 
 /// <summary>
@@ -140,47 +141,47 @@ public sealed class TaskService(
 
         if (title.Length is 0 or > 200)
         {
-            return TaskCreateResult.Failed("Title is required and must be at most 200 characters.");
+            return TaskCreateResult.Failed(UiText.Messages.TaskTitleInvalid);
         }
 
         if (description.Length is 0 or > 4000)
         {
-            return TaskCreateResult.Failed("Description is required and must be at most 4000 characters.");
+            return TaskCreateResult.Failed(UiText.Messages.TaskDescriptionInvalid);
         }
 
         if (acceptance.Length is 0 or > 2000)
         {
-            return TaskCreateResult.Failed("Acceptance criteria are required and must be at most 2000 characters.");
+            return TaskCreateResult.Failed(UiText.Messages.TaskAcceptanceInvalid);
         }
 
         if (input.Priority is < 1 or > 5)
         {
-            return TaskCreateResult.Failed("Priority must be between 1 (highest) and 5.");
+            return TaskCreateResult.Failed(UiText.Messages.PriorityRange);
         }
 
         if (input.MaxAttempts is < 1 or > 10)
         {
-            return TaskCreateResult.Failed("Max attempts must be between 1 and 10.");
+            return TaskCreateResult.Failed(UiText.Messages.TaskMaxAttemptsInvalid);
         }
 
         if (input.BudgetUsd is < 0m)
         {
             return TaskCreateResult.Failed(
-                "The task budget must be zero or greater; leave it blank for no per-task cap.");
+                UiText.Messages.BudgetNotNegative);
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
         if (!await db.Projects.AsNoTracking().AnyAsync(project => project.Id == projectId, cancellationToken))
         {
-            return TaskCreateResult.Failed("The project no longer exists.");
+            return TaskCreateResult.Failed(UiText.Messages.ProjectGone);
         }
 
         var role = await db.Roles.AsNoTracking()
             .SingleOrDefaultAsync(candidate => candidate.Id == input.RoleId, cancellationToken);
         if (role is null)
         {
-            return TaskCreateResult.Failed("The selected role does not exist.");
+            return TaskCreateResult.Failed(UiText.Messages.RoleGone);
         }
 
         var hasAgent = await db.Agents.AsNoTracking().AnyAsync(
@@ -189,7 +190,7 @@ public sealed class TaskService(
         if (!hasAgent)
         {
             return TaskCreateResult.Failed(
-                "The selected role has no agent in this project. Add an agent for the role first.");
+                UiText.Messages.RoleMissingAgent);
         }
 
         var now = time.GetUtcNow();

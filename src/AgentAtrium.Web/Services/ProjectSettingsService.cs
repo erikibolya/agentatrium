@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Workers;
@@ -7,6 +7,7 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using AgentAtrium.Web.Localization;
 
 namespace AgentAtrium.Web.Services;
 
@@ -59,33 +60,33 @@ public sealed class ProjectSettingsService(
 
         if (name.Length == 0 || name.Length > MaxNameLength)
         {
-            return Failure($"Project name is required and must be at most {MaxNameLength} characters.");
+            return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.ProjectNameInvalid, MaxNameLength));
         }
 
         if (repoPath.Length == 0 || repoPath.Length > MaxRepoPathLength)
         {
-            return Failure($"Repository path is required and must be at most {MaxRepoPathLength} characters.");
+            return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.RepositoryPathInvalid, MaxRepoPathLength));
         }
 
         if (branch.Length == 0 || branch.Length > MaxBranchLength)
         {
-            return Failure($"Default branch is required and must be at most {MaxBranchLength} characters.");
+            return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.DefaultBranchInvalid, MaxBranchLength));
         }
 
         if (Clean(update.SetupCommand).Length > MaxCommandLength ||
             Clean(update.VerifyCommand).Length > MaxCommandLength)
         {
-            return Failure($"A command must be at most {MaxCommandLength} characters.");
+            return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.CommandTooLong, MaxCommandLength));
         }
 
         if (Clean(update.WorktreeRoot).Length > MaxWorktreeRootLength)
         {
-            return Failure($"Worktree root must be at most {MaxWorktreeRootLength} characters.");
+            return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.WorktreeRootTooLong, MaxWorktreeRootLength));
         }
 
         if (update.BudgetUsd < 0 || update.DailyBudgetUsd < 0)
         {
-            return Failure("Budgets must not be negative.");
+            return Failure(UiText.Messages.BudgetsNegative);
         }
 
         if (reviewerRole.Length == 0)
@@ -95,21 +96,21 @@ public sealed class ProjectSettingsService(
 
         if (reviewerRole.Length == 0 || reviewerRole.Length > MaxReviewerRoleLength)
         {
-            return Failure("A reviewer role is required.");
+            return Failure(UiText.Messages.ReviewerRoleRequired);
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var project = await db.Projects.SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
         if (project is null)
         {
-            return Failure("The project no longer exists.");
+            return Failure(UiText.Messages.ProjectGone);
         }
 
         if (await db.Projects.AnyAsync(
                 row => row.Id != projectId && row.Name == name,
                 cancellationToken))
         {
-            return Failure($"Another project is already named '{name}'.");
+            return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.ProjectNameTaken, name));
         }
 
         var reviewer = await db.Roles
@@ -119,12 +120,12 @@ public sealed class ProjectSettingsService(
                 cancellationToken);
         if (reviewer is null)
         {
-            return Failure($"Reviewer role '{reviewerRole}' does not exist.");
+            return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.ReviewerRoleMissing, reviewerRole));
         }
 
         if (string.IsNullOrWhiteSpace(reviewer.AgentName))
         {
-            return Failure($"Reviewer role '{reviewerRole}' has no OpenCode agent name.");
+            return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.ReviewerRoleNoAgent, reviewerRole));
         }
 
         if (update.DefaultWorkerId is { } defaultWorkerId)
@@ -134,7 +135,7 @@ public sealed class ProjectSettingsService(
                 .SingleOrDefaultAsync(row => row.Id == defaultWorkerId, cancellationToken);
             if (worker is null || worker.RevokedAt is not null)
             {
-                return Failure("The selected default worker does not exist or is revoked.");
+                return Failure(UiText.Messages.DefaultWorkerInvalid);
             }
         }
 
@@ -165,7 +166,7 @@ public sealed class ProjectSettingsService(
         var project = await db.Projects.SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
         if (project is null)
         {
-            return Failure("The project no longer exists.");
+            return Failure(UiText.Messages.ProjectGone);
         }
 
         var validation = await ValidateAgentAsync(db, projectId, input, excludeAgentId: null, cancellationToken);
@@ -211,7 +212,7 @@ public sealed class ProjectSettingsService(
         var project = await db.Projects.SingleOrDefaultAsync(row => row.Id == projectId, cancellationToken);
         if (project is null)
         {
-            return Failure("The project no longer exists.");
+            return Failure(UiText.Messages.ProjectGone);
         }
 
         var role = await db.Roles
@@ -219,18 +220,18 @@ public sealed class ProjectSettingsService(
             .SingleOrDefaultAsync(row => row.Id == input.RoleId, cancellationToken);
         if (role is null)
         {
-            return Failure("Choose an existing role for the new agent.");
+            return Failure(UiText.Messages.ChooseExistingRole);
         }
 
         if (string.IsNullOrWhiteSpace(role.AgentName))
         {
-            return Failure($"Role '{role.Name}' has no OpenCode agent name. Set one in the role library first.");
+            return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.RoleNoOpenCodeAgent, role.Name));
         }
 
         var name = Clean(input.DisplayName);
         if (name.Length == 0 || name.Length > MaxAgentNameLength)
         {
-            return Failure($"Agent name is required and must be at most {MaxAgentNameLength} characters.");
+            return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.AgentNameInvalid, MaxAgentNameLength));
         }
 
         if (await db.Agents.AnyAsync(
@@ -238,19 +239,19 @@ public sealed class ProjectSettingsService(
                        row.DisplayName.ToLower() == name.ToLower(),
                 cancellationToken))
         {
-            return Failure($"The roster already has an agent named '{name}'. Pick another name.");
+            return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.AgentNameTaken, name));
         }
 
         if (!AgentAvatars.IsValid(input.Avatar))
         {
-            return Failure("Choose one of the available agent looks.");
+            return Failure(UiText.Messages.AgentLookInvalid);
         }
 
         var model = Clean(input.Model);
         if (model.Length > MaxModelLength ||
             (model.Length > 0 && !OpenCodeModelRefParser.TryParse(model, out _, out _)))
         {
-            return Failure("The agent model must be a valid OpenCode model reference, or empty to use the role model.");
+            return Failure(UiText.Messages.AgentModelInvalid);
         }
 
         var avatar = AgentAvatars.Resolve(input.Avatar);
@@ -289,7 +290,7 @@ public sealed class ProjectSettingsService(
             cancellationToken);
         if (agent is null)
         {
-            return Failure("The agent no longer exists in this project.");
+            return Failure(UiText.Messages.AgentGone);
         }
 
         var validation = await ValidateAgentAsync(db, projectId, input, excludeAgentId: agentId, cancellationToken);
@@ -322,17 +323,17 @@ public sealed class ProjectSettingsService(
             cancellationToken);
         if (agent is null)
         {
-            return Failure("The agent no longer exists in this project.");
+            return Failure(UiText.Messages.AgentGone);
         }
 
         if (await db.Runs.AnyAsync(row => row.AgentInstanceId == agentId, cancellationToken))
         {
-            return Failure("This agent has run history and cannot be deleted. Rename it or leave it idle.");
+            return Failure(UiText.Messages.AgentHasHistory);
         }
 
         if (await db.Agents.CountAsync(row => row.ProjectId == projectId, cancellationToken) <= 1)
         {
-            return Failure("A project needs at least one agent.");
+            return Failure(UiText.Messages.AgentMinimum);
         }
 
         db.Agents.Remove(agent);
@@ -355,30 +356,30 @@ public sealed class ProjectSettingsService(
 
         if (agentName.Length == 0 || agentName.Length > MaxAgentNameLength)
         {
-            return Failure($"Agent name is required and must be at most {MaxAgentNameLength} characters.");
+            return Failure(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.AgentNameInvalid, MaxAgentNameLength));
         }
 
         if (model.Length > MaxModelLength ||
             (model.Length > 0 && !OpenCodeModelRefParser.TryParse(model, out _, out _)))
         {
-            return Failure("The role model must be a valid OpenCode model reference, for example provider/model.");
+            return Failure(UiText.Messages.RoleModelInvalid);
         }
 
         if (prompt.Length == 0)
         {
-            return Failure("The role system prompt is required.");
+            return Failure(UiText.Messages.RolePromptRequired);
         }
 
         if (!IsJsonObject(permissions))
         {
-            return Failure("Role permissions must be a JSON object, for example {\"edit\":\"deny\"}.");
+            return Failure(UiText.Messages.RolePermissionsInvalid);
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var role = await db.Roles.SingleOrDefaultAsync(row => row.Id == roleId, cancellationToken);
         if (role is null)
         {
-            return Failure("The role no longer exists.");
+            return Failure(UiText.Messages.RoleGoneGeneric);
         }
 
         role.AgentName = agentName;
@@ -402,36 +403,36 @@ public sealed class ProjectSettingsService(
             .SingleOrDefaultAsync(row => row.Id == input.RoleId, cancellationToken);
         if (role is null)
         {
-            return "Choose an existing role for the agent.";
+            return UiText.Messages.ChooseExistingRole;
         }
 
         if (string.IsNullOrWhiteSpace(role.AgentName))
         {
-            return $"Role '{role.Name}' has no OpenCode agent name. Set one in the role library first.";
+            return string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.RoleNoOpenCodeAgent, role.Name);
         }
 
         var name = Clean(input.DisplayName);
         if (name.Length == 0 || name.Length > MaxAgentNameLength)
         {
-            return $"Agent display name is required and must be at most {MaxAgentNameLength} characters.";
+            return string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.AgentNameInvalid, MaxAgentNameLength);
         }
 
         var initials = Clean(input.Initials);
         if (initials.Length == 0 || initials.Length > MaxInitialsLength)
         {
-            return $"Agent initials are required and must be at most {MaxInitialsLength} characters.";
+            return string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.InitialsInvalid, MaxInitialsLength);
         }
 
         var color = Clean(input.Color);
         if (color.Length == 0 || color.Length > MaxColorLength)
         {
-            return $"Agent colour is required and must be at most {MaxColorLength} characters.";
+            return string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.AgentColourInvalid, MaxColorLength);
         }
 
         var avatar = Clean(input.Avatar);
         if (avatar.Length == 0 || avatar.Length > MaxAvatarLength || !AgentAvatars.IsValid(avatar))
         {
-            return "Choose one of the available agent looks.";
+            return UiText.Messages.AgentLookInvalid;
         }
 
         if (await db.Agents.AnyAsync(
@@ -440,12 +441,12 @@ public sealed class ProjectSettingsService(
                        (!excludeAgentId.HasValue || row.Id != excludeAgentId.Value),
                 cancellationToken))
         {
-            return $"The roster already has an agent named '{name}'. Pick another name.";
+            return string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.AgentNameTaken, name);
         }
 
         if (input.DeskIndex < 0)
         {
-            return "Desk index must not be negative.";
+            return UiText.Settings.AgentDeskNegative;
         }
 
         if (await db.Agents.AnyAsync(
@@ -454,7 +455,7 @@ public sealed class ProjectSettingsService(
                        (!excludeAgentId.HasValue || row.Id != excludeAgentId.Value),
                 cancellationToken))
         {
-            return $"Desk {input.DeskIndex} is already occupied by another agent.";
+            return string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.AgentDeskTaken, input.DeskIndex);
         }
 
         if (input.WorkerId is { } workerId)
@@ -464,7 +465,7 @@ public sealed class ProjectSettingsService(
                 .SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
             if (worker is null || worker.RevokedAt is not null)
             {
-                return "The selected agent worker does not exist or is revoked.";
+                return UiText.Projects.WorkerRevoked;
             }
         }
 
@@ -472,7 +473,7 @@ public sealed class ProjectSettingsService(
         if (model.Length > MaxModelLength ||
             (model.Length > 0 && !OpenCodeModelRefParser.TryParse(model, out _, out _)))
         {
-            return "The agent model must be a valid OpenCode model reference, or empty to use the role model.";
+            return UiText.Messages.AgentModelInvalid;
         }
 
         return null;
@@ -518,7 +519,7 @@ public sealed class ProjectSettingsService(
         var view = await GetAsync(projectId, cancellationToken);
         if (view is null)
         {
-            return Failure("The change was saved but the project could not be re-read.");
+            return Failure(UiText.Settings.ChangeSavedNoRead);
         }
 
         signal.Signal();

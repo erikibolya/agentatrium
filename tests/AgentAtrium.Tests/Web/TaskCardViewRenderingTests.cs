@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using AgentAtrium.Core.Domain;
 using AgentAtrium.Web.Components.Dashboard;
@@ -279,8 +280,44 @@ public sealed class TaskCardViewRenderingTests
         Assert.Contains("data-stop-reason=\"BudgetExhausted\"", html);
         Assert.Contains("blocked · budget exhausted", rendered);
         Assert.Contains("data-testid=\"task-stop-detail\"", html);
-        Assert.Contains(detail, rendered);
+        Assert.Contains($"data-stop-detail=\"{detail}\"", html);
+        // The persisted supervisor prose stays diagnostic data; the visible sentence is the
+        // catalog copy so the board does not leak English into a Czech UI.
+        Assert.Contains("This task is blocked for the persisted reason.", rendered);
         Assert.Contains("text-[#fca5a5]", html);
+    }
+
+    [Fact]
+    public async Task BlockedTask_CzechCulture_RendersTheCatalogSummaryAndKeepsTheDiagnostic()
+    {
+        const string detail = "Attempt 3 of 3 ended Failed (OpenCodeFailed); the task is blocked and needs a human.";
+        var task = BuildTask(null) with
+        {
+            Status = WorkItemStatus.Blocked,
+            StopReason = TaskStopReason.InfrastructureFailed,
+            StopDetail = detail
+        };
+
+        var previousCulture = CultureInfo.CurrentCulture;
+        var previousUiCulture = CultureInfo.CurrentUICulture;
+        string html;
+        try
+        {
+            var czech = CultureInfo.GetCultureInfo("cs");
+            CultureInfo.CurrentCulture = czech;
+            CultureInfo.CurrentUICulture = czech;
+            html = await RenderRowAsync(task);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
+            CultureInfo.CurrentUICulture = previousUiCulture;
+        }
+
+        var rendered = WebUtility.HtmlDecode(html);
+        Assert.Contains("Úkol je blokován z uloženého důvodu.", rendered);
+        Assert.Contains("data-testid=\"task-stop-reason\"", html);
+        Assert.Contains($"data-stop-detail=\"{detail}\"", html);
     }
 
     private static async Task<string> RenderRowAsync(TaskCard task)

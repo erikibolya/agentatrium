@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using AgentAtrium.Core.Prompts;
 
 namespace AgentAtrium.Core.Reviews;
 
@@ -30,6 +31,9 @@ public sealed record ReviewPromptInput
     public int? VerifyDurationMs { get; init; }
     public string? VerifyStdout { get; init; }
     public string? VerifyStderr { get; init; }
+
+    /// <summary>The language the reviewer must write the verdict prose in. Null keeps the prompt unchanged.</summary>
+    public string? OutputLanguage { get; init; }
 }
 
 /// <summary>
@@ -128,7 +132,20 @@ public static class ReviewPromptRenderer
             "```",
             Cap(input.VerifyStderr, VerifyOutputLimit, "(no stderr)"),
             "```",
-            string.Empty,
+            string.Empty
+        };
+
+        var outputLanguage = PromptOutputLanguage.Directive(input.OutputLanguage);
+        if (outputLanguage.Length > 0)
+        {
+            lines.Add("## Output language");
+            lines.Add(string.Empty);
+            lines.Add(outputLanguage);
+            lines.Add(string.Empty);
+        }
+
+        lines.AddRange(
+        [
             "## Verdict",
             string.Empty,
             "Return exactly one JSON object and nothing else. Use this schema:",
@@ -152,7 +169,7 @@ public static class ReviewPromptRenderer
             "- Keep the summary, findings and feedback concise. Do not paste the whole diff back.",
             "- Never return an approval when you could not inspect the evidence; reject and say what is missing.",
             string.Empty
-        };
+        ]);
 
         return string.Join("\n", lines);
     }

@@ -1,4 +1,4 @@
-#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
+﻿#pragma warning disable BL0006 // The interaction harness uses the renderer test utility.
 using System.Net;
 using System.Reflection;
 using AgentAtrium.Core.Domain;
@@ -53,7 +53,7 @@ public sealed class OfficePreviewPageTests(PostgresFixture fixture) : DatabaseTe
         Assert.Contains("data-testid=\"office-preview\"", html);
         Assert.Contains("data-testid=\"pixel-office\"", html);
         Assert.Contains("data-testid=\"pixel-office-canvas\"", html);
-        Assert.Contains("Floor 01 · Operations", html);
+        Assert.Contains("Floor 01 · Operations", rendered);
         Assert.Contains("data-office-action=\"fit\"", html);
         Assert.Contains("data-live=\"live\"", html);
         Assert.Contains("Live", rendered);

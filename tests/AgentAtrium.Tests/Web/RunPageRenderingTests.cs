@@ -348,6 +348,29 @@ public sealed class RunPageRenderingTests(PostgresFixture fixture) : DatabaseTes
         Assert.Contains("not", rendered);
         Assert.Contains("retried", rendered);
         Assert.Contains("The task budget of $1.00 is exhausted", rendered);
+
+        // The budget-stop explanation is catalog copy, so the Czech run detail has no English body.
+        var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+        var previousUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        string czech;
+        try
+        {
+            var cs = System.Globalization.CultureInfo.GetCultureInfo("cs");
+            System.Globalization.CultureInfo.CurrentCulture = cs;
+            System.Globalization.CultureInfo.CurrentUICulture = cs;
+            czech = WebUtility.HtmlDecode(await RenderAsync<RunDetailPage>(
+                new RecordingNavigationManager(),
+                new Dictionary<string, object?> { ["Id"] = runId }));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previousCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = previousUiCulture;
+        }
+
+        Assert.Contains("Zastaveno rozpočtem", czech);
+        Assert.Contains("narazil na limit rozpočtu úkolu, projektu nebo dne", czech);
+        Assert.DoesNotContain("This run reached a task, project or daily budget limit", czech);
     }
 
     [Fact]

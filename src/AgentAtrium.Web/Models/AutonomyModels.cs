@@ -1,4 +1,4 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Supervisor;
 
 namespace AgentAtrium.Web.Models;
@@ -17,8 +17,11 @@ public enum AutonomyBannerState
 /// <summary>Wording shared by the dialog and the service so the UI and server refuse identically.</summary>
 public static class AutonomyMessages
 {
-    public const string ActiveSession =
-        "A session is already active for this project. Stop it from the banner before starting another one.";
+    /// <summary>
+    /// The refusal shown when a project already runs a session. It is a display string, so it
+    /// follows the selected language; callers that need a stable code use the field name.
+    /// </summary>
+    public static string ActiveSession => AgentAtrium.Web.Localization.UiText.Messages.AutonomyAlreadyActive;
 }
 
 /// <summary>One field-level error rendered in the dialog's accessible error summary.</summary>

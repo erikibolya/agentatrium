@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="cs"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0b1120">
+    <base href="/">
+    
+    <script>try { if (localStorage.getItem("atrium-theme") === "light") document.documentElement.classList.add("light"); } catch (e) { }</script>
+    <link rel="stylesheet" href="app.lf6ntjbxtb.css" />
+    <link rel="stylesheet" href="AgentAtrium.Web.ffs1epntsk.styles.css" />
+    <script type="importmap">{
+  "imports": {
+    "./Components/Layout/ReconnectModal.razor.js": "./Components/Layout/ReconnectModal.cyz5k529gx.razor.js",
+    "./_framework/blazor.server.js": "./_framework/blazor.server.7d17r9czpp.js",
+    "./_framework/blazor.web.js": "./_framework/blazor.web.xmryko9e6j.js",
+    "./js/intake-paste.js": "./js/intake-paste.hmcrne1ev2.js",
+    "./js/office-pixel.js": "./js/office-pixel.rsvuxbyhkb.js",
+    "./js/project-lifecycle.js": "./js/project-lifecycle.ue0futs8f5.js",
+    "./js/task-search.js": "./js/task-search.vf6tokl3tv.js",
+    "./js/theme.js": "./js/theme.eyplzd5icf.js"
+  }
+}</script>
+    <!--Blazor:{"type":"server","prerenderId":"a2438549d206406386279ba7354c70fa","key":{"locationHash":"77D12F14A8105320B1AAED6AE7E689DA0EC4483270A645E84079EAA0FFDF550D:18","formattedComponentKey":""},"sequence":0,"descriptor":"CfDJ8REDACTED"}--><title>AgentAtrium &#x2014; Projekty</title><!--Blazor:{"prerenderId":"a2438549d206406386279ba7354c70fa"}--></head>
+
+<body><!--Blazor:{"type":"server","prerenderId":"9c6771b9427c4cf1b46862630993e429","key":{"locationHash":"AE318B0ABC8D5A38DBB07D8A0CEFCCB449D7B532A46AADBABEA5CBAB33E30692:21","formattedComponentKey":""},"sequence":1,"descriptor":"CfDJ8REDACTED"}--><div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased">
+
+<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased" data-testid="projects-page"><div><header class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 backdrop-blur lg:px-6"><a href="/" class="flex items-center gap-3"><div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
+            <div><p class="font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
+                <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Projekty</p></div></a>
+        <div class="order-3 w-full md:order-none md:w-auto"><nav data-testid="app-nav" aria-label="Hlavn&#xED;" class="flex w-full items-center gap-1 rounded-xl border border-[#334155] bg-[#0f172a] p-1 md:w-auto"><a href="/" data-testid="nav-board" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">N&#xE1;st&#x11B;nka</a>
+
+    <a href="/office" data-testid="nav-office" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">Kancel&#xE1;&#x159;</a>
+
+    <a href="/runs" data-testid="nav-runs" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">B&#x11B;hy</a>
+
+    <a href="/projects" data-testid="nav-projects" aria-current="page" class="inline-flex items-center justify-center rounded-lg bg-[#38bdf8]/15 px-3 py-2 text-xs font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition md:px-3.5">Projekty</a>
+
+    <a href="/settings" data-testid="nav-settings" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">Nastaven&#xED;</a>
+
+    <a href="/workers" data-testid="nav-workers" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">Worke&#x159;i</a>
+
+    <button type="button" data-testid="theme-toggle" aria-label="P&#x159;epnout sv&#x11B;tl&#xFD; re&#x17E;im" title="P&#x159;epnout sv&#x11B;tl&#xFD; re&#x17E;im" class="inline-flex items-center justify-center rounded-lg border border-[#334155] px-2.5 py-2 text-[11px] font-medium text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white" onclick="atriumToggleTheme()">
+    ◐ Motiv</button>
+
+    <span data-testid="language-switcher" role="group" aria-label="Jazyk" class="ml-1 inline-flex items-center gap-0.5 rounded-lg border border-[#334155] p-0.5"><a href="/projects?lang=en" data-testid="language-en" lang="en" aria-label="English" __internal_preventDefault_onclick class="inline-flex items-center justify-center rounded-md px-2 py-1.5 text-[11px] font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white">EN</a>
+        <a href="/projects?lang=cs" data-testid="language-cs" lang="cs" aria-label="&#x10C;e&#x161;tina" aria-current="true" __internal_preventDefault_onclick class="inline-flex items-center justify-center rounded-md bg-[#38bdf8]/15 px-2 py-1.5 text-[11px] font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition">CS</a></span></nav></div>
+        <div class="flex items-center gap-2">
+            <a href="/" class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Zp&#x11B;t na n&#xE1;st&#x11B;nku</a></div></header>
+
+    <main class="mx-auto max-w-5xl p-4 lg:p-6"><section class="rounded-2xl border border-[#334155] bg-[#111827]/80 p-5 lg:p-6"><p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">Pracovn&#xED; prostor</p>
+            <h1 class="mt-2 text-[26px] font-semibold text-white">Projekty</h1>
+            <p class="mt-2 max-w-2xl text-[13px] leading-6 text-[#94a3b8]">Ka&#x17E;d&#xFD; projekt vlastn&#xED; repozit&#xE1;&#x159;, p&#x159;i&#x159;azen&#xED; workera, soupisku agent&#x16F; a vlastn&#xED; z&#xE1;sady revize. Otev&#x159;ete projekt na n&#xE1;st&#x11B;nce nebo vytvo&#x159;te nov&#xFD; n&#xED;&#x17E;e.</p>
+            <nav class="mt-4 flex flex-wrap items-center gap-2" aria-label="Filtr &#x17E;ivotn&#xED;ho cyklu projektu"><a href="/projects" data-testid="projects-filter-active" aria-current="page" class="rounded-xl border border-[#38bdf8]/50 bg-[#38bdf8]/10 px-3 py-1.5 text-[11px] font-semibold text-[#7dd3fc]">Aktivn&#xED;</a>
+                <a href="/projects?filter=archived" data-testid="projects-filter-archived" class="rounded-xl border border-[#334155] px-3 py-1.5 text-[11px] text-[#94a3b8] transition hover:border-[#475569] hover:text-white">Archivovan&#xE9;</a></nav></section><div class="mt-4 grid gap-3 md:grid-cols-2" data-testid="projects-list"><article data-testid="project-card" data-project-id="88d053b9-4199-4f18-a4d7-8248dc9c8b78" data-state="active" class="flex flex-col rounded-2xl border border-[#334155] bg-[#172033] p-4"><div class="flex items-start justify-between gap-3"><div class="min-w-0"><div class="flex flex-wrap items-center gap-2"><h2 class="truncate text-[16px] font-semibold text-white">AgentAtrium</h2><span data-testid="project-card-active-badge" class="rounded-full border border-[#34d399]/30 bg-[#34d399]/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-[#a7f3d0]">Aktivn&#xED;</span></div>
+                            <p class="mt-1 font-mono text-[11px] text-[#64748b]">88d053b9-4199-4f18-a4d7-8248dc9c8b78</p></div>
+                        <div class="relative shrink-0"><button type="button" id="project-card-menu-88d053b9-4199-4f18-a4d7-8248dc9c8b78" data-testid="project-card-menu" aria-label="Akce projektu AgentAtrium" aria-haspopup="menu" aria-expanded="false" class="cursor-pointer rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] font-semibold text-[#cbd5e1] transition hover:border-[#38bdf8]/50 hover:text-white">Akce projektu</button></div></div>
+
+                    <dl class="mt-4 grid grid-cols-2 gap-2 text-[11px] text-[#94a3b8]"><div><dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">V&#x11B;tev</dt>
+                            <dd class="truncate text-[#cbd5e1]">dev</dd></div>
+                        <div><dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Rozpo&#x10D;et</dt>
+                            <dd class="text-[#cbd5e1]">25,00 USD</dd></div>
+                        <div class="col-span-2"><dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Repozit&#xE1;&#x159;</dt>
+                            <dd class="truncate font-mono text-[10px] text-[#cbd5e1]">D:\dev\agentatrium</dd></div>
+                        <div><dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">&#xDA;koly</dt>
+                            <dd class="text-[#cbd5e1]">11</dd></div>
+                        <div><dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">B&#x11B;hy</dt>
+                            <dd class="text-[#cbd5e1]">13</dd></div></dl>
+
+                    <div class="mt-4 flex items-center gap-2"><a href="/?project=88d053b9-4199-4f18-a4d7-8248dc9c8b78" class="rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70">Otev&#x159;&#xED;t</a>
+                            <a href="/settings/88d053b9-4199-4f18-a4d7-8248dc9c8b78" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Nastaven&#xED;</a>
+                            <a href="/office?project=88d053b9-4199-4f18-a4d7-8248dc9c8b78" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Kancel&#xE1;&#x159;</a><a data-testid="project-card-runs" href="/runs?project=88d053b9-4199-4f18-a4d7-8248dc9c8b78" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">B&#x11B;hy</a></div></article></div>
+
+        <details data-testid="new-project-panel" class="mt-4 rounded-2xl border border-[#334155] bg-[#111827]/80 p-4 lg:p-5"><summary class="cursor-pointer list-none rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70">Nov&#xFD; projekt</summary>
+
+            <form class="mt-4 grid gap-3 md:grid-cols-2" __internal_preventDefault_onsubmit action="/projects"><label><span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">N&#xE1;zev projektu</span>
+                    <input data-testid="new-project-name" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" value="" /></label>
+                <label><span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Cesta k repozit&#xE1;&#x159;i (lok&#xE1;ln&#xED; pro workera)</span>
+                    <input data-testid="new-project-repo" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60 font-mono" placeholder="D:\dev\MyProject" value="" /></label>
+                <label><span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">V&#xFD;choz&#xED; v&#x11B;tev</span>
+                    <input data-testid="new-project-branch" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" value="dev" /></label>
+                <label><span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">V&#xFD;choz&#xED; worker</span>
+                    <select data-testid="new-project-worker" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" value=""><option value>M&#xED;stn&#xED; OpenCode (server)</option></select></label>
+                <label><span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">P&#x159;&#xED;kaz nastaven&#xED; (voliteln&#xE9;)</span>
+                    <input class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60 font-mono" /></label>
+                <label><span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Ov&#x11B;&#x159;ovac&#xED; p&#x159;&#xED;kaz (voliteln&#xE9;)</span>
+                    <input data-testid="new-project-verify" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60 font-mono" placeholder="dotnet build MyProject.slnx" /></label>
+                <label><span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Re&#x17E;im revize</span>
+                    <select data-testid="new-project-review-mode" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" value="Human"><option value="Human" selected>Lidsk&#xE9; schv&#xE1;len&#xED;</option><option value="Autonomous">Pln&#xE1; autonomie</option></select></label>
+                <label><span class="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">Rozpo&#x10D;et projektu (USD)</span>
+                    <input type="number" min="0" step="0.01" class="w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-[#e2e8f0] outline-none focus:border-[#38bdf8]/60" value="25" /></label>
+                <p class="text-[11px] leading-5 text-[#94a3b8] md:col-span-2">Nov&#xFD; projekt dostane v&#xFD;choz&#xED; soupisku z glob&#xE1;ln&#xED; knihovny rol&#xED; (Aria, Milo, Nova, Iris, Lina). Smy&#x10D;ka startuje zastaven&#xE1;; spus&#x165;te ji na n&#xE1;st&#x11B;nce, a&#x17E; bude prvn&#xED; &#xFA;kol p&#x159;ipraven.</p>
+                <div class="md:col-span-2"><button type="submit" data-testid="new-project-submit" class="rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:border-[#38bdf8]/70 disabled:cursor-not-allowed disabled:opacity-40">Vytvo&#x159;it projekt</button></div></form></details></main></div>
+
+    </div></div>
+
+<div id="blazor-error-ui" data-nosnippet class="fixed bottom-4 left-4 right-4 z-50 hidden rounded-2xl border border-red-400/30 bg-red-950/90 p-4 text-[14px] text-red-100 shadow-2xl">N&#x11B;co se pokazilo. <a href="." class="underline">Znovu na&#x10D;&#xED;st</a>
+    <button type="button" class="float-right text-red-200" onclick="this.parentElement.style.display='none'">×</button></div>
+        <!--Blazor:{"prerenderId":"9c6771b9427c4cf1b46862630993e429"}-->
+    <script type="module" src="Components/Layout/ReconnectModal.cyz5k529gx.razor.js" b-ve9oq57q4g></script>
+
+<dialog id="components-reconnect-modal" data-nosnippet b-ve9oq57q4g><div class="components-reconnect-container" b-ve9oq57q4g><div class="components-rejoining-animation" aria-hidden="true" b-ve9oq57q4g><div b-ve9oq57q4g></div>
+            <div b-ve9oq57q4g></div></div>
+        <p class="components-reconnect-first-attempt-visible" b-ve9oq57q4g>Znovu se p&#x159;ipojuji k serveru&#x2026;</p>
+        <p class="components-reconnect-repeated-attempt-visible" b-ve9oq57q4g>Op&#x11B;tovn&#xE9; p&#x159;ipojen&#xED; selhalo&#x2026; dal&#x161;&#xED; pokus za <span id="components-seconds-to-next-attempt" b-ve9oq57q4g></span> s.</p>
+        <p class="components-reconnect-failed-visible" b-ve9oq57q4g>Op&#x11B;tovn&#xE9; p&#x159;ipojen&#xED; selhalo. Zkuste to znovu nebo na&#x10D;t&#x11B;te str&#xE1;nku.</p>
+        <button id="components-reconnect-button" class="components-reconnect-failed-visible" b-ve9oq57q4g>Zkusit znovu</button>
+        <p class="components-pause-visible" b-ve9oq57q4g>Relaci pozastavil server.</p>
+        <p class="components-resume-failed-visible" b-ve9oq57q4g>Obnoven&#xED; relace selhalo. Zkuste to znovu nebo na&#x10D;t&#x11B;te str&#xE1;nku.</p>
+        <button id="components-resume-button" class="components-pause-visible components-resume-failed-visible" b-ve9oq57q4g>Pokra&#x10D;ovat</button></div></dialog>
+    <script src="_framework/blazor.web.xmryko9e6j.js"></script>
+    <script src="js/theme.eyplzd5icf.js"></script></body></html><!--Blazor-Server-Component-State:CfDJ8REDACTED>
