@@ -23,7 +23,10 @@ public sealed record ProjectOption(
     string? WorktreeRoot = null,
     decimal BudgetUsd = 0m,
     DateTimeOffset? ArchivedAt = null,
-    ProjectArtifactCounts? Counts = null)
+    ProjectArtifactCounts? Counts = null,
+    string ReviewMode = "Human",
+    decimal? DailyBudgetUsd = null,
+    DateTimeOffset CreatedAt = default)
 {
     public bool IsArchived => ArchivedAt is not null;
 }
@@ -47,6 +50,21 @@ public interface IProjectDirectory
         Task.FromResult<IReadOnlyList<ProjectOption>>([]);
 
     /// <summary>
+    /// Active projects, or every project, as one cheap list for the read-only external surface.
+    /// The default keeps simple test doubles working without a database.
+    /// </summary>
+    Task<IReadOnlyList<ProjectOption>> ListAllAsync(
+        bool includeArchived,
+        CancellationToken cancellationToken = default) =>
+        ListAsync(cancellationToken);
+
+    /// <summary>One project without the lifecycle inventory or any filesystem read.</summary>
+    Task<ProjectOption?> GetBasicAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<ProjectOption?>(null);
+
+    /// <summary>
     /// Every project with its recorded inventory, used only by the cards that open a lifecycle
     /// dialog. The global switcher must keep calling <see cref="ListAsync"/>.
     /// </summary>
@@ -66,6 +84,40 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
 
     public Task<IReadOnlyList<ProjectOption>> ListArchivedAsync(CancellationToken cancellationToken = default) =>
         ListCoreAsync(project => project.ArchivedAt != null, includeCounts: false, cancellationToken);
+
+    public Task<IReadOnlyList<ProjectOption>> ListAllAsync(
+        bool includeArchived,
+        CancellationToken cancellationToken = default) =>
+        ListCoreAsync(
+            includeArchived ? null : project => project.ArchivedAt == null,
+            includeCounts: false,
+            cancellationToken);
+
+    public async Task<ProjectOption?> GetBasicAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var project = await db.Projects
+            .AsNoTracking()
+            .Where(candidate => candidate.Id == projectId)
+            .Select(candidate => new ProjectOption(
+                candidate.Id,
+                candidate.Name,
+                candidate.RepoPath,
+                candidate.DefaultBranch,
+                candidate.WorktreeRoot,
+                candidate.BudgetUsd,
+                candidate.ArchivedAt,
+                null,
+                candidate.ReviewMode.ToString(),
+                candidate.DailyBudgetUsd,
+                candidate.CreatedAt))
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return project;
+    }
 
     /// <summary>
     /// The cards read their counts from this explicit inventory query. It is not used by the
@@ -203,7 +255,10 @@ public sealed class ProjectDirectory(IDbContextFactory<AtriumDbContext> factory)
             project.WorktreeRoot,
             project.BudgetUsd,
             project.ArchivedAt,
-            counts);
+            counts,
+            project.ReviewMode.ToString(),
+            project.DailyBudgetUsd,
+            project.CreatedAt);
 
     private static string ChildRoot(string repoPath, string child) =>
         string.IsNullOrWhiteSpace(repoPath)

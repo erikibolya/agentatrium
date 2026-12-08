@@ -64,7 +64,7 @@ run concurrently with other pipelines.
 
 | Actor | Owns | Does not own |
 |---|---|---|
-| `SupervisorWorker` | poll/recovery timers, bounded pool, `SupervisorState`, refilling a freed slot after `RanTask` | task/run transitions, merge decisions |
+| `SupervisorWorker` | poll/recovery timers, bounded pool, `SupervisorState`, fair-share allocation of every freed builder slot | task/run transitions, merge decisions |
 | `SupervisorLoop` | stop-gate evaluation, one claim, pipeline invocation, `TryStopAsync` | the executor's run writes, reviewer verdict, merge |
 | `SupervisorRunCoordinator` | claim gate, in-flight set, roster-derived pool width, reserved reviewer lane | execution or review |
 | `ITaskQueue` / `DapperTaskQueue` | durable claim, lease, requeue, block, dependency/scope predicate, expired-lease recovery | prompt, worktree, reviewer |
@@ -90,6 +90,54 @@ The pool width is the persisted roster, not a setting:
   running project has a due review and no reviewer pipeline is already running. The reviewer
   pipeline is not a builder slot: the worker counts builder pipelines separately, so a finished
   builder is refilled even while a review session is in flight.
+- **Cross-project fairness.** Each builder pipeline is bound to one project. The worker allocates
+  the free slots with `SupervisorFairShare` before starting a pipeline. The policy first reserves
+  the builder slots still held by projects that are no longer eligible (a paused/stopped project
+  or one excluded for this pass whose run is still draining); the remaining budget is split so
+  every eligible running project receives `budget / projectCount` slots and the first
+  `budget % projectCount` projects in **rotation order** receive one extra. The rotation offset
+  starts at the oldest project and is then moved just past the project that received the last slot
+  in the plan that was just filled, so the next freed slot goes to the next project in line instead
+  of staying with the project that just finished. That step matters when there are more ready
+  projects than slots: a rotation window can contain two projects while only one slot is free, so a
+  cursor pinned to the window head would serve the same two projects forever while the window tail
+  stayed at zero. Stepping past the served project walks the waiting projects one completion at a
+  time, so with four ready projects and two slots each project receives its turn rather than two
+  projects renewing both slots. An equal deficit between two projects is broken by that same
+  rotation position, not by
+  the oldest-first caller order. The same order and offset always produce the same shares, so the
+  policy is deterministic rather than random. A scheduling decision therefore never hands every
+  free slot to one project
+  while another eligible project waits, even when a paused project's long run occupies part of the
+  pool. With more projects than slots the first projects in rotation order receive the slots, and a
+  project with zero slots is reported as waiting; a lone project receives the whole capacity. A
+  project that already holds
+  more runs than its current share (it was alone and filled the pool before another project became
+  ready) is **over share**: it finishes those runs but starts nothing new, and the next freed slot
+  goes to the waiting project, so the monopoly drains instead of renewing itself. A project that
+  returns `NoWork` or `Idle` (paused/stopped) is excluded for the rest of the pass and its share is
+  released to the remaining projects; a `RanTask` completion clears the exclusions because it may
+  release a dependency or the next same-scope task. When the draining project's run ends, its
+  reserved slot joins the next allocation. The policy is a pure function of the ordered project
+  ids, the in-flight counts, the capacity and the rotation offset, so it is deterministic and
+  covered by `SupervisorFairShareTests`.
+- A capacity change (a hire raises the roster total) is re-read while the pool is busy on
+  `SupervisorWorker.CapacityRefreshInterval` (1 s). The next scheduling decision allocates the new
+  slot to the waiting project; runs already in flight are not cancelled or restarted. Pausing or
+  stopping a project likewise removes it from the next allocation without touching its in-flight
+  run. A deployment drain follows the same rule: the pool pass returns before reconciliation or
+  keep-alive writes and reports `draining`; in-flight runs are left to finish, not killed.
+- The status surfaces the share plan: `SupervisorSnapshot.ProjectLoads` (and the loop API's
+  `Worker.ProjectShares`) lists each eligible project's slots, active pipelines and waiting flag,
+  plus a row for an ineligible project whose run still holds a slot (`Eligible: false`,
+  `Slots: 0`, the held `Active` count). `SupervisorSnapshot.WaitingProjects` names the projects
+  that want a pipeline they do not hold, including a ready project that received zero slots
+  because there are more ready projects than free slots. The loop panel renders the same plan under
+  **Pool shares**, with the project names resolved in one query by `LoopControlService`, so a human
+  can see which project holds a slot, which one is `waiting · no slot`, which one is still finishing
+  runs `over share` from a wider moment (and therefore starts nothing new) and which one is
+  `draining` after a pause/stop. The plan is the last scheduling decision, not a durable
+  reservation.
 - The queue enforces the stricter per-role and per-agent limit atomically. A role with N agents can
   run N tasks of that role concurrently, each claimed task reserves one idle agent
   (`TaskItems.ClaimedAgentId`), and an agent never holds two active runs (queue predicate plus
@@ -98,13 +146,15 @@ The pool width is the persisted roster, not a setting:
   then reserves the reviewer slot when a review is due; only when no review was found does it
   consult the work source. A full builder pool never prevents a due review from starting, and a
   busy reviewer never prevents a builder claim.
-- A freed builder slot is refilled only after a pipeline that returned `RanTask`. `NoWork`, `Idle`
-  and `Stopped` results wait for the next poll, signal or in-flight completion, so an empty queue
-  cannot spin the worker. `SupervisorWorker.MaxTicksPerWake` (32) is a floor; the wake budget is
-  `max(32, capacity + 1)` so a larger roster is not silently capped.
-- A `QueueEmpty` stop ends the pass without cancelling pipelines already in flight. A human
-  Pause/Stop stops new claim attempts (a freed slot may still run a tick that observes the stop
-  and returns `Idle`); it does not abort the pipelines already running (see §4.3).
+- A freed builder slot is re-allocated after a completion. `NoWork`, `Idle` and `Stopped` results
+  exclude that project for the rest of the pass and release its share; the next eligible project
+  receives the slot. The started-pipeline budget still waits for the next poll once it is
+  exhausted, so an empty queue cannot spin the worker. `SupervisorWorker.MaxTicksPerWake` (32) is a
+  floor; the wake budget is `max(32, capacity + 1)` so a larger roster is not silently capped.
+- A `QueueEmpty` stop only stops the project that wrote it; the pass keeps the other projects
+  running. A human Pause/Stop stops new claim attempts for that project (a freed slot may still run
+  a tick that observes the stop and returns `Idle`) and releases its share; it does not abort the
+  pipelines already running (see §4.3).
 - `SupervisorState` projects `IsAlive`, `WorkerId`, `Status`, `LastTick`, `ActiveTaskIds`,
   `ActiveTaskId`, `ActiveCount`, `Capacity`, `LastRecoveryAt`, `LastRecoveredCount` and
   `LastRecoveryError`; the board/office read it through `SupervisorEvents.Changed`. The reviewer
@@ -112,7 +162,8 @@ The pool width is the persisted roster, not a setting:
   `ActiveCount`.
 
 Source: `src/AgentAtrium.Supervisor/SupervisorWorker.cs`, `SupervisorRunCoordinator.cs`,
-`SupervisorCapacity.cs`, `src/AgentAtrium.Infrastructure/Data/Queue/DapperTaskQueue.cs`,
+`SupervisorFairShare.cs`, `SupervisorCapacity.cs`,
+`src/AgentAtrium.Infrastructure/Data/Queue/DapperTaskQueue.cs`,
 `src/AgentAtrium.Supervisor/DependencyInjection.cs`.
 
 ## 2. State machines
@@ -1015,6 +1066,7 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
 | `src/AgentAtrium.Infrastructure/Data/ProjectLoopStore.cs` | human loop transitions and `TryStopAsync` |
 | `src/AgentAtrium.Infrastructure/Git/GitWorktreeService.cs` | worktree, commit, merge, integration, prune |
 | `src/AgentAtrium.Web/Api/LoopApi.cs`, `ReviewApi.cs`, `ReviewEvidenceApi.cs` | cookie-protected control surface (`docs/AUTH.md`) |
+| `src/AgentAtrium.Web/Services/LoopControlService.cs`, `Components/Dashboard/LoopPanel.razor` | loop status view, resolved project names for the pool-share plan and the rendered **Pool shares** section |
 
 Relevant tests: `tests/AgentAtrium.Tests/Supervisor/SupervisorLoopTests.cs` (gates, queue-empty,
 budgets, repeated failure), `SupervisorPipelineTests.cs`, `SupervisorPoolTests.cs`,

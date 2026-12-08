@@ -6,6 +6,7 @@
 @inject ProjectSettingsService Settings
 @inject IProjectDirectory Directory
 @inject NavigationManager Navigation
+@inject IMetricsService Metrics
 @inject ILogger<ProjectSettings> Logger
 
 <PageTitle>AgentAtrium — Settings</PageTitle>
@@ -235,7 +236,7 @@
                     }
                 </div>
 
-                <details data-testid="settings-add-agent-panel" class="group mt-3 rounded-2xl border border-dashed border-[#334155] bg-white/[0.02]">
+                <details data-testid="settings-add-agent-panel" open="@_hirePanelOpen" class="group mt-3 rounded-2xl border border-dashed border-[#334155] bg-white/[0.02]">
                     <summary class="flex cursor-pointer list-none items-center justify-between p-3 [&::-webkit-details-marker]:hidden">
                         <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Add an agent</span>
                         <span class="rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2 py-1 text-[11px] font-semibold text-[#7dd3fc]">+ Add agent</span>
@@ -340,6 +341,77 @@
                     }
                 </div>
             </section>
+
+            <section id="metrics-thresholds" class="mt-4 rounded-3xl border border-white/10 bg-[#0b0f17]/70 p-5 lg:p-6">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-cyan-300/80">Metrics &amp; hiring</p>
+                        <h2 class="mt-1 text-xl font-semibold text-white">Evidence thresholds</h2>
+                        <p class="mt-1 max-w-2xl text-[11px] leading-5 text-slate-500">
+                            The metrics page recommends a hire only when a role clears the sample, the sustained window and
+                            the utilization or at-capacity-wait threshold. Retry backoff is never counted as capacity evidence.
+                            A missing evidence case says <span class="font-mono">No hire needed</span>
+                            or <span class="font-mono">Not enough data</span>; these values never create work.
+                        </p>
+                    </div>
+                    <a href="/metrics" class="rounded-xl border border-white/10 px-3 py-2 text-[10px] text-slate-400 transition hover:border-cyan-300/40 hover:text-white">Open metrics</a>
+                </div>
+
+                @if (_metricsMessage is not null)
+                {
+                    <p data-testid="settings-metrics-message" role="status" class="mt-3 rounded-xl border border-lime-300/20 bg-lime-300/[0.06] px-3 py-2 text-[11px] text-lime-100">@_metricsMessage</p>
+                }
+                @if (_metricsError is not null)
+                {
+                    <p data-testid="settings-metrics-error" role="alert" class="mt-3 rounded-xl border border-red-300/20 bg-red-300/[0.06] px-3 py-2 text-[11px] text-red-100">@_metricsError</p>
+                }
+
+                <form class="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3" @onsubmit="SaveMetricsAsync" @onsubmit:preventDefault>
+                    <label>
+                        <span class="@LabelClass">Minimum completed sample</span>
+                        <input data-testid="settings-metrics-sample" class="@InputClass" type="number" min="1" max="1000" @bind="_metrics.MinCompletedTasks" />
+                        <span class="mt-1 block text-[10px] text-slate-500">A role with fewer completed tasks is “Not enough data”.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Lookback days</span>
+                        <input data-testid="settings-metrics-lookback" class="@InputClass" type="number" min="1" max="365" @bind="_metrics.LookbackDays" />
+                        <span class="mt-1 block text-[10px] text-slate-500">How far back demand and cost are measured.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Sustained window (days)</span>
+                        <input data-testid="settings-metrics-sustained" class="@InputClass" type="number" min="1" max="90" @bind="_metrics.SustainedWindowDays" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Overloaded days required inside the lookback.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Utilization threshold (%)</span>
+                        <input data-testid="settings-metrics-utilization" class="@InputClass" type="number" min="1" max="100" @bind="_metrics.UtilizationThresholdPercent" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Busy run time divided by agent capacity over the elapsed window.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">At-capacity wait threshold (min)</span>
+                        <input data-testid="settings-metrics-wait" class="@InputClass" type="number" min="0" max="1440" @bind="_metrics.QueueWaitThresholdMinutes" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Average wait while every agent was busy; retry backoff is excluded.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Extra agents to propose</span>
+                        <input data-testid="settings-metrics-extra" class="@InputClass" type="number" min="1" max="5" @bind="_metrics.ExtraAgents" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Used by the projected throughput and cost.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Fixed agent cost / period (USD)</span>
+                        <input data-testid="settings-metrics-agent-cost" class="@InputClass" type="number" min="0" step="0.01" @bind="_metrics.AgentCostPerPeriodUsd" />
+                        <span class="mt-1 block text-[10px] text-slate-500">0 means no fixed spend to recover; break-even is then “not modelled”.</span>
+                    </label>
+                    <label>
+                        <span class="@LabelClass">Value per completed task (USD)</span>
+                        <input data-testid="settings-metrics-task-value" class="@InputClass" type="number" min="0" step="0.01" @bind="_metrics.ValuePerCompletedTaskUsd" />
+                        <span class="mt-1 block text-[10px] text-slate-500">Used only for break-even, never for throughput or the hire trigger.</span>
+                    </label>
+                    <div class="flex items-end xl:col-span-3">
+                        <button type="submit" data-testid="settings-metrics-save" class="@ButtonClass" disabled="@_metricsBusy">Save thresholds</button>
+                    </div>
+                </form>
+            </section>
             </div>
 
             <section data-testid="project-danger-zone"
@@ -436,19 +508,31 @@
 
     [Parameter] public Guid? ProjectId { get; set; }
 
+    /// <summary>Set by a host/parent that wants the add-agent form to start on a role.</summary>
+    [Parameter] public Guid? HireRole { get; set; }
+
+    /// <summary>Set by the metrics recommendation link; the add-agent form starts on that role.</summary>
+    [SupplyParameterFromQuery(Name = "hireRole")] public Guid? HireRoleQuery { get; set; }
+
     /// <summary>Test/automation seam for the project form; the page binds the same object.</summary>
     public ProjectSettingsUpdate ProjectDraft => _project;
 
     /// <summary>Test/automation seam for the add-agent form; the page binds the same object.</summary>
     public AgentSettingsInput NewAgentDraft => _newAgent;
 
+    /// <summary>Test/automation seam for the metrics threshold form.</summary>
+    public MetricsSettingsUpdate MetricsDraft => _metrics;
+
     private ProjectSettingsView? _settings;
     private ProjectSettingsUpdate _project = new();
     private AgentSettingsInput _newAgent = new();
+    private MetricsSettingsUpdate _metrics = new();
     private readonly List<AgentDraft> _agents = [];
     private readonly List<RoleDraft> _roles = [];
     private string? _message;
     private string? _error;
+    private string? _metricsMessage;
+    private string? _metricsError;
     private bool _busy;
     private ProjectOption? _dialogProject;
     private ProjectLifecycleDialogAction _dialogAction;
@@ -465,6 +549,10 @@
 
     /// <summary>The rendered settings view, exposed for interaction tests.</summary>
     public ProjectSettingsView? CurrentSettings => _settings;
+    private bool _metricsBusy;
+
+    /// <summary>Opened automatically when a metrics recommendation links here with a role.</summary>
+    private bool _hirePanelOpen;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -484,6 +572,9 @@
             }
 
             Apply(settings);
+
+            var metrics = await Metrics.GetSettingsAsync();
+            _metrics = metrics.ToUpdate();
         }
         catch (Exception ex)
         {
@@ -538,9 +629,15 @@
         }
 
         var nextDesk = settings.Agents.Count == 0 ? 0 : settings.Agents.Max(agent => agent.DeskIndex) + 1;
+        var requestedRole = HireRole ?? HireRoleQuery;
+        var preselectedRole = requestedRole is { } hireRole && settings.Roles.Any(role => role.Id == hireRole)
+            ? hireRole
+            : settings.Roles.FirstOrDefault()?.Id ?? Guid.Empty;
+        _hirePanelOpen = requestedRole is { } requested &&
+                         settings.Roles.Any(role => role.Id == requested);
         _newAgent = new AgentSettingsInput
         {
-            RoleId = settings.Roles.FirstOrDefault()?.Id ?? Guid.Empty,
+            RoleId = preselectedRole,
             DeskIndex = nextDesk,
             DisplayName = string.Empty,
             Initials = string.Empty,
@@ -732,6 +829,40 @@
             () => Settings.UpdateRoleAsync(_settings.ProjectId, draft.View.Id, draft.Input),
             "Role saved.");
         _busy = false;
+    }
+
+    public async Task SaveMetricsAsync()
+    {
+        if (_metricsBusy)
+        {
+            return;
+        }
+
+        _metricsBusy = true;
+        _metricsMessage = null;
+        _metricsError = null;
+
+        try
+        {
+            var result = await Metrics.SaveSettingsAsync(_metrics);
+            if (!result.Succeeded)
+            {
+                _metricsError = result.Error ?? "The thresholds were not saved.";
+                return;
+            }
+
+            _metrics = result.Settings!.ToUpdate();
+            _metricsMessage = "Metrics thresholds saved.";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The metrics thresholds could not be saved.");
+            _metricsError = "The thresholds could not be saved. Reload and try again.";
+        }
+        finally
+        {
+            _metricsBusy = false;
+        }
     }
 
     private async Task RunAsync(Func<Task<ProjectSettingsResult>> operation, string success)

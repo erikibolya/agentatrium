@@ -1,0 +1,108 @@
+@using System.Globalization
+@using System.Net
+@using AgentAtrium.Web.Models
+
+@{
+    var max = Points.Count == 0 ? 0d : Points.Max(point => point.Value);
+    var chartMax = max <= 0 ? 1d : max;
+    const double width = 640;
+    const double height = 210;
+    const double left = 38;
+    const double right = 14;
+    const double top = 18;
+    const double bottom = 34;
+    var plotWidth = width - left - right;
+    var plotHeight = height - top - bottom;
+    var slot = Points.Count == 0 ? plotWidth : plotWidth / Points.Count;
+    var barWidth = Math.Max(2, slot * 0.62);
+    var labelEvery = Points.Count <= 8 ? 1 : (int)Math.Ceiling(Points.Count / 6d);
+    var figureId = $"chart-{TestId}";
+}
+
+<figure data-testid="@TestId" class="rounded-2xl border border-[#334155] bg-[#172033] p-4" aria-labelledby="@($"{figureId}-title")">
+    <figcaption id="@($"{figureId}-title")" class="flex flex-wrap items-baseline justify-between gap-2">
+        <span class="text-[14px] font-semibold text-white">@Title</span>
+        @if (!string.IsNullOrWhiteSpace(Description))
+        {
+            <span class="font-mono text-[10px] uppercase tracking-[0.12em] text-[#64748b]">@Description</span>
+        }
+    </figcaption>
+
+    @if (Points.Count == 0)
+    {
+        <p data-testid="@($"{TestId}-empty")" class="mt-4 rounded-xl border border-dashed border-[#334155] px-3 py-6 text-center text-[12px] text-[#94a3b8]">@EmptyText</p>
+    }
+    else
+    {
+        @if (max <= 0)
+        {
+            <p data-testid="@($"{TestId}-zero")" class="mt-2 text-[11px] text-[#94a3b8]">All values are zero for this range.</p>
+        }
+
+        <svg role="img"
+             aria-label="@($"{Title} chart: {Description}")"
+             viewBox="@($"0 0 {width.ToString(CultureInfo.InvariantCulture)} {height.ToString(CultureInfo.InvariantCulture)}")"
+             class="mt-3 h-auto w-full">
+            <title>@Title</title>
+            @for (var step = 0; step <= 4; step++)
+            {
+                var y = top + plotHeight - (plotHeight * step / 4d);
+                <line x1="@Fmt(left)" y1="@Fmt(y)" x2="@Fmt(width - right)" y2="@Fmt(y)" stroke="#243044" stroke-width="1" />
+                @AxisText(left - 6, y + 3, "end", chartMax * step / 4d)
+            }
+
+            @for (var index = 0; index < Points.Count; index++)
+            {
+                var point = Points[index];
+                var x = left + slot * index + (slot - barWidth) / 2;
+                var barHeight = point.Value <= 0 ? 0 : Math.Max(1, point.Value / chartMax * plotHeight);
+                var y = top + plotHeight - barHeight;
+                <rect data-testid="@($"{TestId}-bar-{index}")"
+                      x="@Fmt(x)"
+                      y="@Fmt(y)"
+                      width="@Fmt(barWidth)"
+                      height="@Fmt(barHeight)"
+                      rx="2"
+                      fill="@Accent"
+                      opacity="0.85">
+                    <title>@($"{point.Label}: {point.Display ?? point.Value.ToString("0.##", CultureInfo.InvariantCulture)}")</title>
+                </rect>
+
+                @if (index % labelEvery == 0)
+                {
+                    @BucketText(x + barWidth / 2, height - 12, point.Label)
+                }
+            }
+        </svg>
+
+        <table class="sr-only">
+            <caption>@Title</caption>
+            <thead>
+                <tr><th scope="col">Bucket</th><th scope="col">Value</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var point in Points)
+                {
+                    <tr><th scope="row">@point.Label</th><td>@(point.Display ?? point.Value.ToString("0.##", CultureInfo.InvariantCulture))</td></tr>
+                }
+            </tbody>
+        </table>
+    }
+</figure>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+    [Parameter] public string Description { get; set; } = string.Empty;
+    [Parameter] public IReadOnlyList<MetricChartPoint> Points { get; set; } = [];
+    [Parameter] public string Accent { get; set; } = "#38bdf8";
+    [Parameter] public string EmptyText { get; set; } = "No data in this range.";
+    [Parameter, EditorRequired] public string TestId { get; set; } = "chart";
+
+    private static string Fmt(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private static MarkupString AxisText(double x, double y, string anchor, double value) =>
+        (MarkupString)$"<text x=\"{Fmt(x)}\" y=\"{Fmt(y)}\" text-anchor=\"{anchor}\" fill=\"#64748b\" font-size=\"9\">{Fmt(value)}</text>";
+
+    private static MarkupString BucketText(double x, double y, string label) =>
+        (MarkupString)$"<text x=\"{Fmt(x)}\" y=\"{Fmt(y)}\" text-anchor=\"middle\" fill=\"#64748b\" font-size=\"9\">{WebUtility.HtmlEncode(label)}</text>";
+}

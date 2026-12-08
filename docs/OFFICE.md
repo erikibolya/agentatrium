@@ -205,7 +205,11 @@ changes, so a failed refresh reaches the scene without a new snapshot.
   is `Review` tasks only (0 and 3), the exact empty/paused/offline/no-read copy, the no-read payload
   hides the numeral, and the click selects and opens the board without writing.
 - `OfficeRingContractTests` — every `AgentState` has its documented ring, chip label and glyph, the
-  ring legend renders in the shared left panel, and the lime selection ring stays on top.
+  ring legend dialog renders every state plus the lime selection, and the lime selection ring stays
+  on top.
+- `OfficeRingLegendDialogTests` — the shared left panel no longer carries the ring legend, the
+  office info button (`aria-label="Status ring legend"`) opens the complete dialog outside the
+  panel, and the dialog closes by button, Escape and backdrop with focus returned to the trigger.
 - `web/test/office-geometry.test.mjs` — the six slot rectangles, the plaque/character/desk hit
   order, the 12-agent approval-desk growth and disjoint hits at 1024/1440, the non-clickable
   meeting room and empty seats, the bubble suppression, the seven ring contracts including the
@@ -228,8 +232,9 @@ changes, so a failed refresh reaches the scene without a new snapshot.
   reduced-motion first frame.
 - `UiPolishContractTests` — the palette/typography doc, generated CSS tokens, canvas dimensions,
   split hit regions and the `/office` route.
-- `web/test/office-geometry.test.mjs` — real click resolution per pod row (desk, plaque and bubble),
-  no row overlap, plaque/character geometry and the 1024/1200/1280/1440 effective type scale.
+- `web/test/office-geometry.test.mjs` — the shipped 1440x810 layout, real click resolution per pod
+  (plaque, character, desk and chip), no row or hit-rect overlap, the ring/plaque bounds and the
+  1024/1200/1280/1440 effective type scale.
 
 The JS bundle is built by esbuild; the repository has no separate TypeScript type-check
 dependency. CI verifies `wwwroot/app.css` and `wwwroot/js/office-pixel.js` exist after the build.

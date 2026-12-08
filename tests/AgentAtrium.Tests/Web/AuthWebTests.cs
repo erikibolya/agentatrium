@@ -68,6 +68,38 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task McpMachineSurface_Returns401InsteadOfALoginRedirect_AndAcceptsItsOwnToken()
+    {
+        // /mcp is a machine surface, not an app route. Its bearer-token/loopback guard must run
+        // before the cookie gate: an anonymous caller gets the guard's 401 JSON, never the login
+        // page, and a valid token reaches the transport without an app cookie.
+        const string token = "atrium-test-mcp-token-0123456789";
+        using var factory = new AtriumWebFactory(
+            _fixture.ConnectionString,
+            new Dictionary<string, string?>
+            {
+                ["Atrium:Mcp:Enabled"] = "true",
+                ["Atrium:Mcp:Path"] = "/mcp",
+                ["Atrium:Mcp:Token"] = token
+            });
+        using var client = factory.CreateNoRedirectClient();
+
+        var anonymous = await client.PostAsync(
+            "/mcp",
+            new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.Null(anonymous.Headers.Location);
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/mcp")
+        {
+            Content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json")
+        };
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        var authorized = await client.SendAsync(request);
+        Assert.NotEqual(HttpStatusCode.Unauthorized, authorized.StatusCode);
+    }
+
+    [Fact]
     public async Task AnonymousRequests_ToEveryAppRouteIncludingTrailingSlash_AreRedirected()
     {
         // "/office/" is the regression this test exists for: Blazor ignores the trailing slash, so

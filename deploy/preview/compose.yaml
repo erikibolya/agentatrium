@@ -82,6 +82,10 @@ services:
       OpenCode__Username: opencode
       OpenCode__Password: ${OPENCODE_PASSWORD:?set OPENCODE_PASSWORD in deploy/preview/.env}
 
+      # Read-only MCP endpoint. Leave empty for loopback-only access inside the container; set a
+      # 24+ character token in .env (or the Komodo secret store) for LAN/VPN clients.
+      Atrium__Mcp__Token: ${ATRIUM_MCP_TOKEN:-}
+
       # Captured review screenshots live on the server, never in a worker checkout. The preview
       # keeps them in the mounted clone so they survive an app container restart.
       Evidence__RootPath: /workspace/.atrium/evidence

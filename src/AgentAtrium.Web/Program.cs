@@ -13,12 +13,14 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Api;
 using AgentAtrium.Web.Components;
 using AgentAtrium.Web.Infrastructure;
+using AgentAtrium.Web.Mcp;
 using AgentAtrium.Web.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -166,6 +168,8 @@ builder.Services.AddScoped<ProjectLifecycleService>();
 builder.Services.AddScoped<IProjectLifecycleService>(services => services.GetRequiredService<ProjectLifecycleService>());
 builder.Services.AddScoped<RunQueryService>();
 builder.Services.AddScoped<IRunQueryService>(services => services.GetRequiredService<RunQueryService>());
+builder.Services.AddScoped<MetricsService>();
+builder.Services.AddScoped<IMetricsService>(services => services.GetRequiredService<MetricsService>());
 builder.Services.AddScoped<DeskTranscriptService>();
 builder.Services.AddScoped<IDeskTranscriptService>(services => services.GetRequiredService<DeskTranscriptService>());
 builder.Services.AddScoped<LoopControlService>();
@@ -187,6 +191,10 @@ builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>(
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
 
+// Read-only MCP surface for external AI clients. It reuses the dashboard, run, task, queue and
+// metrics read services and is guarded by the bearer-token/loopback middleware below.
+builder.Services.AddAtriumMcp(builder.Configuration);
+
 // Worker-owned git/verify. Projects without an assigned worker still use the local services.
 builder.Services.AddSingleton<GitWorktreeService>();
 builder.Services.AddSingleton<WorkerGitWorktreeService>();
@@ -196,6 +204,10 @@ builder.Services.AddSingleton<WorkerCommandRunner>();
 builder.Services.AddSingleton<ICommandRunner>(services => services.GetRequiredService<WorkerCommandRunner>());
 
 var app = builder.Build();
+
+// Capture the raw peer address before forwarded headers rewrite it. The MCP loopback boundary
+// trusts only a direct local connection, never a spoofed X-Forwarded-For from the proxy network.
+app.UseAtriumClientOrigin();
 
 // Behind Traefik the TLS connection ends at the proxy and the app is reached over HTTP. Consume
 // the forwarded scheme before HSTS/https redirection so an HTTPS request is not redirected again.
@@ -225,12 +237,21 @@ app.UseWhen(
 
 app.UseAuthentication();
 
+// The MCP endpoint is a read-only external surface with its own bearer-token/loopback guard. Run
+// that guard before the cookie gate so a machine caller without the app cookie gets the guard's
+// JSON 401 instead of a login redirect. The cookie gate admits the MCP path only because this
+// guard has already authorised it; every other app route stays behind the cookie.
+var mcpOptions = app.Services.GetRequiredService<IOptions<AtriumMcpOptions>>().Value;
+var mcpPath = mcpOptions.NormalizedPath;
+app.UseAtriumMcpAuthentication();
+
 // The allowlist is deliberately small and visible: login, registration, health and static assets
-// are the only places an anonymous request may reach. Machine endpoints (workers and the deploy
-// drain) are also allowed through because each validates its own credential and returns 401.
+// are the only places an anonymous request may reach. Machine endpoints (workers, the deploy
+// drain and MCP) are also allowed through because each validates its own credential and returns 401.
 app.Use(async (context, next) =>
 {
     if (AtriumAuthPaths.AllowsAnonymous(context.Request.Path, context.Request.Method)
+        || (mcpOptions.Enabled && context.Request.Path.StartsWithSegments(mcpPath))
         || context.User.Identity?.IsAuthenticated == true)
     {
         await next();
@@ -262,6 +283,8 @@ app.UseAuthorization();
 app.UseRateLimiter();
 app.UseAntiforgery();
 
+// The MCP guard already runs before the cookie gate. Static assets and the health probe are the
+// only app endpoints that are anonymous here; the MCP path is admitted by its own guard.
 app.MapStaticAssets().AllowAnonymous();
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok", service = "agentatrium" }))
     .AllowAnonymous();
@@ -277,6 +300,9 @@ app.MapReviewEvidenceApi();
 app.MapAutonomyReportApi();
 app.MapWorkerApi();
 app.MapAutonomyApi();
+
+// Streamable HTTP MCP endpoint at the configured path (default /mcp). The catalog is read-only.
+app.MapAtriumMcp();
 
 // Each routable Razor component becomes its own endpoint, and the [Authorize] attribute from
 // _Imports.razor becomes endpoint metadata. The endpoint is deliberately NOT marked anonymous:

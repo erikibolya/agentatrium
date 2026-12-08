@@ -54,7 +54,25 @@ public sealed record LoopStatusResponse(
             status.Worker.ActiveTaskId,
             status.Worker.ActiveTasks,
             status.Worker.ActiveCount,
-            status.Worker.Capacity));
+            status.Worker.Capacity,
+            status.Shares.Count > 0
+                ? status.Shares
+                    .Select(share => new LoopProjectShareResponse(
+                        share.ProjectId,
+                        share.Slots,
+                        share.Active,
+                        share.Waiting,
+                        share.Eligible,
+                        share.ProjectName))
+                    .ToArray()
+                : status.Worker.Loads
+                    .Select(load => new LoopProjectShareResponse(
+                        load.ProjectId,
+                        load.Slots,
+                        load.Active,
+                        load.Waiting,
+                        load.Eligible))
+                    .ToArray()));
 }
 
 public sealed record LoopActiveTaskResponse(
@@ -74,7 +92,31 @@ public sealed record LoopWorkerResponse(
     Guid? ActiveTaskId,
     IReadOnlyList<Guid> ActiveTaskIds,
     int ActiveCount,
-    int Capacity);
+    int Capacity,
+    IReadOnlyList<LoopProjectShareResponse> ProjectShares);
+
+/// <summary>
+/// The builder-slot share one project holds in the current scheduling decision. An eligible project
+/// with fewer active pipelines than slots (or with zero slots because there are more ready projects
+/// than free slots) is waiting for the next free slot. An ineligible project still holding a
+/// draining run is reported with <see cref="Eligible"/> false and no slots, which explains where a
+/// reserved slot went. <see cref="ProjectName"/> is the resolved label the loop panel shows; it is
+/// null when the payload was built from a snapshot without the web-layer project lookup.
+/// </summary>
+public sealed record LoopProjectShareResponse(
+    Guid ProjectId,
+    int Slots,
+    int Active,
+    bool Waiting,
+    bool Eligible = true,
+    string? ProjectName = null)
+{
+    /// <summary>
+    /// True when the project is still finishing more runs than its current share. It cannot start
+    /// another one; the next freed slot belongs to the project waiting behind it.
+    /// </summary>
+    public bool OverShare => Eligible && Active > Slots;
+}
 
 public sealed record LoopErrorResponse(string Error, string? Message);
 
