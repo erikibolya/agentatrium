@@ -62,6 +62,11 @@ public static class DependencyInjection
         services.AddSingleton<MaintenanceDrainStore>();
         services.AddSingleton<IWorktreeService, GitWorktreeService>();
         services.AddSingleton<IRunEventSink, RunEventStore>();
+
+        // Metrics thresholds are a durable singleton row with documented defaults.
+        services.AddSingleton<MetricsSettingsStore>(provider => new MetricsSettingsStore(
+            provider.GetRequiredService<IDbContextFactory<AtriumDbContext>>(),
+            provider.GetRequiredService<TimeProvider>()));
         services.Configure<ReviewEvidenceOptions>(configuration.GetSection(ReviewEvidenceOptions.SectionName));
         services.TryAddSingleton<IWorkerEvidenceFiles, NullWorkerEvidenceFiles>();
         services.AddSingleton<IReviewEvidenceStore, ReviewEvidenceStore>();

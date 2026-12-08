@@ -285,9 +285,9 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | The `/office` route renders Home with the office view on first render and highlights Office | `HomeLiveRenderingTests.Home_OfficeInitialView_RendersTheOfficeForTheSharedOfficeRoute` | ✅ |
 | Switching Board/Office replaces the address bar without resetting the live circuit | `HomeLiveRenderingTests.Home_ViewSwitch_ReplacesTheAddressableUrlWithoutANavigation` | ✅ |
 | UI polish palette, typography and card utility tokens stay documented and generated | `UiPolishContractTests.UiPolishDoc_RecordsThePaletteTypographyAndOfficeLayout` / `GeneratedCss_ContainsTheSharedPaletteAndCardUtilities` | ✅ |
-| The shared left project panel uses the rounded-2xl card language and readable type | `UiPolishContractTests.SharedProjectPanel_UsesTheSharedCardLanguageAndReadableType` | ✅ |
-| The office body is canvas-only: no right-hand panel, no stacked sidebar row and no duplicate navigation footer | `PixelOfficeViewRenderingTests.OfficeChrome_FillsTheMainColumnWithoutARightHandPanel` / `UiPolishContractTests.PixelOfficeView_IsCanvasOnlyWithoutARightHandPanel` | ✅ |
-| The canvas keeps the 1600x900 4 px grid and drops decorative clutter | `UiPolishContractTests.PixelCanvas_KeepsThe1600x900GridAndDropsTheDecorativeClutter` | ✅ |
+| Office sidebar uses the shared rounded-2xl card language and larger type | `OfficeSidebarRenderingTests.Sidebar_UsesTheSharedCardLanguageAndLargerReadableType` / `UiPolishContractTests.OfficeSidebar_UsesTheSharedCardLanguageAndReadableType` | ✅ |
+| Office layout stacks below xl and keeps the 360/380 px sidebar at xl/2xl | `PixelOfficeViewRenderingTests.OfficeChrome_StacksBelowXlAndUsesTheWideRoundedSidebarPanel` / `UiPolishContractTests.PixelOfficeView_ShowsTheWidePanelAtXlAndStacksBelowIt` | ✅ |
+| The canvas uses the shared 1440x810 grid, imports the geometry contract and drops decorative clutter | `UiPolishContractTests.PixelCanvas_UsesTheShared1440x810GridAndDropsTheDecorativeClutter` | ✅ |
 | The v2 office manifest credits Coppercrumb, and every committed PNG matches its recorded dimensions and SHA-256 | `OfficeAssetManifestTests.Manifest_RecordsThePackCreditAndEveryCommittedAsset` / `OfficeAssetManifestTests.Docs_CreditThePackAndRecordEverySourceCategory` | ✅ |
 | The manifest keeps an exact PNG inventory with no raw pack files | `OfficeAssetManifestTests.Manifest_RecordsThePackCreditAndEveryCommittedAsset` / `web/test/office-assets.test.mjs` ("every committed office PNG…") | ✅ |
 | The six animation strips carry 4–8 fps frame metadata and dimensions | `OfficeAssetManifestTests.Manifest_RecordsSteppedAnimationFrameMetadata` | ✅ |
@@ -314,6 +314,7 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | An empty or text-only paste adds no attachments and leaves the typed message untouched | `HomeLiveRenderingTests.Home_NewTask_EmptyOrTextOnlyPasteAddsNoAttachments` | ✅ |
 | Send forwards pasted attachments to `ITaskIntakeService` with their names, content types and bytes | `HomeLiveRenderingTests.Home_NewTask_SendForwardsPastedAttachments` / `TaskIntakeServiceTests.CreateAsync_PersistsAnOrchestratorGoalAndStoresTheAttachment` | ✅ |
 | Closing the intake modal destroys the paste bridge and releases its reference | `HomeLiveRenderingTests.Home_NewTask_ClosingTheModalDestroysThePasteBridge` | ✅ |
+| A file paste anywhere in the open intake dialog (not only inside the composer) attaches with name/content type/base64, a text-only paste keeps the browser default, and `destroy()` removes the document listener | `web/test/intake-paste.test.mjs` | ✅ |
 | The board maps a goal's child count and a child's parent title from persisted rows | `DashboardServiceTests.GetSnapshot_MapsTheGoalChildCountAndTheParentTitle` | ✅ |
 | The read model maps a task's acceptance criteria onto the card so search can rank it | `DashboardServiceTests.GetSnapshot_MapsAcceptanceCriteriaOntoTheTaskCard` | ✅ |
 | Search matches title, description, acceptance criteria, role, agent and parent goal case- and diacritics-insensitively, and every term must match | `TaskSearchTests.Search_MatchesCaseAndDiacriticsInsensitivelyAcrossEverySearchableField` / `Search_RequiresEveryTermAcrossFields` | ✅ |
@@ -341,17 +342,13 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | The projects page creates a project, its default roster and opens its board | `ProjectServiceTests.CreateAsync_PersistsTheProjectAndTheMappedRoster` / `ProjectsPageTests.ProjectsPage_CreatesAProjectAndOpensItsBoard` | ✅ |
 | Settings agents and roles collapse to compact cards with an add-agent panel | `ProjectSettingsServiceTests.SettingsPage_RendersThePersistedProjectAndSavesThroughTheRealFormMethod` / `UiPolishContractTests.LightMode_HasAToggleAndAPaletteOverride` | ✅ |
 | Light mode has a persisted toggle and palette overrides | `UiPolishContractTests.LightMode_HasAToggleAndAPaletteOverride` | ✅ |
-| Six seeded desk slots match the documented 1440 x 810 four-column contract; 0/1/6/12 agents keep one slot per agent | `web/test/office-geometry.test.mjs` ("six desk slots match…", "one desk per agent…") | ✅ |
-| Desk, plaque, chip and character clicks resolve by layer, so an upper-row name never selects a lower-row character | `web/test/office-geometry.test.mjs` ("hit targets resolve plaque…", "chip and character targets…") | ✅ |
-| Selected bubbles resolve to their agent, never cover the approval desk, and are suppressed instead of hiding it | `web/test/office-geometry.test.mjs` ("selected bubbles resolve…") | ✅ |
-| Desk, bubble and approval hit areas do not overlap; the meeting room and unused seats have no target | `web/test/office-geometry.test.mjs` ("desk, bubble and approval hits…", "the meeting room and empty seats…") | ✅ |
-| The approval desk grows 32 px below a third desk row, the world height grows to 920, and every 12-agent plaque/desk cell still resolves to its agent without approval overlap | `web/test/office-geometry.test.mjs` ("the 12-agent approval desk grows…", "the 12-agent floor keeps desk and approval hits disjoint…") | ✅ |
-| The same clicks resolve correctly at 1024 and 1440 widths, including the grown 12-agent world | `web/test/office-geometry.test.mjs` ("clicks resolve correctly at 1024 and 1440 widths") | ✅ |
-| Every AgentState has a documented ring, chip label and glyph; selection stays lime and unknown states fall back to Offline | `web/test/office-geometry.test.mjs` ("every AgentState has a documented ring…", "selection keeps the lime ring…") | ✅ |
-| Error keeps its 1 px/50% outer + 2 px inner double line and 300 ms flash; Done keeps its 400 ms check; Waiting keeps its 2 s pulse; Thinking keeps its three dots | `web/test/office-geometry.test.mjs` ("the Error and Done rings keep their documented shape and one-shot motion", "the ring renderer's entry and pulse helpers follow the documented motion") | ✅ |
-| The approval counter paints no numeral before a successful read | `web/test/office-geometry.test.mjs` ("the approval counter paints no numeral before the first read") / `ApprovalDeskRenderingTests.BeforeTheFirstRead_TheApprovalDeskCarriesTheNoReadCopyAndNoCountClaim` | ✅ |
-| The retired 12 px canvas type floor is documented for the 1440 floor; the DOM roster is the readable surface at the 1024 fit | `web/test/office-geometry.test.mjs` ("the retired 12 px canvas type floor is documented…") | ✅ |
+| A plaque, character, desk or chip click resolves to its own agent on the shipped 1440x810 layout | `web/test/office-geometry.test.mjs` ("a plaque, character, desk or chip click…", "a first-row plaque click…") | ✅ |
+| Second-row characters and rings clear the first-row plaque, and row hit regions never overlap | `web/test/office-geometry.test.mjs` ("desk hit regions never overlap…", "second-row characters and rings…") | ✅ |
+| Every desk pod and ring stays inside the 1440x810 canvas | `web/test/office-geometry.test.mjs` ("every desk fits inside…", "the ring and plaque stay inside…") | ✅ |
+| Idle table-tennis players never cover a seated row-0 character | `web/test/office-geometry.test.mjs` ("a table-tennis player never stands…") | ✅ |
+| The 1024/1200/1280/1440 layouts keep canvas type at 12 px or more | `web/test/office-geometry.test.mjs` ("the 1024, 1200, 1280 and 1440 layouts…") | ✅ |
 | Translucent canvas fills use the PixiJS 8 style object and blend as pixels | `web/test/office-geometry.test.mjs` ("translucent fills are Pixi style objects…") | ✅ |
+| The desk typing pair advances live and holds the still pose under reduced motion | `web/test/office-state.test.mjs` ("the typing pair advances when live and holds the still pose…") | ✅ |
 | Board projects the newest run per task and leaves tasks without a run empty | `DashboardServiceTests.GetSnapshot_ProjectsTheNewestRunPerTaskAndLeavesTasksWithoutARunEmpty` | ✅ |
 | Board selects the newest run per task in SQL with a window function and breaks ties on id | `DashboardServiceTests.GetSnapshot_SelectsTheNewestRunPerTaskInSqlAndBreaksTiesOnId` | ✅ |
 | A database without a project reads as null instead of an invented board | `DashboardServiceTests.GetSnapshot_WithoutAProject_ReturnsNullInsteadOfAnInventedBoard` | ✅ |
@@ -417,6 +414,9 @@ The task-search shortcut, focus return and row scroll live in `wwwroot/js/task-s
 | Before the first read the approval payload carries the no-read copy, `hasRead=false` and no live badge | `ApprovalDeskRenderingTests.BeforeTheFirstRead_TheApprovalDeskCarriesTheNoReadCopyAndNoCountClaim` | ✅ |
 | The approval desk click selects only the desk and `Open board review` switches to the board without selecting a task or writing a decision | `ApprovalDeskRenderingTests.ApprovalDesk_Click_SelectsAndOpensTheBoardWithoutWriting` | ✅ |
 | Every AgentState has a matching ring colour/shape/description, chip label and distinct glyph in the office chrome | `OfficeRingContractTests.EveryAgentState_HasTheDocumentedRingAndChip` / `RingLegend_RendersEveryStateAndTheLimeSelection` | ✅ |
+| Independent verification: the six documented slots, the 0/1 and 7/8/12 growth, the approval desk outside the agent invariant, the 0/3 review count, the paused last-good count, every state's documented label/pose/ring (hard-coded from the layout doc) and the decoration-only meeting copy are read from the rendered DOM and canvas payload | `OfficeLayoutContractTests.SixSeededDesks_MatchTheDocumentedSlotRectangles` / `ZeroAndOneAgent_RenderOnlyThatManyDesksNextToTheMeetingRoomAndApprovalDesk` / `AdditionalAgents_FillOnlyTheNextGeneratedSlot` / `ApprovalDesk_IsNotAnAgentDeskAndDoesNotChangeTheDeskInvariant` / `ApprovalDesk_CountsOnlyPersistedReviewTasks_AtZeroAndThree` / `ApprovalDesk_PausedSnapshot_KeepsTheLastGoodCountWithoutALiveClaim` / `EveryAgentState_RendersItsDocumentedLabelPoseAndRing` / `MeetingRoom_IsDecorationWithTheExactCopyAndNoMeetingOrApprovalState` / `MeetingRoom_FieldAndDrawnFurniture_MatchTheDocumentedCoordinates` | ✅ |
+| The approval desk is a regression fence: the render-only tests fail on the pre-change office (no approval row, count or paused copy) and pass on the delivered office | `ApprovalDeskRegressionTests.RenderedOffice_ShowsTheApprovalDeskWithOnlyThePersistedReviewCount` / `PausedRefresh_KeepsTheLastGoodReviewCountAndNeverClaimsLive` / `SixSeededDesks_RenderInTheDocumentedSeatOrderWithTheMeetingRoomAndApprovalDesk` / `ApprovalDesk_DoesNotInventMeetingOrApprovalStateOrDecisions` | ✅ |
+| Independent geometry verification states the documented absolute desk/plaque/chip/character/bubble/approval rectangles, same-layer non-overlap for 0/1/6/12 agents, layered hit resolution, the hard-coded seven-state ring table, the drawn meeting-room furniture and rectangle, meeting non-clickability and no invented meeting/approval state | `web/test/office-geometry.test.mjs` ("independent verification: …") | ✅ |
 | Independent acceptance: desk count equals the roster for 0/1/6/8/12/24 agents, every desk has the agent name and role, and no empty/gap/duplicate desk is drawn | `OfficeV2DeskAcceptanceTests.DeskCount_EqualsTheRoster_AndEveryDeskHasNameAndRole` / `Floor_RendersNoEmptyDesk_ForEmptySingleFullAndOverflowRosters` / `Floor_NeverDrawsAGapOrDuplicateAsAnExtraDesk` | ✅ |
 | Independent acceptance: idle plans are seeded, stable over 100 evaluations, reset on the persisted state/epoch, cover the catalogue rooms and never invent a meeting | `OfficeV2IdleAcceptanceTests.IdlePlan_IsSeededAndStableAcrossOneHundredEvaluations` / `IdlePlan_ResetsOnStateEpochAndDisappearsWhenTheAgentLeavesIdle` / `IdleCatalogue_CoversTheRoomsAndNeverInventsAMeeting` | ✅ |
 | Independent acceptance: idle life is presentation-only (no fetch/interop/storage/database writes) and leaves the snapshot unchanged | `OfficeV2IdleAcceptanceTests.IdleLife_IsPresentationOnly_AndTheSnapshotIsNotMutated` | ✅ |
@@ -1275,3 +1275,51 @@ Every new control, command or endpoint adds a row here and a test that exercises
 | Settings Danger zone and typed confirmation | Render `/settings/{projectId}`, open Delete and type a wrong then the exact name | The Danger zone renders Archive/Restore/Delete and the human-only note; the delete dialog renders the name input and required replacement picker; a wrong name renders the mismatch and changes no row; the exact name without a replacement is refused; with a replacement the target rows are gone and the archived replacement is active (`ProjectLifecycleAcceptanceTests.ProjectSettings_DeleteRequiresTheExactNameAndAReplacementForTheLastActiveProject`, `ProjectSettings_DeleteNameMismatchChangesNothing`) |
 | Settings delete blocker | Delete a project with an active run from the rendered dialog | The rendered alert names the offending run id and task title; the project, agents, tasks, runs and other project are unchanged (`ProjectLifecycleAcceptanceTests.ProjectSettings_DeleteWithAnActiveRunIsRefusedInTheRenderedDialog`) |
 | Lifecycle cleanup and orphan audit | Seed a parent/child pair, two runs, events, approvals, loops, a real worktree/branch and evidence/intake; archive, restore, then delete | Archive keeps every row and file; Restore returns the project; an active run and live lease are refused with the run/task name; the confirmed delete removes every `Projects`, `Agents`, `TaskItems`, `Runs`, `RunEvents`, `Approvals` and `ProjectLoops` row, the worktree, `atrium/<taskId>` branch and evidence/intake folders; the checkout, `.git`, README and the other project stay; the SQL/filesystem orphan audit returns zero (`ProjectLifecycleCleanupTests.Archive_StopsTheLoopHidesTheProjectAndKeepsEveryRowAndFile_ThenRestoreReturnsIt`, `Delete_RefusesAnActiveRunAndALiveLease_ThenCleanupRemovesTheProject`, `Delete_RemovesEveryRowAndArtifactLeavesTheCheckoutAndOtherProject_AndOrphanAuditIsZero`, `Delete_LastActiveProject_IsRefusedWithoutReplacementAndSucceedsWithOne`) |
+| Metrics periods | Open `/metrics` for today/week/month/custom | Boundaries resolve in the browser timezone (Monday week start, exclusive end, DST day length); the page shows the exact range |
+| Metrics throughput | Persisted tasks, runs, events and approvals in a range | Created/completed/blocked/cancelled/reviewer-approved counts, completion rate, total vs agent work vs queue wait, average/median durations, run duration, review rejection rate, retry rate and cost per completed task; blocked/cancelled are counted only inside the selected range even though the lookback reaches further back |
+| Metrics role filter | Period/project/role filters | Selecting a role re-reads with that role id and scopes created/completed/blocked/cancelled, the role table and the hiring cards to it; a two-role seed asserts a Programmer filter does not count a Designer cancellation and the page re-renders the scoped failure counts |
+| Metrics retry rate | Persisted runs in the selected range | Retry rate is the share of runs started in range with Attempt > 1, shown separately from the review rejection rate (reject + error verdicts ÷ verdicts) |
+| Metrics queue and utilization | Per-role queue and run intervals | Current queue depth, at-capacity waits, average/max Ready-to-run-start wait, busy/idle time and utilization; queue wait is separated from agent work; an open run is measured to now, never to a future preset end |
+| Metrics charts | Dashboard trend charts | Completed, queue depth, queue wait, cost and utilization render as dependency-free SVG with a title/aria label and a screen-reader table; future buckets are omitted and no-data says so honestly |
+| Metrics hiring projection | Role demand vs capacity | Sustained capacity wait with enough sample recommends a hire with speedup, queue drain, confidence, assumptions, fixed+variable extra cost, a real cost/value break-even and budget check; idle, sufficient-capacity, retry-backoff-only and low-sample roles say `No hire needed`/`Not enough data`; the hire link opens settings with the role preselected |
+| Metrics settings | `/settings#metrics-thresholds` | Sample, lookback, sustained window, utilization, capacity-wait threshold, extra-agent count, fixed agent cost and task value are validated, persisted and re-read; invalid values write nothing |
+
+## 7. MCP read-only server
+
+The MCP endpoint is tested through a real loopback Kestrel host that maps the same
+`UseAtriumClientOrigin` capture, `UseAtriumMcpAuthentication` middleware and `MapAtriumMcp`
+endpoint as the application. The host
+uses the real read services, the real PostgreSQL database and a manual clock; it does not run the
+supervisor worker.
+
+| Feature | Test | Status |
+|---|---|---|
+| Closed read-only tool catalog and read-only annotations | `McpCatalogTests.ToolCatalog_IsExactlyTheReadOnlyAllowlist` | ✅ |
+| No mutation/control verb in a tool name | `McpCatalogTests.ToolCatalog_HasNoMutationOrControlVerb` | ✅ |
+| Tool type depends only on read services | `McpCatalogTests.ToolType_DependsOnlyOnReadServices` | ✅ |
+| Bearer exact-match and loopback-only fallback | `AtriumMcpAuthTests.ConfiguredToken_RequiresAnExactBearerMatch` / `NoToken_AcceptsOnlyLoopback` | ✅ |
+| Forwarded request cannot spoof the loopback fallback (`X-Forwarded-For: 127.0.0.1` from the proxy network) | `AtriumMcpAuthTests.SpoofedForwardedLoopback_FromAProxyNetworkPeer_IsStillRefused` / `NoToken_RefusesTheLoopbackFallbackForForwardedRequests` | ✅ |
+| Short configured token is a startup error | `AtriumMcpAuthTests.ShortConfiguredToken_IsRejectedAtStartup` | ✅ |
+| Real MCP handshake, server info and `tools/list` annotations | `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` | ✅ |
+| Missing/wrong bearer token refused before the transport | `McpServerTests.MissingOrWrongBearerToken_IsRefusedBeforeTheTransport` | ✅ |
+| No-token loopback preview boundary | `McpServerTests.NoTokenOnLoopback_UsesThePreviewBoundary` | ✅ |
+| No-token boundary refuses a forwarded request and still accepts the direct local call | `McpServerTests.NoTokenOnLoopback_RefusesAForwardedRequest` | ✅ |
+| Project/task filters (project, status, priority, role, parent, search), pagination, task acceptance and dependency detail | `McpServerTests.ProjectsAndTasks_ApplyFiltersSearchAndPagination` | ✅ |
+| Queue claimable/backoff/dependency/scope/exhausted/blocked/review/active groups | `McpServerTests.Queue_GroupsClaimableAndWaitStates` | ✅ |
+| Run filters, run/event pagination, secret-field exclusion and event payload redaction | `McpServerTests.Runs_ApplyFiltersAndScrubEventPayloads` | ✅ |
+| Agent roster with no token/permission fields; loop read creates no row | `McpServerTests.AgentsAndLoop_ReadPersistedState_AndCreatingNoLoopRowWritesNothing` | ✅ |
+| Persisted loop deadline and status | `McpServerTests.Loop_ReturnsPersistedStopReasonAndDeadline` | ✅ |
+| Persisted loop stop reason and detail | `McpServerTests.Loop_ReturnsThePersistedStopReasonAndDetail` | ✅ |
+| Persisted task transition timeline with `since` filter and empty page | `McpServerTests.TaskTransitions_ReadThePersistedTimeline` | ✅ |
+| Board active/done/goals/agents/loop from the dashboard snapshot | `McpServerTests.Board_ExposesActiveDoneGoalsAgentsAndLoop` | ✅ |
+| Metrics throughput, durations, utilization and hiring projection | `McpServerTests.Metrics_ReturnThroughputDurationsUtilizationAndHiring` | ✅ |
+| Empty database returns empty pages and an empty board | `McpServerTests.EmptyDatabase_ReturnsEmptyPagesAndAnEmptyBoard` | ✅ |
+| Resources list/read the guarantee and project data | `McpServerTests.Resources_ListAndReadTheReadOnlyGuaranteeAndProjects` | ✅ |
+| Unknown tool and unknown ids are typed errors and write nothing | `McpServerTests.UnknownToolAndUnknownIds_ReturnTypedErrorsWithoutWriting` | ✅ |
+| A real `McpClient` lists the catalog and calls a read tool | `McpServerTests.RealMcpClient_ListsToolsAndCallsAReadTool` | ✅ |
+
+Run only these tests with:
+
+```bash
+dotnet test tests/AgentAtrium.Tests/AgentAtrium.Tests.csproj --filter "FullyQualifiedName~Mcp"
+```

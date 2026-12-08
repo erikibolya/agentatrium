@@ -18,6 +18,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<Approval> Approvals => Set<Approval>();
     public DbSet<WorkerNode> Workers => Set<WorkerNode>();
     public DbSet<WorkerCommand> WorkerCommands => Set<WorkerCommand>();
+    public DbSet<MetricsSettings> MetricsSettings => Set<MetricsSettings>();
     public DbSet<AutonomySchedule> AutonomySchedules => Set<AutonomySchedule>();
     public DbSet<AutonomySession> AutonomySessions => Set<AutonomySession>();
     public DbSet<AutonomyProposal> AutonomyProposals => Set<AutonomyProposal>();
@@ -270,6 +271,22 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Approvals)
                 .HasForeignKey(x => x.RunId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<MetricsSettings>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.MinCompletedTasks).IsRequired();
+            entity.Property(x => x.LookbackDays).IsRequired();
+            entity.Property(x => x.SustainedWindowDays).IsRequired();
+            entity.Property(x => x.UtilizationThresholdPercent).IsRequired();
+            entity.Property(x => x.QueueWaitThresholdMinutes).IsRequired();
+            entity.Property(x => x.ExtraAgents).IsRequired();
+            entity.Property(x => x.AgentCostPerPeriodUsd).HasPrecision(18, 2).IsRequired();
+            entity.Property(x => x.ValuePerCompletedTaskUsd).HasPrecision(18, 2).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+            entity.Property(x => x.UpdatedBy).HasMaxLength(32).IsRequired();
         });
 
         modelBuilder.Entity<AutonomySchedule>(entity =>

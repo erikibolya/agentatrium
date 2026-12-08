@@ -125,6 +125,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("Kind", "CreatedAt")
+                        .HasDatabaseName("ix_approvals_kind_created");
+
                     b.HasIndex("RunId", "Status");
 
                     b.ToTable("Approvals");
@@ -501,6 +504,50 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("MaintenanceDrains");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.MetricsSettings", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("AgentCostPerPeriodUsd")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<int>("ExtraAgents")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("LookbackDays")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MinCompletedTasks")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("QueueWaitThresholdMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SustainedWindowDays")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int>("UtilizationThresholdPercent")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("ValuePerCompletedTaskUsd")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("MetricsSettings");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.Project", b =>
                 {
                     b.Property<Guid>("Id")
@@ -756,6 +803,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasIndex("WorkerId");
 
+                    b.HasIndex("StartedAt", "EndedAt")
+                        .HasDatabaseName("ix_runs_started_ended");
+
                     b.HasIndex("TaskId", "StartedAt");
 
                     b.ToTable("Runs");
@@ -901,6 +951,13 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.HasIndex("ParentTaskId");
 
                     b.HasIndex("RoleId");
+
+                    b.HasIndex("ProjectId", "CompletedAt")
+                        .HasDatabaseName("ix_tasks_project_completed")
+                        .HasFilter("\"CompletedAt\" IS NOT NULL");
+
+                    b.HasIndex("ProjectId", "CreatedAt")
+                        .HasDatabaseName("ix_tasks_project_created");
 
                     b.HasIndex("ProjectId", "Status", "Priority");
 
