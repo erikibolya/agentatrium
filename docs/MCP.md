@@ -55,8 +55,11 @@ token is configured. A token, when set, ignores the address entirely and is the 
 The guard is also the authentication boundary for this machine surface: a caller it authorises
 gets an authenticated principal, so the app-wide cookie gate and the endpoint `[Authorize]`
 fallback admit it without a browser cookie. The configured path therefore must not overlap an app,
-auth or framework route. `AtriumMcpOptions.Validate` refuses a path such as `/api`, `/office` or
-`/_blazor` at startup; a machine credential must never stand in for the cookie on a human surface.
+auth or framework route. `AtriumMcpOptions.Validate` refuses a path such as `/api`, `/office`,
+`/office-preview`, `/` or `/_blazor` at startup; a machine credential must never stand in for the
+cookie on a human surface. `ReservedAppPaths` lists every routable page's first segment, and
+`AtriumMcpAuthTests.McpPathOverEveryRealPageRoute_IsRejectedAtStartup` re-derives that list from the
+committed `@page` directives, so adding a page without reserving its route fails the suite.
 
 Configuration example (never commit the token):
 
@@ -309,6 +312,7 @@ asserts that equality for the same project and window.
 | Closed read-only catalog and read-only service dependencies | `McpCatalogTests` |
 | Bearer exact-match, loopback-only fallback, forwarded-request refusal and short-token refusal | `AtriumMcpAuthTests` (`SpoofedForwardedLoopback_FromAProxyNetworkPeer_IsStillRefused`) |
 | A machine path that overlaps an app or framework route is refused at startup | `AtriumMcpAuthTests.McpPathOverAnAppRoute_IsRejectedAtStartup` |
+| Every real page route (derived from the `@page` directives, including `/office-preview`) is reserved and refused as the machine path | `AtriumMcpAuthTests.McpPathOverEveryRealPageRoute_IsRejectedAtStartup` |
 | Real Streamable HTTP handshake, tools/list annotations and no mutation tool | `McpServerTests.HandshakeAndToolsList_ExposeTheReadOnlyCatalog` |
 | Auth refusal before the transport | `McpServerTests.MissingOrWrongBearerToken_IsRefusedBeforeTheTransport` |
 | Loopback preview boundary and forwarded-request refusal | `McpServerTests.NoTokenOnLoopback_UsesThePreviewBoundary`, `McpServerTests.NoTokenOnLoopback_RefusesAForwardedRequest` |
