@@ -77,7 +77,7 @@ changes the language. It is evaluated once per request, before any component ren
 |---|---|---|---|
 | 1 | Explicit choice | `atrium-language` cookie exists and holds `en` or `cs` | that language wins over everything |
 | 2 | Saved preference | no valid cookie; the single `LanguageSettings` row exists | the stored language |
-| 3 | Browser preference | no valid cookie and no settings row; `Accept-Language` contains a supported language | `cs-CZ` for any `cs-*`, `en-GB` for any `en-*`; otherwise skip |
+| 3 | Browser preference | no valid cookie and no settings row; `Accept-Language` contains a usable `en`/`cs` range | the §3.2 mapping: any `cs` or `cs-*` → `cs-CZ`, any `en` or `en-*` → `en-GB`; otherwise skip |
 | 4 | Default | nothing above matched | English (`en-GB`) |
 
 Details:
@@ -85,8 +85,10 @@ Details:
 - The cookie represents **this browser's explicit choice**. It is written only by the switcher.
 - The `LanguageSettings` row represents the **application's saved preference**. It is the value the
   supervisor and every agent use, and it survives a new browser, a cleared cookie and a restart.
-- Step 3 uses a normal quality-value parse. `Accept-Language: de-DE, cs;q=0.8` resolves to Czech;
-  `cs;q=0` is not acceptable and resolves to English; `sk-SK` alone resolves to English.
+- Step 3 uses the custom quality-value parse in §3.2. `Accept-Language: de-DE, cs;q=0.8` resolves to
+  Czech; `en;q=0.5, cs;q=0.9` resolves to Czech (quality beats header order); `cs` on its own
+  resolves to Czech; `cs;q=0` is not acceptable and the next entry decides, falling back to English;
+  `sk-SK` alone resolves to English.
 - The API does not participate in this order. JSON field names, enum values and timestamps stay in
   the invariant machine format described in §6.3 regardless of the request's language.
 - The supervisor does not see a browser request. It reads `LanguageSettings` directly and falls
@@ -101,13 +103,52 @@ Details:
    whose `c=...|uic=...` format does not apply here);
 2. a custom provider that reads the `LanguageSettings` row from the request's services (the
    singleton store in §5.1);
-3. the standard `AcceptLanguageHeaderRequestCultureProvider`;
+3. `AtriumAcceptLanguageProvider`, a custom provider (new,
+   `src/AgentAtrium.Web/Localization/AtriumAcceptLanguageProvider.cs`) that performs the `en`/`cs`
+   mapping and quality handling of §3.2;
 4. `DefaultRequestCulture = en-GB` and supported cultures `en-GB`, `cs-CZ`.
 
 Replace the provider list; do not append to the defaults. The default
 `QueryStringRequestCultureProvider` (`?culture=`) and `CookieRequestCultureProvider`
 (`.AspNetCore.Culture`) must not stay enabled, or they could outrank the cookie and saved row.
-`SupportedCultures` and `SupportedUICultures` are exactly `en-GB` and `cs-CZ`.
+`SupportedCultures` and `SupportedUICultures` are exactly `en-GB` and `cs-CZ`; do not add neutral
+`en`/`cs` to that list, because neutral cultures carry no date or number patterns (§2).
+
+Do **not** register the framework `AcceptLanguageHeaderRequestCultureProvider`. It takes only the
+first header value up to the first `;`, ignores its quality and every later entry, and the
+localization middleware then exact- or parent-matches that one range against `en-GB`/`cs-CZ`. A
+neutral `Accept-Language: cs` or `en`, a regional `en-US`/`sk-SK`, a `cs-CZ;q=0` entry and any
+second-choice language are therefore all mishandled: the first three never match, `q=0` is still
+served, and a lower-quality first entry masks a preferred later one.
+`AtriumAcceptLanguageProvider` must replace it in the same slot, so the mapping exists in exactly
+one place.
+
+### 3.2 `AtriumAcceptLanguageProvider` rules
+
+`AtriumAcceptLanguageProvider : RequestCultureProvider` implements
+`DetermineProviderCultureResult(HttpContext)` as follows:
+
+1. Read every `Accept-Language` header value and split on `,`; empty entries are dropped.
+2. For each entry, split once on `;`. The trimmed left part is the language range; the optional
+   right part must be `q=<value>`, parsed with `CultureInfo.InvariantCulture` and constrained to
+   `0..1`. An entry whose `q` is malformed or out of range is dropped, not defaulted to 1.
+3. Drop entries with `q = 0` (RFC 9110: "not acceptable"). A missing `q` means `1.0`. Compared with
+   a plain "first header wins" read, this is the only correct treatment of `cs;q=0`.
+4. Order the remaining entries by descending `q` with a **stable** sort, so equal qualities keep
+   their header order.
+5. Reduce each range to its primary subtag: lower-case invariant, everything from the first `-`
+   onward discarded. `en`, `en-GB`, `en-US` all become `en`; `cs`, `cs-CZ`, `cs-SK` all become
+   `cs`. This is a language mapping, not a region negotiation.
+6. `cs` → `cs-CZ`; `en` → `en-GB`. `*` (wildcard) and every other primary subtag (`sk`, `de`, `fr`,
+   …) are skipped — never guessed, never mapped to Czech or English.
+7. Return the first match as `ProviderCultureResult("cs-CZ", "cs-CZ")` (culture and UI culture
+   identical), so the middleware's exact match succeeds. When nothing matches, return `null`;
+   `UseRequestLocalization` then applies `DefaultRequestCulture = en-GB`, which is step 4 of §3.
+
+The provider must not mutate `CultureInfo.DefaultThreadCurrentCulture`, must not throw on a
+malformed header (drop the entry), and must not persist anything. It reads the header per request
+only. A unit test drives it directly with `DefaultHttpContext` and the options from §3.1; no
+browser test is needed to cover the parse.
 
 The middleware must set both `CurrentCulture` and `CurrentUICulture`. `App.razor` renders
 `lang="@CultureInfo.CurrentUICulture.Name"` and `data-language="@LanguageCodes.FromCulture(...)"`
@@ -224,7 +265,7 @@ The switch is a deliberate, global change, not a cosmetic toggle. The exact sequ
 The DB write comes before the cookie so the supervisor can never read a language the user saw but
 the app did not save. The cookie is a fast per-browser override; the row is the durable truth for
 agents. Do not add a new `/api/language` endpoint for this: the interactive component calls the
-scoped store directly and the JS helper writes the cookie.
+singleton store from §5.1 directly and the JS helper writes the cookie.
 
 ### 4.4 Multiple browsers
 
@@ -356,11 +397,37 @@ a hardcoded pattern. Machine-readable output is the opposite: see §6.3.
 
 - Times are 24-hour in both modes; do not introduce AM/PM in English. Seconds appear only where
   the current view already shows them (live indicator, run events), not in compact cards.
-- Durations use `TaskTiming.Duration` (`src/AgentAtrium.Web/Models/TaskTiming.cs`) and
-  `RunDisplay.Duration` (`src/AgentAtrium.Web/Models/RunViews.cs`) as the single implementation
-  points. Localize the unit labels and keep the numeric grouping/decimal separator from the
-  culture. Use a plural helper for the long form: Czech has `one` (1), `few` (2–4), `many`
-  (fractional) and `other` (0, 5+); English has `one` and `other`.
+- Durations use `TaskTiming.Duration` / `TaskTiming.DurationLong`
+  (`src/AgentAtrium.Web/Models/TaskTiming.cs`) and `RunDisplay.Duration`
+  (`src/AgentAtrium.Web/Models/RunViews.cs`) as the single implementation points, extended with an
+  explicit labels parameter. The shape is fixed so the implementer has one contract:
+
+  ```csharp
+  public sealed record PluralForms(string One, string Few, string Many, string Other);
+
+  public sealed record DurationLabels(
+      CultureInfo Culture,
+      string ShortSecond, string ShortMinute, string ShortHour, string ShortMillisecond,
+      PluralForms LongSecond, PluralForms LongMinute, PluralForms LongHour);
+
+  // TaskTiming
+  public static string Duration(TimeSpan span, DurationLabels labels);
+  public static string DurationLong(TimeSpan span, DurationLabels labels);
+
+  // RunDisplay
+  public static string Duration(TimeSpan? value, DurationLabels labels);
+  ```
+
+  `DurationLabels` lives in the new `src/AgentAtrium.Web/Models/DurationLabels.cs`. The component
+  builds it once per render from catalog keys (`Duration.Second.Short`, `Duration.Second.One`,
+  `Duration.Second.Few`, …) and passes `CultureInfo.CurrentCulture` as `Culture`; the helpers never
+  create a localizer and never read an ambient culture. The short form uses the `Short*` strings
+  verbatim (`45s`/`12m`/`1h 12m` vs `45 s`/`12 min`/`1 h 12 min`). The long form picks a plural
+  bucket from `labels.Culture`: Czech `One` = 1, `Few` = integer 2–4, `Many` = fractional (for
+  example `1,5 hodiny`), `Other` = 0 and 5+; English `One` = 1 and `Other` = everything else, with
+  `Few` and `Many` set equal to `Other` when the English record is built. Digits stay invariant;
+  only the unit words come from the labels. The existing single-argument overloads are replaced,
+  not kept alongside, so no call site can format a duration without labels.
 - Currency stays USD in both modes; only the separators and the `USD` label position are
   culture-formatted. The stored amount and its precision do not change.
 - The **office timezone label** names the clock's actual zone. Today the two clock paths do not use
@@ -628,10 +695,13 @@ the folder to `Resources/Resources/`; keep the marker in the root namespace.
     needed. Every component can then render `@L["Header.Language"]` without per-component injection.
   - Static display helpers (`TaskTiming`, `RunDisplay`, `OfficeDisplay`, `UiFormat`) do not create a
     localizer and do not read `CultureInfo.CurrentCulture` to choose strings. They stay
-    culture-parameterized, and the component passes the localized labels or the injected `L` in.
+    culture-parameterized: `TaskTiming` and `RunDisplay` take the `DurationLabels` record from §6.2,
+    and the component passes the localized labels or the injected `L` in.
 - Keys are stable, descriptive and area-prefixed: `Nav.Board`, `Nav.Office`, `Header.Language`,
   `Board.ActiveTab`, `Board.NewTask`, `Board.RunEvidence`, `Common.Retry`, `Runs.Empty`,
-  `Errors.LanguageSaveFailed`. Do not use English sentences as keys.
+  `Errors.LanguageSaveFailed`, and the duration keys `Duration.Second.Short`,
+  `Duration.Second.One`/`Few`/`Many`/`Other` (same for `Minute`, `Hour`, `Millisecond`). Do not use
+  English sentences as keys.
 - The neutral resource is English. A missing Czech key falls back to English at runtime, so a
   parity test (not the fallback) is the gate: missing or extra keys fail the test run, and every
   placeholder (`{0}`, `{1}`, `{count}`) must match exactly. The parity test reads both `.resx`
@@ -719,10 +789,12 @@ All tests below are required before this feature is merged. Add a row for each t
   placeholders keep their type.
 - A key used in Razor is present in both resources; an orphan resource key is reported.
 - The formatting helpers produce the §6 table for `en-GB` and `cs-CZ`, including `1 234,5`,
-  `7. 12. 2026`, `1 h 12 min` and the Czech plural forms for 0, 1, 2, 5 and 1.5. Durations are
-  covered through `TaskTiming.Duration` and `RunDisplay.Duration`; dates, numbers, percentages,
-  currency and the timezone label are covered through the new `UiFormat` helper
-  (`src/AgentAtrium.Web/Models/UiFormat.cs`).
+  `7. 12. 2026` and the Czech plural forms for 0, 1, 2, 5 and 1.5. Durations are covered through
+  `TaskTiming.Duration`, `TaskTiming.DurationLong` and `RunDisplay.Duration` with a `DurationLabels`
+  built for each culture (§6.2): assert both short forms (`45s` / `45 s`, `1h 12m` / `1 h 12 min`)
+  and the long buckets (`1 hour 12 minutes` / `1 hodina 12 minut`, `5 minutes` / `5 minut`,
+  `1,5 hodiny`). Dates, numbers, percentages, currency and the timezone label are covered through
+  the new `UiFormat` helper (`src/AgentAtrium.Web/Models/UiFormat.cs`).
 - No human-facing `ToString(CultureInfo.InvariantCulture)` remains in a Razor view or display
   helper; machine attributes still use it.
 
@@ -731,9 +803,23 @@ All tests below are required before this feature is merged. Add a row for each t
 - Cookie `atrium-language=cs` wins over a saved `en` row and over `Accept-Language: en`.
 - No cookie + saved row `cs` wins over `Accept-Language: en`.
 - No cookie + no row + `Accept-Language: cs-CZ, en;q=0.8` resolves to Czech.
-- No cookie + no row + `Accept-Language: en-US` resolves to English.
+- No cookie + no row + neutral `Accept-Language: cs` resolves to Czech (`cs-CZ`); neutral
+  `Accept-Language: en` resolves to English (`en-GB`). These are the cases the framework provider
+  cannot handle, so they pin the custom provider.
+- `Accept-Language: en;q=0.5, cs;q=0.9` resolves to Czech: quality outranks header order.
+- `Accept-Language: de-DE, cs;q=0.8` resolves to Czech: an unsupported range is skipped, not fatal.
+- `Accept-Language: cs;q=0` resolves to English, and `Accept-Language: cs;q=0, cs-CZ` resolves to
+  Czech: a zero quality is rejected rather than treated as a preference.
+- `Accept-Language: en-US` resolves to English (`en-GB`); `Accept-Language: cs-SK` resolves to Czech
+  (`cs-CZ`): the mapping uses the primary subtag only.
 - No cookie + no row + `Accept-Language: sk-SK` resolves to English (Slovak is not Czech).
+- No cookie + no row + `Accept-Language: *` resolves to English; a malformed entry
+  (`xx-YY, nonsense;q=abc`) is dropped without throwing and the next entry decides.
 - No cookie + no row + no header resolves to English.
+- The configured `RequestLocalizationOptions` contain exactly the cookie, settings and
+  `AtriumAcceptLanguageProvider` providers in that order, with `DefaultRequestCulture = en-GB` and
+  supported cultures exactly `en-GB`/`cs-CZ`; the framework query, cookie and Accept-Language
+  providers are absent.
 - Invalid cookie `cz` is ignored and falls through; a case variant `CS` is accepted and normalized.
 - `LanguageSettingsStore` round-trips `en`/`cs`, enforces the singleton id, updates `UpdatedAt`/
   `UpdatedBy`, and leaves no row on a fresh database.
@@ -803,11 +889,14 @@ All tests below are required before this feature is merged. Add a row for each t
 - `src/AgentAtrium.Web/Components/Layout/AppHeader.razor`,
   `AppNavigation.razor`, `ThemeToggle.razor`, the new `LanguageToggle.razor`,
   `src/AgentAtrium.Web/Components/App.razor`, `_Imports.razor` and `Program.cs`.
+- New request-localization files: `src/AgentAtrium.Web/Localization/AtriumAcceptLanguageProvider.cs`
+  (§3.2), the custom `atrium-language` cookie and `LanguageSettings` providers (§3.1).
 - New localization files: `src/AgentAtrium.Web/Resources/UiStrings.cs` (marker, `namespace
   AgentAtrium.Web`), `Resources/UiStrings.resx` (English), `Resources/UiStrings.cs.resx` (Czech) and
   `src/AgentAtrium.Web/wwwroot/js/language.js` (the `atriumSetLanguageCookie` helper loaded from
   `App.razor`).
-- `src/AgentAtrium.Web/Models/TaskTiming.cs`, `RunViews.cs` (`RunDisplay`) and the new `UiFormat.cs`;
+- `src/AgentAtrium.Web/Models/TaskTiming.cs`, `RunViews.cs` (`RunDisplay`), the new `DurationLabels.cs`
+  (§6.2) and the new `UiFormat.cs`;
   `src/AgentAtrium.Web/Components/Office/OfficeDisplay.cs`, `PixelOfficeView.razor`, `DeskView.razor`
   and `Components/Dashboard/AutonomySessionBanner.razor` for formatting call sites.
 - `src/AgentAtrium.Core/Prompts/TaskPromptRenderer.cs`,
