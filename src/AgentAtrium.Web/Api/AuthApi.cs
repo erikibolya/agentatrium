@@ -103,6 +103,9 @@ public static class AuthApi
 
         if (result.Status == RegistrationStatus.Success && result.Account is not null)
         {
+            // Registration establishes the session immediately, so record the sign-in time too:
+            // /account shows "first sign-in" only for an account that has never been signed in.
+            await accounts.RecordSignInAsync(result.Account.Id, context.RequestAborted);
             await SignInAsync(context, result.Account, rememberMe: false, securityOptions.Value);
             return Results.Redirect(ReturnUrl.Normalize(form["returnUrl"].ToString()));
         }

@@ -201,6 +201,27 @@ public sealed class AccountManager
         return PasswordChangeResult.Success();
     }
 
+    /// <summary>
+    /// Stamps the sign-in time for a session the caller has just established without a password
+    /// check (open registration signs the new account in). Without it the account page would show
+    /// "This is the first sign-in" while the user is already signed in.
+    /// </summary>
+    public async Task<bool> RecordSignInAsync(
+        Guid accountId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken);
+        var account = await db.Accounts.SingleOrDefaultAsync(x => x.Id == accountId, cancellationToken);
+        if (account is null)
+        {
+            return false;
+        }
+
+        account.LastLoginAt = _time.GetUtcNow();
+        await db.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
     /// <summary>Rotates the stamp so every existing cookie, including this one, stops validating.</summary>
     public async Task<bool> RotateSecurityStampAsync(
         Guid accountId,

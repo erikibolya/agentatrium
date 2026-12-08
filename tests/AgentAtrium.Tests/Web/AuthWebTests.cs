@@ -243,6 +243,8 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
         Assert.NotEqual(Password, account.PasswordHash);
         Assert.DoesNotContain("Atrium-Valid", account.PasswordHash, StringComparison.Ordinal);
         Assert.True(account.PasswordHash.Length > 40);
+        // Registration signs the new account in, so the sign-in time is recorded with it.
+        Assert.NotNull(account.LastLoginAt);
 
         var authCookie = AuthCookieHeader(response);
         Assert.NotNull(authCookie);
@@ -252,6 +254,9 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
         var accountHtml = await accountPage.Content.ReadAsStringAsync();
         Assert.Contains("Ada@Example.COM", accountHtml);
         Assert.Contains("User", accountHtml);
+        // The profile record shows the recorded sign-in, not the never-signed-in placeholder.
+        Assert.Contains("Last sign-in", accountHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("This is the first sign-in", accountHtml, StringComparison.Ordinal);
 
         var logoutToken = AuthFormHelpers.ExtractToken(accountHtml);
         var logout = await _client.PostAsync("/auth/logout", AuthFormHelpers.Form(logoutToken));

@@ -61,6 +61,12 @@ stored. The hasher is ASP.NET Core Identity's PBKDF2 `PasswordHasher<Account>` f
 `Microsoft.Extensions.Identity.Core`; the plaintext password is never written to the database, a
 log, a test or an evidence file.
 
+`LastLoginAt` is recorded on every successful sign-in, including the one open registration performs
+right after creating the account, so `/account` shows a real "Last sign-in" instead of the
+"first sign-in" placeholder for a session that is already established. The bootstrap/recovery start
+does not count as a sign-in, so a freshly bootstrapped administrator still reads "This is the first
+sign-in" until someone signs in.
+
 Open registration always creates `User`. The registration form has no role field and the server
 does not read one. The only way to get an `Admin` is the environment-gated bootstrap below or the
 break-glass recovery path, both of which require server/secret access.
