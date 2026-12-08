@@ -244,8 +244,12 @@ human-facing and follow the cookie gate. Worker tokens are stored only as hashes
 The `AddAccountsAndOwnership` migration adds `Accounts`, nullable `Projects.OwnerAccountId` and
 `TaskItems.OwnerAccountId`, their indexes and `ON DELETE SET NULL` foreign keys. It does not rewrite
 or drop existing project/task rows. Ownership is filled by the bootstrap run after the migration.
-The migration test applies `Initial`, inserts an old-shaped project and task, applies all
-migrations, runs the bootstrap and asserts both rows survive with the new owner.
+The migration is additive and sits in the normal chain: migrations added later on the integration
+branch (for example the worker-hardware and remediation-chat tables) apply after it against the same
+merged snapshot. The migration test applies `Initial`, inserts an old-shaped project and task,
+applies all migrations, runs the bootstrap and asserts both rows survive with the new owner; a
+second test asserts the EF model still matches the latest merged snapshot, so the chain and the
+snapshot cannot drift apart silently.
 
 ## 8. Local quick start
 

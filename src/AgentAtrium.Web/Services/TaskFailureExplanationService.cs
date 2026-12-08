@@ -33,7 +33,11 @@ public interface IFailureViewerAccess
     FailureViewer Viewer { get; }
 }
 
-/// <summary>The current local/LAN deployment has no app accounts, so the operator is the admin.</summary>
+/// <summary>
+/// Project access for the host that has not yet wired a claims-backed implementation. The cookie
+/// gate in <c>Program.cs</c> already rejects anonymous callers; this default keeps the read model
+/// working until project permissions (a later milestone) replace it.
+/// </summary>
 public sealed class LocalAdminFailureViewerAccess : IFailureViewerAccess
 {
     public FailureViewer Viewer => FailureViewer.LocalAdmin;

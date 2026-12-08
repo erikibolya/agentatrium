@@ -181,8 +181,9 @@ public sealed record AutonomyReviewErrorResponse(string Error, string Message);
 
 /// <summary>
 /// The autonomy session review HTTP surface. It is the read model for the review page and the
-/// same decision path the page calls; like the other control surfaces it is local/LAN only until
-/// the M5 auth boundary.
+/// same decision path the page calls. Like every other human-facing control surface it sits behind
+/// the cookie gate in <c>Program.cs</c>, so an anonymous caller gets 401 and a page request gets a
+/// login redirect.
 /// </summary>
 public static class AutonomySessionReviewApi
 {

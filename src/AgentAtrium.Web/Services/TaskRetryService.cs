@@ -219,6 +219,14 @@ public sealed class TaskRetryService(
                         actor,
                         previousStopReason = previousStopReason?.ToString(),
                         previousStopDetail,
+                        previousAttempts,
+                        previousAgentAttempts,
+                        previousMaxAttempts,
+                        // Attempts is the claim sequence and does not move on a retry; the retry
+                        // only grants a fresh agent budget, so that is the number that changes.
+                        newAttempts = previousAttempts,
+                        newAgentAttempts = 0,
+                        newMaxAttempts,
                         guidance = guidanceText,
                         loopRestarted,
                         retriedAt = now
