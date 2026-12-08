@@ -291,6 +291,10 @@ The auth acceptance tests are in:
   unavailable.
 - `tests/AgentAtrium.Tests/Database/AccountMigrationTests.cs` — migration preserves old rows,
   bootstrap assigns them, and the EF model still matches the latest migration snapshot after the
-  auth and localization changes.
+  auth, localization, worker-hardware and remediation-chat changes.
 
 See `docs/TESTING.md` for the full inventory.
+
+The last verification of this work ran on the merged tree (integration branch `dev` at `380d320`,
+whose worker-hardware and remediation-chat migrations are included): `dotnet build
+AgentAtrium.slnx` succeeded and `dotnet test AgentAtrium.slnx` passed 1992/1992 tests (exit 0).
