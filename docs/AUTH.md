@@ -98,7 +98,10 @@ the account. The sign-in form always says "email or password is incorrect" for a
 a wrong password and a locked account, so the public page does not enumerate accounts.
 
 The auth form endpoints have a fixed-window rate limit of 20 requests per minute per remote IP. The
-rate limiter returns `429` and never bypasses the account lockout.
+rate limiter returns `429` and never bypasses the account lockout. The status-code re-execution
+page is deliberately skipped for `/api`, `/auth` and `/_blazor`, so the throttle reaches the
+browser as a real `429` instead of being re-executed as the session-protected `/not-found` page
+(which would redirect an anonymous caller to login and hide the limit).
 
 ## 3. Session cookie
 
@@ -258,7 +261,8 @@ cannot reuse it.
 The auth acceptance tests are in:
 
 - `tests/AgentAtrium.Tests/Web/AuthWebTests.cs` — real forms, cookies, redirects, 401, duplicate
-  email, weak password, remember-me, safe return URL, antiforgery, password-change logout, the
+  email, weak password, remember-me, safe return URL, antiforgery, the 20-request form rate limit,
+  password-change logout, the
   anonymous boundary for every page route (including `/office/` and trailing-slash variants), the
   anonymous office/framework assets and the endpoint-level `[Authorize]` check.
 - `tests/AgentAtrium.Tests/Web/AtriumAuthPathsTests.cs` — the allowlist unit cases: `/office/` and

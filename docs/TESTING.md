@@ -1319,6 +1319,7 @@ only the cookie.
 | Remember-me sets a persistent cookie; safe local return URLs only | `AuthWebTests.Login_HonoursRememberMeAndOnlyRedirectsToLocalReturnUrls` | ✅ |
 | The session cookie is HttpOnly, SameSite=Lax, Path=/ and session-scoped without remember-me | `AuthWebTests.Login_CookieIsHttpOnlySameSiteLaxAndSessionScopedByDefault` | ✅ |
 | Auth forms reject a request without an antiforgery token | `AuthWebTests.AuthForms_RequireAForgeryToken` | ✅ |
+| Auth form endpoints enforce the documented 20-per-minute fixed window; the 21st POST returns `429` (not a status-code-page redirect) and sets no cookie | `AuthWebTests.AuthForms_AreRateLimitedAfterTheDocumentedFixedWindow` | ✅ |
 | Password change rotates the stamp and signs out every other browser | `AuthWebTests.PasswordChange_SignsOutEveryOtherSessionAndRotatesTheStamp` | ✅ |
 | A rotated stamp terminates an already-open circuit's cached authentication state | `CircuitAuthTests.RotatedSecurityStamp_TerminatesAnOpenCircuitState` | ✅ |
 | The real sign-out-everywhere form terminates a live circuit and the HTTP cookie together | `CircuitAuthTests.SignOutEverywhereEndpoint_TerminatesTheLiveCircuitAndKeepsHttpRevocation` | ✅ |

@@ -233,11 +233,13 @@ if (!app.Environment.IsDevelopment())
         branch => branch.UseHttpsRedirection());
 }
 
-// The status-code re-execution page is a Blazor page and therefore needs a session. API callers
-// and the Blazor circuit transport get their real status code and JSON/empty body instead of an
-// HTML re-execution.
+// The status-code re-execution page is a Blazor page and therefore needs a session. API callers,
+// the auth form endpoints and the Blazor circuit transport get their real status code instead of
+// an HTML re-execution. The auth forms must keep their status: re-executing the rate limiter's 429
+// at /not-found would redirect an anonymous caller to the login page and hide the throttle.
 app.UseWhen(
     context => !context.Request.Path.StartsWithSegments("/api")
+        && !context.Request.Path.StartsWithSegments("/auth")
         && !context.Request.Path.StartsWithSegments("/_blazor"),
     branch => branch.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true));
 

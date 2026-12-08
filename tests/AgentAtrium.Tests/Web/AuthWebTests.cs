@@ -452,6 +452,30 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AuthForms_AreRateLimitedAfterTheDocumentedFixedWindow()
+    {
+        // The documented form limit is 20 requests per minute per remote IP. This host has a single
+        // client/partition, so the 21st real login POST must be refused before the handler runs.
+        // The rejects below are ordinary invalid-credential redirects, not rate-limit responses.
+        var token = await AuthFormHelpers.GetTokenAsync(_client, "/login");
+        var form = AuthFormHelpers.Form(
+            token,
+            ("email", "nobody@example.com"),
+            ("password", Password),
+            ("returnUrl", "/"));
+
+        for (var attempt = 1; attempt <= 20; attempt++)
+        {
+            var allowed = await _client.PostAsync("/auth/login", form);
+            Assert.Equal(HttpStatusCode.Redirect, allowed.StatusCode);
+        }
+
+        var limited = await _client.PostAsync("/auth/login", form);
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        Assert.Null(AuthCookieHeader(limited));
+    }
+
+    [Fact]
     public async Task PasswordChange_SignsOutEveryOtherSessionAndRotatesTheStamp()
     {
         await CreateAccountAsync("katherine@example.com");
