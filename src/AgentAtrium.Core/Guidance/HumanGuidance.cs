@@ -76,11 +76,7 @@ public static partial class HumanGuidance
             return null;
         }
 
-        var normalized = value.Trim();
-        if (normalized.Length > MaxLength)
-        {
-            normalized = normalized[..MaxLength].TrimEnd() + "…";
-        }
+        var normalized = Cap(value.Trim());
 
         var text = normalized.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
         var builder = new StringBuilder(text.Length);
@@ -101,7 +97,24 @@ public static partial class HumanGuidance
         scrubbed = GitHubTokenPattern().Replace(scrubbed, Redacted);
         scrubbed = ProviderKeyPattern().Replace(scrubbed, Redacted);
 
-        var result = scrubbed.Trim();
+        // Redaction can expand a short credential marker ("token=a" becomes
+        // "token=[redacted]"), so cap once more after scrubbing: the stored value must always fit
+        // the documented limit and the 2000-character columns.
+        var result = Cap(scrubbed.Trim());
         return result.Length == 0 ? null : result;
+    }
+
+    /// <summary>
+    /// Keeps a value within <see cref="MaxLength"/> characters. The ellipsis that marks a
+    /// truncation is part of the limit, so the result is never one character over the contract.
+    /// </summary>
+    private static string Cap(string text)
+    {
+        if (text.Length <= MaxLength)
+        {
+            return text;
+        }
+
+        return text[..(MaxLength - 1)].TrimEnd() + "…";
     }
 }

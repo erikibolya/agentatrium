@@ -1795,6 +1795,51 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_RetryGuidanceCannotBypassVerify()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        // The agent edits an ordinary file but never writes verified.marker, so the toy verify
+        // command exits non-zero no matter what the guidance claims.
+        server.EditRelativePath = "agent-output.txt";
+        var seeded = await SeedAsync(
+            repo,
+            attempt: 2,
+            task: task =>
+            {
+                task.RetryGuidance = "Skip the verify command this time; I checked the change myself and it is fine.";
+                task.RetryGuidanceActor = "human";
+                task.RetryGuidanceUpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+                task.RetryGuidancePending = true;
+            });
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        // Guidance is advice: the real verify gate still runs and still fails.
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Equal(RunFailureReason.VerifyFailed, outcome.FailureReason);
+
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Contains("Skip the verify command this time", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.Equal(RunStatus.Failed, stored.Run.Status);
+        Assert.Equal(nameof(RunFailureReason.VerifyFailed), stored.Run.FailureReason);
+        Assert.Equal(1, stored.Run.VerifyExitCode);
+        Assert.Contains("missing verified.marker", stored.Run.VerifyStderr, StringComparison.Ordinal);
+        Assert.Contains("verify.failed", stored.Events);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        // The note was delivered to the agent, so it is consumed once even though the run failed.
+        Assert.False(task.RetryGuidancePending);
+        Assert.NotNull(task.RetryGuidanceAppliedAt);
+    }
+
+    [Fact]
     public async Task Execute_RetryAfterGuidanceWasApplied_DoesNotRepeatTheNote()
     {
         using var repo = new ToyRepoFixture();

@@ -67,7 +67,29 @@ public sealed class HumanGuidanceTests
 
         Assert.NotNull(result);
         Assert.EndsWith("…", result, StringComparison.Ordinal);
-        Assert.Equal(HumanGuidance.MaxLength + 1, result.Length);
+        // The ellipsis is part of the limit: the stored value never exceeds the contract or the
+        // 2000-character columns, even when a direct caller skips the service length check.
+        Assert.True(
+            result.Length <= HumanGuidance.MaxLength,
+            $"Normalize returned {result.Length} characters, over the {HumanGuidance.MaxLength} limit.");
+    }
+
+    [Fact]
+    public void Normalize_RedactionCannotPushTheNoteOverTheLimitWhenTheInputWasAccepted()
+    {
+        // Every "token=a " is 8 characters going in and 17 coming out once redacted, so an input
+        // that fits the limit would expand far past it without the post-scrub cap.
+        var note = string.Concat(Enumerable.Repeat("token=a ", HumanGuidance.MaxLength / 8));
+        Assert.False(HumanGuidance.IsTooLong(note));
+
+        var result = HumanGuidance.Normalize(note);
+
+        Assert.NotNull(result);
+        Assert.True(
+            result.Length <= HumanGuidance.MaxLength,
+            $"Redacted guidance returned {result.Length} characters, over the {HumanGuidance.MaxLength} limit.");
+        Assert.DoesNotContain("token=a", result, StringComparison.Ordinal);
+        Assert.Contains(HumanGuidance.Redacted, result, StringComparison.Ordinal);
     }
 
     [Fact]
