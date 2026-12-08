@@ -25,8 +25,10 @@ public static partial class HumanGuidance
         RegexOptions.CultureInvariant)]
     private static partial Regex BearerPattern();
 
+    // The optional Basic/Bearer scheme keeps the readable scheme while redacting the value, so
+    // "Authorization: Basic <base64>" does not leak the credential after the scheme word.
     [GeneratedRegex(
-        @"(?i)((?:password|passwd|token|secret|api[\s_-]?key|authorization|credential)\s*[=:]\s*)[^\s,;""']+",
+        @"(?i)((?:password|passwd|token|secret|api[\s_-]?key|authorization|credential)\s*[=:]\s*(?:(?:basic|bearer)\s+)?)[^\s,;""']+",
         RegexOptions.CultureInvariant)]
     private static partial Regex AssignmentPattern();
 

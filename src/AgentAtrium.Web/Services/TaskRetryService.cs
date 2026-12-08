@@ -311,9 +311,9 @@ public sealed class TaskRetryService(
         else
         {
             // A blocked task without any run has no run timeline to attach the retry event to. The
-            // task row still carries the current note and its actor; this log keeps the old/new
-            // actors of a replacement auditable without inventing a run. The note text is not
-            // logged.
+            // durable RetryGuidanceAudit row written with the status update above already keeps the
+            // old note, the new note and both actors, so nothing is lost. This log only adds the
+            // replacement flag for operational triage; the note text is never logged.
             logger.LogInformation(
                 "Task {TaskId} ({Title}) retried by {Actor} without a run timeline. Guidance replaced: {GuidanceReplaced}; previous actor: {PreviousActor}; new actor: {NewActor}.",
                 taskId,
