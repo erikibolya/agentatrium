@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="cs"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0b1120">
+    <base href="/">
+    
+    <script>try { if (localStorage.getItem("atrium-theme") === "light") document.documentElement.classList.add("light"); } catch (e) { }</script>
+    <link rel="stylesheet" href="app.lf6ntjbxtb.css" />
+    <link rel="stylesheet" href="AgentAtrium.Web.ffs1epntsk.styles.css" />
+    <script type="importmap">{
+  "imports": {
+    "./Components/Layout/ReconnectModal.razor.js": "./Components/Layout/ReconnectModal.cyz5k529gx.razor.js",
+    "./_framework/blazor.server.js": "./_framework/blazor.server.7d17r9czpp.js",
+    "./_framework/blazor.web.js": "./_framework/blazor.web.xmryko9e6j.js",
+    "./js/intake-paste.js": "./js/intake-paste.hmcrne1ev2.js",
+    "./js/office-pixel.js": "./js/office-pixel.rsvuxbyhkb.js",
+    "./js/project-lifecycle.js": "./js/project-lifecycle.ue0futs8f5.js",
+    "./js/task-search.js": "./js/task-search.vf6tokl3tv.js",
+    "./js/theme.js": "./js/theme.eyplzd5icf.js"
+  }
+}</script>
+    <!--Blazor:{"type":"server","prerenderId":"6321e9d1ef7e492d8a8d399edeb44fb4","key":{"locationHash":"77D12F14A8105320B1AAED6AE7E689DA0EC4483270A645E84079EAA0FFDF550D:18","formattedComponentKey":""},"sequence":0,"descriptor":"CfDJ8REDACTED"}--><title>AgentAtrium &#x2014; Historie b&#x11B;h&#x16F;</title><!--Blazor:{"prerenderId":"6321e9d1ef7e492d8a8d399edeb44fb4"}--></head>
+
+<body><!--Blazor:{"type":"server","prerenderId":"554469ad300d47e285a8a7c9f0f8bbc2","key":{"locationHash":"AE318B0ABC8D5A38DBB07D8A0CEFCCB449D7B532A46AADBABEA5CBAB33E30692:21","formattedComponentKey":""},"sequence":1,"descriptor":"CfDJ8REDACTED"}--><div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased">
+
+<div class="flex h-screen flex-col overflow-hidden bg-[#0b1120]"><header data-testid="app-header" class="sticky top-0 z-40 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[#334155] bg-[#111827]/95 px-4 lg:px-6"><div aria-hidden="true" class="pointer-events-none absolute inset-0 -z-10 backdrop-blur"></div>
+    <a href="/" data-testid="app-brand" class="flex min-w-0 shrink-0 items-center gap-3"><div class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
+        <div class="hidden min-w-0 sm:block"><p class="truncate font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
+            <p class="truncate text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Provozn&#xED; patro AI</p></div></a>
+
+    <div class="min-w-0 flex-1 overflow-x-auto md:flex-none md:px-2"><nav data-testid="app-nav" aria-label="Hlavn&#xED;" class="flex w-full items-center gap-1 rounded-xl border border-[#334155] bg-[#0f172a] p-1 md:w-auto"><a href="/" data-testid="nav-board" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">N&#xE1;st&#x11B;nka</a>
+
+    <a href="/office" data-testid="nav-office" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">Kancel&#xE1;&#x159;</a>
+
+    <a href="/runs" data-testid="nav-runs" aria-current="page" class="inline-flex items-center justify-center rounded-lg bg-[#38bdf8]/15 px-3 py-2 text-xs font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition md:px-3.5">B&#x11B;hy</a>
+
+    <a href="/projects" data-testid="nav-projects" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">Projekty</a>
+
+    <a href="/settings" data-testid="nav-settings" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">Nastaven&#xED;</a>
+
+    <a href="/workers" data-testid="nav-workers" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">Worke&#x159;i</a>
+
+    <button type="button" data-testid="theme-toggle" aria-label="P&#x159;epnout sv&#x11B;tl&#xFD; re&#x17E;im" title="P&#x159;epnout sv&#x11B;tl&#xFD; re&#x17E;im" class="inline-flex items-center justify-center rounded-lg border border-[#334155] px-2.5 py-2 text-[11px] font-medium text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white" onclick="atriumToggleTheme()">
+    ◐ Motiv</button>
+
+    <span data-testid="language-switcher" role="group" aria-label="Jazyk" class="ml-1 inline-flex items-center gap-0.5 rounded-lg border border-[#334155] p-0.5"><a href="/runs?lang=en" data-testid="language-en" lang="en" aria-label="English" __internal_preventDefault_onclick class="inline-flex items-center justify-center rounded-md px-2 py-1.5 text-[11px] font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white">EN</a>
+        <a href="/runs?lang=cs" data-testid="language-cs" lang="cs" aria-label="&#x10C;e&#x161;tina" aria-current="true" __internal_preventDefault_onclick class="inline-flex items-center justify-center rounded-md bg-[#38bdf8]/15 px-2 py-1.5 text-[11px] font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition">CS</a></span></nav></div>
+
+    <div class="flex shrink-0 items-center gap-2 sm:gap-3"><div data-testid="app-header-actions"></div>
+        <a href="https://github.com/erikibolya/agentatrium" target="_blank" rel="noreferrer" data-testid="app-github" class="hidden rounded-xl border border-[#334155] px-3 py-2 text-xs text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">GitHub</a>
+        <div class="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[#334155] bg-[#172033] font-mono text-xs font-bold text-[#e2e8f0]">EI</div></div></header>
+
+    <main class="mx-auto w-full max-w-[1500px] flex-1 overflow-y-auto px-4 py-6 scrollbar-thin lg:px-6"><section class="rounded-2xl border border-[#334155] bg-[#111827] p-5 lg:p-6"><div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">Historie / B&#x11B;hy</p>
+                    <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">Historie b&#x11B;h&#x16F;</h1>
+                    <p class="mt-2 max-w-2xl text-[14px] leading-6 text-[#94a3b8]">Ka&#x17E;d&#xFD; ulo&#x17E;en&#xFD; pokus, nejnov&#x11B;j&#x161;&#xED; prvn&#xED;. Tento pohled &#x10D;te pouze datab&#xE1;zi; verdikt recenzenta a rozhodnut&#xED; &#x10D;lov&#x11B;ka poch&#xE1;zej&#xED; z ulo&#x17E;en&#xFD;ch <span class="font-mono text-[#cbd5e1]">Schv&#xE1;len&#xED;</span> &#x159;&#xE1;dk&#x16F;. P&#x159;ehr&#xE1;n&#xED; p&#x159;ijde v pozd&#x11B;j&#x161;&#xED;m miln&#xED;ku.</p></div>
+                <div class="flex shrink-0 flex-wrap items-center gap-2"><span data-testid="runs-read-only" class="rounded-full border border-[#334155] bg-[#172033] px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Jen pro &#x10D;ten&#xED;</span><span class="rounded-full border border-[#38bdf8]/25 bg-[#38bdf8]/10 px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">13 b&#x11B;h&#x16F;</span></div></div></section><div class="mt-6 overflow-x-auto rounded-2xl border border-[#334155] bg-[#111827]/70 scrollbar-thin"><table class="min-w-full text-left"><thead><tr class="border-b border-[#334155] text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]"><th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">B&#x11B;h</th>
+                            <th scope="col" class="px-4 py-3 font-medium">&#xDA;kol</th>
+                            <th scope="col" class="px-4 py-3 font-medium">Agent</th>
+                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Pokus</th>
+                            <th scope="col" class="px-4 py-3 font-medium">Stav</th>
+                            <th scope="col" class="px-4 py-3 font-medium">Revize</th>
+                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Zah&#xE1;jeno</th>
+                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Ukon&#x10D;eno</th>
+                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Trv&#xE1;n&#xED;</th>
+                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">N&#xE1;klady</th>
+                            <th scope="col" class="px-4 py-3 font-medium">Selh&#xE1;n&#xED;</th></tr></thead>
+                    <tbody class="divide-y divide-[#243044]"><tr class="align-top transition hover:bg-[#1e293b]"><td class="whitespace-nowrap px-4 py-3"><a href="/runs/01a253f0-09cc-7a8e-ada0-8293d52e2efd" class="font-mono text-[12px] text-[#7dd3fc] transition hover:text-white">01a253f0</a></td>
+                                <td class="min-w-[220px] px-4 py-3"><a href="/runs/01a253f0-09cc-7a8e-ada0-8293d52e2efd" class="text-[14px] font-medium text-white transition hover:text-[#7dd3fc]">Ov&#x11B;&#x159; &#x10D;esk&#xE9; pl&#xE1;nov&#xE1;n&#xED;: p&#x159;idej test pro filtr podle priority.</a></td>
+                                <td class="px-4 py-3"><div class="flex items-center gap-2"><div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]" style="background-color:#b8f36b;width:24px;height:24px;font-size:10px;">AR</div>
+                                        <span class="whitespace-nowrap text-[12px] text-[#cbd5e1]">Aria</span></div></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-[#94a3b8]">#2</td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]"><span class="h-1.5 w-1.5 rounded-full bg-[#f87171]"></span>
+    Selhal</span></td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="font-mono text-[11px] text-[#64748b]">&#x2014;</span></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:36:09</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:36:11</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">1s</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#cbd5e1]">$0.00</td>
+                                <td class="min-w-[180px] px-4 py-3 text-[12px] text-[#94a3b8]">OpenCodeFailed</td></tr><tr class="align-top transition hover:bg-[#1e293b]"><td class="whitespace-nowrap px-4 py-3"><a href="/runs/01a253ef-84ea-710e-b57a-eef530d6cbfa" class="font-mono text-[12px] text-[#7dd3fc] transition hover:text-white">01a253ef</a></td>
+                                <td class="min-w-[220px] px-4 py-3"><a href="/runs/01a253ef-84ea-710e-b57a-eef530d6cbfa" class="text-[14px] font-medium text-white transition hover:text-[#7dd3fc]">Ov&#x11B;&#x159; &#x10D;esk&#xE9; pl&#xE1;nov&#xE1;n&#xED;: p&#x159;idej test pro filtr podle priority.</a></td>
+                                <td class="px-4 py-3"><div class="flex items-center gap-2"><div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]" style="background-color:#b8f36b;width:24px;height:24px;font-size:10px;">AR</div>
+                                        <span class="whitespace-nowrap text-[12px] text-[#cbd5e1]">Aria</span></div></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-[#94a3b8]">#1</td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]"><span class="h-1.5 w-1.5 rounded-full bg-[#f87171]"></span>
+    Selhal</span></td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="font-mono text-[11px] text-[#64748b]">&#x2014;</span></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:35:35</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:35:37</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2s</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#cbd5e1]">$0.00</td>
+                                <td class="min-w-[180px] px-4 py-3 text-[12px] text-[#94a3b8]">OpenCodeFailed</td></tr><tr class="align-top transition hover:bg-[#1e293b]"><td class="whitespace-nowrap px-4 py-3"><a href="/runs/01a253ed-cf81-722e-ae18-517d69ab7826" class="font-mono text-[12px] text-[#7dd3fc] transition hover:text-white">01a253ed</a></td>
+                                <td class="min-w-[220px] px-4 py-3"><a href="/runs/01a253ed-cf81-722e-ae18-517d69ab7826" class="text-[14px] font-medium text-white transition hover:text-[#7dd3fc]">Design the office view</a></td>
+                                <td class="px-4 py-3"><div class="flex items-center gap-2"><div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]" style="background-color:#a78bfa;width:24px;height:24px;font-size:10px;">NO</div>
+                                        <span class="whitespace-nowrap text-[12px] text-[#cbd5e1]">Nova</span></div></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-[#94a3b8]">#3</td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]"><span class="h-1.5 w-1.5 rounded-full bg-[#f87171]"></span>
+    Selhal</span></td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="font-mono text-[11px] text-[#64748b]">&#x2014;</span></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:33:43</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:33:45</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">1s</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#cbd5e1]">$0.00</td>
+                                <td class="min-w-[180px] px-4 py-3 text-[12px] text-[#94a3b8]">OpenCodeFailed</td></tr><tr class="align-top transition hover:bg-[#1e293b]"><td class="whitespace-nowrap px-4 py-3"><a href="/runs/c0ffee00-0000-4000-8000-000000000004" class="font-mono text-[12px] text-[#7dd3fc] transition hover:text-white">c0ffee00</a></td>
+                                <td class="min-w-[220px] px-4 py-3"><a href="/runs/c0ffee00-0000-4000-8000-000000000004" class="text-[14px] font-medium text-white transition hover:text-[#7dd3fc]">Add budget guards</a></td>
+                                <td class="px-4 py-3"><div class="flex items-center gap-2"><div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]" style="background-color:#67e8f9;width:24px;height:24px;font-size:10px;">MI</div>
+                                        <span class="whitespace-nowrap text-[12px] text-[#cbd5e1]">Milo</span></div></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-[#94a3b8]">#2</td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]"><span class="h-1.5 w-1.5 rounded-full bg-[#34d399]"></span>
+    &#xDA;sp&#x11B;ch</span></td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="font-mono text-[11px] text-[#64748b]">&#x2014;</span></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:31:52</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:32:52</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">1m 00s</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#cbd5e1]">$0.10</td>
+                                <td class="min-w-[180px] px-4 py-3 text-[12px] text-[#94a3b8]">&#x2014;</td></tr><tr class="align-top transition hover:bg-[#1e293b]"><td class="whitespace-nowrap px-4 py-3"><a href="/runs/01a253eb-6e0d-766c-a4c1-736a370d182d" class="font-mono text-[12px] text-[#7dd3fc] transition hover:text-white">01a253eb</a></td>
+                                <td class="min-w-[220px] px-4 py-3"><a href="/runs/01a253eb-6e0d-766c-a4c1-736a370d182d" class="text-[14px] font-medium text-white transition hover:text-[#7dd3fc]">Design the office view</a></td>
+                                <td class="px-4 py-3"><div class="flex items-center gap-2"><div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]" style="background-color:#a78bfa;width:24px;height:24px;font-size:10px;">NO</div>
+                                        <span class="whitespace-nowrap text-[12px] text-[#cbd5e1]">Nova</span></div></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-[#94a3b8]">#2</td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]"><span class="h-1.5 w-1.5 rounded-full bg-[#f87171]"></span>
+    Selhal</span></td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="font-mono text-[11px] text-[#64748b]">&#x2014;</span></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:31:07</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:31:08</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">939ms</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#cbd5e1]">$0.00</td>
+                                <td class="min-w-[180px] px-4 py-3 text-[12px] text-[#94a3b8]">OpenCodeFailed</td></tr><tr class="align-top transition hover:bg-[#1e293b]"><td class="whitespace-nowrap px-4 py-3"><a href="/runs/01a253ea-eaef-739d-b070-fd72bcf42767" class="font-mono text-[12px] text-[#7dd3fc] transition hover:text-white">01a253ea</a></td>
+                                <td class="min-w-[220px] px-4 py-3"><a href="/runs/01a253ea-eaef-739d-b070-fd72bcf42767" class="text-[14px] font-medium text-white transition hover:text-[#7dd3fc]">Design the office view</a></td>
+                                <td class="px-4 py-3"><div class="flex items-center gap-2"><div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]" style="background-color:#a78bfa;width:24px;height:24px;font-size:10px;">NO</div>
+                                        <span class="whitespace-nowrap text-[12px] text-[#cbd5e1]">Nova</span></div></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-[#94a3b8]">#1</td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]"><span class="h-1.5 w-1.5 rounded-full bg-[#f87171]"></span>
+    Selhal</span></td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="font-mono text-[11px] text-[#64748b]">&#x2014;</span></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:30:34</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:30:37</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2s</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#cbd5e1]">$0.00</td>
+                                <td class="min-w-[180px] px-4 py-3 text-[12px] text-[#94a3b8]">OpenCodeFailed</td></tr><tr class="align-top transition hover:bg-[#1e293b]"><td class="whitespace-nowrap px-4 py-3"><a href="/runs/39840264-67f9-40ce-9258-ae92e55b0477" class="font-mono text-[12px] text-[#7dd3fc] transition hover:text-white">39840264</a></td>
+                                <td class="min-w-[220px] px-4 py-3"><a href="/runs/39840264-67f9-40ce-9258-ae92e55b0477" class="text-[14px] font-medium text-white transition hover:text-[#7dd3fc]">Plan the supervisor loop</a></td>
+                                <td class="px-4 py-3"><div class="flex items-center gap-2"><div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]" style="background-color:#b8f36b;width:24px;height:24px;font-size:10px;">AR</div>
+                                        <span class="whitespace-nowrap text-[12px] text-[#cbd5e1]">Aria</span></div></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-[#94a3b8]">#1</td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]"><span class="h-1.5 w-1.5 rounded-full bg-[#f87171]"></span>
+    Selhal</span></td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="font-mono text-[11px] text-[#64748b]">&#x2014;</span></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:24:32</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:35:33</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">11m 01s</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#cbd5e1]">$0.42</td>
+                                <td class="min-w-[180px] px-4 py-3 text-[12px] text-[#94a3b8]">OpenCodeFailed</td></tr><tr class="align-top transition hover:bg-[#1e293b]"><td class="whitespace-nowrap px-4 py-3"><a href="/runs/562c4b4e-19fe-473c-a88d-9e470e24b726" class="font-mono text-[12px] text-[#7dd3fc] transition hover:text-white">562c4b4e</a></td>
+                                <td class="min-w-[220px] px-4 py-3"><a href="/runs/562c4b4e-19fe-473c-a88d-9e470e24b726" class="text-[14px] font-medium text-white transition hover:text-[#7dd3fc]">Wire the OpenCode event stream</a></td>
+                                <td class="px-4 py-3"><div class="flex items-center gap-2"><div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]" style="background-color:#67e8f9;width:24px;height:24px;font-size:10px;">MI</div>
+                                        <span class="whitespace-nowrap text-[12px] text-[#cbd5e1]">Milo</span></div></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-[#94a3b8]">#1</td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]"><span class="h-1.5 w-1.5 rounded-full bg-[#f87171]"></span>
+    Selhal</span></td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="font-mono text-[11px] text-[#64748b]">&#x2014;</span></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:18:32</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:35:33</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">17m 01s</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#cbd5e1]">$0.84</td>
+                                <td class="min-w-[180px] px-4 py-3 text-[12px] text-[#94a3b8]">OpenCodeFailed</td></tr><tr class="align-top transition hover:bg-[#1e293b]"><td class="whitespace-nowrap px-4 py-3"><a href="/runs/955f20b5-086c-4b13-ba2a-06edbd4308f3" class="font-mono text-[12px] text-[#7dd3fc] transition hover:text-white">955f20b5</a></td>
+                                <td class="min-w-[220px] px-4 py-3"><a href="/runs/955f20b5-086c-4b13-ba2a-06edbd4308f3" class="text-[14px] font-medium text-white transition hover:text-[#7dd3fc]">Review the database schema</a></td>
+                                <td class="px-4 py-3"><div class="flex items-center gap-2"><div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]" style="background-color:#fbbf24;width:24px;height:24px;font-size:10px;">IR</div>
+                                        <span class="whitespace-nowrap text-[12px] text-[#cbd5e1]">Iris</span></div></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-[#94a3b8]">#1</td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]"><span class="h-1.5 w-1.5 rounded-full bg-[#fbbf24]"></span>
+    &#x10C;ek&#xE1; na schv&#xE1;len&#xED;</span></td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="font-mono text-[11px] text-[#64748b]">&#x2014;</span></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:05:32</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">&#x2014;</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">&#x2014;</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#cbd5e1]">$0.37</td>
+                                <td class="min-w-[180px] px-4 py-3 text-[12px] text-[#94a3b8]">&#x2014;</td></tr><tr class="align-top transition hover:bg-[#1e293b]"><td class="whitespace-nowrap px-4 py-3"><a href="/runs/c0ffee00-0000-4000-8000-000000000001" class="font-mono text-[12px] text-[#7dd3fc] transition hover:text-white">c0ffee00</a></td>
+                                <td class="min-w-[220px] px-4 py-3"><a href="/runs/c0ffee00-0000-4000-8000-000000000001" class="text-[14px] font-medium text-white transition hover:text-[#7dd3fc]">Add budget guards</a></td>
+                                <td class="px-4 py-3"><div class="flex items-center gap-2"><div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]" style="background-color:#67e8f9;width:24px;height:24px;font-size:10px;">MI</div>
+                                        <span class="whitespace-nowrap text-[12px] text-[#cbd5e1]">Milo</span></div></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-[#94a3b8]">#1</td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]"><span class="h-1.5 w-1.5 rounded-full bg-[#f87171]"></span>
+    Selhal</span></td>
+                                <td class="whitespace-nowrap px-4 py-3"><span data-testid="history-review-verdict" data-review="Error" class="rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.08em] border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]">recenzent selhal</span></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:01:31</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 05:04:31</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">3m 00s</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#cbd5e1]">$1.00</td>
+                                <td class="min-w-[180px] px-4 py-3 text-[12px] text-[#94a3b8]">BudgetExhausted</td></tr><tr class="align-top transition hover:bg-[#1e293b]"><td class="whitespace-nowrap px-4 py-3"><a href="/runs/b3a5d5e3-ed9e-4a49-8e34-4ba9d5f82877" class="font-mono text-[12px] text-[#7dd3fc] transition hover:text-white">b3a5d5e3</a></td>
+                                <td class="min-w-[220px] px-4 py-3"><a href="/runs/b3a5d5e3-ed9e-4a49-8e34-4ba9d5f82877" class="text-[14px] font-medium text-white transition hover:text-[#7dd3fc]">Draft the README</a></td>
+                                <td class="px-4 py-3"><div class="flex items-center gap-2"><div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]" style="background-color:#b8f36b;width:24px;height:24px;font-size:10px;">AR</div>
+                                        <span class="whitespace-nowrap text-[12px] text-[#cbd5e1]">Aria</span></div></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-[#94a3b8]">#1</td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]"><span class="h-1.5 w-1.5 rounded-full bg-[#34d399]"></span>
+    &#xDA;sp&#x11B;ch</span></td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="font-mono text-[11px] text-[#64748b]">&#x2014;</span></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 04:10:32</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 04:20:32</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">10m 00s</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#cbd5e1]">$0.33</td>
+                                <td class="min-w-[180px] px-4 py-3 text-[12px] text-[#94a3b8]">&#x2014;</td></tr><tr class="align-top transition hover:bg-[#1e293b]"><td class="whitespace-nowrap px-4 py-3"><a href="/runs/c9761ae7-d750-4e0e-9e67-9ddd6b32194a" class="font-mono text-[12px] text-[#7dd3fc] transition hover:text-white">c9761ae7</a></td>
+                                <td class="min-w-[220px] px-4 py-3"><a href="/runs/c9761ae7-d750-4e0e-9e67-9ddd6b32194a" class="text-[14px] font-medium text-white transition hover:text-[#7dd3fc]">Set up Postgres, EF Core and migrations</a></td>
+                                <td class="px-4 py-3"><div class="flex items-center gap-2"><div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]" style="background-color:#f472b6;width:24px;height:24px;font-size:10px;">SO</div>
+                                        <span class="whitespace-nowrap text-[12px] text-[#cbd5e1]">Sol</span></div></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-[#94a3b8]">#1</td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]"><span class="h-1.5 w-1.5 rounded-full bg-[#34d399]"></span>
+    &#xDA;sp&#x11B;ch</span></td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="font-mono text-[11px] text-[#64748b]">&#x2014;</span></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 03:00:32</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 03:30:32</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">30m 00s</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#cbd5e1]">$1.12</td>
+                                <td class="min-w-[180px] px-4 py-3 text-[12px] text-[#94a3b8]">&#x2014;</td></tr><tr class="align-top transition hover:bg-[#1e293b]"><td class="whitespace-nowrap px-4 py-3"><a href="/runs/db71f9a1-495c-4fd9-911c-359a71b45275" class="font-mono text-[12px] text-[#7dd3fc] transition hover:text-white">db71f9a1</a></td>
+                                <td class="min-w-[220px] px-4 py-3"><a href="/runs/db71f9a1-495c-4fd9-911c-359a71b45275" class="text-[14px] font-medium text-white transition hover:text-[#7dd3fc]">Scaffold the AgentAtrium solution</a></td>
+                                <td class="px-4 py-3"><div class="flex items-center gap-2"><div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]" style="background-color:#67e8f9;width:24px;height:24px;font-size:10px;">MI</div>
+                                        <span class="whitespace-nowrap text-[12px] text-[#cbd5e1]">Milo</span></div></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[12px] text-[#94a3b8]">#1</td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] border-[#34d399]/30 bg-[#34d399]/10 text-[#a7f3d0]"><span class="h-1.5 w-1.5 rounded-full bg-[#34d399]"></span>
+    &#xDA;sp&#x11B;ch</span></td>
+                                <td class="whitespace-nowrap px-4 py-3"><span class="font-mono text-[11px] text-[#64748b]">&#x2014;</span></td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 02:42:32</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">2026-12-08 03:00:32</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#94a3b8]">18m 00s</td>
+                                <td class="whitespace-nowrap px-4 py-3 font-mono text-[11px] text-[#cbd5e1]">$0.61</td>
+                                <td class="min-w-[180px] px-4 py-3 text-[12px] text-[#94a3b8]">&#x2014;</td></tr></tbody></table></div></main></div></div>
+
+<div id="blazor-error-ui" data-nosnippet class="fixed bottom-4 left-4 right-4 z-50 hidden rounded-2xl border border-red-400/30 bg-red-950/90 p-4 text-[14px] text-red-100 shadow-2xl">N&#x11B;co se pokazilo. <a href="." class="underline">Znovu na&#x10D;&#xED;st</a>
+    <button type="button" class="float-right text-red-200" onclick="this.parentElement.style.display='none'">×</button></div>
+        <!--Blazor:{"prerenderId":"554469ad300d47e285a8a7c9f0f8bbc2"}-->
+    <script type="module" src="Components/Layout/ReconnectModal.cyz5k529gx.razor.js" b-ve9oq57q4g></script>
+
+<dialog id="components-reconnect-modal" data-nosnippet b-ve9oq57q4g><div class="components-reconnect-container" b-ve9oq57q4g><div class="components-rejoining-animation" aria-hidden="true" b-ve9oq57q4g><div b-ve9oq57q4g></div>
+            <div b-ve9oq57q4g></div></div>
+        <p class="components-reconnect-first-attempt-visible" b-ve9oq57q4g>Znovu se p&#x159;ipojuji k serveru&#x2026;</p>
+        <p class="components-reconnect-repeated-attempt-visible" b-ve9oq57q4g>Op&#x11B;tovn&#xE9; p&#x159;ipojen&#xED; selhalo&#x2026; dal&#x161;&#xED; pokus za <span id="components-seconds-to-next-attempt" b-ve9oq57q4g></span> s.</p>
+        <p class="components-reconnect-failed-visible" b-ve9oq57q4g>Op&#x11B;tovn&#xE9; p&#x159;ipojen&#xED; selhalo. Zkuste to znovu nebo na&#x10D;t&#x11B;te str&#xE1;nku.</p>
+        <button id="components-reconnect-button" class="components-reconnect-failed-visible" b-ve9oq57q4g>Zkusit znovu</button>
+        <p class="components-pause-visible" b-ve9oq57q4g>Relaci pozastavil server.</p>
+        <p class="components-resume-failed-visible" b-ve9oq57q4g>Obnoven&#xED; relace selhalo. Zkuste to znovu nebo na&#x10D;t&#x11B;te str&#xE1;nku.</p>
+        <button id="components-resume-button" class="components-pause-visible components-resume-failed-visible" b-ve9oq57q4g>Pokra&#x10D;ovat</button></div></dialog>
+    <script src="_framework/blazor.web.xmryko9e6j.js"></script>
+    <script src="js/theme.eyplzd5icf.js"></script></body></html><!--Blazor-Server-Component-State:CfDJ8REDACTED>

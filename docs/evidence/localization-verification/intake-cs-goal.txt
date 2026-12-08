@@ -1,0 +1,3 @@
+# Czech intake goal persisted through the real New request dialog (2026-12-08)
+# command: docker exec agentatrium-db psql -U agentatrium -d atrium_localization_verify -Atc 'select "Title","AcceptanceCriteria" ...'
+Ověř české plánování: přidej test pro filtr podle priority.|Plán orchestrátora pokrývá požadavek a vytváří jeden nebo více proveditelných úkolů.

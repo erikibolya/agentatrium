@@ -1,7 +1,8 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Localization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -117,14 +118,17 @@ public sealed class TaskRetryService(
 
             if (task is null)
             {
-                return TaskRetryResult.Failed(taskId, "The task no longer exists.");
+                return TaskRetryResult.Failed(taskId, UiText.Messages.TaskRetryGone);
             }
 
             if (task.Status != WorkItemStatus.Blocked)
             {
                 return TaskRetryResult.Failed(
                     taskId,
-                    $"Only a blocked task can be retried; this task is {task.Status}.");
+                    string.Format(
+                        System.Globalization.CultureInfo.CurrentCulture,
+                        UiText.Messages.TaskRetryOnlyBlocked,
+                        UiText.Status.TaskLabel(task.Status)));
             }
 
             // The transition is planned through the shared state machine before anything is written,
@@ -162,7 +166,7 @@ public sealed class TaskRetryService(
             {
                 return TaskRetryResult.Failed(
                     taskId,
-                    "The task changed while the retry was being applied; reload and try again.");
+                    UiText.Messages.TaskRetryChanged);
             }
         }
 

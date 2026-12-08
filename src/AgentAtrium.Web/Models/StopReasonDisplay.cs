@@ -1,4 +1,5 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
+using AgentAtrium.Web.Localization;
 
 namespace AgentAtrium.Web.Models;
 
@@ -11,18 +12,18 @@ public static class StopReasonDisplay
 {
     public static string Label(TaskStopReason? reason) => reason switch
     {
-        TaskStopReason.MaxAttempts => "Attempt budget exhausted",
-        TaskStopReason.VerifyFailed => "Verify failed",
-        TaskStopReason.WorktreeFailed => "Worktree failed",
-        TaskStopReason.OpenCodeFailed => "OpenCode failed",
-        TaskStopReason.Timeout => "Run timed out",
-        TaskStopReason.Cancelled => "Cancelled",
-        TaskStopReason.HumanBlocked => "Configuration blocked",
-        TaskStopReason.EmptyDiff => "Empty diff",
-        TaskStopReason.SessionDirectory => "Session directory",
-        TaskStopReason.ReviewMergeFailed => "Merge failed",
-        TaskStopReason.None => "Stopped",
-        _ => "Blocked"
+        TaskStopReason.MaxAttempts => UiText.Status.StopMaxAttempts,
+        TaskStopReason.VerifyFailed => UiText.Status.StopVerifyFailed,
+        TaskStopReason.WorktreeFailed => UiText.Status.StopWorktreeFailed,
+        TaskStopReason.OpenCodeFailed => UiText.Status.StopOpenCodeFailed,
+        TaskStopReason.Timeout => UiText.Status.StopTimeout,
+        TaskStopReason.Cancelled => UiText.Status.StopCancelled,
+        TaskStopReason.HumanBlocked => UiText.Status.StopHumanBlocked,
+        TaskStopReason.EmptyDiff => UiText.Status.StopEmptyDiff,
+        TaskStopReason.SessionDirectory => UiText.Status.StopSessionDirectory,
+        TaskStopReason.ReviewMergeFailed => UiText.Status.StopReviewMergeFailed,
+        TaskStopReason.None => UiText.Status.StopNone,
+        _ => UiText.Status.StopOther
     };
 
     /// <summary>The durable code shown in small type; empty when the row has no reason.</summary>

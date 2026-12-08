@@ -1,8 +1,8 @@
-@page "/runs"
+﻿@page "/runs"
 @inject RunQueryService RunQuery
 @inject NavigationManager Navigation
 
-<PageTitle>AgentAtrium — Run history</PageTitle>
+<PageTitle>@UiText.Runs.HistoryTitle</PageTitle>
 
 <div class="flex h-screen flex-col overflow-hidden bg-[#0b1120]">
     <AppHeader Current="runs" ProjectId="_projectId" />
@@ -11,17 +11,17 @@
         <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5 lg:p-6">
             <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
                 <div>
-                    <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">History / Runs</p>
-                    <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">Run history</h1>
-                    <p class="mt-2 max-w-2xl text-[14px] leading-6 text-[#94a3b8]">Every persisted attempt, newest first. This view reads the database only; the reviewer verdict and the human decision come from persisted <span class="font-mono text-[#cbd5e1]">Approvals</span> rows. Replay arrives with a later milestone.</p>
+                    <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">@UiText.Runs.HistoryKicker</p>
+                    <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">@UiText.Runs.HistoryHeading</h1>
+                    <p class="mt-2 max-w-2xl text-[14px] leading-6 text-[#94a3b8]">@UiText.Runs.HistoryDescription <span class="font-mono text-[#cbd5e1]">@UiText.Runs.Approvals</span> @UiText.Runs.HistoryDescriptionTail</p>
                 </div>
                 <div class="flex shrink-0 flex-wrap items-center gap-2">
                     <span data-testid="runs-read-only"
-                          class="rounded-full border border-[#334155] bg-[#172033] px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Read-only</span>
+                          class="rounded-full border border-[#334155] bg-[#172033] px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">@UiText.Runs.ReadOnly</span>
                     @if (_runs is { } runCount)
                     {
                         <span class="rounded-full border border-[#38bdf8]/25 bg-[#38bdf8]/10 px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">
-                            @($"{runCount.Count} run{(runCount.Count == 1 ? "" : "s")}")
+                            @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Runs.RunCount, runCount.Count)
                         </span>
                     }
                 </div>
@@ -32,34 +32,34 @@
         {
             <section data-testid="runs-project-filter"
                      data-project-id="@projectFilter.Id"
-                     aria-label="@($"Run history for {projectFilter.Name}")"
+                     aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Runs.HistoryFor, projectFilter.Name)"
                      class="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-[#334155] bg-[#111827]/80 px-4 py-3">
-                <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#64748b]">Project</span>
+                <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#64748b]">@UiText.Common.Project</span>
                 <span class="text-[13px] font-medium text-white">@projectFilter.Name</span>
                 @if (projectFilter.ArchivedAt is { } archivedAt)
                 {
                     <span data-testid="runs-project-archived-badge"
                           data-archived-at="@archivedAt.ToUniversalTime().ToString("O")"
                           class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-[#fde68a]">
-                        Archived
+                        @UiText.Projects.Archived
                     </span>
-                    <span class="text-[11px] text-[#94a3b8]">@($"Archived {archivedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")}")</span>
+                    <span class="text-[11px] text-[#94a3b8]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Runs.ArchivedAt, archivedAt.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"))</span>
                 }
-                <a href="/runs" class="ml-auto rounded-lg border border-[#334155] px-2.5 py-1 text-[11px] text-[#94a3b8] transition hover:border-[#475569] hover:text-white">All runs</a>
+                <a href="/runs" class="ml-auto rounded-lg border border-[#334155] px-2.5 py-1 text-[11px] text-[#94a3b8] transition hover:border-[#475569] hover:text-white">@UiText.Runs.AllRuns</a>
             </section>
         }
 
         @if (_runs is null)
         {
-            <p class="mt-6 rounded-2xl border border-[#334155] bg-[#111827] p-6 text-[14px] text-[#94a3b8]">Loading runs…</p>
+            <p class="mt-6 rounded-2xl border border-[#334155] bg-[#111827] p-6 text-[14px] text-[#94a3b8]">@UiText.Runs.LoadingRuns</p>
         }
         else if (_runs.Count == 0)
         {
             <section class="mt-6 rounded-2xl border border-dashed border-[#334155] bg-[#111827]/60 px-6 py-16 text-center">
-                <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#94a3b8]">No runs recorded yet</p>
-                <h2 class="mt-3 text-[22px] font-semibold text-white">The history is empty.</h2>
-                <p class="mx-auto mt-2 max-w-md text-[14px] leading-6 text-[#94a3b8]">A run appears here after the supervisor claims a task and records its first attempt. Nothing is generated for display.</p>
-                <a href="/" class="mt-5 inline-flex rounded-xl border border-[#334155] bg-[#172033] px-4 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">Back to the board</a>
+                <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#94a3b8]">@UiText.Runs.EmptyTitle</p>
+                <h2 class="mt-3 text-[22px] font-semibold text-white">@UiText.Runs.EmptyHeading</h2>
+                <p class="mx-auto mt-2 max-w-md text-[14px] leading-6 text-[#94a3b8]">@UiText.Runs.EmptyHint</p>
+                <a href="/" class="mt-5 inline-flex rounded-xl border border-[#334155] bg-[#172033] px-4 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">@UiText.Runs.BackToBoard</a>
             </section>
         }
         else
@@ -68,17 +68,17 @@
                 <table class="min-w-full text-left">
                     <thead>
                         <tr class="border-b border-[#334155] text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">
-                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Run</th>
-                            <th scope="col" class="px-4 py-3 font-medium">Task</th>
-                            <th scope="col" class="px-4 py-3 font-medium">Agent</th>
-                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Attempt</th>
-                            <th scope="col" class="px-4 py-3 font-medium">Status</th>
-                            <th scope="col" class="px-4 py-3 font-medium">Review</th>
-                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Started</th>
-                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Ended</th>
-                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Duration</th>
-                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">Cost</th>
-                            <th scope="col" class="px-4 py-3 font-medium">Failure</th>
+                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">@UiText.Runs.Run</th>
+                            <th scope="col" class="px-4 py-3 font-medium">@UiText.Runs.Task</th>
+                            <th scope="col" class="px-4 py-3 font-medium">@UiText.Runs.Agent</th>
+                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">@UiText.Runs.Attempt</th>
+                            <th scope="col" class="px-4 py-3 font-medium">@UiText.Runs.Status</th>
+                            <th scope="col" class="px-4 py-3 font-medium">@UiText.Runs.Review</th>
+                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">@UiText.Runs.Started</th>
+                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">@UiText.Runs.Ended</th>
+                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">@UiText.Runs.Duration</th>
+                            <th scope="col" class="whitespace-nowrap px-4 py-3 font-medium">@UiText.Runs.Cost</th>
+                            <th scope="col" class="px-4 py-3 font-medium">@UiText.Runs.Failure</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-[#243044]">

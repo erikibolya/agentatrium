@@ -1,0 +1,6 @@
+{
+  "dataTestId": "task-stop-reason",
+  "visible": "OpenCode selhal Úkol je blokován z uloženého důvodu.",
+  "dataStopDetail": "Attempt 3 of 3 ended Failed (OpenCodeFailed); the task is blocked and needs a human. OpenCode could not create a session: OpenCode create session failed with HTTP 401 (Unauthorized). Response body: {\"_tag\":\"UnauthorizedError\",\"message\":\"Authentication required\"}",
+  "englishVisible": "This task is blocked for the persisted reason."
+}

@@ -1,4 +1,4 @@
-using AgentAtrium.Core.Workers;
+﻿using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Supervisor;
@@ -36,6 +36,7 @@ public sealed class WorkersPageRenderingTests(PostgresFixture fixture) : Databas
         services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
         services.AddSingleton<TimeProvider>(clock);
         services.AddSingleton(registry);
+        services.AddSingleton<Microsoft.AspNetCore.Components.NavigationManager>(new StubNavigationManager());
 
         await using var provider = services.BuildServiceProvider();
         await using var renderer = new ComponentTestRenderer(provider);

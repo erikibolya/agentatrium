@@ -62,7 +62,7 @@ public sealed class ProjectServiceTests(PostgresFixture fixture) : DatabaseTestB
             RepoPath = @"D:\dev\duplicate"
         });
         Assert.False(duplicate.Succeeded);
-        Assert.Contains("already exists", duplicate.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("already named", duplicate.Error, StringComparison.OrdinalIgnoreCase);
 
         var blank = await service.CreateAsync(new ProjectCreateInput
         {

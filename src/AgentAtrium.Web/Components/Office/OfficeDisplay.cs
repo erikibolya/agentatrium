@@ -1,4 +1,6 @@
+﻿using System.Globalization;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Web.Localization;
 using AgentAtrium.Web.Models;
 
 namespace AgentAtrium.Web.Components.Office;
@@ -14,22 +16,13 @@ public static class OfficeDisplay
     public const string Missing = "—";
 
     public const string ApprovalId = "approval";
-    public const string ApprovalLabel = "APPROVAL";
-    public const string ApprovalSubtitle = "HUMAN REVIEW GATE";
+    public static string ApprovalLabel => UiText.Office.ApprovalLabel;
+    public static string ApprovalSubtitle => UiText.Office.ApprovalSubtitle;
 
     /// <summary>The lime selection accent shared by the canvas and the office chrome.</summary>
     public const string SelectionColor = "#b8f36b";
 
-    public static string StateLabel(AgentState state) => state switch
-    {
-        AgentState.Working => "Working",
-        AgentState.Thinking => "Thinking",
-        AgentState.WaitingForApproval => "Needs you",
-        AgentState.Error => "Error",
-        AgentState.Done => "Done",
-        AgentState.Offline => "Offline",
-        _ => "Idle"
-    };
+    public static string StateLabel(AgentState state) => UiText.Status.AgentLabel(state);
 
     /// <summary>The extra non-colour cue beside the chip label; never a replacement for it.</summary>
     public static string StateGlyph(AgentState state) => state switch
@@ -58,27 +51,26 @@ public static class OfficeDisplay
     /// <summary>The ring shape, width and motion. The chip label remains the authority.</summary>
     public static string StateRingDescription(AgentState state) => state switch
     {
-        AgentState.Working => "solid 2 px ring at 90% · steady",
-        AgentState.Thinking => "solid 2 px ring at 85% · three staggered dots",
-        AgentState.WaitingForApproval => "solid 2 px ring + 1 px inner line · 2 s pulse",
-        AgentState.Error => "double ring: 1 px outer at 50% + 2 px inner · one 300 ms flash",
-        AgentState.Done => "solid 2 px ring · one 400 ms check, then steady",
-        AgentState.Offline => "dashed 4/4 ring at 2 px, 55% · steady",
-        _ => "solid 2 px ring at 40% · steady"
+        AgentState.Working => UiText.Office.RingWorking,
+        AgentState.Thinking => UiText.Office.RingThinking,
+        AgentState.WaitingForApproval => UiText.Office.RingWaiting,
+        AgentState.Error => UiText.Office.RingError,
+        AgentState.Done => UiText.Office.RingDone,
+        AgentState.Offline => UiText.Office.RingOffline,
+        _ => UiText.Office.RingIdle
     };
 
-    public const string SelectionRingDescription =
-        "lime desk ring 3 px + character ring 2 px + marker · 1.257 s pulse, solid under reduced motion";
+    public static string SelectionRingDescription => UiText.Office.SelectionRingDescription;
 
-    public static readonly IReadOnlyList<OfficeRingLegend> RingLegends =
+    public static IReadOnlyList<OfficeRingLegend> RingLegends =>
     [
-        new(AgentState.Offline, "Offline", "-", StateRingColor(AgentState.Offline), StateRingDescription(AgentState.Offline)),
-        new(AgentState.Idle, "Idle", "z", StateRingColor(AgentState.Idle), StateRingDescription(AgentState.Idle)),
-        new(AgentState.Thinking, "Thinking", "?", StateRingColor(AgentState.Thinking), StateRingDescription(AgentState.Thinking)),
-        new(AgentState.Working, "Working", ">", StateRingColor(AgentState.Working), StateRingDescription(AgentState.Working)),
-        new(AgentState.WaitingForApproval, "Needs you", "!", StateRingColor(AgentState.WaitingForApproval), StateRingDescription(AgentState.WaitingForApproval)),
-        new(AgentState.Error, "Error", "x", StateRingColor(AgentState.Error), StateRingDescription(AgentState.Error)),
-        new(AgentState.Done, "Done", "+", StateRingColor(AgentState.Done), StateRingDescription(AgentState.Done))
+        new(AgentState.Offline, StateLabel(AgentState.Offline), "-", StateRingColor(AgentState.Offline), StateRingDescription(AgentState.Offline)),
+        new(AgentState.Idle, StateLabel(AgentState.Idle), "z", StateRingColor(AgentState.Idle), StateRingDescription(AgentState.Idle)),
+        new(AgentState.Thinking, StateLabel(AgentState.Thinking), "?", StateRingColor(AgentState.Thinking), StateRingDescription(AgentState.Thinking)),
+        new(AgentState.Working, StateLabel(AgentState.Working), ">", StateRingColor(AgentState.Working), StateRingDescription(AgentState.Working)),
+        new(AgentState.WaitingForApproval, StateLabel(AgentState.WaitingForApproval), "!", StateRingColor(AgentState.WaitingForApproval), StateRingDescription(AgentState.WaitingForApproval)),
+        new(AgentState.Error, StateLabel(AgentState.Error), "x", StateRingColor(AgentState.Error), StateRingDescription(AgentState.Error)),
+        new(AgentState.Done, StateLabel(AgentState.Done), "+", StateRingColor(AgentState.Done), StateRingDescription(AgentState.Done))
     ];
 
     /// <summary>
@@ -97,18 +89,18 @@ public static class OfficeDisplay
         return liveState switch
         {
             "paused" => count == 0
-                ? $"Paused — no tasks in review from the last good snapshot at {time}."
-                : $"Paused — {count} in review from the last good snapshot at {time}.",
+                ? string.Format(CultureInfo.CurrentCulture, UiText.Office.ApprovalPausedZero, time)
+                : string.Format(CultureInfo.CurrentCulture, UiText.Office.ApprovalPausedCount, count, time),
             "offline" => count == 0
-                ? $"Desk offline — last read had no tasks in review at {time}."
-                : $"Desk offline — last read {count} in review at {time}.",
+                ? string.Format(CultureInfo.CurrentCulture, UiText.Office.ApprovalOfflineZero, time)
+                : string.Format(CultureInfo.CurrentCulture, UiText.Office.ApprovalOfflineCount, count, time),
             "live" => count switch
             {
-                0 => "No tasks in review.",
-                1 => "1 in review",
-                _ => $"{count} in review"
+                0 => UiText.Office.ApprovalNoTasks,
+                1 => UiText.Office.ApprovalOne,
+                _ => string.Format(CultureInfo.CurrentCulture, UiText.Office.ApprovalCount, count)
             },
-            _ => "Review gate — no read yet."
+            _ => UiText.Office.ApprovalNoRead
         };
     }
 
@@ -152,17 +144,7 @@ public static class OfficeDisplay
         _ => "border-[#334155] bg-[#1e293b] text-[#e2e8f0]"
     };
 
-    public static string TaskStatusLabel(WorkItemStatus status) => status switch
-    {
-        WorkItemStatus.Backlog => "Backlog",
-        WorkItemStatus.Ready => "Ready",
-        WorkItemStatus.Running => "Running",
-        WorkItemStatus.Review => "Review",
-        WorkItemStatus.Blocked => "Blocked",
-        WorkItemStatus.Done => "Done",
-        WorkItemStatus.Cancelled => "Cancelled",
-        _ => status.ToString()
-    };
+    public static string TaskStatusLabel(WorkItemStatus status) => UiText.Status.TaskLabel(status);
 
     public static string TaskStatusDot(WorkItemStatus status) => status switch
     {
@@ -186,9 +168,9 @@ public static class OfficeDisplay
 
     public static string VerifyLabel(TaskRunEvidence? run) => VerifyState(run) switch
     {
-        "verified" => "verified",
-        "failed" => "verify failed",
-        _ => "no verify"
+        "verified" => UiText.Status.Verified,
+        "failed" => UiText.Status.VerifyFailed,
+        _ => UiText.Status.NoVerify
     };
 
     public static string VerifyTone(TaskRunEvidence? run) => VerifyState(run) switch
@@ -203,10 +185,10 @@ public static class OfficeDisplay
 
     public static string LiveLabel(string? state) => state switch
     {
-        "live" => "Live",
-        "paused" => "Paused",
-        "offline" => "Canvas offline",
-        _ => "No snapshot"
+        "live" => UiText.Status.Live,
+        "paused" => UiText.Status.Paused,
+        "offline" => UiText.Office.CanvasOffline,
+        _ => UiText.Office.NoSnapshot
     };
 
     public static string LiveDot(string? state) => state switch

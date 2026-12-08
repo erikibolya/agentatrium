@@ -1,15 +1,15 @@
-@page "/runs/{Id:guid}"
+﻿@page "/runs/{Id:guid}"
 @inject RunQueryService RunQuery
 @inject NavigationManager Navigation
 
-<PageTitle>AgentAtrium — Run detail</PageTitle>
+<PageTitle>@UiText.Runs.DetailTitle</PageTitle>
 
 <div class="flex h-screen flex-col overflow-hidden bg-[#0b1120]">
     <AppHeader Current="runs" ProjectId="Project" />
 
     <main class="mx-auto w-full max-w-[1200px] flex-1 overflow-y-auto px-4 py-6 scrollbar-thin lg:px-6">
         <a href="@HistoryUrl" class="inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">
-            <span aria-hidden="true">←</span> Run history
+            <span aria-hidden="true">←</span> @UiText.Runs.HistoryHeading
         </a>
 
         @if (_detail is null)
@@ -17,14 +17,14 @@
             <section class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-6">
                 @if (_notFound)
                 {
-                    <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-amber-300">Run not found</p>
-                    <h1 class="mt-3 text-[22px] font-semibold text-white">No run has that id.</h1>
-                    <p class="mt-2 text-[14px] leading-6 text-[#94a3b8]">The run history only lists persisted runs. The original record may have been removed with its task.</p>
-                    <a href="/runs" class="mt-5 inline-flex rounded-xl border border-[#334155] bg-[#172033] px-4 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">Back to run history</a>
+                    <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-amber-300">@UiText.Runs.NotFound</p>
+                    <h1 class="mt-3 text-[22px] font-semibold text-white">@UiText.Runs.NotFoundHint</h1>
+                    <p class="mt-2 text-[14px] leading-6 text-[#94a3b8]">@UiText.Runs.NotFoundExplanation</p>
+                    <a href="/runs" class="mt-5 inline-flex rounded-xl border border-[#334155] bg-[#172033] px-4 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">@UiText.Runs.BackToHistory</a>
                 }
                 else
                 {
-                    <p class="text-[14px] text-[#94a3b8]">Loading run…</p>
+                    <p class="text-[14px] text-[#94a3b8]">@UiText.Runs.LoadingRun</p>
                 }
             </section>
         }
@@ -33,7 +33,7 @@
             <section class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-5 lg:p-6">
                 <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                     <div class="min-w-0">
-                        <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">Run @RunDisplay.ShortId(_detail.Id)</p>
+                        <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Runs.RunWithId, RunDisplay.ShortId(_detail.Id))</p>
                         <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">@_detail.TaskTitle</h1>
                         <div class="mt-3 flex flex-wrap items-center gap-x-2 gap-y-2 text-[12px] text-[#94a3b8]">
                             <span>@_detail.ProjectName</span>
@@ -43,9 +43,9 @@
                                 @_detail.AgentName
                             </span>
                             <span class="text-[#64748b]" aria-hidden="true">/</span>
-                            <span>Attempt #@_detail.Attempt</span>
+                            <span>@UiText.Common.Attempt #@_detail.Attempt</span>
                             <span class="text-[#64748b]" aria-hidden="true">/</span>
-                            <span class="font-mono text-[11px] text-[#94a3b8]">session @RunDisplay.Text(_detail.OpenCodeSessionId)</span>
+                            <span class="font-mono text-[11px] text-[#94a3b8]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Runs.SessionPrefix, RunDisplay.Text(_detail.OpenCodeSessionId))</span>
                         </div>
                     </div>
                     <RunStatusPill Status="_detail.Status" />
@@ -64,22 +64,22 @@
 
             <div class="mt-4 grid gap-4 lg:grid-cols-2">
                 <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5">
-                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Task</h2>
+                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Common.Task</h2>
                     <p class="mt-3 whitespace-pre-wrap text-[14px] leading-6 text-[#cbd5e1]">@_detail.TaskDescription</p>
-                    <p class="mt-5 font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Acceptance criteria</p>
+                    <p class="mt-5 font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Runs.AcceptanceCriteria</p>
                     <p class="mt-2 whitespace-pre-wrap text-[14px] leading-6 text-[#94a3b8]">@_detail.AcceptanceCriteria</p>
                 </section>
 
                 <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5">
-                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Run summary</h2>
+                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Runs.RunSummary</h2>
                     <p class="mt-3 whitespace-pre-wrap text-[14px] leading-6 text-[#cbd5e1]">@RunDisplay.Text(_detail.Summary)</p>
                     <div class="mt-5 grid grid-cols-2 gap-3">
                         <div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2">
-                            <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Cost</p>
+                            <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Runs.Cost</p>
                             <p class="mt-1 font-mono text-[12px] text-[#e2e8f0]">@RunDisplay.Cost(_detail.CostUsd)</p>
                         </div>
                         <div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2">
-                            <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Tokens</p>
+                            <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Runs.Tokens</p>
                             <p class="mt-1 font-mono text-[12px] text-[#e2e8f0]">@RunDisplay.Tokens(_detail.Tokens)</p>
                         </div>
                     </div>
@@ -88,13 +88,13 @@
 
             <section class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Status timeline</h2>
-                    <span class="font-mono text-[11px] uppercase tracking-[0.14em] text-[#64748b]">@($"{_detail.Events.Count} event{(_detail.Events.Count == 1 ? "" : "s")}")</span>
+                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Runs.StatusTimeline</h2>
+                    <span class="font-mono text-[11px] uppercase tracking-[0.14em] text-[#64748b]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Runs.EventCount, _detail.Events.Count)</span>
                 </div>
-                <p class="mt-2 text-[12px] leading-5 text-[#64748b]">Persisted run events, ordered by creation time and id. Status changes are not a separate event log yet.</p>
+                <p class="mt-2 text-[12px] leading-5 text-[#64748b]">@UiText.Runs.TimelineHint</p>
                 @if (_detail.Events.Count == 0)
                 {
-                    <p class="mt-3 text-[14px] text-[#94a3b8]">No run events recorded.</p>
+                    <p class="mt-3 text-[14px] text-[#94a3b8]">@UiText.Runs.NoEvents</p>
                 }
                 else
                 {
@@ -108,7 +108,7 @@
                                     <span class="font-mono text-[12px] font-semibold text-[#e2e8f0]">@runEvent.Type</span>
                                 </div>
                                 <details class="mt-1">
-                                    <summary class="cursor-pointer text-[11px] uppercase tracking-[0.14em] text-[#64748b] transition hover:text-[#94a3b8]">Payload</summary>
+                                    <summary class="cursor-pointer text-[11px] uppercase tracking-[0.14em] text-[#64748b] transition hover:text-[#94a3b8]">@UiText.Runs.Payload</summary>
                                     <pre class="mt-2 max-h-64 overflow-auto rounded-xl border border-[#334155] bg-black/30 p-3 font-mono text-[11px] leading-5 text-[#94a3b8] whitespace-pre-wrap">@runEvent.PayloadJson</pre>
                                 </details>
                             </li>
@@ -118,7 +118,7 @@
             </section>
 
             <section class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-5">
-                <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Prompt</h2>
+                <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Runs.Prompt</h2>
                 @if (string.IsNullOrWhiteSpace(_detail.PromptText))
                 {
                     <p class="mt-3 text-[14px] text-[#94a3b8]">@RunDisplay.Missing</p>
@@ -126,7 +126,7 @@
                 else
                 {
                     <details class="mt-3">
-                        <summary class="cursor-pointer text-[12px] font-medium text-[#cbd5e1] transition hover:text-white">Show the prompt sent to the agent</summary>
+                        <summary class="cursor-pointer text-[12px] font-medium text-[#cbd5e1] transition hover:text-white">@UiText.Runs.ShowPrompt</summary>
                         <pre class="mt-3 max-h-96 overflow-auto rounded-2xl border border-[#334155] bg-black/30 p-4 font-mono text-[12px] leading-5 text-[#cbd5e1] whitespace-pre-wrap">@_detail.PromptText</pre>
                     </details>
                 }
@@ -134,23 +134,23 @@
 
             <div class="mt-4 grid gap-4 lg:grid-cols-2">
                 <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5">
-                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Diff stat</h2>
+                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Runs.DiffStat</h2>
                     <pre class="mt-3 max-h-64 overflow-auto rounded-2xl border border-[#334155] bg-black/30 p-4 font-mono text-[12px] leading-5 text-[#cbd5e1] whitespace-pre-wrap">@RunDisplay.Text(_detail.DiffStat)</pre>
                 </section>
 
                 <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5">
-                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Commit and worktree</h2>
+                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Runs.CommitAndWorktree</h2>
                     <dl class="mt-3 space-y-3">
                         <div>
-                            <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Commit</dt>
+                            <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Runs.Commit</dt>
                             <dd class="mt-1 break-all font-mono text-[12px] text-[#cbd5e1]">@RunDisplay.Text(_detail.CommitSha)</dd>
                         </div>
                         <div>
-                            <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Branch</dt>
+                            <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Runs.Branch</dt>
                             <dd class="mt-1 break-all font-mono text-[12px] text-[#cbd5e1]">@RunDisplay.Text(_detail.BranchName)</dd>
                         </div>
                         <div>
-                            <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Worktree</dt>
+                            <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Runs.Worktree</dt>
                             <dd class="mt-1 break-all font-mono text-[12px] text-[#94a3b8]">@RunDisplay.Text(_detail.WorktreePath)</dd>
                         </div>
                     </dl>
@@ -159,21 +159,21 @@
 
             <section class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Verify evidence</h2>
-                    <span class="rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] @ExitTone(_detail.VerifyExitCode)">Exit @(_detail.VerifyExitCode?.ToString() ?? RunDisplay.Missing)</span>
+                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Runs.VerifyEvidence</h2>
+                    <span class="rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] @ExitTone(_detail.VerifyExitCode)">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Runs.ExitBadge, _detail.VerifyExitCode?.ToString() ?? RunDisplay.Missing)</span>
                 </div>
 
                 <dl class="mt-4 grid gap-3 sm:grid-cols-3">
                     <div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2">
-                        <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Command</dt>
+                        <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Runs.Command</dt>
                         <dd class="mt-1 break-all font-mono text-[12px] text-[#e2e8f0]">@RunDisplay.Text(_detail.VerifyCommand)</dd>
                     </div>
                     <div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2">
-                        <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Exit code</dt>
+                        <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Runs.ExitCode</dt>
                         <dd class="mt-1 font-mono text-[12px] text-[#e2e8f0]">@(_detail.VerifyExitCode?.ToString() ?? RunDisplay.Missing)</dd>
                     </div>
                     <div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2">
-                        <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Duration</dt>
+                        <dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Runs.Duration</dt>
                         <dd class="mt-1 font-mono text-[12px] text-[#e2e8f0]">@RunDisplay.Milliseconds(_detail.VerifyDurationMs)</dd>
                     </div>
                 </dl>
@@ -182,14 +182,14 @@
                     @if (string.IsNullOrWhiteSpace(_detail.VerifyStdout))
                     {
                         <div class="rounded-2xl border border-[#334155] bg-black/20 p-4">
-                            <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">stdout</p>
+                            <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Board.Stdout</p>
                             <p class="mt-2 text-[14px] text-[#94a3b8]">@RunDisplay.Missing</p>
                         </div>
                     }
                     else
                     {
                         <details class="rounded-2xl border border-[#334155] bg-black/20 p-4">
-                            <summary class="cursor-pointer font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8] transition hover:text-[#e2e8f0]">stdout</summary>
+                            <summary class="cursor-pointer font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8] transition hover:text-[#e2e8f0]">@UiText.Board.Stdout</summary>
                             <pre class="mt-2 max-h-80 overflow-auto rounded-xl border border-[#334155] bg-black/30 p-3 font-mono text-[11px] leading-5 text-[#cbd5e1] whitespace-pre-wrap">@_detail.VerifyStdout</pre>
                         </details>
                     }
@@ -197,14 +197,14 @@
                     @if (string.IsNullOrWhiteSpace(_detail.VerifyStderr))
                     {
                         <div class="rounded-2xl border border-[#334155] bg-black/20 p-4">
-                            <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">stderr</p>
+                            <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Board.Stderr</p>
                             <p class="mt-2 text-[14px] text-[#94a3b8]">@RunDisplay.Missing</p>
                         </div>
                     }
                     else
                     {
                         <details class="rounded-2xl border border-[#334155] bg-black/20 p-4" open="@(_detail.VerifyExitCode is not null and not 0)">
-                            <summary class="cursor-pointer font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8] transition hover:text-[#e2e8f0]">stderr</summary>
+                            <summary class="cursor-pointer font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8] transition hover:text-[#e2e8f0]">@UiText.Board.Stderr</summary>
                             <pre class="mt-2 max-h-80 overflow-auto rounded-xl border border-[#334155] bg-black/30 p-3 font-mono text-[11px] leading-5 text-[#cbd5e1] whitespace-pre-wrap">@_detail.VerifyStderr</pre>
                         </details>
                     }
@@ -213,23 +213,21 @@
 
             <div class="mt-4 grid gap-4 lg:grid-cols-2">
                 <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5">
-                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Failure</h2>
+                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Runs.Failure</h2>
                     <p class="mt-3 break-words text-[14px] leading-6 @(string.IsNullOrWhiteSpace(_detail.FailureReason) ? "text-[#94a3b8]" : "text-[#fca5a5]")">@RunDisplay.Text(_detail.FailureReason)</p>
                     @if (IsBudgetExhausted)
                     {
                         <div data-testid="run-budget-stop" class="mt-3 rounded-2xl border border-[#f87171]/30 bg-[#f87171]/[0.08] p-3">
-                            <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fca5a5]">Budget stop</p>
+                            <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fca5a5]">@UiText.Runs.BudgetStop</p>
                             <p class="mt-1 text-[12px] leading-5 text-[#fecaca]">
-                                This run reached a task, project or daily budget limit. The session was interrupted once,
-                                the accrued cost was persisted, and the task is blocked as BudgetExhausted rather than
-                                retried, because another attempt would keep spending.
+                                @UiText.Runs.BudgetStopBody
                             </p>
                         </div>
                     }
                 </section>
 
                 <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5">
-                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Feedback</h2>
+                    <h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.Runs.Feedback</h2>
                     <p class="mt-3 whitespace-pre-wrap text-[14px] leading-6 text-[#cbd5e1]">@RunDisplay.Text(_detail.Feedback)</p>
                 </section>
             </div>
@@ -237,9 +235,9 @@
             <ReviewPanel Detail="_detail" OnDecided="ReloadAsync" />
 
             <section class="mt-4 rounded-2xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] p-5">
-                <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#7dd3fc]">Review gate</p>
-                <h2 class="mt-2 text-[14px] font-semibold text-white">The reviewer verdict and the human decision are persisted above.</h2>
-                <p class="mt-2 max-w-3xl text-[12px] leading-5 text-[#94a3b8]">This page reads the durable <code class="font-mono text-[#cbd5e1]">Approvals</code> rows and the task status. Approving merges the run branch into the project default branch and prunes the worktree after a successful merge; rejecting keeps the worktree and returns the task to the queue with the feedback. AgentAtrium never auto-merges main or master, and a failed merge leaves the task in Review.</p>
+                <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#7dd3fc]">@UiText.Runs.ReviewGate</p>
+                <h2 class="mt-2 text-[14px] font-semibold text-white">@UiText.Runs.ReviewGateHint</h2>
+                <p class="mt-2 max-w-3xl text-[12px] leading-5 text-[#94a3b8]">@UiText.Runs.ReviewGateBody <code class="font-mono text-[#cbd5e1]">@UiText.Runs.Approvals</code> @UiText.Runs.ReviewGateBodyTail</p>
             </section>
         }
     </main>
@@ -272,13 +270,13 @@
         ? []
         :
         [
-            ("Started", RunDisplay.Timestamp(_detail.StartedAt)),
-            ("Ended", RunDisplay.Timestamp(_detail.EndedAt)),
-            ("Duration", RunDisplay.Duration(_detail.Duration)),
-            ("Cost", RunDisplay.Cost(_detail.CostUsd)),
-            ("Tokens", RunDisplay.Tokens(_detail.Tokens)),
-            ("Attempt", $"#{_detail.Attempt}"),
-            ("Worker", RunDisplay.Text(_detail.WorkerName))
+            (UiText.Runs.Started, RunDisplay.Timestamp(_detail.StartedAt)),
+            (UiText.Runs.Ended, RunDisplay.Timestamp(_detail.EndedAt)),
+            (UiText.Runs.Duration, RunDisplay.Duration(_detail.Duration)),
+            (UiText.Runs.Cost, RunDisplay.Cost(_detail.CostUsd)),
+            (UiText.Runs.Tokens, RunDisplay.Tokens(_detail.Tokens)),
+            (UiText.Common.Attempt, $"#{_detail.Attempt}"),
+            (UiText.Common.Worker, RunDisplay.Text(_detail.WorkerName))
         ];
 
     protected override async Task OnParametersSetAsync()

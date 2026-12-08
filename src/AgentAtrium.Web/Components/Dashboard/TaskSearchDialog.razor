@@ -1,4 +1,4 @@
-@using AgentAtrium.Web.Models
+﻿@using AgentAtrium.Web.Models
 @using Microsoft.AspNetCore.Components.Web
 
 @* A search-first command palette over the live board snapshot. It reads no database and only ever
@@ -13,14 +13,14 @@
          @onclick:stopPropagation>
         <div class="flex items-start justify-between gap-3">
             <div>
-                <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">Find work</p>
-                <h2 id="task-search-title" class="mt-1 text-[18px] font-semibold text-white">Search active tasks</h2>
-                <p class="mt-1 text-[12px] leading-5 text-[#94a3b8]">Title, description, acceptance criteria, role, agent or parent goal. Done and cancelled work stays out.</p>
+                <p class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#38bdf8]">@UiText.Search.FindWork</p>
+                <h2 id="task-search-title" class="mt-1 text-[18px] font-semibold text-white">@UiText.Search.Title</h2>
+                <p class="mt-1 text-[12px] leading-5 text-[#94a3b8]">@UiText.Search.Description</p>
             </div>
             <button type="button"
                     data-testid="search-close"
                     class="rounded-lg border border-[#334155] px-2 py-1 text-[11px] text-[#94a3b8] transition hover:text-white"
-                    @onclick="CloseAsync">Close</button>
+                    @onclick="CloseAsync">@UiText.Common.Close</button>
         </div>
 
         <div class="mt-4 rounded-2xl border border-[#38bdf8]/25 bg-[#0b1120] focus-within:border-[#38bdf8]/60">
@@ -31,8 +31,8 @@
                    autocomplete="off"
                    spellcheck="false"
                    value="@_query"
-                   placeholder="Search the active board…"
-                   aria-label="Search active tasks"
+                   placeholder="@UiText.Search.Placeholder"
+                   aria-label="@UiText.Search.Title"
                    aria-controls="task-search-results"
                    aria-activedescendant="@ActiveDescendantId"
                    class="w-full rounded-2xl border-0 bg-transparent px-3 py-3 text-[14px] leading-6 text-[#e2e8f0] outline-none placeholder:text-[#64748b]"
@@ -42,14 +42,14 @@
 
         <div class="mt-2 flex items-center justify-between gap-2 px-1">
             <p class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">
-                <span class="text-[#94a3b8]">↑↓</span> navigate ·
-                <span class="text-[#94a3b8]">Enter</span> select ·
-                <span class="text-[#94a3b8]">Esc</span> close
+                <span class="text-[#94a3b8]">↑↓</span> @UiText.Search.Navigate ·
+                <span class="text-[#94a3b8]">@UiText.Search.Enter</span> @UiText.Search.Select ·
+                <span class="text-[#94a3b8]">@UiText.Search.Esc</span> @UiText.Search.CloseHint
             </p>
             @if (!IsEmptyQuery)
             {
                 <p data-testid="search-result-count" class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#7dd3fc]">
-                    @_results.Count result@(_results.Count == 1 ? string.Empty : "s")
+                    @UiText.Search.ResultCount(_results.Count)
                 </p>
             }
         </div>
@@ -57,20 +57,20 @@
         @if (IsEmptyQuery)
         {
             <p data-testid="search-hint" class="mt-3 rounded-xl border border-dashed border-[#334155] px-4 py-6 text-center text-[12px] leading-5 text-[#64748b]">
-                Type to search the active board. Try a task title, an agent name or a word from the acceptance criteria.
+                @UiText.Search.EmptyHint
             </p>
         }
         else if (_results.Count == 0)
         {
             <p data-testid="search-no-results" class="mt-3 rounded-xl border border-dashed border-[#334155] px-4 py-6 text-center text-[12px] leading-5 text-[#94a3b8]">
-                No active task matches “@_query.Trim()”. Done and cancelled tasks are never searched.
+                @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Search.NoResultsQuery, _query.Trim())
             </p>
         }
         else
         {
             <div id="task-search-results"
                  role="listbox"
-                 aria-label="Active task suggestions"
+                 aria-label="@UiText.Search.SuggestionsAria"
                  data-testid="search-results"
                  class="mt-1 max-h-[46vh] space-y-1 overflow-y-auto scrollbar-thin">
                 @for (var index = 0; index < _results.Count; index++)
@@ -96,7 +96,7 @@
                                 @if (result.Task.ChildTaskCount > 0)
                                 {
                                     <span class="inline-flex shrink-0 items-center rounded-full border border-[#38bdf8]/30 bg-[#38bdf8]/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#7dd3fc]">
-                                        Goal @result.Task.ChildTasksDone/@result.Task.ChildTaskCount
+                                        @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Task.GoalBadge, result.Task.ChildTasksDone, result.Task.ChildTaskCount)
                                     </span>
                                 }
                                 <span data-testid="search-match-kind" class="inline-flex shrink-0 items-center rounded-full border border-[#334155] bg-[#0f172a] px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#94a3b8]">
@@ -110,12 +110,12 @@
                                 </span>
                             }
                             <span class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[#64748b]">
-                                <span>@Highlighted(result.Task.Role)</span>
+                                <span>@Highlighted(UiText.Roles.Display(result.Task.Role))</span>
                                 <span>P@(result.Task.Priority)</span>
-                                <span>@Highlighted(result.Task.AgentName ?? "Unassigned")</span>
+                                <span>@Highlighted(result.Task.AgentName ?? UiText.Task.Unassigned)</span>
                                 @if (result.Task.ParentTitle is { Length: > 0 } parentTitle)
                                 {
-                                    <span data-testid="search-result-goal" class="text-[#fbcfe8]">From goal · @Highlighted(parentTitle)</span>
+                                    <span data-testid="search-result-goal" class="text-[#fbcfe8]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Task.FromGoal, string.Empty)@Highlighted(parentTitle)</span>
                                 }
                             </span>
                         </span>
@@ -285,15 +285,15 @@
 
     private static string MatchLabel(TaskSearchMatch match) => match switch
     {
-        TaskSearchMatch.TitlePrefix => "Title prefix",
-        TaskSearchMatch.Title => "Title",
-        _ => "Matched field"
+        TaskSearchMatch.TitlePrefix => UiText.Search.TitlePrefix,
+        TaskSearchMatch.Title => UiText.Search.MatchedFieldTitle,
+        _ => UiText.Search.MatchedField
     };
 
     private static string DisplayStatus(TaskCard task) =>
         task.ChildTaskCount > 0 && task.ChildTasksDone < task.ChildTaskCount
-            ? "Delegated"
-            : task.Status.ToString();
+            ? UiText.Task.Delegated
+            : UiText.Status.TaskLabel(task.Status);
 
     private static string StatusDot(TaskCard task) =>
         task.ChildTaskCount > 0 && task.ChildTasksDone < task.ChildTaskCount

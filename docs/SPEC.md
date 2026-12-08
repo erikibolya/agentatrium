@@ -530,6 +530,15 @@ specified in `docs/PROJECT_LIFECYCLE.md` and are not implemented yet.
 Exact confirmation copy, blocker copy, the file/branch policy table, keyboard/ARIA rules and the
 `data-testid` contract are in `docs/PROJECT_LIFECYCLE.md`.
 
+### Localization (EN/CS)
+
+- Every user-facing string in `Components`, the user-visible service messages and the canvas labels has a key in the typed catalog `AgentAtrium.Web.Localization.AtriumText`. `EnglishText` is the base catalog and `CzechText` derives from it and overrides every key; the parity test fails when a Czech key is missing, empty or when the two catalogs disagree on the key set.
+- The request culture provider applies the documented precedence: an explicit `?lang=` choice, then the `atrium-lang` cookie, then the browser's `Accept-Language` quality order, then English. The language links sit next to the theme toggle with an accessible group label, an active tint and `EN`/`CS` options. A click forces a full page load instead of an in-circuit navigation, so the request middleware always runs; the server persists the choice to the cookie and to the singleton `LanguageSettings` row, then redirects to the same page without the query key. The whole rendered UI and `<html lang>` switch together, and a reload keeps the choice.
+- The catalog covers user-visible service output as well as markup: desk transcript states, board and office OpenCode health, project lifecycle notices and blockers, loop action refusals, project and agent validation, review decisions, task retry refusals and worker registry errors. A service never formats its own English copy for the UI; it resolves the same catalog key.
+- The durable singleton row is read by the supervisor without a browser, so `TaskPromptInput`, `ReviewPromptInput`, `OrchestratorPromptInput` and the autonomy goal carry an explicit output-language directive: task titles, descriptions, acceptance criteria, review summaries, findings and run summaries are written in the selected language. Code, identifiers, commands, file paths, data-testid names, API/JSON fields, status and failure codes, role identifiers and the plan JSON schema never change. Existing persisted task titles are not rewritten.
+- Role names stay the English identifiers in the database, prompts and APIs; the UI renders Czech display names (`Orchestrátor`, `Programátor`, `Designér`, `Recenzent`, `QA`) through the catalog helper.
+- The catalog also covers the office canvas labels (rooms, idle activities, live badges) by passing a label map into `office-pixel.ts`; the English strings remain the canvas fallback. `docs/TESTING.md` lists the catalog parity, rendering, switcher, document-language, store and prompt-directive tests.
+
 ## 12. Safety and budgets
 
 - One git worktree per task run. Never let two coding agents share a checkout. The run worktree and branch are retained until review/merge; the human approve path prunes them only after a successful merge into the project default branch, and a reject keeps them for the retry.

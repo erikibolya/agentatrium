@@ -257,11 +257,18 @@ internal sealed class StubTaskService : AgentAtrium.Web.Services.ITaskService
 /// <summary>A navigation manager that satisfies the project switcher without a browser.</summary>
 internal sealed class StubNavigationManager : NavigationManager
 {
-    public StubNavigationManager() => Initialize("http://localhost/", "http://localhost/");
+    public StubNavigationManager(string? uri = null) =>
+        Initialize("http://localhost/", uri ?? "http://localhost/");
 
     public List<string> Navigations { get; } = [];
 
-    protected override void NavigateToCore(string uri, bool forceLoad) => Navigations.Add(uri);
+    public List<bool> ForceLoads { get; } = [];
+
+    protected override void NavigateToCore(string uri, bool forceLoad)
+    {
+        Navigations.Add(uri);
+        ForceLoads.Add(forceLoad);
+    }
 }
 
 /// <summary>An intake service that never persists; rendering tests that only open the modal.</summary>

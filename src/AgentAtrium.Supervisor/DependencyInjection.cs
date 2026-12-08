@@ -101,6 +101,8 @@ public static class DependencyInjection
             .ValidateOnStart();
 
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<AgentAtrium.Core.Localization.ILanguageSettingSource>(
+            AgentAtrium.Core.Localization.EnglishLanguageSettingSource.Instance);
         services.TryAddSingleton<IReviewEvidenceStore, NullReviewEvidenceStore>();
         services.TryAddSingleton<IWorkerPathMapper, WorkerPathMapper>();
         services.TryAddSingleton<IWorkSource, QueueWorkSource>();

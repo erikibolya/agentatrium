@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Localization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
@@ -25,6 +26,7 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<AutonomyReport> AutonomyReports => Set<AutonomyReport>();
     public DbSet<AutonomyDecision> AutonomyDecisions => Set<AutonomyDecision>();
     public DbSet<MaintenanceDrain> MaintenanceDrains => Set<MaintenanceDrain>();
+    public DbSet<LanguageSetting> LanguageSettings => Set<LanguageSetting>();
 
     private static readonly JsonSerializerOptions DependsOnJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -439,6 +441,17 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
                 .WithMany(x => x.Decisions)
                 .HasForeignKey(x => x.ProposalId)
                 .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<LanguageSetting>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+
+            // The row is a singleton, so the identity column is never generated and the seeded id
+            // stays 1. The language is a short stable code (en/cs), not a display name.
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.Language).HasMaxLength(8).IsRequired().HasDefaultValue(AtriumLanguages.Default);
+            entity.Property(x => x.UpdatedAt).IsRequired();
         });
 
         modelBuilder.Entity<MaintenanceDrain>(entity =>

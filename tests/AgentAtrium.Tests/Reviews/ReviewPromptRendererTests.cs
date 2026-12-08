@@ -1,8 +1,9 @@
 using AgentAtrium.Core.Reviews;
+using Xunit.Abstractions;
 
 namespace AgentAtrium.Tests.Reviews;
 
-public sealed class ReviewPromptRendererTests
+public sealed class ReviewPromptRendererTests(ITestOutputHelper output)
 {
     [Fact]
     public void Render_IncludesTaskEvidenceSchemaAndReadOnlyConstraint()
@@ -66,6 +67,30 @@ public sealed class ReviewPromptRendererTests
         var input = Input() with { Attempt = 0 };
 
         Assert.Throws<ArgumentOutOfRangeException>(() => ReviewPromptRenderer.Render(input));
+    }
+
+    [Fact]
+    public void Render_CzechOutputLanguage_CarriesTheCzechDirective()
+    {
+        var prompt = ReviewPromptRenderer.Render(Input() with { OutputLanguage = "cs" });
+        output.WriteLine(prompt);
+
+        Assert.Contains("## Output language", prompt);
+        Assert.Contains("in Czech (čeština)", prompt);
+        Assert.Contains("review summary", prompt);
+        Assert.Contains("findings", prompt);
+        Assert.Contains("task title", prompt);
+        Assert.Contains("Write code, identifiers, log lines, commands and file paths unchanged.", prompt);
+        Assert.Contains("## Verdict", prompt);
+    }
+
+    [Fact]
+    public void Render_EnglishOutputLanguage_CarriesTheEnglishDirective()
+    {
+        var prompt = ReviewPromptRenderer.Render(Input() with { OutputLanguage = "en" });
+
+        Assert.Contains("## Output language", prompt);
+        Assert.Contains("in English.", prompt);
     }
 
     private static string Render() => ReviewPromptRenderer.Render(Input());

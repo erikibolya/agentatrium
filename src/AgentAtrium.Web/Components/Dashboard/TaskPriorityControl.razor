@@ -1,4 +1,4 @@
-@using AgentAtrium.Web.Models
+﻿@using AgentAtrium.Web.Models
 
 @* A compact P1–P5 picker plus one-step arrows. It is a sibling of the row's selection button,
    never inside it, so changing priority cannot select the task and the markup stays valid. *@
@@ -6,7 +6,7 @@
 {
     <span data-testid="@($"priority-readonly{TestIdSuffix}")"
           data-priority="@Task.Priority"
-          title="Priority P@(Task.Priority)"
+          title="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Task.PriorityAria, Task.Priority)"
           class="shrink-0 rounded-md border border-[#334155] bg-[#0f172a] px-1.5 py-1 font-mono text-[10px] @ReadOnlyTone">P@(Task.Priority)</span>
 }
 else
@@ -24,7 +24,7 @@ else
                 aria-haspopup="dialog"
                 aria-expanded="@(_open ? "true" : "false")"
                 aria-controls="@(_open ? PopoverId : null)"
-                aria-label="Priority P@(Task.Priority) for @Task.Title. Change priority."
+                aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Task.ChangePriorityAria, Task.Priority, Task.Title)"
                 aria-busy="@(Busy ? "true" : null)"
                 disabled="@Busy"
                 class="inline-flex items-center gap-1 rounded-md border border-[#334155] bg-[#0f172a] px-1.5 py-1 font-mono text-[10px] transition hover:border-[#38bdf8]/50 hover:text-white focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/70 disabled:cursor-not-allowed disabled:opacity-50 @ChipTone"
@@ -47,8 +47,8 @@ else
                  data-testid="@($"priority-popover{TestIdSuffix}")"
                  data-task-id="@Task.Id"
                  class="absolute top-full z-40 mt-1 w-[208px] rounded-xl border border-[#334155] bg-[#111827] p-3 text-left shadow-2xl @(AlignLeft ? "left-0" : "right-0")">
-                <p id="@PopoverTitleId" class="truncate font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]" title="@Task.Title">Priority · @Task.Title</p>
-                <div role="group" aria-label="Priority levels" class="mt-2 grid grid-cols-5 gap-1">
+                <p id="@PopoverTitleId" class="truncate font-mono text-[10px] uppercase tracking-[0.12em] text-[#94a3b8]" title="@Task.Title">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Priority.PickerTitle, Task.Title)</p>
+                <div role="group" aria-label="@UiText.Task.PriorityLevels" class="mt-2 grid grid-cols-5 gap-1">
                     @for (var level = 1; level <= 5; level++)
                     {
                         var value = level;
@@ -56,7 +56,7 @@ else
                                 data-testid="@($"priority-option-{value}{TestIdSuffix}")"
                                 data-priority="@value"
                                 aria-pressed="@(Task.Priority == value ? "true" : "false")"
-                                aria-label="@($"Set priority P{value}{LevelHint(value)}")"
+                                aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Priority.SetPriority, value, LevelHint(value))"
                                 class="rounded-md border px-1 py-1 font-mono text-[10px] transition @OptionTone(value)"
                                 @onclick="() => ChooseAsync(value)">P@(value)</button>
                     }
@@ -64,24 +64,24 @@ else
                 <div class="mt-2 space-y-1 border-t border-[#243044] pt-2">
                     <button type="button"
                             data-testid="@($"priority-move-up{TestIdSuffix}")"
-                            aria-label="Move @Task.Title up one priority level"
+                            aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Task.MoveUpAria, Task.Title)"
                             disabled="@(Busy || Task.Priority <= 1)"
                             class="flex w-full items-center justify-between rounded-md px-1.5 py-1 text-left font-mono text-[10px] text-[#cbd5e1] transition hover:bg-[#1e293b] hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                             @onclick="MoveUpAsync">
-                        <span>↑ Move up</span>
+                        <span>@UiText.Task.MoveUp</span>
                         <span class="text-[#64748b]">P@(Math.Max(1, Task.Priority - 1))</span>
                     </button>
                     <button type="button"
                             data-testid="@($"priority-move-down{TestIdSuffix}")"
-                            aria-label="Move @Task.Title down one priority level"
+                            aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Task.MoveDownAria, Task.Title)"
                             disabled="@(Busy || Task.Priority >= 5)"
                             class="flex w-full items-center justify-between rounded-md px-1.5 py-1 text-left font-mono text-[10px] text-[#cbd5e1] transition hover:bg-[#1e293b] hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                             @onclick="MoveDownAsync">
-                        <span>↓ Move down</span>
+                        <span>@UiText.Task.MoveDown</span>
                         <span class="text-[#64748b]">P@(Math.Min(5, Task.Priority + 1))</span>
                     </button>
                 </div>
-                <p class="mt-2 text-[10px] leading-4 text-[#64748b]">P1 runs first. Equal priorities keep the oldest task first.</p>
+                <p class="mt-2 text-[10px] leading-4 text-[#64748b]">@UiText.Task.PriorityHint</p>
             </div>
         }
     </div>
@@ -145,8 +145,8 @@ else
 
     private static string LevelHint(int level) => level switch
     {
-        1 => " (highest)",
-        5 => " (lowest)",
+        1 => UiText.Task.Highest,
+        5 => UiText.Task.Lowest,
         _ => string.Empty
     };
 

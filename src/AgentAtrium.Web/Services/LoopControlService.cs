@@ -1,7 +1,8 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Localization;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -250,10 +251,18 @@ public sealed class LoopControlService(
             return result.Outcome == ProjectLoopTransitionOutcome.Conflict
                 ? LoopControlResult.Failure(
                     LoopControlError.Conflict,
-                    $"The loop changed while {action} was being applied; it is now {result.Loop.Status}. Reload and try again.")
+                    string.Format(
+                        System.Globalization.CultureInfo.CurrentCulture,
+                        UiText.Loop.ChangedWhileApplying,
+                        UiText.Loop.ActionName(action),
+                        UiText.Status.LoopLabel(result.Loop.Status)))
                 : LoopControlResult.Failure(
                     LoopControlError.InvalidState,
-                    $"Cannot {action} the loop while it is {result.Loop.Status}.");
+                    string.Format(
+                        System.Globalization.CultureInfo.CurrentCulture,
+                        UiText.Loop.CannotApplyWhile,
+                        UiText.Loop.ActionName(action),
+                        UiText.Status.LoopLabel(result.Loop.Status)));
         }
 
         // The action is durable before the worker is woken, so the tick always sees the new row.
@@ -354,5 +363,5 @@ public sealed class LoopControlService(
     private static LoopControlResult ProjectNotFound(Guid projectId) =>
         LoopControlResult.Failure(
             LoopControlError.ProjectNotFound,
-            $"No project exists with id {projectId}.");
+            string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.ProjectGoneWithId, projectId));
 }
