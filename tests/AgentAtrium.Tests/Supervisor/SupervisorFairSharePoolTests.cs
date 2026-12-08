@@ -294,6 +294,51 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
     }
 
     [Fact]
+    public async Task CapacityIncrease_WithThreeProjects_GivesTheNewSlotToTheWaitingProject()
+    {
+        // Capacity 2 with three ready projects: alpha and beta hold the slots and gamma waits. The
+        // new third slot must go to gamma, the project that received no slot, not to the oldest
+        // project that already holds one. Neither active run is cancelled or restarted.
+        var alpha = await SeedProjectAsync("alpha", readyCount: 2, createdAt: Now.AddMinutes(-3), agentCount: 2);
+        var beta = await SeedProjectAsync("beta", readyCount: 2, createdAt: Now.AddMinutes(-2));
+        var gamma = await SeedProjectAsync("gamma", readyCount: 2, createdAt: Now.AddMinutes(-1));
+
+        var time = new ManualTimeProvider(Now);
+        var capacity = new FixedSupervisorCapacity(2);
+        var (worker, state, executor, _) = CreatePool(
+            capacity: 2,
+            time: time,
+            capacitySource: capacity);
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.DoesNotContain(executor.Claims, claim => claim.ProjectId == gamma.Project.Id);
+        Assert.Contains(gamma.Project.Id, state.Snapshot().WaitingProjects);
+        Assert.False(pool.IsCompleted);
+
+        // The durable capacity change is visible on the next scheduling decision while alpha and
+        // beta are still in flight.
+        capacity.Capacity = 3;
+        await time.WaitForTimersAsync(1).WaitAsync(WaitTimeout);
+        time.Advance(SupervisorWorker.CapacityRefreshInterval);
+
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Equal(3, executor.MaxConcurrent);
+        Assert.Equal(3, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == gamma.Project.Id);
+        Assert.Equal(3, state.Snapshot().Capacity);
+        Assert.False(pool.IsCompleted);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
     public async Task DurableRosterHire_StartsTheWaitingProject_WhileTheActiveRunKeepsGoing()
     {
         // alpha holds the only agent, so the real RosterSupervisorCapacity is 1 and beta waits
