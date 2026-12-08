@@ -45,7 +45,11 @@ public sealed record TemporaryBoostPlan(
     int WorkerLaneCapacity,
     int ReviewerReservedLanes,
     int WorkerAvailableSlots,
-    int FairShareLimit,
+    /// <summary>
+    /// The extra agents this project may add beside other ready projects, or <c>null</c> when no
+    /// other project has claimable work and no fair-share cap applies.
+    /// </summary>
+    int? FairShareLimit,
     int OtherReadyProjects,
     string? Warning)
 {
@@ -101,7 +105,8 @@ public static class TemporaryBoostPlanner
 
         // Fair share is defined on the work lanes. The boosted project keeps one share and every
         // other ready project keeps one; its own permanent agents already hold part of its share.
-        var fairShareLimit = int.MaxValue;
+        // Null means no fair-share cap applies, so the API never publishes a sentinel number.
+        int? fairShareLimit = null;
         if (otherReadyProjects > 0)
         {
             var shareCount = otherReadyProjects + 1;
@@ -116,7 +121,12 @@ public static class TemporaryBoostPlanner
                     - Math.Max(0, input.ActiveTemporaryAgentsInProject));
         }
 
-        var limit = Math.Min(perBoostLimit, Math.Min(projectRemaining, Math.Min(workerAvailable, fairShareLimit)));
+        var limit = Math.Min(perBoostLimit, Math.Min(projectRemaining, workerAvailable));
+        if (fairShareLimit is { } cap)
+        {
+            limit = Math.Min(limit, cap);
+        }
+
         var granted = Math.Min(requested, Math.Max(0, limit));
 
         string? warning = null;
@@ -131,10 +141,10 @@ public static class TemporaryBoostPlanner
                     $"leaving {workerAvailable}");
             }
 
-            if (fairShareLimit < requested)
+            if (fairShareLimit is { } fair && fair < requested)
             {
                 reasons.Add(
-                    $"the fair share for this project beside {otherReadyProjects} other ready project(s) is {fairShareLimit} extra agent(s)");
+                    $"the fair share for this project beside {otherReadyProjects} other ready project(s) is {fair} extra agent(s)");
             }
 
             if (projectRemaining < requested)

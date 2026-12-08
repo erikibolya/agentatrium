@@ -1174,14 +1174,22 @@ public sealed class RunExecutor(
                         .Where(boost => candidateBoostIds.Contains(boost.Id))
                         .ToDictionaryAsync(boost => boost.Id, token);
 
+                // The queue reserves an agent only while it is allowed to claim the task. If a boost
+                // is stopped or expires between that claim and this assignment, the claim is
+                // already in flight: keep the reserved temporary agent so its run can finish
+                // instead of failing the human's task with AgentMissing. Cleanup retains the row
+                // for exactly this window.
+                var claimedAgentId = claim.Task.ClaimedAgentId;
                 var candidates = allCandidates
-                    .Where(candidate => IsAgentEligibleForTask(
-                        candidate.Agent,
-                        candidate.Agent.TemporaryBoostId is { } boostId
-                            ? candidateBoosts.GetValueOrDefault(boostId)
-                            : null,
-                        claim.TaskId,
-                        boostNow))
+                    .Where(candidate =>
+                        candidate.Agent.Id == claimedAgentId
+                        || IsAgentEligibleForTask(
+                            candidate.Agent,
+                            candidate.Agent.TemporaryBoostId is { } boostId
+                                ? candidateBoosts.GetValueOrDefault(boostId)
+                                : null,
+                            claim.TaskId,
+                            boostNow))
                     .ToList();
 
                 if (candidates.Count == 0)

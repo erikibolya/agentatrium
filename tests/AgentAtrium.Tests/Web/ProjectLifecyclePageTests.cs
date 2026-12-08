@@ -658,6 +658,105 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task SettingsPage_RendersActiveTemporaryExternalistsReadOnlyBesideThePermanentRoster()
+    {
+        var project = await SeedProjectAsync("Boosted", DateTimeOffset.UtcNow.AddDays(-1));
+        await using (var db = Database.CreateDbContext())
+        {
+            var suffix = Guid.NewGuid().ToString("N");
+            var role = new Role
+            {
+                Name = "boost-role-" + suffix,
+                AgentName = "build",
+                Model = "fake/fake-model",
+                SystemPrompt = "test",
+                PermissionsJson = "{}"
+            };
+            db.Roles.Add(role);
+            await db.SaveChangesAsync();
+
+            db.Agents.Add(new AgentInstance
+            {
+                ProjectId = project.Id,
+                RoleId = role.Id,
+                DisplayName = "Permanent One",
+                Initials = "PO",
+                Color = "#b8f36b",
+                Avatar = AgentAvatars.Default.Id,
+                DeskIndex = 0,
+                State = AgentState.Idle,
+                StateChangedAt = DateTimeOffset.UtcNow
+            });
+
+            var boost = new TemporaryBoost
+            {
+                ProjectId = project.Id,
+                Mode = TemporaryBoostMode.Duration,
+                Status = TemporaryBoostStatus.Active,
+                RequestedAgents = 2,
+                GrantedAgents = 2,
+                Roles = [new TemporaryBoostRoleAllocation(role.Id, role.Name, 2)],
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(30),
+                CreatedAt = DateTimeOffset.UtcNow,
+                StatusChangedAt = DateTimeOffset.UtcNow
+            };
+            db.TemporaryBoosts.Add(boost);
+
+            db.Agents.Add(new AgentInstance
+            {
+                ProjectId = project.Id,
+                RoleId = role.Id,
+                DisplayName = "Externist 2",
+                Initials = "EX2",
+                Color = "#fbbf24",
+                Avatar = AgentAvatars.Default.Id,
+                DeskIndex = 1,
+                State = AgentState.Idle,
+                StateChangedAt = DateTimeOffset.UtcNow,
+                TemporaryBoostId = boost.Id,
+                TemporaryUntil = boost.ExpiresAt
+            });
+            db.Agents.Add(new AgentInstance
+            {
+                ProjectId = project.Id,
+                RoleId = role.Id,
+                DisplayName = "Externist 3",
+                Initials = "EX3",
+                Color = "#fbbf24",
+                Avatar = AgentAvatars.Default.Id,
+                DeskIndex = 2,
+                State = AgentState.Idle,
+                StateChangedAt = DateTimeOffset.UtcNow,
+                TemporaryBoostId = boost.Id,
+                TemporaryUntil = boost.ExpiresAt
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var navigation = new StubNavigationManager();
+        await using var provider = CreateProvider(navigation);
+        await using var renderer = new ComponentTestRenderer(provider);
+
+        var page = await renderer.RenderAsync<ProjectSettings>(Parameters(project.Id));
+        await BoundedWait.UntilAsync(() => page.Component.CurrentSettings is not null, "settings to load");
+        await page.Component.RefreshUiAsync();
+        var html = renderer.GetHtml(page.ComponentId);
+
+        // The temporary externalists are visible but only in the read-only block.
+        Assert.Contains("data-testid=\"settings-temporary-agents\"", html);
+        Assert.Equal(2, CountOccurrences(html, "data-testid=\"settings-temporary-agent\""));
+        Assert.Contains("Externist 2", html);
+        Assert.Contains("Managed by the boost", html);
+        Assert.Equal(1, CountOccurrences(html, "data-testid=\"settings-agent\""));
+        Assert.Contains("Permanent One", html);
+
+        var settings = page.Component.CurrentSettings!;
+        Assert.Single(settings.Agents);
+        Assert.False(settings.Agents[0].IsTemporary);
+        Assert.Equal(2, settings.TemporaryAgents!.Count);
+    }
+
+    [Fact]
     public async Task SettingsPage_DeleteDrivesTheSameDialogAndNavigatesToTheReplacement()
     {
         var only = await SeedProjectAsync("Only project", DateTimeOffset.UtcNow.AddDays(-2));
@@ -766,6 +865,19 @@ public sealed class ProjectLifecyclePageTests(PostgresFixture fixture) : Databas
         {
             ["ProjectId"] = projectId
         });
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+
+        return count;
+    }
 
     private static Task WaitForActiveAsync(Projects page, int count) =>
         BoundedWait.UntilAsync(

@@ -182,7 +182,7 @@ public sealed record TemporaryBoostPreviewResponse(
     string WorkerSource,
     int ReviewerReservedLanes,
     int WorkerAvailableSlots,
-    int FairShareLimit,
+    int? FairShareLimit,
     int OtherReadyProjects,
     int PermanentAgents,
     int ActiveTemporaryAgents,

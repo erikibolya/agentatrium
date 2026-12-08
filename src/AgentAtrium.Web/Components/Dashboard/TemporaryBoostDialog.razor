@@ -273,7 +273,7 @@
 
     private string FairShareLabel => Preview is null
         ? "—"
-        : Preview.OtherReadyProjects == 0
+        : Preview.OtherReadyProjects == 0 || Preview.FairShareLimit is null
             ? "No other ready project"
             : $"{Preview.FairShareLimit} extra beside {Preview.OtherReadyProjects} ready project(s)";
 

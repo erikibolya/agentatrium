@@ -121,7 +121,7 @@ public sealed class TemporaryBoostPlannerTests
             otherReadyProjects: 0));
 
         Assert.Equal(3, plan.GrantedAgents);
-        Assert.Equal(int.MaxValue, plan.FairShareLimit);
+        Assert.Null(plan.FairShareLimit);
     }
 
     [Fact]

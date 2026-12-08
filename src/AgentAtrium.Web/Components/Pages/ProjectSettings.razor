@@ -236,6 +236,30 @@
                     }
                 </div>
 
+                @if (_settings.TemporaryAgents is { Count: > 0 } temporaryAgents)
+                {
+                    <div data-testid="settings-temporary-agents"
+                         class="mt-3 rounded-2xl border border-amber-300/20 bg-amber-300/[0.04] p-3">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-amber-200/80">Temporary externalists</p>
+                            <span class="rounded-lg border border-amber-300/25 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.1em] text-amber-100/80">Managed by the boost</span>
+                        </div>
+                        <p class="mt-1 text-[11px] leading-4 text-amber-100/70">
+                            These agents were created by an active temporary boost. They are read-only here and leave the roster when the boost expires, completes or is stopped.
+                        </p>
+                        <ul class="mt-2 space-y-1.5">
+                            @foreach (var agent in temporaryAgents)
+                            {
+                                <li data-testid="settings-temporary-agent" class="flex items-center gap-2 rounded-xl border border-white/5 bg-black/20 px-2 py-1.5">
+                                    <AgentAvatar Initials="@agent.Initials" Color="@agent.Color" Size="24" />
+                                    <span class="min-w-0 flex-1 truncate text-[12px] font-semibold text-white">@agent.DisplayName</span>
+                                    <span class="truncate font-mono text-[10px] text-amber-100/70">@UiText.Roles.Display(agent.RoleName) · temporary</span>
+                                </li>
+                            }
+                        </ul>
+                    </div>
+                }
+
                 <details data-testid="settings-add-agent-panel" open="@_hirePanelOpen" class="group mt-3 rounded-2xl border border-dashed border-[#334155] bg-white/[0.02]">
                     <summary class="flex cursor-pointer list-none items-center justify-between p-3 [&::-webkit-details-marker]:hidden">
                         <span class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Settings.AddAnAgent</span>

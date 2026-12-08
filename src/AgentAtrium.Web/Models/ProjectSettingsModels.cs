@@ -19,7 +19,13 @@ public sealed record ProjectSettingsView(
     IReadOnlyList<RoleSettingsView> Roles,
     Guid? DefaultWorkerId = null,
     IReadOnlyList<WorkerOption>? Workers = null,
-    DateTimeOffset? ArchivedAt = null)
+    DateTimeOffset? ArchivedAt = null,
+    /// <summary>
+    /// Active temporary externalists shown read-only beside the permanent roster. They are never
+    /// part of <see cref="Agents"/>, so hiring projections, role counts and the permanent roster
+    /// administration cannot be affected by a running boost.
+    /// </summary>
+    IReadOnlyList<AgentSettingsView>? TemporaryAgents = null)
 {
     public bool IsArchived => ArchivedAt is not null;
 }

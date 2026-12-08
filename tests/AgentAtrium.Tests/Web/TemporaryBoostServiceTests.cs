@@ -4,6 +4,7 @@ using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
 using AgentAtrium.Tests.Supervisor;
+using AgentAtrium.Web.Localization;
 using AgentAtrium.Web.Models;
 using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
@@ -56,10 +57,13 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
             Assert.Equal(2, boost.GrantedAgents);
         }
 
-        // The temporary agents appear beside the roster but never inflate the permanent hiring view.
+        // The temporary agents appear only in the read-only temporary list; they never inflate the
+        // permanent roster, the role count or the hiring view.
         var during = await ReadSettingsAsync(graph.Project.Id);
         Assert.Equal(1, during.Roles.Single(role => role.Id == graph.Role.Id).AgentsInProject);
-        Assert.Equal(2, during.Agents.Count(agent => agent.IsTemporary));
+        Assert.Single(during.Agents);
+        Assert.DoesNotContain(during.Agents, agent => agent.IsTemporary);
+        Assert.Equal(2, during.TemporaryAgents!.Count);
 
         var stopped = await service.StopAsync(
             graph.Project.Id,
@@ -123,7 +127,64 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
         // The permanent hiring projection still sees one agent, not three.
         var settings = await ReadSettingsAsync(graph.Project.Id);
         Assert.Equal(1, settings.Roles.Single(role => role.Id == graph.Role.Id).AgentsInProject);
-        Assert.Equal(2, settings.Agents.Count(agent => agent.IsTemporary));
+        Assert.Single(settings.Agents);
+        Assert.Equal(2, settings.TemporaryAgents!.Count);
+    }
+
+    [Fact]
+    public async Task ActiveBoost_DoesNotChangeThePermanentRosterProjectionOrTheLastAgentGuard()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualTimeProvider(now);
+        var graph = await SeedGraphAsync(now);
+        var service = NewService(clock);
+
+        var started = await service.StartAsync(
+            graph.Project.Id,
+            TemporaryBoostStartRequest.Duration(graph.Role.Id, 2, 30));
+        Assert.True(started.Succeeded, started.Error);
+
+        // The permanent roster administration sees exactly the long-lived agent. The created
+        // externalists are a separate read-only list, so the hire projection and role count cannot
+        // move while a boost is active.
+        var settings = await ReadSettingsAsync(graph.Project.Id);
+        var permanent = Assert.Single(settings.Agents);
+        Assert.False(permanent.IsTemporary);
+        Assert.Equal(1, settings.Roles.Single(role => role.Id == graph.Role.Id).AgentsInProject);
+        Assert.Equal(2, settings.TemporaryAgents!.Count);
+
+        // The last-agent guard counts permanent agents only: the sole permanent agent cannot be
+        // removed just because a boost temporarily pads the role.
+        var permanentLeft = await NewSettingsService().RemoveAgentAsync(
+            graph.Project.Id,
+            permanent.Id);
+        Assert.False(permanentLeft.Succeeded);
+        Assert.Equal(UiText.Messages.AgentMinimum, permanentLeft.Error);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            Assert.True(await db.Agents.AnyAsync(agent =>
+                agent.Id == permanent.Id && agent.TemporaryBoostId == null));
+            Assert.Equal(
+                1,
+                await db.Agents.CountAsync(agent =>
+                    agent.ProjectId == graph.Project.Id
+                    && agent.TemporaryBoostId == null
+                    && agent.TemporaryUntil == null));
+        }
+
+        // A generated externalist name is not a permanent-hire collision either.
+        var hire = await NewSettingsService().HireAgentAsync(
+            graph.Project.Id,
+            new HireAgentInput
+            {
+                RoleId = graph.Role.Id,
+                DisplayName = "Externist 2",
+                Avatar = AgentAvatars.Default.Id
+            });
+        Assert.True(hire.Succeeded, hire.Error);
+        Assert.Equal(2, hire.Settings!.Agents.Count(agent => !agent.IsTemporary));
+        Assert.DoesNotContain(hire.Settings.Agents, agent => agent.IsTemporary);
     }
 
     [Fact]
@@ -183,12 +244,12 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
-    public async Task TaskSet_EndsOnlyWhenTheWholeSnapshotIsTerminal_AndNeverClaimsANewTask()
+    public async Task TaskSet_EndsOnlyWhenTheWholeSnapshotIsTerminal_AndTheQueueNeverClaimsOutsideIt()
     {
         var now = DateTimeOffset.UtcNow;
         var clock = new ManualTimeProvider(now);
-        var graph = await SeedGraphAsync(now, seedReadyTasks: 3, seedPermanentAgent: false);
-        var (first, second, outside) = (graph.Tasks[0], graph.Tasks[1], graph.Tasks[2]);
+        var graph = await SeedGraphAsync(now, seedReadyTasks: 2, seedPermanentAgent: false);
+        var (first, second) = (graph.Tasks[0], graph.Tasks[1]);
         var service = NewService(clock);
 
         var started = await service.StartAsync(
@@ -197,6 +258,45 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
         Assert.True(started.Succeeded, started.Error);
         Assert.Equal(2, started.Boost!.TaskSetSize);
 
+        // A newer, higher-priority Ready task is created after the snapshot. Without the queue
+        // guard the claim would take this task first; with the guard it must never be handed to
+        // the temporary agent.
+        var late = new TaskItem
+        {
+            ProjectId = graph.Project.Id,
+            RoleId = graph.Role.Id,
+            Title = "Late task outside the snapshot",
+            Description = "Must not be claimed by the temporary boost.",
+            AcceptanceCriteria = "Stays Ready.",
+            Status = WorkItemStatus.Ready,
+            Priority = 0,
+            CreatedAt = now.AddMinutes(1),
+            AvailableAt = now
+        };
+        await using (var db = Database.CreateDbContext())
+        {
+            db.TaskItems.Add(late);
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var queue = new DapperTaskQueue(Database.CreateFactory(), clock);
+            var claim = await queue.TryClaimAsync(graph.Project.Id, "test", TimeSpan.FromMinutes(5));
+            Assert.NotNull(claim);
+            Assert.Equal(first.Id, claim!.Task.Id);
+            Assert.NotEqual(late.Id, claim.Task.Id);
+
+            // Release and claim again: the guard must keep holding, not merely happen to order
+            // the snapshot tasks first once.
+            Assert.True(await queue.ReleaseAsync(claim));
+            var secondClaim = await queue.TryClaimAsync(graph.Project.Id, "test", TimeSpan.FromMinutes(5));
+            Assert.NotNull(secondClaim);
+            Assert.Equal(first.Id, secondClaim!.Task.Id);
+            Assert.NotEqual(late.Id, secondClaim.Task.Id);
+            Assert.True(await queue.ReleaseAsync(secondClaim));
+        }
+
         await using (var db = Database.CreateDbContext())
         {
             await db.TaskItems
@@ -204,20 +304,11 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
                 .ExecuteUpdateAsync(setters => setters.SetProperty(task => task.Status, WorkItemStatus.Done));
         }
 
+        // One snapshot task is terminal, so the boost is still active and its remaining count is
+        // the rest of the snapshot only.
         var stillActive = Assert.Single(await NewService(clock).EvaluateAllAsync(TemporaryBoostActors.Reaper));
         Assert.Equal(TemporaryBoostStatus.Active, stillActive.Status);
         Assert.Equal(1, stillActive.RemainingTaskSetTasks);
-
-        // The boost's agent may claim only a snapshotted task. The third Ready task is outside
-        // the snapshot and must never be handed to the temporary agent.
-        await using (var db = Database.CreateDbContext())
-        {
-            var queue = new DapperTaskQueue(Database.CreateFactory(), clock);
-            var claim = await queue.TryClaimAsync(graph.Project.Id, "test", TimeSpan.FromMinutes(5));
-            Assert.NotNull(claim);
-            Assert.Equal(second.Id, claim!.Task.Id);
-            Assert.NotEqual(outside.Id, claim.Task.Id);
-        }
 
         await using (var db = Database.CreateDbContext())
         {
@@ -235,7 +326,13 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
             Assert.False(await db.Agents.AnyAsync(agent => agent.TemporaryBoostId != null));
             Assert.Equal(
                 WorkItemStatus.Ready,
-                (await db.TaskItems.AsNoTracking().SingleAsync(task => task.Id == outside.Id)).Status);
+                (await db.TaskItems.AsNoTracking().SingleAsync(task => task.Id == late.Id)).Status);
+
+            // With the temporary agents gone and no permanent agent in this role, the late task
+            // cannot be claimed at all. It never joins the completed snapshot.
+            var queue = new DapperTaskQueue(Database.CreateFactory(), clock);
+            Assert.Null(await queue.TryClaimAsync(graph.Project.Id, "test", TimeSpan.FromMinutes(5)));
+
             var types = await db.TemporaryBoostEvents.AsNoTracking()
                 .Select(row => row.Type)
                 .ToListAsync();
@@ -406,16 +503,16 @@ public sealed class TemporaryBoostServiceTests(PostgresFixture fixture) : Databa
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             clock);
 
-    private async Task<ProjectSettingsView> ReadSettingsAsync(Guid projectId)
-    {
-        var settings = new ProjectSettingsService(
+    private ProjectSettingsService NewSettingsService() =>
+        new(
             Database.CreateFactory(),
             new SupervisorSignal(TimeProvider.System),
             new SupervisorEvents(NullLogger<SupervisorEvents>.Instance),
             Options.Create(new SupervisorOptions()),
             TimeProvider.System);
-        return (await settings.GetAsync(projectId))!;
-    }
+
+    private async Task<ProjectSettingsView> ReadSettingsAsync(Guid projectId) =>
+        (await NewSettingsService().GetAsync(projectId))!;
 
     private async Task<BoostGraph> SeedGraphAsync(
         DateTimeOffset now,

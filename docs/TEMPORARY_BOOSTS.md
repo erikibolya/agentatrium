@@ -30,6 +30,15 @@ excludes rows with a non-null `TemporaryBoostId`:
 - role capacity evidence used by hiring,
 - desk allocation for permanent hires.
 
+Project Settings renders a running boost's externalists in a separate read-only block and never as
+editable roster rows, so a human cannot rename, re-role, re-desk or delete one mid-boost. The same
+rule keeps the permanent surfaces honest:
+
+- the Hire dialog's capacity projection, suggested desk and duplicate-name check use the permanent
+  roster only,
+- the "cannot remove the last agent" guard counts permanent agents only,
+- a generated externalist name never blocks a permanent hire.
+
 The actual scheduler still counts active temporary agents, so a boost is additive capacity.
 
 ## Capacity policy
@@ -60,7 +69,11 @@ The PostgreSQL claim joins the temporary agent to its boost:
 
 `RunExecutor` applies the same rule when it chooses the run's agent, so a second selection path
 cannot hand a temporary agent work outside the snapshot. A stopped/expired/completed boost therefore
-stops new claims immediately; in-flight runs keep their session and may finish.
+stops new claims immediately; in-flight runs keep their session and may finish. Because the queue
+reserves one agent atomically with the claim, a boost that ends between that claim and the run
+assignment keeps the reserved externalist eligible for that single run: the claim was granted before
+the boundary, and failing it with `AgentMissing` would block the human's task. Cleanup retains the
+agent row for exactly that window.
 
 ## Lifecycle and cleanup
 

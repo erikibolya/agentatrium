@@ -188,11 +188,19 @@
             : UiText.Hire.RoleModel)
         : _model.Trim();
 
+    /// <summary>
+    /// The permanent roster is the only input to hiring. A temporary externalist belongs to a
+    /// running boost: it must not change the capacity projection, the name-uniqueness check or the
+    /// suggested desk of a long-lived hire.
+    /// </summary>
+    private IReadOnlyList<AgentSettingsView> PermanentAgents =>
+        Agents.Where(agent => !agent.IsTemporary).ToArray();
+
     public int NextDeskIndex
     {
         get
         {
-            var occupied = Agents.Select(agent => agent.DeskIndex).ToHashSet();
+            var occupied = PermanentAgents.Select(agent => agent.DeskIndex).ToHashSet();
             var desk = 0;
             while (occupied.Contains(desk))
             {
@@ -228,7 +236,7 @@
     private IReadOnlyList<string> ModelOptions =>
         Roles
             .Select(role => role.Model ?? string.Empty)
-            .Concat(Agents.Select(agent => agent.EffectiveModel))
+            .Concat(PermanentAgents.Select(agent => agent.EffectiveModel))
             .Where(model => !string.IsNullOrWhiteSpace(model))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -264,9 +272,9 @@
     }
 
     private int AgentCount(RoleSettingsView? role) =>
-        role is null ? 0 : Agents.Count(agent => agent.RoleId == role.Id);
+        role is null ? 0 : PermanentAgents.Count(agent => agent.RoleId == role.Id);
 
     private bool NameTaken(string name) =>
         !string.IsNullOrWhiteSpace(name) &&
-        Agents.Any(agent => string.Equals(agent.DisplayName.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase));
+        PermanentAgents.Any(agent => string.Equals(agent.DisplayName.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase));
 }

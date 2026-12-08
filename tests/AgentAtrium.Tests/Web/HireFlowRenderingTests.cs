@@ -70,6 +70,32 @@ public sealed class HireFlowRenderingTests
     }
 
     [Fact]
+    public async Task HireModal_IgnoresTemporaryExternalistsInCapacityNamesAndDesk()
+    {
+        // A running boost pads the office, but a permanent hire must see the long-lived roster.
+        var externalist = Agents[0] with
+        {
+            Id = Guid.NewGuid(),
+            DisplayName = "Externist 2",
+            DeskIndex = 1,
+            IsTemporary = true,
+            TemporaryBoostId = Guid.NewGuid()
+        };
+        await using var host = await HireHost.StartAsync([.. Agents, externalist]);
+
+        // Designer still projects one permanent agent into two, not two into three.
+        Assert.Contains("data-before=\"1\"", host.Html);
+        Assert.Contains("data-after=\"2\"", host.Html);
+        Assert.Contains("1 to 2", host.Html);
+
+        // The suggested desk and the name check ignore the temporary externalist.
+        Assert.Contains("#1", host.Html);
+        await host.InputAsync("hire-name", "Externist 2");
+        Assert.Contains("Available.", host.Html);
+        Assert.DoesNotContain("already on the roster", host.Html);
+    }
+
+    [Fact]
     public async Task HireModal_RejectsADuplicateNameBeforeConfirming()
     {
         await using var host = await HireHost.StartAsync();
@@ -143,7 +169,8 @@ public sealed class HireFlowRenderingTests
 
         public HireAgentInput? Hired => _sink.Input;
 
-        public static async Task<HireHost> StartAsync()
+        public static async Task<HireHost> StartAsync(
+            IReadOnlyList<AgentSettingsView>? agents = null)
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -154,7 +181,7 @@ public sealed class HireFlowRenderingTests
             {
                 ["ProjectName"] = "Atrium",
                 ["Roles"] = Roles,
-                ["Agents"] = Agents,
+                ["Agents"] = agents ?? Agents,
                 ["OnHire"] = EventCallback.Factory.Create<HireAgentInput>(
                     sink,
                     input => sink.Input = input)

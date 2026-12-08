@@ -214,6 +214,73 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_WhenTheBoostStopsBetweenClaimAndAssignment_StillRunsTheReservedExternalist()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+
+        // The project's only agent is a temporary externalist. The queue reserved it and wrote its
+        // Running claim, then the boost was stopped before the executor assigned the run. Cleanup
+        // keeps the row for the in-flight claim and moves it off the permanent desk range.
+        var seeded = await SeedAsync(repo, claimed: false);
+        var leaseUntil = DateTimeOffset.UtcNow.AddMinutes(10);
+        await using (var db = Database.CreateDbContext())
+        {
+            var boost = new TemporaryBoost
+            {
+                ProjectId = seeded.Project.Id,
+                Mode = TemporaryBoostMode.Duration,
+                Status = TemporaryBoostStatus.Stopped,
+                RequestedAgents = 1,
+                GrantedAgents = 1,
+                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+                CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+                StatusChangedAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+                StoppedAt = DateTimeOffset.UtcNow.AddMinutes(-1)
+            };
+            db.TemporaryBoosts.Add(boost);
+            await db.SaveChangesAsync();
+
+            var agent = await db.Agents.SingleAsync(row => row.Id == seeded.Agent.Id);
+            agent.TemporaryBoostId = boost.Id;
+            agent.TemporaryUntil = DateTimeOffset.UtcNow.AddMinutes(-1);
+            agent.DeskIndex = 100_001;
+
+            var task = await db.TaskItems.SingleAsync(row => row.Id == seeded.Task.Id);
+            task.Status = WorkItemStatus.Running;
+            task.Attempts = 1;
+            task.AgentAttempts = 1;
+            task.StartedAt = DateTimeOffset.UtcNow;
+            task.LeaseOwner = "test-worker";
+            task.LeaseUntil = leaseUntil;
+            task.ClaimedAgentId = agent.Id;
+            await db.SaveChangesAsync();
+
+            seeded.Task.Status = WorkItemStatus.Running;
+            seeded.Task.Attempts = 1;
+            seeded.Task.AgentAttempts = 1;
+            seeded.Task.StartedAt = DateTimeOffset.UtcNow;
+            seeded.Task.LeaseOwner = "test-worker";
+            seeded.Task.LeaseUntil = leaseUntil;
+            seeded.Task.ClaimedAgentId = agent.Id;
+        }
+
+        var claim = new TaskClaim(seeded.Task, 1, "test-worker", leaseUntil);
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim, timeout.Token);
+
+        // The claim was already granted under an active boost, so the in-flight run must finish
+        // instead of blocking the human's task with AgentMissing.
+        Assert.True(outcome.Succeeded, outcome.Feedback);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Equal(seeded.Agent.Id, stored.Run.AgentInstanceId);
+    }
+
+    [Fact]
     public async Task Execute_WhenTheReservedAgentIsIneligible_FallsBackToAnEligibleAgent()
     {
         using var repo = new ToyRepoFixture();

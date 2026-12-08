@@ -236,6 +236,8 @@ public sealed class ProjectSettingsService(
 
         if (await db.Agents.AnyAsync(
                 row => row.ProjectId == projectId &&
+                       row.TemporaryBoostId == null &&
+                       row.TemporaryUntil == null &&
                        row.DisplayName.ToLower() == name.ToLower(),
                 cancellationToken))
         {
@@ -331,7 +333,13 @@ public sealed class ProjectSettingsService(
             return Failure(UiText.Messages.AgentHasHistory);
         }
 
-        if (await db.Agents.CountAsync(row => row.ProjectId == projectId, cancellationToken) <= 1)
+        // Only a permanent roster row protects the project's long-lived capacity. A temporary
+        // externalist disappears when its boost ends, so it must never satisfy this guard.
+        if (await db.Agents.CountAsync(
+                row => row.ProjectId == projectId
+                    && row.TemporaryBoostId == null
+                    && row.TemporaryUntil == null,
+                cancellationToken) <= 1)
         {
             return Failure(UiText.Messages.AgentMinimum);
         }
@@ -435,8 +443,12 @@ public sealed class ProjectSettingsService(
             return UiText.Messages.AgentLookInvalid;
         }
 
+        // A temporary externalist name is not a permanent hire collision; the permanent roster is
+        // the only place where a hire must be unique.
         if (await db.Agents.AnyAsync(
                 row => row.ProjectId == projectId &&
+                       row.TemporaryBoostId == null &&
+                       row.TemporaryUntil == null &&
                        row.DisplayName.ToLower() == name.ToLower() &&
                        (!excludeAgentId.HasValue || row.Id != excludeAgentId.Value),
                 cancellationToken))
@@ -588,11 +600,35 @@ public sealed class ProjectSettingsService(
             worker.LastSeenAt is { } seen &&
             now - seen <= TimeSpan.FromSeconds(WorkerTokens.OnlineSeconds))).ToArray();
 
-        // The permanent hiring projection and role counts are not inflated by a temporary boost.
-        var agentCounts = agents
+        // The permanent roster administration, the hiring projection and the role counts are not
+        // inflated by a temporary boost. Temporary externalists are exposed separately and only
+        // rendered read-only beside the roster.
+        var permanentAgents = agents
             .Where(agent => agent.TemporaryBoostId == null)
+            .ToArray();
+        var temporaryAgents = agents
+            .Where(agent => agent.TemporaryBoostId != null)
+            .ToArray();
+        var agentCounts = permanentAgents
             .GroupBy(agent => agent.RoleId)
             .ToDictionary(group => group.Key, group => group.Count());
+
+        AgentSettingsView ToSettingsAgent(AgentInstance agent) => new(
+            agent.Id,
+            agent.DisplayName,
+            agent.Initials,
+            agent.Color,
+            agent.Avatar,
+            agent.DeskIndex,
+            agent.RoleId,
+            agent.Role.Name,
+            agent.Model,
+            string.IsNullOrWhiteSpace(agent.Model) ? agent.Role.Model ?? string.Empty : agent.Model,
+            runCounts.GetValueOrDefault(agent.Id),
+            agent.WorkerId,
+            agent.Worker?.Name,
+            agent.TemporaryBoostId != null,
+            agent.TemporaryBoostId);
 
         return new ProjectSettingsView(
             project.Id,
@@ -608,22 +644,7 @@ public sealed class ProjectSettingsService(
             string.IsNullOrWhiteSpace(project.ReviewerRoleName)
                 ? defaultReviewerRole
                 : project.ReviewerRoleName,
-            agents.Select(agent => new AgentSettingsView(
-                agent.Id,
-                agent.DisplayName,
-                agent.Initials,
-                agent.Color,
-                agent.Avatar,
-                agent.DeskIndex,
-                agent.RoleId,
-                agent.Role.Name,
-                agent.Model,
-                string.IsNullOrWhiteSpace(agent.Model) ? agent.Role.Model ?? string.Empty : agent.Model,
-                runCounts.GetValueOrDefault(agent.Id),
-                agent.WorkerId,
-                agent.Worker?.Name,
-                agent.TemporaryBoostId != null,
-                agent.TemporaryBoostId)).ToArray(),
+            permanentAgents.Select(ToSettingsAgent).ToArray(),
             roles.Select(role => new RoleSettingsView(
                 role.Id,
                 role.Name,
@@ -634,7 +655,8 @@ public sealed class ProjectSettingsService(
                 agentCounts.GetValueOrDefault(role.Id))).ToArray(),
             project.DefaultWorkerId,
             workerOptions,
-            project.ArchivedAt);
+            project.ArchivedAt,
+            temporaryAgents.Select(ToSettingsAgent).ToArray());
     }
 
     private static ProjectSettingsResult Failure(string message) => new(null, message);
