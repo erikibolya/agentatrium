@@ -2,11 +2,12 @@ Testovací běh pro D:\dev\agentatrium\.atrium\worktrees\a354fc2aeca54d11b53a45b
 Celkový počet testovacích souborů, které odpovídají zadanému vzoru: 1
 D:\dev\agentatrium\.atrium\worktrees\a354fc2aeca54d11b53a45b18319509e\tests\AgentAtrium.Tests\bin\Debug\net10.0\AgentAtrium.Tests.dll
 [xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.4+50e68bbb8b (64-bit .NET 10.0.14)
-[xUnit.net 00:00:00.17]   Discovering: AgentAtrium.Tests
-[xUnit.net 00:00:00.33]   Discovered:  AgentAtrium.Tests
-[xUnit.net 00:00:00.36]   Starting:    AgentAtrium.Tests
-[xUnit.net 00:00:00.41]   Finished:    AgentAtrium.Tests
-  Úspěšné AgentAtrium.Tests.Prompts.OrchestratorPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective [14 ms]
+[xUnit.net 00:00:00.15]   Discovering: AgentAtrium.Tests
+[xUnit.net 00:00:00.31]   Discovered:  AgentAtrium.Tests
+[xUnit.net 00:00:00.34]   Starting:    AgentAtrium.Tests
+[xUnit.net 00:00:00.39]   Finished:    AgentAtrium.Tests
+  Úspěšné AgentAtrium.Tests.Prompts.TaskPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective [13 ms]
+  Úspěšné AgentAtrium.Tests.Prompts.OrchestratorPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective [13 ms]
   Zprávy standardního výstupu:
  # Goal: One goal
 
@@ -76,7 +77,7 @@ Rules:
 - Do not create secrets, credentials, pushes, merges, releases or destructive operations.
 
 
-  Úspěšné AgentAtrium.Tests.Reviews.ReviewPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective [14 ms]
+  Úspěšné AgentAtrium.Tests.Reviews.ReviewPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective [13 ms]
   Zprávy standardního výstupu:
  # Review: Add the review gate
 
@@ -173,9 +174,8 @@ Rules:
 
 
 
-  Úspěšné AgentAtrium.Tests.Prompts.TaskPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective [14 ms]
 
 Testovací běh byl úspěšný.
 Celkový počet testů: 3
      Úspěšné: 3
- Celkový čas: 0,9474 Sekundy
+ Celkový čas: 0,8506 Sekundy

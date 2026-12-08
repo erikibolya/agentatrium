@@ -429,6 +429,7 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
     public async Task SettingsPage_RendersCzechChromeAndKeepsTheTestIds()
     {
         var seed = await SeedAsync();
+        await SeedRoleLibraryAsync();
         await using var provider = CreateSettingsPageProvider();
         await using var renderer = new ComponentTestRenderer(provider);
         var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
@@ -464,6 +465,18 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
         Assert.Contains("data-testid=\"settings-agent\"", html);
         Assert.DoesNotContain("Project settings", html);
         Assert.DoesNotContain("Save project", html);
+
+        // The role library cards use the same Czech display helper as the reviewer picker, so the
+        // persisted English identifiers never leak into the Czech page text.
+        Assert.Contains("data-testid=\"settings-role\"", html);
+        Assert.Contains(">Designér<", html);
+        Assert.Contains(">Programátor<", html);
+        Assert.Contains(">Recenzent<", html);
+        Assert.Contains(">Orchestrátor<", html);
+        Assert.DoesNotContain(">Designer<", html);
+        Assert.DoesNotContain(">Programmer<", html);
+        Assert.DoesNotContain(">Reviewer<", html);
+        Assert.DoesNotContain(">Orchestrator<", html);
     }
 
     [Fact]
@@ -543,6 +556,30 @@ public sealed class ProjectSettingsServiceTests(PostgresFixture fixture) : Datab
     }
 
     private sealed record SettingsSeed(TaskGraph Graph, Role Reviewer);
+
+    /// <summary>Adds the seeded role library names the production seed installs on first start.</summary>
+    private async Task SeedRoleLibraryAsync()
+    {
+        await using var db = Database.CreateDbContext();
+        var existing = await db.Roles.Select(role => role.Name).ToListAsync();
+        foreach (var name in new[] { "Orchestrator", "Designer", "Programmer" })
+        {
+            if (existing.Contains(name, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            db.Roles.Add(new Role
+            {
+                Name = name,
+                AgentName = name.ToLowerInvariant(),
+                SystemPrompt = $"{name} test role.",
+                PermissionsJson = "{}"
+            });
+        }
+
+        await db.SaveChangesAsync();
+    }
 
     /// <summary>Active projects load; the archived half of the lifecycle options fails.</summary>
     private sealed class ThrowingArchivedDirectory : IProjectDirectory

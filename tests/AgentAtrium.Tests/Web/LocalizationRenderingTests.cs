@@ -159,6 +159,7 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
         reload.Request.Headers.Cookie = "atrium-lang=cs";
         var choice = await new AtriumRequestCultureProvider().DetermineProviderCultureResult(reload);
         var language = Assert.Single(choice!.Cultures).Value;
+        Assert.NotNull(language);
 
         using (CultureScope.Use(language))
         {
@@ -206,6 +207,7 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
             var englishChoice = await new AtriumRequestCultureProvider()
                 .DetermineProviderCultureResult(englishReload);
             var englishLanguage = Assert.Single(englishChoice!.Cultures).Value;
+            Assert.NotNull(englishLanguage);
             Assert.Equal("en", AtriumCulture.HtmlLanguageCode);
             var english = WebUtility.HtmlDecode(
                 await RenderPageAsync(typeof(Home), directory, [], englishLanguage));
@@ -299,15 +301,15 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
 
         var explicitChoice = await provider.DetermineProviderCultureResult(
             Context(query: "?lang=cs", cookie: "en", acceptLanguage: "en-US,en;q=0.9"));
-        Assert.True(string.Equals("cs", explicitChoice!.Cultures.Single().ToString(), StringComparison.Ordinal));
+        Assert.Equal("cs", explicitChoice!.Cultures.Single().ToString());
 
         var cookieChoice = await provider.DetermineProviderCultureResult(
             Context(cookie: "cs", acceptLanguage: "en-US,en;q=0.9"));
-        Assert.True(string.Equals("cs", cookieChoice!.Cultures.Single().ToString(), StringComparison.Ordinal));
+        Assert.Equal("cs", cookieChoice!.Cultures.Single().ToString());
 
         var browserChoice = await provider.DetermineProviderCultureResult(
             Context(acceptLanguage: "en;q=0.2, cs;q=0.9"));
-        Assert.True(string.Equals("cs", browserChoice!.Cultures.Single().ToString(), StringComparison.Ordinal));
+        Assert.Equal("cs", browserChoice!.Cultures.Single().ToString());
 
         var fallback = await provider.DetermineProviderCultureResult(
             Context(acceptLanguage: "de-DE,de;q=0.9"));

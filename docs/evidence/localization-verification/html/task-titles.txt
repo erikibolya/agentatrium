@@ -1,0 +1,11 @@
+Scaffold the AgentAtrium solution
+Set up Postgres, EF Core and migrations
+Draft the README
+Wire the OpenCode event stream
+Review the database schema
+Plan the supervisor loop
+Design the office view
+Add the review gate
+Write supervisor integration tests
+Add budget guards
+Ověř české plánování: přidej test pro filtr podle priority.

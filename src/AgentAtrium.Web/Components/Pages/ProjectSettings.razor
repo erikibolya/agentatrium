@@ -185,7 +185,7 @@
                                     <select class="@InputClass" @bind="draft.Input.RoleId">
                                         @foreach (var role in _settings.Roles)
                                         {
-                                            <option value="@role.Id">@role.Name</option>
+                                            <option value="@role.Id">@UiText.Roles.Display(role.Name)</option>
                                         }
                                     </select>
                                 </label>
@@ -216,7 +216,7 @@
                                         <option value="">@UiText.Settings.ProjectDefault</option>
                                         @foreach (var worker in _settings.Workers ?? [])
                                         {
-                                            <option value="@worker.Id">@worker.Name @(worker.Online ? "· online" : "· offline")</option>
+                                            <option value="@worker.Id">@worker.Name @(worker.Online ? UiText.Settings.Online : UiText.Settings.OfflineSuffix)</option>
                                         }
                                     </select>
                                 </label>
@@ -255,7 +255,7 @@
                             <select class="@InputClass" @bind="_newAgent.RoleId">
                                 @foreach (var role in _settings.Roles)
                                 {
-                                    <option value="@role.Id">@role.Name</option>
+                                    <option value="@role.Id">@UiText.Roles.Display(role.Name)</option>
                                 }
                             </select>
                         </label>
@@ -286,7 +286,7 @@
                                 <option value="">@UiText.Settings.ProjectDefault</option>
                                 @foreach (var worker in _settings.Workers ?? [])
                                 {
-                                    <option value="@worker.Id">@worker.Name @(worker.Online ? "· online" : "· offline")</option>
+                                    <option value="@worker.Id">@worker.Name @(worker.Online ? UiText.Settings.Online : UiText.Settings.OfflineSuffix)</option>
                                 }
                             </select>
                         </label>
@@ -307,7 +307,7 @@
                         <details data-testid="settings-role" class="group rounded-2xl border border-[#334155] bg-[#172033]">
                             <summary class="flex cursor-pointer list-none items-center justify-between gap-3 p-3 [&::-webkit-details-marker]:hidden">
                                 <span class="min-w-0">
-                                    <span class="block truncate text-[14px] font-semibold text-white">@role.View.Name</span>
+                                    <span class="block truncate text-[14px] font-semibold text-white">@UiText.Roles.Display(role.View.Name)</span>
                                     <span class="block truncate text-[11px] text-[#94a3b8]">@role.View.AgentName · @(string.IsNullOrWhiteSpace(role.View.Model) ? UiText.Hire.RoleModel : role.View.Model)</span>
                                 </span>
                                 <span class="flex shrink-0 items-center gap-2">

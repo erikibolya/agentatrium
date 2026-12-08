@@ -1,7 +1,7 @@
 # Verification: EN/CS language switching, Czech UI and Czech agent output
 
-Independent browser and suite verification of the localization slice on `dev`, revised after the
-first review. The previous pass proved the switch, the Czech pages and the prompt directive but left
+Independent browser and suite verification of the localization slice on `dev`, revised after three
+review rounds. The first pass proved the switch, the Czech pages and the prompt directive but left
 English copy in three places: the settings lifecycle load failure, the run detail's review evidence
 notice and the reviewer error fallbacks. This pass fixes those, audits the remaining service-origin
 strings one by one, and adds a rendering test for each fixed surface.
@@ -12,6 +12,14 @@ even though the evidence database has one active project (the hook is conditiona
 the capture), and `html/board-cs-headers.txt` committed a live `.AspNetCore.Antiforgery.*` cookie
 value. The claim is corrected below and the captures now store `CfDJ8REDACTED`; a suite test fails
 if a future capture is committed unredacted.
+
+A third review approved the product behaviour and the captures and found three verification defects,
+fixed in this revision: the settings role-library card heading still rendered the persisted English
+identifier (`role.View.Name`), the committed captures kept most of the protected `descriptor` payload
+after the `CfDJ8REDACTED` prefix, and this report's `docs/TESTING.md` row claimed an `App.razor`
+render test that only asserted the helper. The role-library cards and both agent role selects now
+use `UiText.Roles.Display`, every protected value is stored as the bare `CfDJ8REDACTED`, and the
+document-language claim is backed by a source assertion plus the prerendered captures.
 
 The app was served against an isolated PostgreSQL database in the local `agentatrium-db` container,
 driven through the real Chrome automation relay, and the rendered pages, cookies and prompts were
@@ -25,10 +33,10 @@ seeded English titles (`Plan the supervisor loop`, `Design the office view`, …
 ## Environment and starting point
 
 - Worktree: `D:\dev\AgentAtrium\.atrium\worktrees\a354fc2aeca54d11b53a45b18319509e`
-- Branch: `atrium/a354fc2aeca54d11b53a45b18319509e`, five commits on top of `origin/dev`
+- Branch: `atrium/a354fc2aeca54d11b53a45b18319509e`, six commits on top of `origin/dev`
   (`e279560` localization, `d2ff5d8` switch + service copy, `494b622` first verification pass,
-  `0d744d0` remaining Czech settings and review warnings, and the evidence-hygiene commit
-  "redact committed captures and correct the verification report").
+  `0d744d0` remaining Czech settings and review warnings, `7de0d12` evidence hygiene, and the
+  third-review fix commit that localizes the settings role library and fully redacts the captures).
 - Runtime: .NET SDK 10.0.403, PostgreSQL 17 in `agentatrium-db` on port 5433. The verification used
   a fresh database so the demo seed and the captured runs are reproducible:
 
@@ -64,7 +72,10 @@ seeded English titles (`Plan the supervisor loop`, `Design the office view`, …
 | The review panel rendered the service fallback `Summary = "The reviewer could not produce a verdict."` and `Error = "The reviewer failed without a message."` verbatim | Visible lines are `UiText.Review.ReviewerCouldNotVerdict` and `UiText.Review.ErrorDetailRecorded`; the service text stays on `data-review-summary` and `data-review-error` |
 | `RunDetailPage.razor:223` had a hardcoded English budget-stop paragraph | `UiText.Runs.BudgetStopBody` (`AtriumText.cs`, `CzechText.cs`) |
 | `ProjectLifecycleDialog.razor:859` hardcoded `(archived — will be restored)` in the replacement picker | `UiText.Lifecycle.ReplacementArchivedSuffix` |
-| `ProjectSettings.razor` hardcoded `· online` / `· offline` | `UiText.Settings.Online` / `OfflineSuffix` |
+| `ProjectSettings.razor` hardcoded `· online` / `· offline` | `UiText.Settings.Online` / `OfflineSuffix` in the default-worker picker and in both add/edit agent forms |
+| Third review: `ProjectSettings.razor:310` rendered `@role.View.Name`, so the Czech role library showed `Designer`, `Programmer`, `Reviewer` and `Orchestrator` | The card heading and both agent role selects use `UiText.Roles.Display`; the Czech settings test seeds the seeded role names and asserts `Designér`/`Programátor`/`Recenzent`/`Orchestrátor` and no raw identifier |
+| Third review: `html/*.html` kept the protected `descriptor` payload after the five-character prefix (`CfDJ8REDACTED\u002B…`, 400–650 characters) | Every `descriptor` value, the `Blazor-Server-Component-State` trailer and the antiforgery cookie value are the bare `CfDJ8REDACTED`; the fence matches the whole payload and two probe theories prove an exact token passes while a truncated one fails |
+| Third review: the `docs/TESTING.md` document-language row cited a test that only asserted the helper | The row now names `LocalizationEvidenceTests.AppRazor_BindsTheHtmlLanguageToTheCulture` (the `App.razor` binding) and `CapturedDocuments_DeclareTheChosenDocumentLanguage` (the rendered captures) |
 | `TaskIntakeService.cs:164` appended the English heading `Attachments (relative to the repository):` to a Czech goal description | `UiText.Messages.IntakeAttachmentHeading` (`Přílohy (vzhledem k repozitáři):`) |
 | Second review: `html/board-cs-headers.txt` committed a live `.AspNetCore.Antiforgery.*` cookie value | The cookie value and the Blazor component-state tokens are `CfDJ8REDACTED` in every capture; `LocalizationEvidenceTests.CommittedCaptures_CarryNoAntiforgeryTokenOrCookieValue` fails otherwise |
 | Second review: the identifiers section listed `project-switcher` among the captured board hooks, but the evidence database has one active project | The section now documents `project-switcher` as conditional (absent from the capture, asserted by `ProjectSwitcherTests`) and points `settings-error` at its rendering test; `LocalizationEvidenceTests.CapturedDocuments_MatchTheirTestIdLists` pins each `*-testids.txt` to its captured document |
@@ -115,7 +126,7 @@ Set-Cookie: atrium-lang=en; max-age=31536000; path=/; samesite=lax
 | Office `/office` | `office-cs-1440.png`, `html/office-cs.html` | Czech room names (`KNIHOVNA`, `KUCHYŇKA`, `TERASA`, `ZASEDACÍ MÍSTNOST`), states, roles, idle sentences; the only English is the seeded task title in the tooltip, which is data |
 | Runs `/runs` | `runs-cs-1440.png`, `html/runs-cs.html`, `html/runs-cs-testids.txt` | Czech heading, chip, columns and status labels; failure codes stay `OpenCodeFailed` |
 | Run detail `/runs/{id}` | `run-detail-cs-1440.png`, `run-budget-stop-cs.png`, `run-review-panel-cs.png`, `html/run-detail-cs.html` | Czech headings, timeline, prompt block, budget-stop body and review panel; identifiers stay English |
-| Project settings `/settings` | `settings-cs-1440.png`, `html/settings-cs.html`, `html/settings-cs-testids.txt` | Czech form, review mode, role picker (`Recenzent`), worker picker (`Místní OpenCode (server)`), danger zone |
+| Project settings `/settings` | `settings-cs-1440.png`, `settings-role-library-cs.png`, `html/settings-cs.html`, `html/settings-cs-testids.txt` | Czech form, review mode, role picker (`Recenzent`), worker picker (`Místní OpenCode (server)`), danger zone and the role library cards (`Designér`, `Orchestrátor`, `Programátor`, `QA`, `Recenzent`; the OpenCode agent name on each card is data) |
 | Delete dialog (last active project) | `delete-dialog-cs-1440.png`, `html/delete-dialog-state.json` | `Trvale smazat "AgentAtrium"?`, replacement `Alpha archiv (archivováno — bude obnoveno)`, `Zrušit` / `Trvale smazat projekt` |
 | Projects `/projects` | `projects-cs-1440.png`, `html/projects-cs.html` | Czech workspace, status, counts and actions |
 | Workers `/workers` | `workers-cs-1440.png`, `html/workers-cs.html` | Czech cluster copy and empty state |
@@ -242,7 +253,9 @@ which drives `OpenDeleteAsync` against a directory whose archived half throws an
   `Human` and `Stopped` (`html/api-loop-status.json`).
 - Role identifiers stay `Orchestrator`, `Programmer`, `Designer`, `Reviewer` and `QA` in the
   database, prompts and APIs. The UI translates only the display name (`Programátor`,
-  `Designér`, `Recenzent`, `Orchestrátor`).
+  `Designér`, `Recenzent`, `Orchestrátor`), including the settings role library, where the refreshed
+  `html/settings-cs.html` contains no `>Designer<`, `>Programmer<`, `>Reviewer<` or
+  `>Orchestrator<` text.
 - Persisted task titles, descriptions and acceptance criteria are displayed as stored. The seeded
   English titles (`Plan the supervisor loop`, `Design the office view`, …) and their English
   acceptance criteria are not rewritten; `run-detail-cs-1440.png` shows the English seeded
@@ -268,6 +281,9 @@ Visible English in the captured Czech pages, found by the audit below:
 | `src/AgentAtrium.Web/Services/WorkerCommandService.cs:73-235` | `The worker command timed out.`, `The worker command failed.`, … | Worker transport result stored on the command row and returned through the worker API; not rendered on a page |
 | OpenCode client health | `'<' is an invalid start of a value. Path: $ …` | Exception text from the OpenCode HTTP client when the local server answers HTML/401. It is an honest diagnostic of a misconfigured server |
 | Settings role library | The seeded role system prompt `Write and run tests. Reproduce failures before fixes. …` | Persisted agent data shown in the role editor, not UI chrome |
+| `src/AgentAtrium.Web/Components/Pages/ProjectSettings.razor:310` | `Designer`, `Programmer`, `Reviewer`, `Orchestrator` in the role-library card heading | **Fixed this pass:** the heading uses `UiText.Roles.Display`, so the Czech page shows `Designér`/`Programátor`/`Recenzent`/`Orchestrátor` (`ProjectSettingsServiceTests.SettingsPage_RendersCzechChromeAndKeepsTheTestIds`) |
+| `src/AgentAtrium.Web/Components/Pages/ProjectSettings.razor:188,258` | The add/edit agent role `<select>` rendered `role.Name` verbatim | **Fixed this pass:** both selects use `UiText.Roles.Display`; the same test rejects the raw option text |
+| `src/AgentAtrium.Web/Components/Pages/ProjectSettings.razor:219,289` | `· online` / `· offline` hardcoded in the add/edit agent forms | **Fixed this pass:** `UiText.Settings.Online` / `OfflineSuffix`, the keys the default-worker picker already used (the Czech values stay `· online`/`· offline`, matching Czech product usage) |
 | Run detail task data | `Hard-stop a run when task, project or daily budget is exhausted.`, `The supervisor records the stop reason and surfaces it in the UI.` | Seeded English task description and acceptance criteria, displayed as stored (by design) |
 | Run status, failure reason and event names | `OpenCodeFailed`, `BudgetExhausted`, `Succeeded`, `Failed`, `Running`, `Review`, `run.started`, `prompt.rendered` | Status and event identifiers; the surrounding labels are Czech |
 | Role identifiers | `Designer`, `Orchestrator`, `Programmer`, `QA`, `Reviewer` | Intentional identifiers; the UI shows `Designér`/`Orchestrátor`/`Programátor`/`Recenzent`/`QA` |
@@ -324,6 +340,10 @@ verbatim above, trimmed only where marked with `...`.
 | Committed captures are redacted | `LocalizationEvidenceTests.CommittedCaptures_CarryNoAntiforgeryTokenOrCookieValue` |
 | Captured hook lists match the captured documents | `LocalizationEvidenceTests.CapturedDocuments_MatchTheirTestIdLists` |
 | The Czech captures keep the English automation hooks | `LocalizationEvidenceTests.CapturedDocuments_KeepTheEnglishAutomationHooks` |
+| Czech settings role library shows the display names | `ProjectSettingsServiceTests.SettingsPage_RendersCzechChromeAndKeepsTheTestIds` |
+| `App.razor` binds `<html lang>` to the culture | `LocalizationEvidenceTests.AppRazor_BindsTheHtmlLanguageToTheCulture` |
+| Committed captures declare their document language | `LocalizationEvidenceTests.CapturedDocuments_DeclareTheChosenDocumentLanguage` |
+| The redaction fence rejects a truncated payload | `LocalizationEvidenceTests.RedactionFence_AcceptsTheExactToken`, `LocalizationEvidenceTests.RedactionFence_RejectsAPartiallyRedactedPayload` |
 | Board, settings, runs, office, switcher, prompts, intake (previous pass) | `LocalizationRenderingTests.*`, `ProjectSettingsServiceTests.SettingsPage_RendersCzechChromeAndKeepsTheTestIds`, `PixelOfficeViewRenderingTests.RosterAndMeetingLegend_FollowTheUiCulture`, `TaskIntakeServiceTests.CreateAsync_InCzech_PersistsTheCzechGoalAcceptanceCriteria`, `OrchestratorPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective`, `TaskPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective`, `ReviewPromptRendererTests.Render_CzechOutputLanguage_CarriesTheCzechDirective`, `TaskCardViewRenderingTests.BlockedTask_CzechCulture_RendersTheCatalogSummaryAndKeepsTheDiagnostic` |
 
 `docs/TESTING.md` has the matching rows.
@@ -331,13 +351,14 @@ verbatim above, trimmed only where marked with `...`.
 ## Build and test results
 
 ```
-$ dotnet build AgentAtrium.slnx
-    11 upozornění
+$ dotnet build AgentAtrium.slnx --no-incremental
+    6 upozornění
     Počet chyb: 0
 ```
 
-The warnings are pre-existing (unused exception variable, nullable test parameters, `ExecuteSqlRaw`
-in database tests, xUnit style hints); none come from the files changed here.
+The warnings are pre-existing (`CS0168` unused exception variable, `CS8604` nullable test
+arguments and `EF1002` `ExecuteSqlRaw` in database tests); none come from the files changed here.
+The verify command `dotnet build AgentAtrium.slnx` exits 0.
 
 ```
 $ dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~ProjectSettingsServiceTests.SettingsPage_CzechCulture_RendersTheLifecycleLoadFailureInCzech|FullyQualifiedName~ReviewPanelRenderingTests.CzechReview|FullyQualifiedName~RunPageRenderingTests.RunDetail_WithABudgetExhaustedFailure|FullyQualifiedName~ProjectLifecycleDialogTests.DeleteDialog_CzechCulture"
@@ -351,21 +372,24 @@ Testovací běh byl úspěšný. Celkový počet testů: 3, Úspěšné: 3
 
 ```
 $ dotnet test AgentAtrium.slnx --no-build --blame-hang --blame-hang-timeout 8m
-Úspěšné!    - Neúspěšné:     0, Úspěšné:  1548, Přeskočeno:     0, Celkem:  1548, Doba trvání: 5 m 34 s
+Úspěšné!    - Neúspěšné:     0, Úspěšné:  1556, Přeskočeno:     0, Celkem:  1556, Doba trvání: 4 m 48 s
 ```
 
-The count grew from 1545 by the three evidence tests added in the last commit:
+The count grew from 1548 by the eight cases added to `LocalizationEvidenceTests` in this revision:
+two new facts (the `App.razor` binding and the captured document language) and two theory facts with
+three cases each (the exact-token and truncated-payload probes):
 
 ```
 $ dotnet test AgentAtrium.slnx --no-build --filter "FullyQualifiedName~LocalizationEvidenceTests"
-Úspěšné!    - Neúspěšné:     0, Úspěšné:     3, Přeskočeno:     0, Celkem:     3
+Úspěšné!    - Neúspěšné:     0, Úspěšné:    11, Přeskočeno:     0, Celkem:    11
 ```
 
-The redaction fence was proved against a probe capture before it was deleted: a temporary
-`zz-redaction-probe.txt` carrying
-`Set-Cookie: .AspNetCore.Antiforgery.abc=CfDJ8Foakesecretvalue123` made
-`CommittedCaptures_CarryNoAntiforgeryTokenOrCookieValue` fail and name both the token and the header
-line; the probe file is not committed.
+The redaction fence is proved in the suite itself:
+`RedactionFence_RejectsAPartiallyRedactedPayload` feeds
+`"descriptor":"CfDJ8REDACTED\u002BLl9…"`, a truncated component-state trailer and a live cookie
+value to the same scanner and requires each to be reported, while
+`RedactionFence_AcceptsTheExactToken` accepts the three legitimate spellings (`Set-Cookie` header,
+`descriptor` value and component-state trailer). No probe file is needed or committed.
 
 The live re-check used the persisted evidence database on the same instance:
 
@@ -399,6 +423,7 @@ section now documents `project-switcher` as conditional.
 | `run-budget-stop-cs.png` | Czech budget-stop body (the fixed paragraph) |
 | `run-review-panel-cs.png` | Czech review panel with the fixed evidence notice and reviewer error |
 | `settings-cs-1440.png` | Czech project settings |
+| `settings-role-library-cs.png` | Czech role-library cards: `Designér`, `Orchestrátor`, `Programátor`, `QA`, `Recenzent` |
 | `delete-dialog-cs-1440.png` | Czech delete dialog with the localized archived replacement label |
 | `projects-cs-1440.png`, `workers-cs-1440.png` | Czech projects and workers pages |
 | `intake-cs-1440.png` | Czech New request dialog |
@@ -407,11 +432,13 @@ section now documents `project-switcher` as conditional.
 | `run-builder-prompt-cs.txt` | Live `Runs.PromptText` of a builder run |
 | `prompt-tests-output.txt` | Orchestrator and reviewer prompts printed by their renderers |
 | `html/` | Captured documents, headers, state JSON, API JSON and test-id lists |
+| `html/task-titles.txt` | Persisted task titles: the seeded English titles and the Czech intake goal are stored verbatim |
 
-Captures are committed redacted. The live `.AspNetCore.Antiforgery.*` cookie value and the
-`Blazor-Server-Component-State` / `descriptor` tokens are replaced with `CfDJ8REDACTED` in
+Captures are committed redacted. The live `.AspNetCore.Antiforgery.*` cookie value, every
+`descriptor` value and the `Blazor-Server-Component-State` trailer are the bare `CfDJ8REDACTED` in
 `html/*.html` and `html/*-headers.txt`; the only cookie value kept is the short `atrium-lang`
 preference the switch proves. `LocalizationEvidenceTests.CommittedCaptures_CarryNoAntiforgeryTokenOrCookieValue`
-fails the suite if a future capture is committed unredacted, and
-`LocalizationEvidenceTests.CapturedDocuments_KeepTheEnglishAutomationHooks` pins the English test ids
-on the Czech captures.
+matches the whole protected payload, so a value that only starts with the token (the previous
+prefix-truncation defect) fails; `LocalizationEvidenceTests.RedactionFence_AcceptsTheExactToken` and
+`RedactionFence_RejectsAPartiallyRedactedPayload` are the probe proofs. The same suite pins the
+English test ids on the Czech captures and the declared document language.
