@@ -253,6 +253,8 @@ Residual M3 risks: the merge is a local git merge in the project's main checkout
 
 ### Project settings
 
+- **Remediation chat.** The retry dialog can open one task-scoped, read-only conversation. It is seeded with the task acceptance criteria, the short failure explanation, the latest run/verify/reviewer evidence, the diff stat and the recent events; it never reads another project's rows and every free-text field is redacted and bounded. The agent may inspect the evidence and propose a fix, but it cannot edit the worktree, run shell commands, change task/run/loop state or retry; the real checkout is snapshotted before and after an exchange and a changed HEAD or dirty state discards the answer as untrusted. Messages are persisted with author, timestamp and task/latest-run ids. The conversation is a separate bounded chat lane at the worker, so it neither takes the reserved reviewer lane nor starves a builder; the UI shows `Waiting` while the lane is busy. Stop closes the conversation and New starts a fresh one on the same task without changing it. **Use this as retry guidance** copies the agreed agent answer into the normal Retry guidance (capped at the guidance limit, with a visible notice when it was shortened); the human still confirms the retry. An expired or missing run/session is reported honestly.
+
 `/settings` (and `/settings/{projectId}`) is the in-app control surface for everything that must not be hardcoded:
 
 - **Project.** Name, repository path, default branch, setup/verify commands, worktree root, project and daily budget, review mode and the reviewer role.

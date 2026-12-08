@@ -38,6 +38,7 @@ public abstract class AtriumText
     public abstract RoleText Roles { get; }
     public abstract MessagesText Messages { get; }
     public abstract FailureText Failure { get; }
+    public abstract RemediationChatText RemediationChat { get; }
 
     /// <summary>The catalog for a culture; anything unknown falls back to English.</summary>
     public static AtriumText For(CultureInfo? culture) =>
@@ -77,6 +78,7 @@ public static class UiText
     public static RoleText Roles => Current.Roles;
     public static MessagesText Messages => Current.Messages;
     public static FailureText Failure => Current.Failure;
+    public static RemediationChatText RemediationChat => Current.RemediationChat;
 }
 
 public class CommonText
@@ -1479,4 +1481,52 @@ public class FailureText
     public virtual string GuidanceTooLong => "Guidance must be at most {0} characters.";
     public virtual string ConfirmRetry => "Retry task";
     public virtual string DialogNoExplanation => "No detailed run evidence was recorded for this task. The persisted stop reason is shown above.";
+}
+
+/// <summary>The task-scoped, read-only remediation chat shown from the retry dialog.</summary>
+public class RemediationChatText
+{
+    public virtual string Open => "Talk it through";
+    public virtual string Title => "Remediation chat";
+    public virtual string Subtitle => "Task-scoped · read-only agent";
+    public virtual string ReadOnlyNotice =>
+        "The agent can inspect the supplied evidence and propose a fix. It cannot edit files, run commands, change the task or retry.";
+    public virtual string ContextLabel => "Seeded context";
+    public virtual string ContextHint => "Acceptance criteria, failure explanation, latest run and verify evidence, diff stat and recent events. Secrets are redacted.";
+    public virtual string NoRun => "No run is recorded; this conversation uses the task and stop evidence only.";
+    public virtual string MessagesLabel => "Conversation";
+    public virtual string NoMessages => "No messages yet. Ask a short question or describe the fix you want to agree on.";
+    public virtual string EmptyMessage => "Write a message before sending.";
+    public virtual string Placeholder => "Ask about the failure or propose a fix…";
+    public virtual string Send => "Send";
+    public virtual string Stop => "Stop chat";
+    public virtual string NewConversation => "New conversation";
+    public virtual string UseAsGuidance => "Use this as retry guidance";
+    public virtual string GuidanceHandoff => "The agent's last answer is now in the retry guidance below. Review it, then retry.";
+    public virtual string GuidanceTruncated =>
+        "The agent's answer was longer than the {0}-character retry guidance limit, so only the first {0} characters were copied. Review and trim it below, then retry.";
+    public virtual string StatusActive => "Ready";
+    public virtual string StatusWaiting => "Waiting for the chat lane…";
+    public virtual string StatusClosed => "Closed";
+    public virtual string StatusUnavailable => "Chat unavailable";
+    public virtual string WaitingHint => "The chat lane is busy. This conversation waits on its own lane and does not take a builder or reviewer slot.";
+    public virtual string ClosedHint => "This conversation is closed. The task is unchanged; start a new conversation to keep talking.";
+    public virtual string UnavailableHint => "The last exchange did not complete. The message history is kept; try again or start a new conversation.";
+    public virtual string AgentLabel => "Agent";
+    public virtual string HumanLabel => "You";
+    public virtual string SystemLabel => "System";
+    public virtual string NotFound => "The task could not be found in this project.";
+    public virtual string Forbidden => "You do not have access to this project.";
+    public virtual string Closed => "This conversation is closed. Start a new conversation.";
+    public virtual string Busy => "The agent is still answering. Wait for the reply or stop the conversation.";
+    public virtual string NoReply => "The agent did not return a readable reply. Your question is saved; try again or start a new conversation.";
+    public virtual string Cancelled => "The exchange was cancelled. The conversation is ready for the next message.";
+    public virtual string Timeout => "The agent did not answer before the chat deadline. Try again or start a new conversation.";
+    public virtual string SessionExpired => "The agent session has expired. Send the next message to start a fresh read-only session with the same seeded context.";
+    public virtual string Unavailable => "OpenCode is unavailable for the remediation chat. Try again when it is reachable.";
+    public virtual string AgentFailed => "The remediation chat could not complete the exchange. Your messages are saved.";
+    public virtual string ReadOnlyViolation =>
+        "The worktree changed during a read-only exchange, so this chat stopped and the agent's answer was discarded. The task was not changed; start a new conversation.";
+    public virtual string Stopped => "Conversation stopped by the human. The task was not changed.";
+    public virtual string UnassignedRole => "Unassigned";
 }

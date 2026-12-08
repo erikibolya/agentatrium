@@ -51,6 +51,12 @@ public sealed class WorkerCommandRuntimeOptions
     /// </summary>
     public int OpenCodeLiveConcurrency { get; init; } = 1;
 
+    /// <summary>
+    /// The bounded lane for task-scoped remediation chats. One slot keeps chat spending and
+    /// concurrency small; a chat waits for this slot instead of taking a run or reviewer slot.
+    /// </summary>
+    public int OpenCodeChatConcurrency { get; init; } = 1;
+
     public int GitConcurrency { get; init; } = 1;
 
     public int CommandRunConcurrency { get; init; } = 1;

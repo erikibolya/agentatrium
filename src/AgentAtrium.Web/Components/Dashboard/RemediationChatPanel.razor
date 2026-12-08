@@ -1,0 +1,203 @@
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Models
+
+@* A task-scoped, read-only conversation. It shows the seeded evidence, the bounded history and a
+   waiting state. It has no edit, shell, task or retry control; the only way out is the dialog's
+   explicit "Use this as retry guidance" handoff. *@
+<section data-testid="remediation-chat"
+         data-chat-id="@Chat.Id"
+         data-task-id="@Chat.TaskId"
+         data-run-id="@(Chat.RunId?.ToString() ?? string.Empty)"
+         data-status="@Chat.Status"
+         class="mt-3 rounded-2xl border border-sky-300/25 bg-[#0b1120]/70 p-3">
+    <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="min-w-0">
+            <p class="font-mono text-[10px] uppercase tracking-[0.16em] text-sky-200">@UiText.RemediationChat.Title</p>
+            <p class="mt-0.5 text-[11px] text-slate-400">@UiText.RemediationChat.Subtitle</p>
+        </div>
+        <span data-testid="remediation-chat-status"
+              data-status="@Chat.Status"
+              class="rounded-full border border-sky-300/30 bg-sky-300/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-sky-100">
+            @StatusLabel
+        </span>
+    </div>
+
+    <p data-testid="remediation-chat-readonly" class="mt-2 rounded-xl border border-amber-300/20 bg-amber-300/[0.05] px-2.5 py-2 text-[10px] leading-4 text-amber-100/90">
+        @UiText.RemediationChat.ReadOnlyNotice
+    </p>
+
+    @if (Chat.Status == RemediationChatStatus.Waiting)
+    {
+        <p data-testid="remediation-chat-waiting" class="mt-2 text-[11px] leading-5 text-sky-200">@UiText.RemediationChat.WaitingHint</p>
+    }
+    else if (Chat.Status == RemediationChatStatus.Closed)
+    {
+        <p data-testid="remediation-chat-closed" class="mt-2 text-[11px] leading-5 text-slate-400">@UiText.RemediationChat.ClosedHint</p>
+    }
+    else if (Chat.Status == RemediationChatStatus.Unavailable)
+    {
+        <p data-testid="remediation-chat-unavailable" class="mt-2 text-[11px] leading-5 text-amber-200">@UiText.RemediationChat.UnavailableHint</p>
+    }
+
+    @if (!Chat.HasRun)
+    {
+        <p data-testid="remediation-chat-no-run" class="mt-2 text-[11px] leading-5 text-slate-400">@UiText.RemediationChat.NoRun</p>
+    }
+
+    @if (Context is not null)
+    {
+        <details data-testid="remediation-chat-context" class="mt-2 rounded-xl border border-[#334155]/70 bg-[#020617]/40 px-2 py-1.5">
+            <summary class="cursor-pointer font-mono text-[9px] uppercase tracking-[0.14em] text-slate-300">@UiText.RemediationChat.ContextLabel</summary>
+            <p class="mt-1 text-[10px] leading-4 text-slate-500">@UiText.RemediationChat.ContextHint</p>
+            <pre data-testid="remediation-chat-context-text"
+                 class="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[9px] leading-4 text-slate-300">@Context.Content</pre>
+        </details>
+    }
+
+    <p class="mt-2 font-mono text-[9px] uppercase tracking-[0.14em] text-slate-400">@UiText.RemediationChat.MessagesLabel</p>
+    @if (Bubbles.Count == 0)
+    {
+        <p data-testid="remediation-chat-empty" class="mt-1 text-[11px] leading-5 text-slate-400">@UiText.RemediationChat.NoMessages</p>
+    }
+    else
+    {
+        <ul data-testid="remediation-chat-messages" class="mt-1 space-y-1.5">
+            @foreach (var message in Bubbles)
+            {
+                <li data-testid="remediation-chat-message"
+                    data-author="@message.Author"
+                    data-kind="@message.Kind"
+                    data-message-id="@message.Id"
+                    class="rounded-xl border px-2.5 py-1.5 @BubbleClass(message)">
+                    <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span class="font-mono text-[9px] uppercase tracking-[0.1em] text-slate-300">@AuthorLabel(message.Author)</span>
+                        <time datetime="@message.CreatedAt.ToString("O")" class="font-mono text-[9px] text-slate-500">@message.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</time>
+                    </div>
+                    <p class="mt-0.5 whitespace-pre-wrap break-words text-[12px] leading-5 text-slate-100">@message.Content</p>
+                </li>
+            }
+        </ul>
+    }
+
+    @if (Chat.Status is not RemediationChatStatus.Closed)
+    {
+        <div class="mt-2 flex items-end gap-2">
+            <textarea data-testid="remediation-chat-input"
+                      rows="2"
+                      maxlength="4000"
+                      placeholder="@UiText.RemediationChat.Placeholder"
+                      class="min-h-[42px] flex-1 rounded-xl border border-[#334155] bg-[#020617] px-2.5 py-1.5 text-[12px] text-white placeholder:text-slate-500 disabled:opacity-40"
+                      disabled="@(!Chat.CanSend || Busy)"
+                      @bind="_message"></textarea>
+            <button type="button"
+                    data-testid="remediation-chat-send"
+                    disabled="@(!Chat.CanSend || Busy || string.IsNullOrWhiteSpace(_message))"
+                    class="rounded-xl border border-sky-300/40 bg-sky-300/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-sky-100 transition hover:border-sky-300/70 disabled:opacity-40"
+                    @onclick="SendAsync">@UiText.RemediationChat.Send</button>
+        </div>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(Error))
+    {
+        <p data-testid="remediation-chat-error" role="alert" class="mt-2 text-[12px] text-red-300">@Error</p>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(HandoffMessage))
+    {
+        <p data-testid="remediation-chat-guidance-handoff" role="status" class="mt-2 rounded-xl border border-lime-300/25 bg-lime-300/[0.05] px-2.5 py-1.5 text-[11px] leading-5 text-lime-100">
+            @HandoffMessage
+        </p>
+    }
+
+    <div class="mt-2 flex flex-wrap items-center gap-2">
+        <button type="button"
+                data-testid="remediation-chat-use-guidance"
+                disabled="@(Chat.LastAgentMessage is null)"
+                class="rounded-xl border border-lime-300/35 bg-lime-300/10 px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-lime-100 transition hover:border-lime-300/65 disabled:opacity-40"
+                @onclick="UseAsGuidanceAsync">@UiText.RemediationChat.UseAsGuidance</button>
+        <button type="button"
+                data-testid="remediation-chat-new"
+                disabled="@Busy"
+                class="rounded-xl border border-[#334155] px-2.5 py-1.5 text-[10px] text-slate-300 transition hover:border-slate-400 disabled:opacity-40"
+                @onclick="NewConversationAsync">@UiText.RemediationChat.NewConversation</button>
+        @if (Chat.Status is not RemediationChatStatus.Closed)
+        {
+            <button type="button"
+                    data-testid="remediation-chat-stop"
+                    disabled="@Busy"
+                    class="rounded-xl border border-[#f87171]/35 bg-[#f87171]/10 px-2.5 py-1.5 text-[10px] text-[#fecaca] transition hover:border-[#f87171]/65 disabled:opacity-40"
+                    @onclick="StopAsync">@UiText.RemediationChat.Stop</button>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public RemediationChatView Chat { get; set; } = null!;
+
+    [Parameter] public bool Busy { get; set; }
+
+    [Parameter] public string? Error { get; set; }
+
+    [Parameter] public string? HandoffMessage { get; set; }
+
+    [Parameter] public EventCallback<string> OnSend { get; set; }
+
+    [Parameter] public EventCallback OnStop { get; set; }
+
+    [Parameter] public EventCallback OnNewConversation { get; set; }
+
+    [Parameter] public EventCallback<string> OnUseAsGuidance { get; set; }
+
+    private string _message = string.Empty;
+
+    private RemediationChatMessageView? Context => Chat.ContextMessage;
+
+    private IReadOnlyList<RemediationChatMessageView> Bubbles =>
+        Chat.Messages
+            .Where(message => message.Kind != RemediationChatMessageKind.Context)
+            .ToArray();
+
+    private string StatusLabel => Chat.Status switch
+    {
+        RemediationChatStatus.Active => UiText.RemediationChat.StatusActive,
+        RemediationChatStatus.Waiting => UiText.RemediationChat.StatusWaiting,
+        RemediationChatStatus.Closed => UiText.RemediationChat.StatusClosed,
+        _ => UiText.RemediationChat.StatusUnavailable
+    };
+
+    private static string AuthorLabel(RemediationChatAuthor author) => author switch
+    {
+        RemediationChatAuthor.Human => UiText.RemediationChat.HumanLabel,
+        RemediationChatAuthor.Agent => UiText.RemediationChat.AgentLabel,
+        _ => UiText.RemediationChat.SystemLabel
+    };
+
+    private static string BubbleClass(RemediationChatMessageView message) => message switch
+    {
+        { Kind: RemediationChatMessageKind.Notice } => "border-amber-300/20 bg-amber-300/[0.04]",
+        { Author: RemediationChatAuthor.Agent } => "border-lime-300/20 bg-lime-300/[0.04]",
+        { Author: RemediationChatAuthor.Human } => "border-sky-300/20 bg-sky-300/[0.04]",
+        _ => "border-[#334155]/70 bg-[#020617]/40"
+    };
+
+    private async Task SendAsync()
+    {
+        var message = _message.Trim();
+        if (message.Length == 0)
+        {
+            return;
+        }
+
+        _message = string.Empty;
+        await OnSend.InvokeAsync(message);
+    }
+
+    private Task StopAsync() => OnStop.InvokeAsync();
+
+    private Task NewConversationAsync() => OnNewConversation.InvokeAsync();
+
+    private Task UseAsGuidanceAsync() =>
+        Chat.LastAgentMessage is { } message
+            ? OnUseAsGuidance.InvokeAsync(message.Content)
+            : Task.CompletedTask;
+}

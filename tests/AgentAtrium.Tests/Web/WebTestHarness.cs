@@ -333,3 +333,42 @@ internal sealed class StubTaskRetryService : AgentAtrium.Web.Services.ITaskRetry
             taskId,
             "The retry service is not exercised by this rendering test."));
 }
+
+/// <summary>
+/// A remediation chat that never touches OpenCode. Board tests that only render the retry dialog
+/// still need the service to resolve, and a test that does open the chat replaces this value.
+/// </summary>
+internal sealed class StubRemediationChatService : AgentAtrium.Web.Services.IRemediationChatService
+{
+    public Task<AgentAtrium.Web.Models.RemediationChatLookup> GetOrCreateAsync(
+        Guid taskId,
+        Guid projectId,
+        AgentAtrium.Web.Services.FailureViewer viewer,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Models.RemediationChatLookup.NotFound());
+
+    public Task<AgentAtrium.Web.Models.RemediationChatResult> StartNewAsync(
+        Guid taskId,
+        Guid projectId,
+        AgentAtrium.Web.Services.FailureViewer viewer,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Models.RemediationChatResult.Failed(
+            "The remediation chat service is not exercised by this rendering test."));
+
+    public Task<AgentAtrium.Web.Models.RemediationChatResult> SendAsync(
+        Guid chatId,
+        Guid projectId,
+        AgentAtrium.Web.Services.FailureViewer viewer,
+        string message,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Models.RemediationChatResult.Failed(
+            "The remediation chat service is not exercised by this rendering test."));
+
+    public Task<AgentAtrium.Web.Models.RemediationChatResult> StopAsync(
+        Guid chatId,
+        Guid projectId,
+        AgentAtrium.Web.Services.FailureViewer viewer,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(AgentAtrium.Web.Models.RemediationChatResult.Failed(
+            "The remediation chat service is not exercised by this rendering test."));
+}

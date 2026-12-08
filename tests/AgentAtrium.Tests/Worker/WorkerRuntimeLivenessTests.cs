@@ -277,6 +277,85 @@ public sealed class WorkerRuntimeLivenessTests
     }
 
     [Fact]
+    public void WorkerCommandLanes_ReserveChatCommandsForTheirOwnLane()
+    {
+        Assert.Equal(
+            WorkerCommandLane.OpenCodeChat,
+            WorkerCommandLanes.Resolve(
+                WorkerCommandKinds.OpenCodeCreateSession,
+                """{"directory":"/work","title":"Remediation","chat":true}"""));
+        Assert.Equal(
+            WorkerCommandLane.OpenCodeChat,
+            WorkerCommandLanes.Resolve(
+                WorkerCommandKinds.OpenCodeWait,
+                """{"sessionId":"ses_chat","chat":true}"""));
+        Assert.Equal(
+            WorkerCommandLane.OpenCodeReview,
+            WorkerCommandLanes.Resolve(
+                WorkerCommandKinds.OpenCodePrompt,
+                """{"sessionId":"ses_review","reviewer":true,"chat":false}"""));
+        Assert.True(WorkerCommandLanes.IsChatPayload("""{"chat":true}"""));
+        Assert.False(WorkerCommandLanes.IsChatPayload("not json"));
+    }
+
+    [Fact]
+    public async Task ChatCommand_GetsASlotWhileRunAndReviewerLanesAreBusy()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient();
+        var executor = new ChatAwareExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 1,
+            OpenCodeReviewConcurrency = 1,
+            OpenCodeChatConcurrency = 1
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var run = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/work","title":"Active run"}""");
+        await executor.RunStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var review = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/work","title":"Review","reviewer":true}""");
+        await executor.ReviewStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Both the builder run lane and the reserved reviewer lane are occupied. The chat has its
+        // own bounded slot, so it must not queue behind either of them.
+        var chat = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/work","title":"Remediation","chat":true}""");
+
+        var chatResult = await api.WaitForResultAsync(chat.Id).WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(chatResult.Success);
+        Assert.True(executor.ChatStarted.Task.IsCompleted);
+        Assert.False(api.IsCompleted(run.Id));
+        Assert.False(api.IsCompleted(review.Id));
+
+        executor.ReleaseRun();
+        executor.ReleaseReview();
+        Assert.True((await api.WaitForResultAsync(run.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        Assert.True((await api.WaitForResultAsync(review.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
     public async Task StartOptions_ReplaceTheConstructorLaneWidthForTheSavedConfig()
     {
         using var directory = new TemporaryDirectory();
@@ -611,6 +690,55 @@ public sealed class WorkerRuntimeLivenessTests
             {
                 ReviewStarted.TrySetResult();
                 return """{"id":"ses_review","directory":"/work","title":"Review: active run"}""";
+            }
+
+            RunStarted.TrySetResult();
+            await _releaseRun.Task.WaitAsync(cancellationToken);
+            return """{"id":"ses_run","directory":"/work","title":"Active run"}""";
+        }
+    }
+
+    /// <summary>
+    /// Blocks the run and reviewer create-session calls while immediately completing a chat
+    /// command, so a test can prove all three lanes have independent consumers.
+    /// </summary>
+    private sealed class ChatAwareExecutor : IWorkerCommandExecutor
+    {
+        private readonly TaskCompletionSource _releaseRun =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private readonly TaskCompletionSource _releaseReview =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource RunStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource ReviewStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource ChatStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void ReleaseRun() => _releaseRun.TrySetResult();
+
+        public void ReleaseReview() => _releaseReview.TrySetResult();
+
+        public async Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default)
+        {
+            if (WorkerCommandLanes.IsChatPayload(payloadJson))
+            {
+                ChatStarted.TrySetResult();
+                return """{"id":"ses_chat","directory":"/work","title":"Remediation"}""";
+            }
+
+            if (WorkerCommandLanes.IsReviewerPayload(payloadJson))
+            {
+                ReviewStarted.TrySetResult();
+                await _releaseReview.Task.WaitAsync(cancellationToken);
+                return """{"id":"ses_review","directory":"/work","title":"Review"}""";
             }
 
             RunStarted.TrySetResult();

@@ -631,6 +631,7 @@ else
         @if (_retryDialogTask is not null)
         {
             <RetryBlockedTaskDialog Task="_retryDialogTask"
+                                    ProjectId="Snapshot.ProjectId ?? Guid.Empty"
                                     Explanation="ExplanationFor(_retryDialogTask.Id)"
                                     Busy="_retryBusy"
                                     Error="@_boardError"
