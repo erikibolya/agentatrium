@@ -70,7 +70,8 @@ public static class TaskRetryActors
 /// An optional guidance note is persisted with the task and a human actor. A retry with a note
 /// replaces the previous note and marks it pending until the next claim renders it into the run
 /// prompt; a retry without a note keeps the previous note untouched. Both values are recorded in
-/// the <c>task.retried</c> event so the timeline keeps the change.
+/// the <c>task.retried</c> event and in a durable <see cref="RetryGuidanceAudit"/> row that also
+/// exists for a task with no run.
 /// </para>
 /// </remarks>
 public sealed class TaskRetryService(
@@ -104,6 +105,14 @@ public sealed class TaskRetryService(
         }
 
         var nextGuidance = HumanGuidance.Normalize(guidance);
+
+        // Non-blank input that normalizes to nothing (for example a note made only of control
+        // characters) is a mistake the human must see, not a silent no-note retry.
+        if (nextGuidance is null && HumanGuidance.IsUnusable(guidance))
+        {
+            return TaskRetryResult.Failed(taskId, UiText.Messages.TaskRetryGuidanceUnusable);
+        }
+
         if (nextGuidance is not null &&
             !string.Equals(actor, TaskRetryActors.Human, StringComparison.Ordinal))
         {
@@ -111,6 +120,7 @@ public sealed class TaskRetryService(
         }
 
         var now = time.GetUtcNow();
+        var auditId = Guid.CreateVersion7();
         var blocked = WorkItemStatus.Blocked.ToString();
         var ready = WorkItemStatus.Ready.ToString();
         var infrastructureFailed = TaskStopReason.InfrastructureFailed.ToString();
@@ -196,29 +206,48 @@ public sealed class TaskRetryService(
             nextGuidanceAppliedAt = nextGuidance is null ? task.RetryGuidanceAppliedAt : null;
             var storedGuidance = nextGuidance ?? task.RetryGuidance;
 
+            // The conditional update and its durable audit row are one statement: either the task
+            // moved and the old/new guidance was recorded, or neither changed. The audit table is
+            // independent of the run timeline, so a blocked task with no run still keeps the note
+            // that a later retry replaced instead of only logging it.
             var rows = await db.Database.ExecuteSqlInterpolatedAsync(
                 $"""
-                UPDATE "TaskItems"
-                SET "Status" = {ready},
-                    "AgentAttempts" = 0,
-                    "InfrastructureAttempts" = CASE
-                        WHEN "StopReason" = {infrastructureFailed} THEN 0
-                        ELSE "InfrastructureAttempts"
-                    END,
-                    "AvailableAt" = {now},
-                    "StartedAt" = NULL,
-                    "CompletedAt" = NULL,
-                    "LeaseOwner" = NULL,
-                    "LeaseUntil" = NULL,
-                    "StopReason" = NULL,
-                    "StopDetail" = NULL,
-                    "RetryGuidance" = {storedGuidance},
-                    "RetryGuidanceActor" = {nextGuidanceActor},
-                    "RetryGuidanceUpdatedAt" = {nextGuidanceUpdatedAt},
-                    "RetryGuidancePending" = {nextGuidancePending},
-                    "RetryGuidanceAppliedAt" = {nextGuidanceAppliedAt}
-                WHERE "Id" = {taskId}
-                  AND "Status" = {blocked}
+                WITH updated AS (
+                    UPDATE "TaskItems"
+                    SET "Status" = {ready},
+                        "AgentAttempts" = 0,
+                        "InfrastructureAttempts" = CASE
+                            WHEN "StopReason" = {infrastructureFailed} THEN 0
+                            ELSE "InfrastructureAttempts"
+                        END,
+                        "AvailableAt" = {now},
+                        "StartedAt" = NULL,
+                        "CompletedAt" = NULL,
+                        "LeaseOwner" = NULL,
+                        "LeaseUntil" = NULL,
+                        "StopReason" = NULL,
+                        "StopDetail" = NULL,
+                        "RetryGuidance" = {storedGuidance},
+                        "RetryGuidanceActor" = {nextGuidanceActor},
+                        "RetryGuidanceUpdatedAt" = {nextGuidanceUpdatedAt},
+                        "RetryGuidancePending" = {nextGuidancePending},
+                        "RetryGuidanceAppliedAt" = {nextGuidanceAppliedAt}
+                    WHERE "Id" = {taskId}
+                      AND "Status" = {blocked}
+                    RETURNING "Id"
+                )
+                INSERT INTO "RetryGuidanceAudits"
+                    ("Id", "TaskId", "RunId", "Actor",
+                     "PreviousGuidance", "PreviousGuidanceActor", "PreviousGuidanceUpdatedAt",
+                     "PreviousGuidancePending", "PreviousGuidanceAppliedAt",
+                     "Guidance", "GuidanceActor", "GuidanceUpdatedAt",
+                     "GuidancePending", "GuidanceAppliedAt", "GuidanceReplaced", "CreatedAt")
+                SELECT {auditId}, "Id", {latestRunId}, {actor},
+                       {previousGuidance}, {previousGuidanceActor}, {previousGuidanceUpdatedAt},
+                       {previousGuidancePending}, {previousGuidanceAppliedAt},
+                       {storedGuidance}, {nextGuidanceActor}, {nextGuidanceUpdatedAt},
+                       {nextGuidancePending}, {nextGuidanceAppliedAt}, {guidanceReplaced}, {now}
+                FROM updated
                 """,
                 cancellationToken);
 

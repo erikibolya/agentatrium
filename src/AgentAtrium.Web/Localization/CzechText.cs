@@ -1325,6 +1325,7 @@ public sealed class CzechMessagesText : MessagesText
     public override string TaskRetryOnlyBlocked => "Znovu zkusit lze jen blokovaný úkol; tento úkol je {0}.";
     public override string TaskRetryChanged => "Úkol se změnil během opakování; načtěte znovu a zkuste to.";
     public override string TaskRetryGuidanceTooLong => "Poznámka k opakování může mít nejvýše {0} znaků.";
+    public override string TaskRetryGuidanceUnusable => "Poznámka k opakování neobsahuje čitelný text. Napište poznámku, nebo opakujte bez ní.";
     public override string TaskRetryGuidanceRequiresHuman => "Poznámku k opakování může přidat jen člověk.";
     public override string ProjectGoneWithId => "Neexistuje žádný projekt s id {0}.";
     public override string AutonomyAlreadyActive => "Pro tento projekt už běží relace. Než spustíte další, zastavte ji v banneru.";

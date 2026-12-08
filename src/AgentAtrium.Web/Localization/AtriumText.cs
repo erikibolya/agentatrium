@@ -1373,6 +1373,7 @@ public class MessagesText
     public virtual string TaskRetryOnlyBlocked => "Only a blocked task can be retried; this task is {0}.";
     public virtual string TaskRetryChanged => "The task changed while the retry was being applied; reload and try again.";
     public virtual string TaskRetryGuidanceTooLong => "The retry note must be at most {0} characters.";
+    public virtual string TaskRetryGuidanceUnusable => "The retry note has no readable text. Type a note or retry without one.";
     public virtual string TaskRetryGuidanceRequiresHuman => "Only a human can attach a note to a retry.";
     public virtual string ProjectGoneWithId => "No project exists with id {0}.";
     public virtual string AutonomyAlreadyActive => "A session is already active for this project. Stop it from the banner before starting another one.";

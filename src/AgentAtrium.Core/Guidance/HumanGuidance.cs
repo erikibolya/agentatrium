@@ -55,6 +55,14 @@ public static partial class HumanGuidance
         !string.IsNullOrWhiteSpace(value) && value.Trim().Length > MaxLength;
 
     /// <summary>
+    /// True when the caller supplied something other than blank whitespace that normalizes to no
+    /// readable text, for example a note made only of control characters. The retry surface must
+    /// report this instead of silently dropping the note and retrying without it.
+    /// </summary>
+    public static bool IsUnusable(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && Normalize(value) is null;
+
+    /// <summary>
     /// Trims and sanitizes a note. Returns <c>null</c> for blank input so "no note" keeps the
     /// previous retry behavior. The result never contains detected credentials or control
     /// characters other than tabs and newlines.
