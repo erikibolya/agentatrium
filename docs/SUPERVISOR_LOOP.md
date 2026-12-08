@@ -64,7 +64,7 @@ run concurrently with other pipelines.
 
 | Actor | Owns | Does not own |
 |---|---|---|
-| `SupervisorWorker` | poll/recovery timers, bounded pool, `SupervisorState`, refilling a freed slot after `RanTask` | task/run transitions, merge decisions |
+| `SupervisorWorker` | poll/recovery timers, bounded pool, `SupervisorState`, fair-share allocation of every freed builder slot | task/run transitions, merge decisions |
 | `SupervisorLoop` | stop-gate evaluation, one claim, pipeline invocation, `TryStopAsync` | the executor's run writes, reviewer verdict, merge |
 | `SupervisorRunCoordinator` | claim gate, in-flight set, roster-derived pool width, reserved reviewer lane | execution or review |
 | `ITaskQueue` / `DapperTaskQueue` | durable claim, lease, requeue, block, dependency/scope predicate, expired-lease recovery | prompt, worktree, reviewer |
