@@ -27,6 +27,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
     public DbSet<AutonomyDecision> AutonomyDecisions => Set<AutonomyDecision>();
     public DbSet<MaintenanceDrain> MaintenanceDrains => Set<MaintenanceDrain>();
     public DbSet<LanguageSetting> LanguageSettings => Set<LanguageSetting>();
+    public DbSet<RemediationChat> RemediationChats => Set<RemediationChat>();
+    public DbSet<RemediationChatMessage> RemediationChatMessages => Set<RemediationChatMessage>();
 
     private static readonly JsonSerializerOptions DependsOnJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -287,6 +289,57 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.HasOne(x => x.Run)
                 .WithMany(x => x.Approvals)
                 .HasForeignKey(x => x.RunId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<RemediationChat>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.OpenCodeSessionId).HasMaxLength(200);
+            entity.Property(x => x.LastErrorCode).HasMaxLength(64);
+            entity.Property(x => x.LastError).HasMaxLength(1000);
+            entity.Property(x => x.CreatedBy).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.Property(x => x.UpdatedAt).IsRequired();
+
+            // One open conversation per task. A closed conversation stays as history; opening a
+            // new one first closes the previous row, so a task never has two competing chats.
+            entity.HasIndex(x => x.TaskId)
+                .IsUnique()
+                .HasFilter("\"Status\" <> 'Closed'")
+                .HasDatabaseName("ux_remediation_chats_task_open");
+            entity.HasIndex(x => new { x.ProjectId, x.TaskId, x.CreatedAt });
+
+            entity.HasOne(x => x.Project)
+                .WithMany()
+                .HasForeignKey(x => x.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Task)
+                .WithMany()
+                .HasForeignKey(x => x.TaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Run)
+                .WithMany()
+                .HasForeignKey(x => x.RunId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<RemediationChatMessage>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Author).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.Kind).HasConversion<string>().HasMaxLength(32);
+            entity.Property(x => x.Content).IsRequired();
+            entity.Property(x => x.CreatedAt).IsRequired();
+            entity.HasIndex(x => new { x.ChatId, x.CreatedAt });
+            entity.HasIndex(x => new { x.ProjectId, x.TaskId, x.CreatedAt });
+
+            entity.HasOne(x => x.Chat)
+                .WithMany(x => x.Messages)
+                .HasForeignKey(x => x.ChatId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

@@ -3221,6 +3221,8 @@ public sealed class HomeLiveRenderingTests
         services.AddSingleton<LoopControlService>();
         services.AddSingleton<AgentAtrium.Web.Services.IAutonomySessionService, StubAutonomySessionService>();
         services.AddSingleton<ITaskRetryService>(new NoopTaskRetryService());
+        services.AddSingleton<AgentAtrium.Web.Services.IRemediationChatService, StubRemediationChatService>();
+        services.AddSingleton<AgentAtrium.Web.Services.IFailureViewerAccess, LocalAdminFailureViewerAccess>();
         services.AddSingleton<AgentAtrium.Web.Services.IReviewService, StubReviewService>();
         services.AddSingleton<AgentAtrium.Web.Services.IProjectDirectory>(new EmptyProjectDirectory());
         services.AddSingleton<AgentAtrium.Web.Services.ITaskService>(new StubTaskService());
@@ -3481,7 +3483,8 @@ public sealed class HomeLiveRenderingTests
             TimeSpan refreshInterval,
             ITaskIntakeService? intake = null,
             ITaskRetryService? retry = null,
-            ITaskFailureExplanationService? explanations = null)
+            ITaskFailureExplanationService? explanations = null,
+            AgentAtrium.Web.Services.IRemediationChatService? chat = null)
         {
             var services = new ServiceCollection();
             services.AddLogging();
@@ -3498,6 +3501,11 @@ public sealed class HomeLiveRenderingTests
             if (explanations is not null)
             {
                 services.AddSingleton(explanations);
+            }
+
+            if (chat is not null)
+            {
+                services.AddSingleton(chat);
             }
 
             services.AddRazorComponents();

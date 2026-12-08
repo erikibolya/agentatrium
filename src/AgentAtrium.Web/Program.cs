@@ -48,6 +48,11 @@ builder.Services.AddScoped<TaskFailureExplanationService>();
 builder.Services.AddScoped<ITaskFailureExplanationService>(services =>
     services.GetRequiredService<TaskFailureExplanationService>());
 builder.Services.AddSingleton<IFailureViewerAccess, LocalAdminFailureViewerAccess>();
+builder.Services.Configure<RemediationChatOptions>(
+    builder.Configuration.GetSection(RemediationChatOptions.SectionName));
+builder.Services.AddSingleton<IRemediationChatAgent, OpenCodeRemediationChatAgent>();
+builder.Services.AddSingleton<IRemediationChatWorktreeGuard, WorktreeRemediationChatGuard>();
+builder.Services.AddScoped<IRemediationChatService, RemediationChatService>();
 builder.Services.AddScoped<ITaskIntakeService, TaskIntakeService>();
 builder.Services.AddScoped<IProjectService, ProjectService>();
 builder.Services.AddScoped<WorkerRegistryService>();

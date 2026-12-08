@@ -11,7 +11,13 @@ public enum OpenCodeSessionKind
     Run,
 
     /// <summary>A reviewer/QA session. It uses the worker's reserved reviewer lane.</summary>
-    Review
+    Review,
+
+    /// <summary>
+    /// A task-scoped remediation chat. It uses its own bounded chat lane so a conversation cannot
+    /// occupy the reserved reviewer lane or starve a builder waiting for a run slot.
+    /// </summary>
+    Chat
 }
 
 /// <summary>

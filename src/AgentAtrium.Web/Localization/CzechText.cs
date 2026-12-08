@@ -38,6 +38,7 @@ public sealed class CzechText : EnglishText
     public override RoleText Roles { get; } = new CzechRoleText();
     public override MessagesText Messages { get; } = new CzechMessagesText();
     public override FailureText Failure { get; } = new CzechFailureText();
+    public override RemediationChatText RemediationChat { get; } = new CzechRemediationChatText();
 }
 
 public sealed class CzechFailureText : FailureText
@@ -140,6 +141,53 @@ public sealed class CzechFailureText : FailureText
     public override string GuidanceTooLong => "Pokyn může mít nejvýše {0} znaků.";
     public override string ConfirmRetry => "Zopakovat úkol";
     public override string DialogNoExplanation => "Pro tento úkol nebyl zaznamenán podrobný důkaz běhu. Výše je uložený důvod zastavení.";
+}
+
+public sealed class CzechRemediationChatText : RemediationChatText
+{
+    public override string Open => "Prokonzultovat";
+    public override string Title => "Konzultace k úkolu";
+    public override string Subtitle => "Vázané na úkol · agent jen pro čtení";
+    public override string ReadOnlyNotice =>
+        "Agent může projít dodané důkazy a navrhnout opravu. Nemůže upravovat soubory, spouštět příkazy, měnit úkol ani opakovat běh.";
+    public override string ContextLabel => "Vložený kontext";
+    public override string ContextHint => "Kritéria přijetí, vysvětlení selhání, důkazy posledního běhu a ověření, statistika diffu a nedávné události. Tajemství jsou redigována.";
+    public override string NoRun => "Není zaznamenán žádný běh; konverzace používá jen úkol a důkazy zastavení.";
+    public override string MessagesLabel => "Konverzace";
+    public override string NoMessages => "Zatím žádné zprávy. Zeptejte se krátce nebo popište opravu, na které se chcete domluvit.";
+    public override string EmptyMessage => "Před odesláním napište zprávu.";
+    public override string Placeholder => "Zeptejte se na selhání nebo navrhněte opravu…";
+    public override string Send => "Odeslat";
+    public override string Stop => "Ukončit chat";
+    public override string NewConversation => "Nová konverzace";
+    public override string UseAsGuidance => "Použít jako pokyn pro opakování";
+    public override string GuidanceHandoff => "Poslední odpověď agenta je níže v pokynu pro opakování. Zkontrolujte ji a pak úkol zopakujte.";
+    public override string GuidanceTruncated =>
+        "Odpověď agenta byla delší než limit {0} znaků pro pokyn k opakování, takže bylo zkopírováno jen prvních {0} znaků. Zkontrolujte a zkraťte ji níže, pak úkol zopakujte.";
+    public override string StatusActive => "Připraveno";
+    public override string StatusWaiting => "Čeká na chatovou lane…";
+    public override string StatusClosed => "Ukončeno";
+    public override string StatusUnavailable => "Chat není dostupný";
+    public override string WaitingHint => "Chatová lane je obsazená. Konverzace čeká ve své vlastní lane a nebere slot builderovi ani recenzentovi.";
+    public override string ClosedHint => "Konverzace je ukončená. Úkol se nezměnil; pro další povídání začněte novou konverzaci.";
+    public override string UnavailableHint => "Poslední výměna nedoběhla. Historie zpráv zůstává; zkuste to znovu nebo začněte novou konverzaci.";
+    public override string AgentLabel => "Agent";
+    public override string HumanLabel => "Vy";
+    public override string SystemLabel => "Systém";
+    public override string NotFound => "Úkol v tomto projektu nebyl nalezen.";
+    public override string Forbidden => "K tomuto projektu nemáte přístup.";
+    public override string Closed => "Tato konverzace je ukončená. Začněte novou.";
+    public override string Busy => "Agent ještě odpovídá. Počkejte na odpověď nebo konverzaci ukončete.";
+    public override string NoReply => "Agent nevrátil čitelnou odpověď. Dotaz je uložený; zkuste to znovu nebo začněte novou konverzaci.";
+    public override string Cancelled => "Výměna byla zrušena. Konverzace je připravená na další zprávu.";
+    public override string Timeout => "Agent neodpověděl do časového limitu chatu. Zkuste to znovu nebo začněte novou konverzaci.";
+    public override string SessionExpired => "Relace agenta vypršela. Další zpráva založí novou relaci jen pro čtení se stejným vloženým kontextem.";
+    public override string Unavailable => "OpenCode není pro konzultaci dostupný. Zkuste to, až bude dosažitelný.";
+    public override string AgentFailed => "Výměnu v konzultaci nešlo dokončit. Zprávy jsou uložené.";
+    public override string ReadOnlyViolation =>
+        "Pracovní strom se během výměny jen pro čtení změnil, takže se konzultace zastavila a odpověď agenta byla zahozena. Úkol se nezměnil; začněte novou konverzaci.";
+    public override string Stopped => "Konverzaci ukončil člověk. Úkol se nezměnil.";
+    public override string UnassignedRole => "Nepřiřazeno";
 }
 
 public sealed class CzechCommonText : CommonText

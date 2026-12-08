@@ -158,6 +158,7 @@ public sealed class TaskFailureExplanationService(
                 run.VerifyStdout,
                 run.VerifyStderr,
                 run.VerifyDurationMs,
+                run.DiffStat,
                 run.BranchName,
                 run.WorktreePath,
                 run.CommitSha,
@@ -272,7 +273,8 @@ public sealed class TaskFailureExplanationService(
                 decisionEvidence?.ReviewerVerdict,
                 Redact(decisionEvidence?.Feedback, FeedbackMax),
                 Redact(decisionEvidence?.ErrorCode, 120),
-                Redact(decisionEvidence?.Error, FeedbackMax));
+                Redact(decisionEvidence?.Error, FeedbackMax),
+                Redact(latestRun.DiffStat, 2000));
 
         var generatedAt = time.GetUtcNow();
         var facts = new TaskFailureFacts(

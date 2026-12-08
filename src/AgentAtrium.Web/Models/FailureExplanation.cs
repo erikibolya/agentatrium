@@ -96,7 +96,8 @@ public sealed record FailureLatestRunEvidence(
     ReviewVerdict? DecisionReviewerVerdict = null,
     string? DecisionFeedback = null,
     string? DecisionErrorCode = null,
-    string? DecisionError = null);
+    string? DecisionError = null,
+    string? DiffStat = null);
 
 /// <summary>Budget and lease evidence for a blocked task.</summary>
 public sealed record FailureBudgetEvidence(
