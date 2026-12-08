@@ -88,6 +88,67 @@ public sealed class DapperTaskQueue(
         """;
 
     /// <summary>
+    /// The cap actually enforced for a worker. A stored effective value wins; otherwise the
+    /// recommendation; otherwise the conservative no-profile default. This is the SQL twin of
+    /// <see cref="AgentAtrium.Core.Workers.WorkerHardwareCapacity.EffectiveOrDefault"/> so the page,
+    /// the pool and the claim predicate cannot disagree. The expression references
+    /// <c>cap_worker</c> and is embedded by every query that reads a worker cap.
+    /// </summary>
+    private const string WorkerEffectiveCapacitySql =
+        """GREATEST(COALESCE(NULLIF(cap_worker."EffectiveSessionCapacity", 0), NULLIF(cap_worker."RecommendedSessionCapacity", 0), 2), 1)""";
+
+    /// <summary>
+    /// Blocks a candidate when the worker its agent targets already has its effective session
+    /// capacity fully claimed. The load is the project's <c>Running</c> tasks (the claim sets that
+    /// state in the same transaction) whose agent resolves to the same worker, plus any active run
+    /// row on the worker. Counting the claimed task rather than only <c>Runs</c> closes the window
+    /// between the claim and the executor inserting the run row, so a worker can never be
+    /// oversubscribed by a create-session storm. A worker without a hardware profile is capped by
+    /// the same conservative default the page shows, never left unbounded.
+    /// </summary>
+    private static readonly string WorkerCapacityPredicateSql = $"""
+        NOT EXISTS (
+            SELECT 1
+            FROM "Workers" AS cap_worker
+            WHERE cap_worker."Id" = COALESCE(
+                      a."WorkerId",
+                      (SELECT cap_project."DefaultWorkerId"
+                       FROM "Projects" AS cap_project
+                       WHERE cap_project."Id" = t."ProjectId"))
+              AND cap_worker."RevokedAt" IS NULL
+              AND (
+                  SELECT COUNT(*)
+                  FROM "TaskItems" AS busy_task
+                  JOIN "Agents" AS busy_agent
+                    ON busy_agent."Id" = busy_task."ClaimedAgentId"
+                  WHERE busy_task."Status" = 'Running'
+                    AND COALESCE(
+                            busy_agent."WorkerId",
+                            (SELECT busy_project."DefaultWorkerId"
+                             FROM "Projects" AS busy_project
+                             WHERE busy_project."Id" = busy_task."ProjectId"))
+                        = cap_worker."Id"
+              ) >= {WorkerEffectiveCapacitySql}
+        )
+        """;
+
+    /// <summary>
+    /// The workers that can run work for a project. The claim takes a transaction-scoped advisory
+    /// lock for each one, so two supervisor instances (or a direct queue caller) cannot both see
+    /// <c>count &lt; cap</c> and claim different tasks onto the same worker. The ids are sorted so
+    /// two projects sharing several workers acquire the locks in the same order and cannot deadlock.
+    /// </summary>
+    private const string ProjectWorkerIdsSql = """
+        SELECT DISTINCT COALESCE(a."WorkerId", p."DefaultWorkerId") AS "WorkerId"
+        FROM "Agents" AS a
+        JOIN "Projects" AS p ON p."Id" = a."ProjectId"
+        WHERE a."ProjectId" = @projectId
+          AND (a."TemporaryUntil" IS NULL OR a."TemporaryUntil" > @now)
+          AND COALESCE(a."WorkerId", p."DefaultWorkerId") IS NOT NULL
+        ORDER BY 1;
+        """;
+
+    /// <summary>
     /// Claims one task together with one idle agent of that task's role. The roster is the
     /// concurrency source: a role with N agents can have at most N claimed tasks, and an agent can
     /// hold at most one active run. An agent is idle when no other Running task reserved it and no
@@ -131,6 +192,7 @@ public sealed class DapperTaskQueue(
                   WHERE "Id" = @projectId
                     AND "ArchivedAt" IS NULL
               )
+              AND {WorkerCapacityPredicateSql}
             ORDER BY t."Priority" ASC, t."CreatedAt" ASC, t."Id" ASC, a."DeskIndex" ASC, a."Id" ASC
             LIMIT 1
             FOR UPDATE OF t, a SKIP LOCKED
@@ -215,6 +277,52 @@ public sealed class DapperTaskQueue(
         """;
 
     /// <summary>
+    /// Removes every exhausted row from the claimable face of the queue. A Ready row at the agent
+    /// budget can never be claimed, so leaving it Ready is the bug this statement closes. A stale
+    /// Running row is included only when no active run and no live lease can still finish it; the
+    /// final allowed attempt keeps its live lease and is never killed by the watchdog.
+    /// </summary>
+    /// <remarks>
+    /// The detail is built in SQL from the row's own counters so one statement repairs every row
+    /// with an accurate old value. Only <c>AgentAttempts</c> is compared with <c>MaxAttempts</c>;
+    /// <c>Attempts</c> is the monotonic claim sequence and may legitimately exceed the maximum
+    /// after infrastructure retries.
+    /// </remarks>
+    private const string EnforceAttemptBudgetSql = """
+        UPDATE "TaskItems" AS t
+        SET "Status" = 'Blocked',
+            "LeaseOwner" = NULL,
+            "LeaseUntil" = NULL,
+            "ClaimedAgentId" = NULL,
+            "StopReason" = @reason,
+            "StopDetail" = CASE
+                WHEN t."Status" = 'Ready' THEN
+                    'The agent attempt budget is exhausted after ' || t."AgentAttempts" || ' of ' || t."MaxAttempts"
+                    || ' attempts (claim sequence ' || t."Attempts" || '); the task was blocked instead of left Ready, '
+                    || 'where the queue could never claim it. A human retry grants a fresh agent budget.'
+                ELSE
+                    'The task was Running with an exhausted agent attempt budget (' || t."AgentAttempts" || ' of '
+                    || t."MaxAttempts" || ', claim sequence ' || t."Attempts" || ') and no active run or live lease; '
+                    || 'it was blocked instead of left in an unclaimable state. A human retry grants a fresh agent budget.'
+            END
+        WHERE t."ProjectId" = @projectId
+          AND t."AgentAttempts" >= t."MaxAttempts"
+          AND (
+              t."Status" = 'Ready'
+              OR (
+                  t."Status" = 'Running'
+                  AND (t."LeaseOwner" IS NULL OR t."LeaseUntil" IS NULL OR t."LeaseUntil" < @now)
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM "Runs" AS active_run
+                      WHERE active_run."TaskId" = t."Id"
+                        AND active_run."Status" IN ('Starting', 'Running', 'WaitingForApproval')
+                  )
+              )
+          );
+        """;
+
+    /// <summary>
     /// A Ready row is only claimable when its role has at least one agent on the project roster.
     /// The claim joins the agent, so a role with zero agents (or a task without a role) can never
     /// be claimed; the count and next-ready reads carry the same predicate to stay consistent.
@@ -275,6 +383,36 @@ public sealed class DapperTaskQueue(
           AND {ActiveProjectPredicateSql}
         GROUP BY COALESCE(role."Name", 'unassigned')
         ORDER BY MIN(t."Priority") ASC, MIN(t."CreatedAt") ASC, MIN(COALESCE(role."Name", 'unassigned'))
+        LIMIT 1;
+        """;
+
+    /// <summary>
+    /// Finds otherwise-claimable work that is waiting only because its worker is at capacity. The
+    /// caller reports the worker name and cap so the board can show a precise wait instead of a
+    /// generic claim race.
+    /// </summary>
+    private static readonly string WorkerCapacityBlockedReadySql = $"""
+        SELECT cap_worker."Name" AS "Worker",
+               COUNT(DISTINCT t."Id")::int AS "ReadyCount",
+               {WorkerEffectiveCapacitySql} AS "EffectiveCapacity"
+        FROM "TaskItems" AS t
+        JOIN "Agents" AS a
+          ON a."ProjectId" = t."ProjectId"
+         AND a."RoleId" = t."RoleId"
+         AND (a."TemporaryUntil" IS NULL OR a."TemporaryUntil" > @now)
+        JOIN "Workers" AS cap_worker
+          ON cap_worker."Id" = COALESCE(
+                 a."WorkerId",
+                 (SELECT cap_project."DefaultWorkerId"
+                  FROM "Projects" AS cap_project
+                  WHERE cap_project."Id" = t."ProjectId"))
+        WHERE t."ProjectId" = @projectId
+          AND t."AvailableAt" <= @now
+          AND {ClaimablePredicateSql}
+          AND NOT {WorkerCapacityPredicateSql}
+          AND {ActiveProjectPredicateSql}
+        GROUP BY cap_worker."Name", {WorkerEffectiveCapacitySql}
+        ORDER BY MIN(t."Priority") ASC, MIN(t."CreatedAt") ASC, cap_worker."Name"
         LIMIT 1;
         """;
 
@@ -405,6 +543,16 @@ public sealed class DapperTaskQueue(
         return await InTransactionAsync(
             async (connection, transaction) =>
             {
+                // Serialize claims for the same worker before counting its load. The in-process
+                // claim gate already serializes the normal supervisor path, but the queue contract
+                // allows concurrent claimants (another supervisor instance, a host-only caller).
+                await LockProjectWorkersAsync(
+                    connection,
+                    transaction,
+                    projectId,
+                    now,
+                    cancellationToken);
+
                 var row = await connection.QuerySingleOrDefaultAsync<ClaimRow>(
                     new CommandDefinition(
                         ClaimSql,
@@ -457,7 +605,7 @@ public sealed class DapperTaskQueue(
     {
         ArgumentNullException.ThrowIfNull(claim);
 
-        if (claim.Task.AgentAttempts >= claim.Task.MaxAttempts)
+        if (TaskAttemptBudget.IsAgentBudgetExhausted(claim.Task))
         {
             return await BlockAsync(
                 claim,
@@ -482,7 +630,7 @@ public sealed class DapperTaskQueue(
     {
         ArgumentNullException.ThrowIfNull(claim);
 
-        if (claim.Task.AgentAttempts >= claim.Task.MaxAttempts)
+        if (TaskAttemptBudget.IsAgentBudgetExhausted(claim.Task))
         {
             return await BlockAsync(
                 claim,
@@ -552,6 +700,16 @@ public sealed class DapperTaskQueue(
     }
 
     /// <inheritdoc />
+    public Task<int> EnforceAttemptBudgetAsync(
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default) =>
+        ExecuteAsync(
+            EnforceAttemptBudgetSql,
+            new { projectId, now, reason = TaskStopReason.MaxAttempts.ToString() },
+            cancellationToken);
+
+    /// <inheritdoc />
     public async Task<int> CountReadyAsync(
         Guid projectId,
         CancellationToken cancellationToken = default)
@@ -595,6 +753,24 @@ public sealed class DapperTaskQueue(
                 cancellationToken: cancellationToken));
 
         return row is null ? null : new UnstaffedReadyWork(row.Role, row.ReadyCount);
+    }
+
+    /// <inheritdoc />
+    public async Task<WorkerCapacityReadyWork?> GetWorkerCapacityBlockedReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        var row = await db.Database.GetDbConnection().QuerySingleOrDefaultAsync<WorkerCapacityRow>(
+            new CommandDefinition(
+                WorkerCapacityBlockedReadySql,
+                new { projectId, now = _time.GetUtcNow() },
+                cancellationToken: cancellationToken));
+
+        return row is null
+            ? null
+            : new WorkerCapacityReadyWork(row.Worker, row.ReadyCount, row.EffectiveCapacity);
     }
 
     /// <inheritdoc />
@@ -780,6 +956,36 @@ public sealed class DapperTaskQueue(
             cancellationToken);
     }
 
+    /// <summary>
+    /// Takes a transaction-scoped advisory lock for every worker that can run this project's work.
+    /// The lock is released automatically on commit/rollback, so a failed or cancelled claim never
+    /// leaves a worker locked. A project with no worker (server-local OpenCode) locks nothing.
+    /// </summary>
+    private static async Task LockProjectWorkersAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var workerIds = await connection.QueryAsync<Guid>(
+            new CommandDefinition(
+                ProjectWorkerIdsSql,
+                new { projectId, now },
+                transaction,
+                cancellationToken: cancellationToken));
+
+        foreach (var workerId in workerIds)
+        {
+            await connection.ExecuteAsync(
+                new CommandDefinition(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(@key, 0));",
+                    new { key = workerId.ToString("D") },
+                    transaction,
+                    cancellationToken: cancellationToken));
+        }
+    }
+
     private static Task<int> ResetRecoveredAgentAsync(
         DbConnection connection,
         DbTransaction transaction,
@@ -837,7 +1043,10 @@ public sealed class DapperTaskQueue(
         value is { } present ? AsUtc(present) : null;
 
     private static string ExhaustedDetail(TaskClaim claim) =>
-        $"The attempt budget is exhausted after {claim.Task.AgentAttempts} of {claim.Task.MaxAttempts} attempts; the task was blocked instead of returned to the queue.";
+        TaskAttemptBudget.ExhaustedDetail(
+            claim.Task.AgentAttempts,
+            claim.Task.MaxAttempts,
+            claim.Attempt);
 
     /// <summary>
     /// The columns the queue needs from <c>RETURNING *</c>. Dapper ignores the rest. Timestamps
@@ -909,6 +1118,13 @@ public sealed class DapperTaskQueue(
     {
         public string Role { get; set; } = string.Empty;
         public int ReadyCount { get; set; }
+    }
+
+    private sealed class WorkerCapacityRow
+    {
+        public string Worker { get; set; } = string.Empty;
+        public int ReadyCount { get; set; }
+        public int EffectiveCapacity { get; set; }
     }
 
     private sealed class ExpiredRow

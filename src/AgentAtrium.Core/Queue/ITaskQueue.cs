@@ -87,6 +87,27 @@ public interface ITaskQueue
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Enforces the attempt-budget invariant for one project: every
+    /// <see cref="WorkItemStatus.Ready"/> row whose
+    /// <see cref="TaskItem.AgentAttempts"/> has reached <see cref="TaskItem.MaxAttempts"/> becomes
+    /// <see cref="WorkItemStatus.Blocked"/> with <see cref="TaskStopReason.MaxAttempts"/> and a
+    /// clear detail. A <see cref="WorkItemStatus.Running"/> row is blocked only when it also has no
+    /// active run and no live lease, so the final allowed attempt can still finish normally.
+    /// </summary>
+    /// <remarks>
+    /// This is the queue-level safety net for legacy rows, hand repairs and any other writer that
+    /// could leave an exhausted row in Ready. It never compares against
+    /// <see cref="TaskItem.Attempts"/>: infrastructure retries may raise the claim sequence above
+    /// the maximum while the agent budget is still intact. The row is removed from Ready instead
+    /// of being silently skipped, so the board can show it in Needs Attention with a real Retry.
+    /// </remarks>
+    /// <returns>The number of rows that were moved to Blocked; zero when every row is valid.</returns>
+    Task<int> EnforceAttemptBudgetAsync(
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Counts the tasks in the project that can be claimed right now. The predicate is the claim
     /// predicate: Ready, due, attempts left, dependencies done and no earlier same-scope task in
     /// Ready, Running or Review.
@@ -122,6 +143,17 @@ public interface ITaskQueue
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Returns the first otherwise-claimable <see cref="WorkItemStatus.Ready"/> task that is held
+    /// back only because its worker's effective session capacity is already fully claimed, or
+    /// <c>null</c> when no Ready task targets a full worker. The supervisor uses this to keep the
+    /// loop Running with an explicit "waiting for the worker lane" reason instead of treating the
+    /// row as a claim race or letting a create-session storm start.
+    /// </summary>
+    Task<WorkerCapacityReadyWork?> GetWorkerCapacityBlockedReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Reclaims tasks whose lease expired before <paramref name="now"/>. Only tasks that are still
     /// <see cref="WorkItemStatus.Running"/> and hold a lease are considered, so rows that never had
     /// one (for example demo seed data) are untouched. The orphaned active run is marked
@@ -149,3 +181,16 @@ public interface ITaskQueue
 /// <param name="Role">The role the queued work needs.</param>
 /// <param name="ReadyCount">How many otherwise-claimable tasks are waiting on that role.</param>
 public sealed record UnstaffedReadyWork(string Role, int ReadyCount);
+
+/// <summary>
+/// A Ready task that cannot be claimed because the worker it targets has reached its effective
+/// session capacity. The worker name and its cap are reported so the board can say which machine is
+/// full instead of showing a generic wait.
+/// </summary>
+/// <param name="Worker">The worker name the blocked work targets.</param>
+/// <param name="ReadyCount">How many otherwise-claimable tasks wait on that worker.</param>
+/// <param name="EffectiveCapacity">The worker's effective session cap at read time.</param>
+public sealed record WorkerCapacityReadyWork(
+    string Worker,
+    int ReadyCount,
+    int EffectiveCapacity);

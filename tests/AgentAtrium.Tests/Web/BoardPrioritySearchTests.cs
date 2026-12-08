@@ -159,7 +159,7 @@ public sealed class BoardPrioritySearchTests(PostgresFixture fixture) : Database
     }
 
     [Fact]
-    public async Task Board_ActiveStatusGroupsStayFixedWhenPriorityChanges()
+    public async Task Board_NewStatusTabsKeepTheirOrderBandsWhenPriorityChanges()
     {
         var seed = await SeedAsync(
             new TaskSeed("QA Review", "Programmer", WorkItemStatus.Review, Priority: 5, BaseTime.AddMinutes(1)),
@@ -168,21 +168,31 @@ public sealed class BoardPrioritySearchTests(PostgresFixture fixture) : Database
             new TaskSeed("QA Backlog", "Programmer", WorkItemStatus.Backlog, Priority: 1, BaseTime.AddMinutes(4)));
         await using var host = await StartAsync(seed.ProjectId);
 
-        // Review/Blocked leads, then Running, Ready and Backlog; priority only orders inside a group.
-        AssertBoardOrder(host.Html, "QA Review", "QA Running", "QA Ready", "QA Backlog");
+        // Queued is priority-first: the P1 Backlog row leads the P5 Ready row.
+        Assert.Equal("queued", ExtractPanelTab(host.Html));
+        AssertBoardOrder(host.Html, "QA Backlog", "QA Ready");
 
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
+        Assert.Equal("progress", ExtractPanelTab(host.Html));
+        AssertBoardOrder(host.Html, "QA Review", "QA Running");
+
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("queued"); return Task.CompletedTask; });
         await host.InvokeAsync(() => host.Page.SelectTaskAsync(Card(seed.Id("QA Ready"), "QA Ready")));
         await host.ClickAsync("task-priority-button-sidebar");
         await host.ClickAsync("priority-option-1-sidebar");
 
         await host.WaitForAsync(
             () => host.Html.Contains("data-testid=\"task-message\"", StringComparison.Ordinal),
-            "the fixed-group priority status message");
+            "the priority status message");
 
         Assert.Equal(1, (await ReadTaskAsync(seed.Id("QA Ready"))).Priority);
 
-        // The P1 Ready row still sits below the P1 Running row and above the P1 Backlog row.
-        AssertBoardOrder(host.Html, "QA Review", "QA Running", "QA Ready", "QA Backlog");
+        // Both are P1 now; Ready is older than Backlog, so it leads the Queued tab.
+        AssertBoardOrder(host.Html, "QA Ready", "QA Backlog");
+
+        // The In progress bands are independent of that priority change.
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
+        AssertBoardOrder(host.Html, "QA Review", "QA Running");
     }
 
     [Fact]
@@ -273,7 +283,7 @@ public sealed class BoardPrioritySearchTests(PostgresFixture fixture) : Database
     }
 
     [Fact]
-    public async Task Search_MatchesOnlyTheActiveSetAcrossTitleDescriptionCriteriaAndRole()
+    public async Task Search_MatchesOnlyTheQueuedAndProgressSetAcrossTitleDescriptionCriteriaAndRole()
     {
         var seed = await SeedAsync(
             new TaskSeed(
@@ -362,6 +372,34 @@ public sealed class BoardPrioritySearchTests(PostgresFixture fixture) : Database
         // Different terms may match different fields: title "Endpoint" + acceptance "Kuchyn".
         await host.InvokeAsync(() => dialog.OnInputAsync(new ChangeEventArgs { Value = "kuchyn endpoint" }));
         Assert.Equal([seed.Id("Endpoint check")], dialog.Results.Select(result => result.Task.Id));
+    }
+
+    [Fact]
+    public async Task Search_CopyNoLongerSaysActive()
+    {
+        var seed = await SeedAsync(
+            new TaskSeed("QA Copy", "Programmer", WorkItemStatus.Ready, Priority: 2, BaseTime));
+        await using var host = await StartAsync(seed.ProjectId);
+
+        Assert.Contains(
+            "Search queued and in-progress tasks · Ctrl/Cmd+K",
+            WebUtility.HtmlDecode(host.Html));
+
+        await host.ClickAsync("search-button");
+        var dialog = host.Page.SearchDialog!;
+        var searchHtml = WebUtility.HtmlDecode(ExtractSearchDialog(host.Html));
+
+        Assert.Contains("Search queued and in-progress tasks", searchHtml);
+        Assert.Contains("Search queued and in-progress tasks…", searchHtml);
+        Assert.Contains("Type to search queued and in-progress tasks.", searchHtml);
+        Assert.DoesNotContain("Search active tasks", searchHtml);
+        Assert.DoesNotContain("active board", searchHtml);
+        Assert.DoesNotContain("Active task suggestions", searchHtml);
+
+        await host.InvokeAsync(() => dialog.OnInputAsync(new ChangeEventArgs { Value = "no such copy" }));
+        var noResults = WebUtility.HtmlDecode(ExtractSearchDialog(host.Html));
+        Assert.Contains("No queued or in-progress task matches", noResults);
+        Assert.DoesNotContain("No active task matches", noResults);
     }
 
     [Fact]
@@ -563,6 +601,12 @@ public sealed class BoardPrioritySearchTests(PostgresFixture fixture) : Database
         var end = html.IndexOf("</section>", start, StringComparison.Ordinal);
         Assert.True(end > start, "The board section did not close.");
         return html[start..end];
+    }
+
+    private static string ExtractPanelTab(string html)
+    {
+        var tag = TagContaining(html, "data-testid=\"board-panel\"");
+        return tag.Split("data-board-tab=\"", 2)[1].Split('"')[0];
     }
 
     private static string ExtractSidebar(string html)

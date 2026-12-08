@@ -14,18 +14,22 @@ namespace AgentAtrium.Supervisor;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A wake opens one <see cref="SupervisorLoop.ExecuteOnceAsync"/> pipeline per roster agent, read
-/// from the persisted roster on every wake. Each one remains the single-claim unit: it claims
-/// exactly one task through <see cref="IWorkSource"/> and executes it. The worker fills freed slots
-/// after a pipeline that ran a task and lets every other in-flight pipeline finish before it
-/// returns. The claim gate in <see cref="SupervisorRunCoordinator"/> ensures a QueueEmpty stop is
-/// never written while one of those pipelines is in flight.
+/// A wake opens one <see cref="SupervisorLoop.ExecuteOnceAsync"/> pipeline per usable roster agent
+/// of the projects running in that pass, read from the persisted roster on every wake. Each one
+/// remains the single-claim unit: it claims exactly one task through <see cref="IWorkSource"/> and
+/// executes it. The worker fills freed slots after a pipeline that ran a task and lets every other
+/// in-flight pipeline finish before it returns. The claim gate in
+/// <see cref="SupervisorRunCoordinator"/> ensures a QueueEmpty stop is never written while one of
+/// those pipelines is in flight.
 /// </para>
 /// <para>
-/// There is no global concurrency setting. Hiring an agent raises that role's capacity; the queue
-/// enforces the per-role and per-agent limit atomically, and the worker's pool width is the roster
-/// total. The roster is re-read before every refill and on a short interval while the pool is
-/// busy, so a new hire is usable inside the running pass without a process restart.
+/// There is no global concurrency setting. Hiring an agent raises that project's capacity; the
+/// queue enforces the per-role and per-agent limit atomically, and the worker's pool width is the
+/// sum of the usable agents of the projects eligible in the pass. A stopped, paused or archived
+/// project contributes no slots, and each project's share is capped by its own agents. The roster
+/// is re-read before every refill and on a short interval while the pool is busy, so a hire, a
+/// temporary boost expiry, a pause or a resume is usable inside the running pass without a process
+/// restart.
 /// </para>
 /// <para>
 /// Lease recovery is independent of the loop. It runs once before the first claim and then on the
@@ -53,7 +57,8 @@ public sealed class SupervisorWorker(
     TimeProvider time,
     ILogger<SupervisorWorker> logger,
     ISupervisorCapacity? capacity = null,
-    MaintenanceGate? maintenanceGate = null) : BackgroundService
+    MaintenanceGate? maintenanceGate = null,
+    AttemptBudgetWatchdog? attemptWatchdog = null) : BackgroundService
 {
     /// <summary>
     /// The minimum number of pipelines one poll or signal may start. The real wake budget is the
@@ -87,6 +92,18 @@ public sealed class SupervisorWorker(
     /// which is deterministic.
     /// </summary>
     private int _shareRotation;
+
+    /// <summary>
+    /// The last usable agent count read per project. It is process state refreshed on every
+    /// scheduling decision and on the short interval while the pool is busy, so a hire, a temporary
+    /// boost expiry, a pause or a resume is visible inside the running pass. A project missing from
+    /// this map has no usable agent. <see cref="_hasProjectBreakdown"/> is false for a test double
+    /// or a roster read that only exposes a global width; in that case the fixed global capacity is
+    /// used unchanged.
+    /// </summary>
+    private IReadOnlyDictionary<Guid, int> _projectCapacities = new Dictionary<Guid, int>();
+    private int _rosterTotal;
+    private bool _hasProjectBreakdown;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -203,7 +220,7 @@ public sealed class SupervisorWorker(
             return;
         }
 
-        await RefreshCapacityAsync(cancellationToken);
+        await RefreshRosterAsync(cancellationToken);
         await PreparePoolPassAsync(cancellationToken);
 
         var coordinator = loop.Coordinator;
@@ -220,14 +237,7 @@ public sealed class SupervisorWorker(
                 // Read the roster again before each refill. A hire can land between two
                 // completions of one pass, and the pool must use the wider roster now rather
                 // than at the end of a pass that may drain the entire backlog first.
-                await RefreshCapacityAsync(cancellationToken);
-
-                var builderBudget = coordinator.Capacity;
-
-                // The wake must be able to fill the whole roster even when it is larger than the
-                // historical 32-pipeline bound; otherwise a big floor silently caps its own
-                // capacity. The extra slot is the reviewer lane.
-                var wakeBudget = Math.Max(MaxTicksPerWake, builderBudget + 1);
+                await RefreshRosterAsync(cancellationToken);
 
                 var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
                     factory,
@@ -237,8 +247,30 @@ public sealed class SupervisorWorker(
                     .ToArray();
 
                 var inFlightByProject = BuildBuilderCounts(inFlight);
+
+                // The coordinator's lane width is the usable total for the projects that are
+                // running now plus any run still draining for a project that just stopped. It is
+                // not every roster row: a stopped project's agents cannot execute another project's
+                // task.
+                var usableCapacity = ResolveUsableCapacity(projectIds, inFlightByProject);
+                coordinator.SetCapacity(usableCapacity);
+
+                // The fair-share budget is the usable agents of the projects still eligible in this
+                // pass, plus any lane held by a project that left the eligible set. A project that
+                // returned no work releases its share to the others.
+                var builderBudget = ResolveBuilderBudget(eligible, inFlightByProject);
+                var projectCapacities = ProjectCapacitiesOrNull();
                 var rotationOffset = _shareRotation;
-                PublishSharePlan(eligible, inFlightByProject, builderBudget, rotationOffset);
+
+                // The wake must be able to fill the whole usable roster even when it is larger than
+                // the historical 32-pipeline bound. The extra slot is the reviewer lane.
+                var wakeBudget = Math.Max(MaxTicksPerWake, builderBudget + 1);
+                PublishSharePlan(
+                    eligible,
+                    inFlightByProject,
+                    builderBudget,
+                    rotationOffset,
+                    projectCapacities);
 
                 // Fill every free builder slot with the project that most needs it. The pool owns
                 // this decision, so the order is deterministic even when several pipelines start
@@ -257,7 +289,8 @@ public sealed class SupervisorWorker(
                         eligible,
                         BuildBuilderCounts(inFlight),
                         builderBudget,
-                        rotationOffset);
+                        rotationOffset,
+                        projectCapacities);
                     if (next is not { } projectId)
                     {
                         break;
@@ -291,7 +324,12 @@ public sealed class SupervisorWorker(
                 // past the project served last. The next completion therefore serves the next
                 // project in line instead of handing the freed slot back to the one that finished,
                 // and with more ready projects than slots the pointer walks them one by one.
-                PublishSharePlan(eligible, BuildBuilderCounts(inFlight), builderBudget, rotationOffset);
+                PublishSharePlan(
+                    eligible,
+                    BuildBuilderCounts(inFlight),
+                    builderBudget,
+                    rotationOffset,
+                    projectCapacities);
                 _shareRotation = SupervisorFairShare.NextRotation(eligible, lastServed, rotationOffset);
             }
 
@@ -301,7 +339,7 @@ public sealed class SupervisorWorker(
             }
 
             var completion = Task.WhenAny(inFlight.Select(pipeline => pipeline.Task));
-            if (await WaitForCompletionOrCapacityChangeAsync(completion, cancellationToken))
+            if (await WaitForCompletionOrCapacityChangeAsync(completion, inFlight, cancellationToken))
             {
                 // The roster grew while the pool was busy. Re-run the allocation so the waiting
                 // project receives the new slot in this pass instead of waiting for the next wake.
@@ -358,16 +396,19 @@ public sealed class SupervisorWorker(
         IReadOnlyList<Guid> eligibleProjects,
         IReadOnlyDictionary<Guid, int> inFlightByProject,
         int capacity,
-        int rotationOffset)
+        int rotationOffset,
+        IReadOnlyDictionary<Guid, int>? projectCapacities)
     {
         // Pass the in-flight counts so the plan shows (a) the slots reserved by projects that are
         // no longer eligible and (b) the effective capacity left for the ready projects. The plan
-        // therefore matches the decision ChooseNext makes in the same pass.
+        // therefore matches the decision ChooseNext makes in the same pass. The per-project caps
+        // keep every row inside that project's own usable agents.
         var plan = SupervisorFairShare.Allocate(
                 eligibleProjects,
                 capacity,
                 inFlightByProject,
-                rotationOffset)
+                rotationOffset,
+                projectCapacities)
             .Select(share => share with
             {
                 Active = Math.Max(0, inFlightByProject.GetValueOrDefault(share.ProjectId))
@@ -376,6 +417,14 @@ public sealed class SupervisorWorker(
 
         state.SetProjectLoads(plan);
     }
+
+    /// <summary>
+    /// The per-project capacities the allocator must honour, or <c>null</c> for a capacity source
+    /// that only exposes a global width (a test double or a roster read without projects). Without
+    /// this, an allocator with no cap evidence keeps its historical even split.
+    /// </summary>
+    private IReadOnlyDictionary<Guid, int>? ProjectCapacitiesOrNull() =>
+        _hasProjectBreakdown ? _projectCapacities : null;
 
     private static IReadOnlyDictionary<Guid, int> BuildBuilderCounts(IReadOnlyList<Pipeline> inFlight)
     {
@@ -398,6 +447,10 @@ public sealed class SupervisorWorker(
     /// </summary>
     private async Task PreparePoolPassAsync(CancellationToken cancellationToken)
     {
+        // Block any exhausted Ready/stale Running row before a claim is attempted. The claim
+        // predicate would skip it silently, which is exactly the "idle Atrium with an exhausted
+        // task" failure; the watchdog turns it into a visible Needs Attention card first.
+        await RunAttemptBudgetWatchdogAsync(cancellationToken);
         await RunReconcileAsync(cancellationToken);
 
         var restarted = await keepAlive.RestartAsync(cancellationToken);
@@ -419,6 +472,7 @@ public sealed class SupervisorWorker(
     /// </summary>
     private async Task<bool> WaitForCompletionOrCapacityChangeAsync(
         Task completion,
+        IReadOnlyList<Pipeline> inFlight,
         CancellationToken cancellationToken)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -439,8 +493,12 @@ public sealed class SupervisorWorker(
             cancellationToken.ThrowIfCancellationRequested();
 
             var previous = loop.Coordinator.Capacity;
-            await RefreshCapacityAsync(cancellationToken);
-            if (loop.Coordinator.Capacity != previous)
+            await RefreshRosterAsync(cancellationToken);
+            var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
+                factory,
+                cancellationToken);
+            var usable = ResolveUsableCapacity(projectIds, BuildBuilderCounts(inFlight));
+            if (usable != previous)
             {
                 return true;
             }
@@ -554,9 +612,10 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
-    /// Runs one lease-recovery attempt. A queue or database failure has already been logged and
-    /// recorded by <see cref="SupervisorRecovery"/>; the worker stays alive and retries on the next
-    /// recovery interval. Cancellation is the shutdown path.
+    /// Runs one lease-recovery attempt, then sweeps the attempt budget. Recovery can turn an
+    /// expired lease into an infrastructure requeue (which gives the agent attempt back) or into an
+    /// infrastructure block; the watchdog then applies the separate agent-budget invariant to every
+    /// remaining Ready or stale Running row. Neither failure stops the worker.
     /// </summary>
     private async Task RunRecoveryAsync(CancellationToken stoppingToken)
     {
@@ -572,6 +631,36 @@ public sealed class SupervisorWorker(
         {
             logger.LogWarning(
                 "Supervisor lease recovery failed; the worker stays alive and retries on the next recovery interval.");
+        }
+
+        await RunAttemptBudgetWatchdogAsync(stoppingToken);
+    }
+
+    /// <summary>
+    /// Runs one attempt-budget sweep. A failure is logged and retried on the next tick; it never
+    /// stops the worker or rolls back lease recovery. A test or host-only wiring without the
+    /// watchdog simply skips it.
+    /// </summary>
+    private async Task RunAttemptBudgetWatchdogAsync(CancellationToken stoppingToken)
+    {
+        if (attemptWatchdog is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await attemptWatchdog.EnforceAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Attempt-budget enforcement failed; the worker stays alive and retries on the next tick.");
         }
     }
 
@@ -590,6 +679,10 @@ public sealed class SupervisorWorker(
         {
             return LoopOutcome.Idle;
         }
+
+        // Exhausted Ready rows are blocked before the claim and keep-alive reads, so the board
+        // never looks idle while an unclaimable task waits.
+        await RunAttemptBudgetWatchdogAsync(cancellationToken);
 
         // A stale Error left by an older build or a crash is repaired on every tick. The task keeps
         // its stop reason; only the agent's availability is corrected.
@@ -650,10 +743,12 @@ public sealed class SupervisorWorker(
     };
 
     /// <summary>
-    /// Reads the persisted roster and applies the agent count to the shared pool. A read failure
-    /// keeps the last known capacity instead of shrinking or inventing a wider pool.
+    /// Reads the persisted roster per project. A read failure keeps the last known breakdown
+    /// instead of shrinking or inventing capacity. The roster includes every non-archived project,
+    /// including one with zero usable agents, so the worker can tell "this project has no agents"
+    /// from "the capacity source has no per-project evidence".
     /// </summary>
-    private async Task RefreshCapacityAsync(CancellationToken cancellationToken)
+    private async Task RefreshRosterAsync(CancellationToken cancellationToken)
     {
         if (capacity is null)
         {
@@ -662,7 +757,19 @@ public sealed class SupervisorWorker(
 
         try
         {
-            loop.Coordinator.SetCapacity(await capacity.GetCapacityAsync(cancellationToken));
+            var projectCapacities = await capacity.GetProjectCapacitiesAsync(cancellationToken);
+            if (projectCapacities.Count > 0)
+            {
+                _projectCapacities = projectCapacities;
+                _hasProjectBreakdown = true;
+                _rosterTotal = projectCapacities.Values.Sum();
+            }
+            else
+            {
+                _projectCapacities = new Dictionary<Guid, int>();
+                _hasProjectBreakdown = false;
+                _rosterTotal = await capacity.GetCapacityAsync(cancellationToken);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -676,6 +783,63 @@ public sealed class SupervisorWorker(
                 loop.Coordinator.Capacity);
         }
     }
+
+    /// <summary>
+    /// Usable builder lanes for the projects running now, plus a lane still held by a run whose
+    /// project just stopped or paused. Excluded projects stay part of this physical total: the
+    /// exclusion only releases their share for this pass, it does not delete their agents.
+    /// </summary>
+    private int ResolveUsableCapacity(
+        IReadOnlyList<Guid> runningProjectIds,
+        IReadOnlyDictionary<Guid, int> inFlightByProject)
+    {
+        if (!_hasProjectBreakdown)
+        {
+            return _rosterTotal;
+        }
+
+        var running = runningProjectIds.ToHashSet();
+        var total = runningProjectIds.Sum(projectId => ProjectCapacity(projectId));
+        foreach (var (projectId, count) in inFlightByProject)
+        {
+            if (!running.Contains(projectId))
+            {
+                total += Math.Max(0, count);
+            }
+        }
+
+        return total;
+    }
+
+    /// <summary>
+    /// The fair-share budget for the projects eligible in this pass: their own usable agents plus a
+    /// lane held by a project that is no longer eligible. The exclusion releases the excluded
+    /// project's unused agents to the remaining eligible projects in the same pass.
+    /// </summary>
+    private int ResolveBuilderBudget(
+        IReadOnlyList<Guid> eligibleProjectIds,
+        IReadOnlyDictionary<Guid, int> inFlightByProject)
+    {
+        if (!_hasProjectBreakdown)
+        {
+            return _rosterTotal;
+        }
+
+        var eligible = eligibleProjectIds.ToHashSet();
+        var total = eligibleProjectIds.Sum(projectId => ProjectCapacity(projectId));
+        foreach (var (projectId, count) in inFlightByProject)
+        {
+            if (!eligible.Contains(projectId))
+            {
+                total += Math.Max(0, count);
+            }
+        }
+
+        return total;
+    }
+
+    private int ProjectCapacity(Guid projectId) =>
+        Math.Max(0, _projectCapacities.GetValueOrDefault(projectId));
 
     private async Task<LoopOutcome> RunProjectPipelineAsync(
         Guid projectId,
@@ -723,6 +887,7 @@ public sealed class SupervisorWorker(
     {
         LoopOutcomeKind.RanTask => "running",
         LoopOutcomeKind.NoWork when outcome.WaitKind == LoopWaitKind.RoleStaffing => "waiting for role",
+        LoopOutcomeKind.NoWork when outcome.WaitKind == LoopWaitKind.WorkerCapacity => "waiting for worker lane",
         LoopOutcomeKind.NoWork when outcome.NoWorkDetail is not null => "waiting for retry",
         LoopOutcomeKind.NoWork => "waiting",
         LoopOutcomeKind.Stopped => $"stopped ({outcome.StopReason})",

@@ -703,7 +703,7 @@ the folder to `Resources/Resources/`; keep the marker in the root namespace.
     culture-parameterized: `TaskTiming` and `RunDisplay` take the `DurationLabels` record from §6.2,
     and the component passes the localized labels or the injected `L` in.
 - Keys are stable, descriptive and area-prefixed: `Nav.Board`, `Nav.Office`, `Header.Language`,
-  `Board.ActiveTab`, `Board.NewTask`, `Board.RunEvidence`, `Common.Retry`, `Runs.Empty`,
+  `Board.QueuedTab`, `Board.ProgressTab`, `Board.NewTask`, `Board.RunEvidence`, `Common.Retry`, `Runs.Empty`,
   `Errors.LanguageSaveFailed`, and the duration keys `Duration.Second.Short`,
   `Duration.Second.One`/`Few`/`Many`/`Other` (same for `Minute`, `Hour`, `Millisecond`). Do not use
   English sentences as keys.

@@ -177,11 +177,23 @@ builder.Services.AddScoped<AutonomySessionService>();
 builder.Services.AddScoped<IAutonomySessionService>(services => services.GetRequiredService<AutonomySessionService>());
 builder.Services.AddScoped<ReviewService>();
 builder.Services.AddScoped<IReviewService>(services => services.GetRequiredService<ReviewService>());
+builder.Services.AddScoped<AutonomySessionReviewService>();
+builder.Services.AddScoped<IAutonomySessionReviewService>(
+    services => services.GetRequiredService<AutonomySessionReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
 builder.Services.AddScoped<TemporaryBoostService>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
+builder.Services.AddScoped<TaskFailureExplanationService>();
+builder.Services.AddScoped<ITaskFailureExplanationService>(services =>
+    services.GetRequiredService<TaskFailureExplanationService>());
+builder.Services.AddSingleton<IFailureViewerAccess, LocalAdminFailureViewerAccess>();
+builder.Services.Configure<RemediationChatOptions>(
+    builder.Configuration.GetSection(RemediationChatOptions.SectionName));
+builder.Services.AddSingleton<IRemediationChatAgent, OpenCodeRemediationChatAgent>();
+builder.Services.AddSingleton<IRemediationChatWorktreeGuard, WorktreeRemediationChatGuard>();
+builder.Services.AddScoped<IRemediationChatService, RemediationChatService>();
 builder.Services.AddScoped<ITaskIntakeService, TaskIntakeService>();
 builder.Services.AddScoped<IProjectService, ProjectService>();
 builder.Services.AddScoped<WorkerRegistryService>();
@@ -308,6 +320,14 @@ app.MapProjectSyncApi();
 app.MapReviewApi();
 app.MapReviewEvidenceApi();
 app.MapAutonomyReportApi();
+
+// The autonomy session review page is the only human decision surface: it reads the persisted
+// report and posts approve / request changes / reject for one feature at a time. It sits behind
+// the cookie gate above like every other human-facing route.
+app.MapAutonomySessionReviewApi();
+
+// Worker registration and heartbeat. Tokens are per worker, so the machine surface keeps its own
+// bearer check; the registry UI is a human page behind the cookie gate.
 app.MapWorkerApi();
 app.MapAutonomyApi();
 

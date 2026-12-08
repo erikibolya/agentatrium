@@ -37,6 +37,157 @@ public sealed class CzechText : EnglishText
     public override StatusText Status { get; } = new CzechStatusText();
     public override RoleText Roles { get; } = new CzechRoleText();
     public override MessagesText Messages { get; } = new CzechMessagesText();
+    public override FailureText Failure { get; } = new CzechFailureText();
+    public override RemediationChatText RemediationChat { get; } = new CzechRemediationChatText();
+}
+
+public sealed class CzechFailureText : FailureText
+{
+    public override string WhyThisStopped => "Proč se to zastavilo";
+    public override string Evidence => "Důkazy";
+    public override string NextSteps => "Další kroky";
+    public override string RawDiagnostics => "Surová diagnostika";
+    public override string RawHint => "Ve výchozím stavu sbalené. Tajemství jsou redigována a dlouhý výstup je zkrácen.";
+    public override string MissingExplanation => "Pro tento úkol nebylo k dispozici podrobné vysvětlení selhání.";
+
+    public override string CategoryCode => "Kód";
+    public override string CategoryReview => "Recenze";
+    public override string CategoryBranch => "Větev";
+    public override string CategoryTimeout => "Časový limit";
+    public override string CategoryBudget => "Rozpočet";
+    public override string CategoryInfrastructure => "Infrastruktura";
+    public override string CategoryConfiguration => "Konfigurace";
+    public override string CategoryCancelled => "Zrušeno";
+    public override string CategoryUnknown => "Neznámé";
+
+    public override string SummaryVerifyFailed => "Běh selhal na ověřovacím příkazu (návratový kód {0}), takže kód neprošel vlastní kontrolou.";
+    public override string SummaryVerifyFailedNoExit => "Běh selhal při ověření bez zaznamenaného návratového kódu, takže kontrola neprošla.";
+    public override string SummaryReviewRejected => "Recenzent běh odmítl: {0}";
+    public override string SummaryReviewError => "Recenzent nedokázal vytvořit verdikt, takže branou recenze běh neprošel.";
+    public override string SummaryBranchNotReady => "Checkout není připraven ke sloučení: {0}";
+    public override string SummaryMergeFailed => "Schválenou větev nešlo sloučit do {0}.";
+    public override string SummaryWorktreeFailed => "Pracovní strom běhu nešlo vytvořit ani znovu použít.";
+    public override string SummaryTimeout => "Běh vypršel, než se stihl dokončit.";
+    public override string SummaryBudget => "Byl dosažen limit rozpočtu, takže další pokus by dál utrácel.";
+    public override string SummaryInfrastructure => "Worker nebo OpenCode lane selhaly dřív, než agent mohl dokončit práci.";
+    public override string SummaryConfiguration => "Úkol nelze spustit, dokud se neopraví jeho konfigurace.";
+    public override string SummaryCancelled => "Běh byl zrušen, než se stihl dokončit.";
+    public override string SummaryMaxAttempts => "Úkol vyčerpal všech {0} pokusů agenta bez úspěšného výsledku.";
+    public override string SummaryEmptyDiff => "Běh skončil bez změny kódu.";
+    public override string SummaryNoRun => "Pro tento úkol není zaznamenán žádný běh, takže jediným důkazem je uložený důvod zastavení.";
+    public override string SummaryUnexpected => "Poslední běh skončil neočekávanou chybou, takže záznamy neuvádějí konkrétnější příčinu.";
+    public override string SummarySessionDirectory => "Relace agenta běžela mimo pracovní strom úkolu, takže běhu nelze věřit.";
+    public override string SummaryUnknown => "Záznamy neukazují jedinou příčinu; před opakováním projděte surovou diagnostiku.";
+
+    public override string EvidenceLatestRun => "Poslední běh: {0} · pokus {1}";
+    public override string EvidenceNoRun => "Pro tento úkol není zaznamenán žádný běh.";
+    public override string EvidenceFailureReason => "Důvod selhání: {0}";
+    public override string EvidenceVerify => "Ověření: {0} · návratový kód {1}";
+    public override string EvidenceVerifyNoExit => "Ověření: {0} · bez zaznamenaného návratového kódu";
+    public override string EvidenceVerifyNoCommand => "Ověření: nebyl zaznamenán žádný příkaz.";
+    public override string EvidenceStderr => "stderr: {0}";
+    public override string EvidenceStdout => "stdout: {0}";
+    public override string EvidenceNoVerifyOutput => "Nebyl zaznamenán žádný výstup ověření.";
+    public override string EvidenceReviewer => "Recenzent: {0} · {1}";
+    public override string EvidenceReviewerFeedback => "Zpětná vazba recenzenta: {0}";
+    public override string EvidenceReviewerSummary => "Shrnutí recenzenta: {0}";
+    public override string EvidenceReviewerFindings => "Nálezy recenzenta: {0}";
+    public override string EvidenceDecisionError => "Chyba rozhodnutí recenze: {0}";
+    public override string EvidenceBranch => "Větev běhu {0} · výchozí větev projektu {1}";
+    public override string EvidenceWorktree => "Pracovní strom: {0}";
+    public override string EvidenceCommit => "Commit: {0}";
+    public override string EvidenceCost => "Cena posledního běhu ${0} · {1} tokenů · {2}";
+    public override string EvidenceTaskSpend => "Útrata úkolu ${0} · strop {1}";
+    public override string EvidenceAttempts => "Pokusy agenta {0}/{1} · selhání infrastruktury {2}";
+    public override string EvidenceLease => "Lease {0} do {1}";
+    public override string EvidenceLeaseExpired => "Lease vypršela v {0}";
+    public override string EvidenceLeaseNone => "Není zaznamenána žádná lease.";
+    public override string EvidenceEvent => "{0} · {1} · {2}";
+    public override string EvidenceNoEvents => "Nebyly zaznamenány žádné smysluplné události běhu.";
+    public override string EvidenceStopDetail => "Detail zastavení: {0}";
+    public override string LabelLatestRun => "Poslední běh";
+    public override string LabelFailureReason => "Důvod selhání";
+    public override string LabelStopDetail => "Detail zastavení";
+    public override string LabelEvents => "Nedávné události";
+    public override string LabelBudget => "Rozpočet a lease";
+    public override string LabelProjectBudget => "Rozpočet projektu";
+    public override string LabelDailyBudget => "Denní rozpočet";
+    public override string LabelLease => "Lease";
+
+    public override string BranchWrong => "checkout je na nesprávné větvi";
+    public override string BranchDirty => "checkout má necommitované změny";
+    public override string BranchBehind => "checkout zaostává za svým remote";
+    public override string BranchDiverged => "checkout se rozešel se svým remote";
+    public override string BranchNotReady => "checkout není připraven";
+    public override string NoCap => "bez stropu";
+    public override string NoReviewerFeedback => "nebyla zaznamenána žádná zpětná vazba recenzenta";
+
+    public override string ActionFixVerify => "Opravte selhávající build nebo test a zkuste to znovu.";
+    public override string ActionAddressReview => "Zapracujte zpětnou vazbu recenzenta a zkuste to znovu s pokynem.";
+    public override string ActionMergeBase => "Sloučte nebo rebaseujte aktuální {0} do větve úkolu a opravte checkout.";
+    public override string ActionResetWorktree => "Resetujte nebo znovu vytvořte checkout/pracovní strom projektu a zkuste to znovu.";
+    public override string ActionSplitTimeout => "Rozdělte úkol nebo prodlužte časový limit běhu a zkuste to znovu.";
+    public override string ActionRaiseBudget => "Zvyšte rozpočet úkolu, projektu nebo dne a zkuste to znovu.";
+    public override string ActionRetryWithGuidance => "Zkuste to znovu s pokynem, který pojmenuje očekávanou opravu.";
+    public override string ActionFixInfrastructure => "Opravte worker nebo OpenCode lane a zkuste to znovu.";
+    public override string ActionFixConfiguration => "Opravte roli, prompt nebo ověřovací příkaz a zkuste to znovu.";
+    public override string ActionInspect => "Před opakováním projděte důkazy běhu.";
+    public override string ActionRetry => "Zkuste úkol znovu, až bude příčina vyřešená.";
+
+    public override string RetryDialogTitle => "Zopakovat blokovaný úkol";
+    public override string RetryDialogHint => "Úkol se vrátí do stavu Připraven s novým rozpočtem pokusů. Nic jiného v projektu se nemění.";
+    public override string GuidanceLabel => "Pokyn pro další pokus (nepovinné)";
+    public override string GuidancePlaceholder => "Pojmenujte selhávající kontrolu, větev nebo co změnit.";
+    public override string GuidanceTooLong => "Pokyn může mít nejvýše {0} znaků.";
+    public override string ConfirmRetry => "Zopakovat úkol";
+    public override string DialogNoExplanation => "Pro tento úkol nebyl zaznamenán podrobný důkaz běhu. Výše je uložený důvod zastavení.";
+}
+
+public sealed class CzechRemediationChatText : RemediationChatText
+{
+    public override string Open => "Prokonzultovat";
+    public override string Title => "Konzultace k úkolu";
+    public override string Subtitle => "Vázané na úkol · agent jen pro čtení";
+    public override string ReadOnlyNotice =>
+        "Agent může projít dodané důkazy a navrhnout opravu. Nemůže upravovat soubory, spouštět příkazy, měnit úkol ani opakovat běh.";
+    public override string ContextLabel => "Vložený kontext";
+    public override string ContextHint => "Kritéria přijetí, vysvětlení selhání, důkazy posledního běhu a ověření, statistika diffu a nedávné události. Tajemství jsou redigována.";
+    public override string NoRun => "Není zaznamenán žádný běh; konverzace používá jen úkol a důkazy zastavení.";
+    public override string MessagesLabel => "Konverzace";
+    public override string NoMessages => "Zatím žádné zprávy. Zeptejte se krátce nebo popište opravu, na které se chcete domluvit.";
+    public override string EmptyMessage => "Před odesláním napište zprávu.";
+    public override string Placeholder => "Zeptejte se na selhání nebo navrhněte opravu…";
+    public override string Send => "Odeslat";
+    public override string Stop => "Ukončit chat";
+    public override string NewConversation => "Nová konverzace";
+    public override string UseAsGuidance => "Použít jako pokyn pro opakování";
+    public override string GuidanceHandoff => "Poslední odpověď agenta je níže v pokynu pro opakování. Zkontrolujte ji a pak úkol zopakujte.";
+    public override string GuidanceTruncated =>
+        "Odpověď agenta byla delší než limit {0} znaků pro pokyn k opakování, takže bylo zkopírováno jen prvních {0} znaků. Zkontrolujte a zkraťte ji níže, pak úkol zopakujte.";
+    public override string StatusActive => "Připraveno";
+    public override string StatusWaiting => "Čeká na chatovou lane…";
+    public override string StatusClosed => "Ukončeno";
+    public override string StatusUnavailable => "Chat není dostupný";
+    public override string WaitingHint => "Chatová lane je obsazená. Konverzace čeká ve své vlastní lane a nebere slot builderovi ani recenzentovi.";
+    public override string ClosedHint => "Konverzace je ukončená. Úkol se nezměnil; pro další povídání začněte novou konverzaci.";
+    public override string UnavailableHint => "Poslední výměna nedoběhla. Historie zpráv zůstává; zkuste to znovu nebo začněte novou konverzaci.";
+    public override string AgentLabel => "Agent";
+    public override string HumanLabel => "Vy";
+    public override string SystemLabel => "Systém";
+    public override string NotFound => "Úkol v tomto projektu nebyl nalezen.";
+    public override string Forbidden => "K tomuto projektu nemáte přístup.";
+    public override string Closed => "Tato konverzace je ukončená. Začněte novou.";
+    public override string Busy => "Agent ještě odpovídá. Počkejte na odpověď nebo konverzaci ukončete.";
+    public override string NoReply => "Agent nevrátil čitelnou odpověď. Dotaz je uložený; zkuste to znovu nebo začněte novou konverzaci.";
+    public override string Cancelled => "Výměna byla zrušena. Konverzace je připravená na další zprávu.";
+    public override string Timeout => "Agent neodpověděl do časového limitu chatu. Zkuste to znovu nebo začněte novou konverzaci.";
+    public override string SessionExpired => "Relace agenta vypršela. Další zpráva založí novou relaci jen pro čtení se stejným vloženým kontextem.";
+    public override string Unavailable => "OpenCode není pro konzultaci dostupný. Zkuste to, až bude dosažitelný.";
+    public override string AgentFailed => "Výměnu v konzultaci nešlo dokončit. Zprávy jsou uložené.";
+    public override string ReadOnlyViolation =>
+        "Pracovní strom se během výměny jen pro čtení změnil, takže se konzultace zastavila a odpověď agenta byla zahozena. Úkol se nezměnil; začněte novou konverzaci.";
+    public override string Stopped => "Konverzaci ukončil člověk. Úkol se nezměnil.";
+    public override string UnassignedRole => "Nepřiřazeno";
 }
 
 public sealed class CzechCommonText : CommonText
@@ -133,14 +284,17 @@ public sealed class CzechBoardText : BoardText
     public override string Floor => "Patro 01 / Provoz";
     public override string Subtitle => "Živé provozní patro pro autonomní agenty. Nejprve nástěnka, potom kancelář, pod tím skutečné relace OpenCode.";
     public override string Search => "Hledat";
-    public override string SearchTitle => "Hledat aktivní úkoly · Ctrl/Cmd+K";
+    public override string SearchTitle => "Hledat úkoly ve frontě a v průběhu · Ctrl/Cmd+K";
     public override string NewTask => "Nový úkol";
-    public override string ActiveTab => "Aktivní";
+    public override string QueuedTab => "Ve frontě";
+    public override string ProgressTab => "V průběhu";
     public override string DoneTab => "Hotové";
-    public override string ActiveHint => "Vše, co ještě není hotové · nejprve revize a blokované";
+    public override string QueuedHint => "Backlog a připravené · nejprve priorita";
+    public override string ProgressHint => "Nejprve revize a blokované · potom běžící";
     public override string DoneHint => "Nejnovější první · dokončeno v tomto cyklu";
     public override string BoardTasksAria => "Úkoly nástěnky";
-    public override string EmptyActive => "Žádné aktivní úkoly.";
+    public override string EmptyQueued => "Zatím nic nečeká ve frontě.";
+    public override string EmptyProgress => "Nic není v průběhu.";
     public override string EmptyDone => "Zatím nic nebylo dokončeno.";
     public override string SelectedTask => "Vybraný úkol";
     public override string PartOfGoal => "Součást cíle · ";
@@ -232,6 +386,7 @@ public sealed class CzechTaskText : TaskText
     public override string NeedsAttention => "Vyžaduje pozornost";
     public override string NeedsAttentionHint => "Blokovaný úkol potřebuje člověka. Zkuste ho znovu, vrátí se do fronty připravených.";
     public override string Retry => "Zkusit znovu";
+    public override string AgentAttemptsUsed => "pokusy agenta {0} / {1}";
     public override string GoalBadge => "Cíl {0}/{1}";
     public override string GoalDone => "Cíl · hotovo {0}/{1}";
     public override string RunBadge => "běh {0}";
@@ -274,20 +429,20 @@ public sealed class CzechPriorityText : PriorityText
 public sealed class CzechSearchText : SearchText
 {
     public override string FindWork => "Najít práci";
-    public override string Title => "Hledat aktivní úkoly";
+    public override string Title => "Hledat úkoly ve frontě a v průběhu";
     public override string Description => "Název, popis, kritéria přijetí, role, agent nebo nadřazený cíl. Hotová a zrušená práce se nezobrazuje.";
-    public override string Placeholder => "Hledat na aktivní nástěnce…";
-    public override string SuggestionsAria => "Návrhy aktivních úkolů";
+    public override string Placeholder => "Hledat úkoly ve frontě a v průběhu…";
+    public override string SuggestionsAria => "Návrhy úkolů ve frontě a v průběhu";
     public override string Results => "Výsledky";
     public override string Enter => "Enter";
     public override string Esc => "Esc";
     public override string TitlePrefix => "Začátek názvu";
     public override string MatchedField => "Nalezené pole";
-    public override string NoResults => "Žádný aktivní úkol neodpovídá.";
+    public override string NoResults => "Žádný úkol ve frontě ani v průběhu neodpovídá.";
     public override string Hint => "↑/↓ pohyb · Enter výběr · Esc zavřít";
     public override string ResultCount(int count) => count == 1 ? "1 výsledek" : $"{count} výsledků";
-    public override string EmptyHint => "Začněte psát a hledejte na aktivní nástěnce. Zkuste název úkolu, jméno agenta nebo slovo z kritérií přijetí.";
-    public override string NoResultsQuery => "Žádný aktivní úkol neodpovídá \"{0}\". Hotové a zrušené úkoly se nikdy neprohledávají.";
+    public override string EmptyHint => "Začněte psát a hledejte úkoly ve frontě a v průběhu. Zkuste název úkolu, jméno agenta nebo slovo z kritérií přijetí.";
+    public override string NoResultsQuery => "Žádný úkol ve frontě ani v průběhu neodpovídá \"{0}\". Hotové a zrušené úkoly se nikdy neprohledávají.";
     public override string Navigate => "pohyb";
     public override string Select => "výběr";
     public override string CloseHint => "zavřít";
@@ -394,6 +549,7 @@ public sealed class CzechLoopText : LoopText
     public override string CloseLoopControls => "Zavřít ovládání smyčky";
     public override string WorkerAlive => "Worker supervizora je aktivní";
     public override string LastTick => "Poslední tik supervizora";
+    public override string WorkerStatus => "Stav workera";
     public override string QueueEmptyLabel => "Fronta je prázdná";
     public override string None => "Žádný";
     public override string DeadlineSuffix => " · termín {0}";
@@ -1066,6 +1222,19 @@ public sealed class CzechWorkersText : WorkersText
     public override string NameInvalid => "Název workera je povinný a může mít nejvýše {0} znaků.";
     public override string NameTaken => "Worker jménem '{0}' už existuje.";
     public override string Gone => "Worker už neexistuje.";
+    public override string Hardware => "Hardware";
+    public override string SessionCapacity => "Kapacita relací";
+    public override string Recommended => "doporučeno";
+    public override string Effective => "účinné";
+    public override string Override => "přepis";
+    public override string CapacityOverrideLabel => "Operátorský strop";
+    public override string CapacityOverrideHint => "Prázdné pole zachová doporučení hardwaru. Strop ho může pouze snížit; plánovač nikdy nevyžádá více relací, než kolik dovoluje tento strop.";
+    public override string SaveOverride => "Uložit strop";
+    public override string ClearOverride => "Vymazat";
+    public override string CapacityOverrideSaved => "Strop relací pro '{0}' byl upraven.";
+    public override string CapacityOverrideInvalid => "Operátorský strop musí být mezi {0} a {1} relacemi, nebo prázdný.";
+    public override string CapacityNotReported => "zatím žádný hardwarový profil";
+    public override string CapacityFormula => "Vzorec doporučení";
 }
 
 public sealed class CzechErrorsText : ErrorsText

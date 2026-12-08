@@ -328,6 +328,22 @@ public sealed class WorkerNode
     public string RepositoriesJson { get; set; } = "[]";
     public string CapabilitiesJson { get; set; } = "[]";
     public string PathMappingsJson { get; set; } = "[]";
+
+    /// <summary>The last hardware profile the worker reported, serialized as JSON. Null until a probe.</summary>
+    public string? HardwareProfileJson { get; set; }
+
+    /// <summary>The capacity formula's result for the last reported profile.</summary>
+    public int? RecommendedSessionCapacity { get; set; }
+
+    /// <summary>An operator-configured maximum, stored separately so a reload never loses it.</summary>
+    public int? SessionCapacityOverride { get; set; }
+
+    /// <summary>The cap the scheduler enforces: the override when set, otherwise the recommendation.</summary>
+    public int? EffectiveSessionCapacity { get; set; }
+
+    /// <summary>When the hardware profile was last refreshed.</summary>
+    public DateTimeOffset? HardwareProbedAt { get; set; }
+
     public DateTimeOffset? LastSeenAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? RevokedAt { get; set; }

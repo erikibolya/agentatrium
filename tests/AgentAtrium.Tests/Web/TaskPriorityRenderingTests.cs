@@ -275,9 +275,10 @@ public sealed class TaskPriorityRenderingTests
         var dashboard = new MutableDashboardService(Snapshot(delegated));
         await using var host = await HomeHost.StartAsync(dashboard, new RecordingTaskService(dashboard));
 
-        // The goal is still on the Active tab as Delegated, but its own status is terminal and
+        // The goal is still on the In progress tab as Delegated, but its own status is terminal and
         // UpdatePriorityAsync rejects that status, so the row must render a plain badge.
-        Assert.Contains("data-testid=\"board-tab-active\"", host.Html);
+        await host.InvokeAsync(() => { host.Page.SelectBoardTab("progress"); return Task.CompletedTask; });
+        Assert.Contains("data-testid=\"board-tab-progress\"", host.Html);
         Assert.Contains("Delegated", host.Html);
         Assert.Contains("data-testid=\"priority-readonly\"", host.Html);
         Assert.DoesNotContain("data-testid=\"task-priority-control\"", host.Html);

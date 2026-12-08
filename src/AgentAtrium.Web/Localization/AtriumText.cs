@@ -37,6 +37,8 @@ public abstract class AtriumText
     public abstract StatusText Status { get; }
     public abstract RoleText Roles { get; }
     public abstract MessagesText Messages { get; }
+    public abstract FailureText Failure { get; }
+    public abstract RemediationChatText RemediationChat { get; }
 
     /// <summary>The catalog for a culture; anything unknown falls back to English.</summary>
     public static AtriumText For(CultureInfo? culture) =>
@@ -75,6 +77,8 @@ public static class UiText
     public static StatusText Status => Current.Status;
     public static RoleText Roles => Current.Roles;
     public static MessagesText Messages => Current.Messages;
+    public static FailureText Failure => Current.Failure;
+    public static RemediationChatText RemediationChat => Current.RemediationChat;
 }
 
 public class CommonText
@@ -171,14 +175,17 @@ public class BoardText
     public virtual string Floor => "Floor 01 / Operations";
     public virtual string Subtitle => "A live operations floor for autonomous agents. Board first, office second, real OpenCode sessions underneath.";
     public virtual string Search => "Search";
-    public virtual string SearchTitle => "Search active tasks · Ctrl/Cmd+K";
+    public virtual string SearchTitle => "Search queued and in-progress tasks · Ctrl/Cmd+K";
     public virtual string NewTask => "New task";
-    public virtual string ActiveTab => "Active";
+    public virtual string QueuedTab => "Queued";
+    public virtual string ProgressTab => "In progress";
     public virtual string DoneTab => "Done";
-    public virtual string ActiveHint => "Everything that is not finished yet · review and blocked first";
+    public virtual string QueuedHint => "Backlog and ready work · priority first";
+    public virtual string ProgressHint => "Review and blocked first · then running";
     public virtual string DoneHint => "Newest first · shipped this cycle";
     public virtual string BoardTasksAria => "Board tasks";
-    public virtual string EmptyActive => "No active tasks.";
+    public virtual string EmptyQueued => "Nothing queued yet.";
+    public virtual string EmptyProgress => "Nothing in progress.";
     public virtual string EmptyDone => "Nothing has shipped yet.";
     public virtual string SelectedTask => "Selected task";
     public virtual string PartOfGoal => "Part of goal · ";
@@ -270,6 +277,7 @@ public class TaskText
     public virtual string NeedsAttention => "Needs attention";
     public virtual string NeedsAttentionHint => "A blocked task needs a human. Retry it to put it back in the ready list.";
     public virtual string Retry => "Retry";
+    public virtual string AgentAttemptsUsed => "agent attempts {0} / {1}";
     public virtual string GoalBadge => "Goal {0}/{1}";
     public virtual string GoalDone => "Goal · {0}/{1} done";
     public virtual string RunBadge => "run {0}";
@@ -312,20 +320,20 @@ public class PriorityText
 public class SearchText
 {
     public virtual string FindWork => "Find work";
-    public virtual string Title => "Search active tasks";
+    public virtual string Title => "Search queued and in-progress tasks";
     public virtual string Description => "Title, description, acceptance criteria, role, agent or parent goal. Done and cancelled work stays out.";
-    public virtual string Placeholder => "Search the active board…";
-    public virtual string SuggestionsAria => "Active task suggestions";
+    public virtual string Placeholder => "Search queued and in-progress tasks…";
+    public virtual string SuggestionsAria => "Queued and in-progress task suggestions";
     public virtual string Results => "Results";
     public virtual string Enter => "Enter";
     public virtual string Esc => "Esc";
     public virtual string TitlePrefix => "Title prefix";
     public virtual string MatchedField => "Matched field";
-    public virtual string NoResults => "No active task matches.";
+    public virtual string NoResults => "No queued or in-progress task matches.";
     public virtual string Hint => "↑/↓ move · Enter select · Esc close";
     public virtual string ResultCount(int count) => count == 1 ? "1 result" : $"{count} results";
-    public virtual string EmptyHint => "Type to search the active board. Try a task title, an agent name or a word from the acceptance criteria.";
-    public virtual string NoResultsQuery => "No active task matches \"{0}\". Done and cancelled tasks are never searched.";
+    public virtual string EmptyHint => "Type to search queued and in-progress tasks. Try a task title, an agent name or a word from the acceptance criteria.";
+    public virtual string NoResultsQuery => "No queued or in-progress task matches \"{0}\". Done and cancelled tasks are never searched.";
     public virtual string Navigate => "navigate";
     public virtual string Select => "select";
     public virtual string CloseHint => "close";
@@ -432,6 +440,7 @@ public class LoopText
     public virtual string CloseLoopControls => "Close loop controls";
     public virtual string WorkerAlive => "Supervisor worker is alive";
     public virtual string LastTick => "Last supervisor tick";
+    public virtual string WorkerStatus => "Worker status";
     public virtual string QueueEmptyLabel => "Queue empty";
     public virtual string None => "None";
     public virtual string DeadlineSuffix => " · deadline {0}";
@@ -1105,6 +1114,19 @@ public class WorkersText
     public virtual string NameInvalid => "Worker name is required and must be at most {0} characters.";
     public virtual string NameTaken => "A worker named '{0}' already exists.";
     public virtual string Gone => "The worker no longer exists.";
+    public virtual string Hardware => "Hardware";
+    public virtual string SessionCapacity => "Session capacity";
+    public virtual string Recommended => "recommended";
+    public virtual string Effective => "effective";
+    public virtual string Override => "override";
+    public virtual string CapacityOverrideLabel => "Operator cap";
+    public virtual string CapacityOverrideHint => "Empty keeps the hardware recommendation. The cap may only lower it; the scheduler never claims more sessions than this cap.";
+    public virtual string SaveOverride => "Save cap";
+    public virtual string ClearOverride => "Clear";
+    public virtual string CapacityOverrideSaved => "Session cap for '{0}' updated.";
+    public virtual string CapacityOverrideInvalid => "The operator cap must be between {0} and {1} sessions, or empty.";
+    public virtual string CapacityNotReported => "no hardware profile yet";
+    public virtual string CapacityFormula => "Recommendation formula";
 }
 
 public class ErrorsText
@@ -1366,4 +1388,159 @@ public class MessagesText
     public virtual string TaskRetryChanged => "The task changed while the retry was being applied; reload and try again.";
     public virtual string ProjectGoneWithId => "No project exists with id {0}.";
     public virtual string AutonomyAlreadyActive => "A session is already active for this project. Stop it from the banner before starting another one.";
+}
+
+/// <summary>
+/// The "Why this stopped" panel: one short cause sentence, bounded evidence and the next actions.
+/// Diagnostic values (commands, statuses, exit codes) stay English; the surrounding copy follows
+/// the UI culture.
+/// </summary>
+public class FailureText
+{
+    public virtual string WhyThisStopped => "Why this stopped";
+    public virtual string Evidence => "Evidence";
+    public virtual string NextSteps => "Next steps";
+    public virtual string RawDiagnostics => "Raw diagnostics";
+    public virtual string RawHint => "Collapsed by default. Secrets are redacted and long output is cut.";
+    public virtual string MissingExplanation => "No detailed failure explanation was available for this task.";
+
+    public virtual string CategoryCode => "Code";
+    public virtual string CategoryReview => "Review";
+    public virtual string CategoryBranch => "Branch";
+    public virtual string CategoryTimeout => "Timeout";
+    public virtual string CategoryBudget => "Budget";
+    public virtual string CategoryInfrastructure => "Infrastructure";
+    public virtual string CategoryConfiguration => "Configuration";
+    public virtual string CategoryCancelled => "Cancelled";
+    public virtual string CategoryUnknown => "Unknown";
+
+    public virtual string SummaryVerifyFailed => "The run failed its verify command (exit {0}), so the code did not pass its own check.";
+    public virtual string SummaryVerifyFailedNoExit => "The run failed at verify without a recorded exit code, so the check did not pass.";
+    public virtual string SummaryReviewRejected => "The reviewer rejected the run: {0}";
+    public virtual string SummaryReviewError => "The reviewer could not produce a verdict, so the review gate never passed.";
+    public virtual string SummaryBranchNotReady => "The merge checkout is not ready: {0}";
+    public virtual string SummaryMergeFailed => "The approved branch could not be merged into {0}.";
+    public virtual string SummaryWorktreeFailed => "The run worktree could not be created or reused.";
+    public virtual string SummaryTimeout => "The run timed out before it could finish.";
+    public virtual string SummaryBudget => "A budget limit was reached, so another attempt would keep spending.";
+    public virtual string SummaryInfrastructure => "The worker or OpenCode lane failed before the agent could finish.";
+    public virtual string SummaryConfiguration => "The task cannot run until its configuration is fixed.";
+    public virtual string SummaryCancelled => "The run was cancelled before it finished.";
+    public virtual string SummaryMaxAttempts => "The task used all {0} agent attempts without a passing result.";
+    public virtual string SummaryEmptyDiff => "The run finished without a code change.";
+    public virtual string SummaryNoRun => "No run was recorded for this task, so the stop reason is the only evidence.";
+    public virtual string SummaryUnexpected => "The last run ended with an unexpected error, so the records do not name a more specific cause.";
+    public virtual string SummarySessionDirectory => "The agent session ran outside the task worktree, so the run could not be trusted.";
+    public virtual string SummaryUnknown => "The records do not identify a single cause; inspect the raw diagnostics before retrying.";
+
+    public virtual string EvidenceLatestRun => "Latest run: {0} · attempt {1}";
+    public virtual string EvidenceNoRun => "No run is recorded for this task.";
+    public virtual string EvidenceFailureReason => "Failure reason: {0}";
+    public virtual string EvidenceVerify => "Verify: {0} · exit {1}";
+    public virtual string EvidenceVerifyNoExit => "Verify: {0} · no exit code recorded";
+    public virtual string EvidenceVerifyNoCommand => "Verify: no command was recorded.";
+    public virtual string EvidenceStderr => "stderr: {0}";
+    public virtual string EvidenceStdout => "stdout: {0}";
+    public virtual string EvidenceNoVerifyOutput => "No verify output was recorded.";
+    public virtual string EvidenceReviewer => "Reviewer: {0} · {1}";
+    public virtual string EvidenceReviewerFeedback => "Reviewer feedback: {0}";
+    public virtual string EvidenceReviewerSummary => "Reviewer summary: {0}";
+    public virtual string EvidenceReviewerFindings => "Reviewer findings: {0}";
+    public virtual string EvidenceDecisionError => "Review decision error: {0}";
+    public virtual string EvidenceBranch => "Run branch {0} · project default {1}";
+    public virtual string EvidenceWorktree => "Worktree: {0}";
+    public virtual string EvidenceCommit => "Commit: {0}";
+    public virtual string EvidenceCost => "Latest run cost ${0} · {1} tokens · {2}";
+    public virtual string EvidenceTaskSpend => "Task spend ${0} · cap {1}";
+    public virtual string EvidenceAttempts => "Agent attempts {0}/{1} · infrastructure failures {2}";
+    public virtual string EvidenceLease => "Lease {0} until {1}";
+    public virtual string EvidenceLeaseExpired => "Lease expired at {0}";
+    public virtual string EvidenceLeaseNone => "No lease is recorded.";
+    public virtual string EvidenceEvent => "{0} · {1} · {2}";
+    public virtual string EvidenceNoEvents => "No meaningful run events were recorded.";
+    public virtual string EvidenceStopDetail => "Stop detail: {0}";
+    public virtual string LabelLatestRun => "Latest run";
+    public virtual string LabelFailureReason => "Failure reason";
+    public virtual string LabelStopDetail => "Stop detail";
+    public virtual string LabelEvents => "Recent events";
+    public virtual string LabelBudget => "Budget and lease";
+    public virtual string LabelProjectBudget => "Project budget";
+    public virtual string LabelDailyBudget => "Daily budget";
+    public virtual string LabelLease => "Lease";
+
+    public virtual string BranchWrong => "the checkout is on the wrong branch";
+    public virtual string BranchDirty => "the checkout has uncommitted changes";
+    public virtual string BranchBehind => "the checkout is behind its remote";
+    public virtual string BranchDiverged => "the checkout diverged from its remote";
+    public virtual string BranchNotReady => "the checkout is not ready";
+    public virtual string NoCap => "no cap";
+    public virtual string NoReviewerFeedback => "no reviewer feedback was recorded";
+
+    public virtual string ActionFixVerify => "Fix the failing build or test, then retry.";
+    public virtual string ActionAddressReview => "Address the reviewer feedback, then retry with guidance.";
+    public virtual string ActionMergeBase => "Merge or rebase the current {0} into the task branch and repair the checkout.";
+    public virtual string ActionResetWorktree => "Reset or recreate the project checkout/worktree, then retry.";
+    public virtual string ActionSplitTimeout => "Split the task or extend the run timeout, then retry.";
+    public virtual string ActionRaiseBudget => "Raise the task, project or daily budget, then retry.";
+    public virtual string ActionRetryWithGuidance => "Retry with guidance that names the expected fix.";
+    public virtual string ActionFixInfrastructure => "Fix the worker or OpenCode lane, then retry.";
+    public virtual string ActionFixConfiguration => "Fix the role, prompt or verify command, then retry.";
+    public virtual string ActionInspect => "Inspect the run evidence before retrying.";
+    public virtual string ActionRetry => "Retry the task when the cause is addressed.";
+
+    public virtual string RetryDialogTitle => "Retry blocked task";
+    public virtual string RetryDialogHint => "The task returns to Ready with a fresh agent budget. Nothing else about the project changes.";
+    public virtual string GuidanceLabel => "Guidance for the next attempt (optional)";
+    public virtual string GuidancePlaceholder => "Name the failing check, the branch to use or what to change.";
+    public virtual string GuidanceTooLong => "Guidance must be at most {0} characters.";
+    public virtual string ConfirmRetry => "Retry task";
+    public virtual string DialogNoExplanation => "No detailed run evidence was recorded for this task. The persisted stop reason is shown above.";
+}
+
+/// <summary>The task-scoped, read-only remediation chat shown from the retry dialog.</summary>
+public class RemediationChatText
+{
+    public virtual string Open => "Talk it through";
+    public virtual string Title => "Remediation chat";
+    public virtual string Subtitle => "Task-scoped · read-only agent";
+    public virtual string ReadOnlyNotice =>
+        "The agent can inspect the supplied evidence and propose a fix. It cannot edit files, run commands, change the task or retry.";
+    public virtual string ContextLabel => "Seeded context";
+    public virtual string ContextHint => "Acceptance criteria, failure explanation, latest run and verify evidence, diff stat and recent events. Secrets are redacted.";
+    public virtual string NoRun => "No run is recorded; this conversation uses the task and stop evidence only.";
+    public virtual string MessagesLabel => "Conversation";
+    public virtual string NoMessages => "No messages yet. Ask a short question or describe the fix you want to agree on.";
+    public virtual string EmptyMessage => "Write a message before sending.";
+    public virtual string Placeholder => "Ask about the failure or propose a fix…";
+    public virtual string Send => "Send";
+    public virtual string Stop => "Stop chat";
+    public virtual string NewConversation => "New conversation";
+    public virtual string UseAsGuidance => "Use this as retry guidance";
+    public virtual string GuidanceHandoff => "The agent's last answer is now in the retry guidance below. Review it, then retry.";
+    public virtual string GuidanceTruncated =>
+        "The agent's answer was longer than the {0}-character retry guidance limit, so only the first {0} characters were copied. Review and trim it below, then retry.";
+    public virtual string StatusActive => "Ready";
+    public virtual string StatusWaiting => "Waiting for the chat lane…";
+    public virtual string StatusClosed => "Closed";
+    public virtual string StatusUnavailable => "Chat unavailable";
+    public virtual string WaitingHint => "The chat lane is busy. This conversation waits on its own lane and does not take a builder or reviewer slot.";
+    public virtual string ClosedHint => "This conversation is closed. The task is unchanged; start a new conversation to keep talking.";
+    public virtual string UnavailableHint => "The last exchange did not complete. The message history is kept; try again or start a new conversation.";
+    public virtual string AgentLabel => "Agent";
+    public virtual string HumanLabel => "You";
+    public virtual string SystemLabel => "System";
+    public virtual string NotFound => "The task could not be found in this project.";
+    public virtual string Forbidden => "You do not have access to this project.";
+    public virtual string Closed => "This conversation is closed. Start a new conversation.";
+    public virtual string Busy => "The agent is still answering. Wait for the reply or stop the conversation.";
+    public virtual string NoReply => "The agent did not return a readable reply. Your question is saved; try again or start a new conversation.";
+    public virtual string Cancelled => "The exchange was cancelled. The conversation is ready for the next message.";
+    public virtual string Timeout => "The agent did not answer before the chat deadline. Try again or start a new conversation.";
+    public virtual string SessionExpired => "The agent session has expired. Send the next message to start a fresh read-only session with the same seeded context.";
+    public virtual string Unavailable => "OpenCode is unavailable for the remediation chat. Try again when it is reachable.";
+    public virtual string AgentFailed => "The remediation chat could not complete the exchange. Your messages are saved.";
+    public virtual string ReadOnlyViolation =>
+        "The worktree changed during a read-only exchange, so this chat stopped and the agent's answer was discarded. The task was not changed; start a new conversation.";
+    public virtual string Stopped => "Conversation stopped by the human. The task was not changed.";
+    public virtual string UnassignedRole => "Unassigned";
 }

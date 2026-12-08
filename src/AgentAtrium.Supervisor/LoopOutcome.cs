@@ -36,7 +36,13 @@ public enum LoopWaitKind
     Review,
 
     /// <summary>A Ready task needs a same-role agent that the project roster does not have.</summary>
-    RoleStaffing
+    RoleStaffing,
+
+    /// <summary>
+    /// Ready work targets a worker whose effective session capacity is already fully claimed. The
+    /// task stays Ready and the loop stays Running; the worker/review lane frees a slot later.
+    /// </summary>
+    WorkerCapacity
 }
 
 /// <summary>Result of one <see cref="SupervisorLoop.ExecuteOnceAsync"/> tick.</summary>
@@ -152,6 +158,21 @@ public sealed record LoopOutcome
             null,
             detail,
             waitKind: LoopWaitKind.RoleStaffing);
+
+    /// <summary>
+    /// A <see cref="LoopOutcomeKind.NoWork"/> tick whose Ready work targets a full worker lane. The
+    /// loop stays Running, the task stays Ready and no session is created until capacity frees.
+    /// </summary>
+    public static LoopOutcome WaitingForWorkerLane(string detail) =>
+        new(
+            LoopOutcomeKind.NoWork,
+            null,
+            null,
+            null,
+            null,
+            null,
+            detail,
+            waitKind: LoopWaitKind.WorkerCapacity);
 
     public static LoopOutcome RanTask(
         WorkItem work,

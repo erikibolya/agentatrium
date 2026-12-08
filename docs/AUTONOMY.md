@@ -21,7 +21,7 @@ them.
 
 | ID | Decision | Consequence |
 |---|---|---|
-| **D-1** | **Approval is always manual from the report.** | A session may propose work and may leave reviewer-approved runs waiting, but it never approves its own output. Proposal approval is a human action on the session report. Run review approval stays the existing human review decision, reached from the report with the same component and endpoint. No autonomy code calls `IReviewDecisionCoordinator.DecideAsync` with a non-human actor. |
+| **D-1** | **Approval is always manual from the report.** | A session may propose work and may leave reviewer-approved runs waiting, but it never approves its own output. Proposal approval is a human action on the session report. Run review approval stays a human decision: a normal task keeps the existing review panel and endpoint, while an autonomy-linked run is decided on the autonomy session review page (`/autonomy/sessions/{id}`) through the autonomy decision endpoint. That endpoint delegates to the same `ReviewDecisionCoordinator`, and the generic run review endpoint refuses an autonomy-linked run with a typed conflict, so there is still exactly one decision path. No autonomy code calls `IReviewDecisionCoordinator.DecideAsync` with a non-human actor. |
 | **D-2** | **Proposals only when the human queue is empty.** | A session executes the queue, but it generates new proposals only when the project has no human-origin `Ready`, `Running` or `Review` task. If a human already queued work, the session runs that work and reports on it instead of inventing more. The suppression reason is recorded in the report. |
 | **D-3** | **One-off and recurring schedules.** | `AutonomySchedule` supports a single occurrence and recurring cadence: interval minutes, daily local time and weekly local weekdays. All recurring forms are timezone-aware and DST-correct. |
 | **D-4** | **Human review mode is required, with a blocking message in Autonomous mode.** | Creating, enabling or starting an autonomy schedule is refused while `Project.ReviewMode = Autonomous`. The UI shows one exact blocking message and disables the action; the API returns `409 autonomy_requires_human_review` with the same message. A change to Autonomous mode mid-session stops the session, and an autonomy-linked run is never auto-merged even if the mode changed. |
@@ -95,8 +95,12 @@ References and ownership:
   `IRunExecutor`, applies `IRunLifecycle` and runs `IReviewGate`. Autonomy adds no prompt loop.
 - `ReviewDecisionCoordinator` (`src/AgentAtrium.Supervisor/ReviewDecisionCoordinator.cs`) — the
   only owner of review decisions, merges and prunes. Autonomy never merges. A human approval from
-  the report calls the same `DecideAsync` path and the same `POST /api/runs/{runId}/review/decision`
-  endpoint. The coordinator gains one guard: an autonomy-linked run is not auto-approved.
+  the report links to the autonomy session review page (`/autonomy/sessions/{sessionId}`), which
+  posts `POST /api/autonomy/sessions/{sessionId}/features/{taskId}/decision` and delegates to the
+  same `DecideAsync` path of the coordinator. The generic `POST /api/runs/{runId}/review/decision`
+  refuses an autonomy-linked run with a typed conflict that links to the autonomy page, so an
+  autonomy feature cannot be decided twice. The coordinator still gains one guard: an
+  autonomy-linked run is not auto-approved.
 - `TaskIntakeService` (`src/AgentAtrium.Web/Services/TaskIntakeService.cs`) — the existing
   task-creation invariants (bounded text, project role resolution, `Ready` state, title cap).
   Proposal approval reuses those invariants through a shared task factory; it does not go through
@@ -935,7 +939,7 @@ a decision endpoint.
 | `POST` | `/api/autonomy/schedules/{id}/cancel` | `Draft`/`Enabled`/`Paused` → `Cancelled`. |
 | `POST` | `/api/autonomy/schedules/preview` | Next five occurrences for an unsaved cadence; no write. |
 | `GET` | `/api/autonomy/sessions?projectId=&scheduleId=&limit=` | Occurrence history, newest first. |
-| `GET` | `/api/autonomy/sessions/{id}` | Session state, stop reason, budget, links, report availability. |
+| `GET` | `/api/autonomy/sessions/{id}` | Review read model for `/autonomy/sessions/{id}`: session id, project name, default branch, status, objective, summary/error, occurrence key and scheduled/created/started/ended times, schedule name, the persisted reports and one feature card per proposed task (latest run, branch/commit/worktree, verify command and exit, reviewer verdict/findings, risk, recommendation, screenshots, persisted decision and `canDecide`). `404 session_not_found`. |
 | `POST` | `/api/autonomy/sessions/{id}/stop` | Human Stop. `Scheduled` → `Cancelled`; `Starting`/`Running`/`Finalizing` → `Stopped`. Idempotent. |
 | `GET` | `/api/autonomy/sessions/{id}/report` | Persisted `autonomy-report/v1` JSON, or an idempotent window-end generation. `404` if no session; `409 report_not_ready` before the window ends with no on-demand report; `409 report_invalid` for an unusable stored payload. |
 | `POST` | `/api/autonomy/sessions/{id}/reviewed` | Human acknowledges a terminal report; records `report.reviewed`; no state change; idempotent. |
@@ -944,9 +948,22 @@ a decision endpoint.
 | `POST` | `/api/autonomy/proposals/{id}/reject` | Human rejection with required feedback; no task. |
 | `GET` | `/api/autonomy/decisions?projectId=&sessionId=&limit=` | Decision history, newest first. |
 
-Review decisions are **not** proxied here. The report links to `/runs/{runId}` and the existing
-`POST /api/runs/{runId}/review/decision`; that endpoint and `ReviewDecisionCoordinator` remain the
-only review path.
+Review decisions for autonomy features go through the session review surface, not the generic run
+endpoint. `GET /api/autonomy/sessions/{id}` additionally serves the review read model used by
+`/autonomy/sessions/{id}`: the persisted report plus every feature card with its latest run, verify
+evidence, reviewer verdict/findings, risk, recommendation, persisted decision and screenshots. The
+decision endpoint is:
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/autonomy/sessions/{sessionId}/features/{taskId}/decision` | Human decision for one feature. Body `{ "decision": "approve" \| "reject" \| "request-changes", "note": "...", "runId": "..." }`. `runId` is required so a stale page cannot decide a newer run. Approve merges the verified commit into the project integration branch (never `main`/`master`); request changes requeues the task with the note; reject persists the decision with the required feedback. `400 validation`, `404 session_not_found`/`feature_not_found`, `409 not_eligible`/`conflict`/`merge_failed`. |
+
+The banner and the persisted report link to `/autonomy/sessions/{sessionId}`, and that page posts
+the decision endpoint above. The service delegates to the **same** `ReviewDecisionCoordinator` with
+the human actor, so `ReviewDecisionCoordinator` remains the only owner of decisions, merges and
+prunes. The generic `POST /api/runs/{runId}/review/decision` refuses an autonomy-linked run with a
+typed conflict that points at the autonomy page; a normal task keeps the existing `ReviewPanel` and
+endpoint unchanged.
 
 ### 9.2 Request and response examples
 
@@ -1115,24 +1132,26 @@ and dark/light themes, and is server-rendered through Blazor with no optimistic 
 | `/autonomy` | Schedule list | Cards: name, state pill, cadence summary (local time + zone), next occurrence (local with UTC tooltip), last session state/stop reason, spend/cap, `...` menu. Empty state with a **New schedule** button. A blocking banner appears when the project is in Autonomous review mode. |
 | `/autonomy/new` (or modal) | Schedule form | Name, cadence selector (Once / Every N minutes / Daily / Weekly), timezone picker with search, local time, weekday toggles, duration, budget cap, max proposals, optional end/max occurrences. Live **next five occurrences** preview with DST labels. Save disabled in Autonomous review mode with the blocking message. |
 | `/autonomy/{scheduleId}` | Schedule detail | Edit, pause/resume/cancel, occurrence table (newest first) with state, stop reason, spend, proposals, report link; decision history. A running session shows a live **Stop session** button with confirmation. |
-| `/autonomy/sessions/{sessionId}` | Session report | The `autonomy-report/v1` view: headline, stop reason/detail, budget, work by origin, **Awaiting your review** cards (open the existing review panel), proposals with **Approve**/**Reject**, decisions, warnings, links. The raw JSON is downloadable. |
+| `/autonomy/sessions/{sessionId}` | Session review and report | The session review page and the **only human decision surface**: headline, status, merge target, the persisted `autonomy-report/v1` summary, one card per proposed feature with its branch, commit, verify evidence, reviewer findings, risk and recommendation, and **Approve and merge** / **Request changes** / **Reject** with a note that is optional for approve and required for request changes and reject. Approve merges into the project default branch and never `main`; request changes requeues the same task with the note; reject blocks the task and keeps the branch and worktree. The banner's **Report** action lands here, and the raw report is one click away. |
+| `/autonomy/{sessionId}` | Raw session report | The read-only `autonomy-report/v1` detail (window, status, tasks, proposals, written reports). It links back to `/autonomy/sessions/{sessionId}` for the decision surface. |
 
-### 10.2 The report page is the approval surface
+### 10.2 The session review page is the approval surface
 
-D-1 means the report is where a human acts:
+D-1 means the session review page is where a human acts:
 
-- **Proposals.** Each `Proposed` proposal renders a card with title, rationale, acceptance criteria,
-  suggested role/priority, estimated budget and two buttons. **Approve** opens a dialog with editable
-  title, description, acceptance criteria, priority, role and optional feedback; the dialog shows
-  the exact task that will be created. **Reject** requires feedback. Both call §9.1, then re-read and
-  render the persisted state. On approve, the card becomes `Promoted` with a link to the created
-  task; on reject it becomes `Rejected` with the feedback.
-- **Review-pending runs.** Each reviewer-approved run in `Review` renders a compact card with the
-  reviewer verdict, finding count, commit and verify badge, and an **Open review** button. The button
-  opens the **existing** `ReviewPanel` in a drawer (same component, same `POST
-  /api/runs/{runId}/review/decision`, same `ReviewDecisionCoordinator`). The report does not
-  reimplement approve/reject and does not add a second decision path. After a decision the card
-  re-reads and shows the persisted decision.
+- **Feature decisions.** Every proposed feature that reached a reviewer-approved run renders as a card
+  with its branch, commit, verify evidence, reviewer verdict and findings, risk and recommendation.
+  The card offers **Approve and merge**, **Request changes** and **Reject**. The note is optional for
+  approve and required (non-empty) for both request changes and reject; request changes uses it as
+  the next attempt's feedback. Each card posts to
+  `POST /api/autonomy/sessions/{sessionId}/features/{taskId}/decision` with the run id, and the
+  service delegates to the **same** `ReviewDecisionCoordinator` with the human actor. The page
+  re-reads and renders the persisted decision; there is no optimistic state and no second decision
+  path.
+- **Run surface.** The run detail refuses to decide an autonomy-linked feature: it hides the
+  approve/reject/retry-prune controls, links to `/autonomy/sessions/{id}`, and the generic
+  `POST /api/runs/{runId}/review/decision` endpoint returns a typed conflict without touching a row.
+  A normal task keeps the existing `ReviewPanel` and endpoint unchanged.
 - **Reviewer rejects/errors.** The report lists them as automatic retries, not human decisions, and
   explains the next attempt. No approve button is shown; this preserves the existing review
   semantics.
