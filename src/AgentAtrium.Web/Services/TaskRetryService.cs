@@ -1,4 +1,5 @@
 ﻿using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Guidance;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
@@ -37,6 +38,7 @@ public interface ITaskRetryService
     /// </summary>
     Task<TaskRetryResult> RetryBlockedAsync(
         Guid taskId,
+        string? guidance = null,
         string actor = TaskRetryActors.Human,
         CancellationToken cancellationToken = default);
 }
@@ -64,6 +66,12 @@ public static class TaskRetryActors
 /// the human; a budget, deadline or deliberate human stop is never overridden. The supervisor
 /// signal wakes the worker, and its keep-alive restarts a loop that stopped only because the queue
 /// was empty.
+/// <para>
+/// An optional guidance note is persisted with the task and a human actor. A retry with a note
+/// replaces the previous note and marks it pending until the next claim renders it into the run
+/// prompt; a retry without a note keeps the previous note untouched. Both values are recorded in
+/// the <c>task.retried</c> event so the timeline keeps the change.
+/// </para>
 /// </remarks>
 public sealed class TaskRetryService(
     IDbContextFactory<AtriumDbContext> factory,
@@ -79,10 +87,28 @@ public sealed class TaskRetryService(
 
     public async Task<TaskRetryResult> RetryBlockedAsync(
         Guid taskId,
+        string? guidance = null,
         string actor = TaskRetryActors.Human,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+
+        if (HumanGuidance.IsTooLong(guidance))
+        {
+            return TaskRetryResult.Failed(
+                taskId,
+                string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.Messages.TaskRetryGuidanceTooLong,
+                    HumanGuidance.MaxLength));
+        }
+
+        var nextGuidance = HumanGuidance.Normalize(guidance);
+        if (nextGuidance is not null &&
+            !string.Equals(actor, TaskRetryActors.Human, StringComparison.Ordinal))
+        {
+            return TaskRetryResult.Failed(taskId, UiText.Messages.TaskRetryGuidanceRequiresHuman);
+        }
 
         var now = time.GetUtcNow();
         var blocked = WorkItemStatus.Blocked.ToString();
@@ -94,6 +120,12 @@ public sealed class TaskRetryService(
         TaskStopReason? previousStopReason = null;
         string? previousStopDetail = null;
         string? title = null;
+        string? previousGuidance = null;
+        string? nextGuidanceActor = null;
+        DateTimeOffset? nextGuidanceUpdatedAt = null;
+        DateTimeOffset? nextGuidanceAppliedAt = null;
+        bool nextGuidancePending = false;
+        bool guidanceReplaced = false;
 
         await using (var db = await factory.CreateDbContextAsync(cancellationToken))
         {
@@ -108,6 +140,11 @@ public sealed class TaskRetryService(
                     candidate.Title,
                     candidate.StopReason,
                     candidate.StopDetail,
+                    candidate.RetryGuidance,
+                    candidate.RetryGuidanceActor,
+                    candidate.RetryGuidanceUpdatedAt,
+                    candidate.RetryGuidancePending,
+                    candidate.RetryGuidanceAppliedAt,
                     LatestRunId = candidate.Runs
                         .OrderByDescending(run => run.StartedAt)
                         .ThenByDescending(run => run.Id)
@@ -141,6 +178,16 @@ public sealed class TaskRetryService(
             previousStopDetail = task.StopDetail;
             title = task.Title;
 
+            // A new note replaces the previous one. A retry without a note keeps the existing
+            // guidance untouched, including a note that is still waiting to be applied.
+            previousGuidance = task.RetryGuidance;
+            guidanceReplaced = nextGuidance is not null && !string.IsNullOrWhiteSpace(previousGuidance);
+            nextGuidanceActor = nextGuidance is null ? task.RetryGuidanceActor : actor;
+            nextGuidanceUpdatedAt = nextGuidance is null ? task.RetryGuidanceUpdatedAt : now;
+            nextGuidancePending = nextGuidance is null ? task.RetryGuidancePending : true;
+            nextGuidanceAppliedAt = nextGuidance is null ? task.RetryGuidanceAppliedAt : null;
+            var storedGuidance = nextGuidance ?? task.RetryGuidance;
+
             var rows = await db.Database.ExecuteSqlInterpolatedAsync(
                 $"""
                 UPDATE "TaskItems"
@@ -156,7 +203,12 @@ public sealed class TaskRetryService(
                     "LeaseOwner" = NULL,
                     "LeaseUntil" = NULL,
                     "StopReason" = NULL,
-                    "StopDetail" = NULL
+                    "StopDetail" = NULL,
+                    "RetryGuidance" = {storedGuidance},
+                    "RetryGuidanceActor" = {nextGuidanceActor},
+                    "RetryGuidanceUpdatedAt" = {nextGuidanceUpdatedAt},
+                    "RetryGuidancePending" = {nextGuidancePending},
+                    "RetryGuidanceAppliedAt" = {nextGuidanceAppliedAt}
                 WHERE "Id" = {taskId}
                   AND "Status" = {blocked}
                 """,
@@ -192,6 +244,12 @@ public sealed class TaskRetryService(
                         actor,
                         previousStopReason = previousStopReason?.ToString(),
                         previousStopDetail,
+                        previousGuidance,
+                        guidance = nextGuidance ?? previousGuidance,
+                        guidanceActor = nextGuidanceActor,
+                        guidancePending = nextGuidancePending,
+                        guidanceAppliedAt = nextGuidanceAppliedAt,
+                        guidanceReplaced,
                         loopRestarted,
                         retriedAt = now
                     },

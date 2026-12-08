@@ -216,6 +216,7 @@ public sealed class RunExecutor(
         }
 
         await UpdateRunAsync(run.Id, row => row.PromptText = prompt.Text, cancellationToken);
+        await MarkRetryGuidanceAppliedAsync(claim, cancellationToken);
         await EmitSafeAsync(
             run.Id,
             "prompt.rendered",
@@ -1593,6 +1594,8 @@ public sealed class RunExecutor(
                     ? previous?.FailureReason
                     : "ReviewRejected",
                 PreviousFeedback = previousReviewFeedback ?? previous?.Feedback,
+                RetryGuidance = task.RetryGuidancePending ? task.RetryGuidance : null,
+                RetryGuidanceActor = task.RetryGuidancePending ? task.RetryGuidanceActor : null,
                 AutonomyRules = task.AutonomySessionId is null
                     ? null
                     : AutonomyPrompt.Rules,
@@ -2629,6 +2632,33 @@ public sealed class RunExecutor(
         update(run);
         await db.SaveChangesAsync(cancellationToken);
         return run;
+    }
+
+    /// <summary>
+    /// Applies a pending human retry note to this attempt only. The update is guarded by the same
+    /// lease attempt that produced the prompt, so a stale executor cannot clear guidance a newer
+    /// claim is waiting to render. A task without a pending note is left untouched.
+    /// </summary>
+    private async Task MarkRetryGuidanceAppliedAsync(
+        TaskClaim claim,
+        CancellationToken cancellationToken)
+    {
+        if (!claim.Task.RetryGuidancePending || string.IsNullOrWhiteSpace(claim.Task.RetryGuidance))
+        {
+            return;
+        }
+
+        var appliedAt = time.GetUtcNow();
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        await db.TaskItems
+            .Where(row => row.Id == claim.TaskId &&
+                          row.Attempts == claim.Attempt &&
+                          row.RetryGuidancePending)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(row => row.RetryGuidancePending, false)
+                    .SetProperty(row => row.RetryGuidanceAppliedAt, appliedAt),
+                cancellationToken);
     }
 
     private async Task<bool> TryTransitionToRunningAsync(

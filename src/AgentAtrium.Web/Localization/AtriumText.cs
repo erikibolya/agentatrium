@@ -270,6 +270,12 @@ public class TaskText
     public virtual string NeedsAttention => "Needs attention";
     public virtual string NeedsAttentionHint => "A blocked task needs a human. Retry it to put it back in the ready list.";
     public virtual string Retry => "Retry";
+    public virtual string RetryWithGuidance => "Retry with guidance";
+    public virtual string RetryGuidanceLabel => "Optional note for the next run";
+    public virtual string RetryGuidancePlaceholder => "What should the agent do differently? Advice only; acceptance, review, verify and budgets still apply.";
+    public virtual string RetryGuidancePending => "Guidance pending · applies on the next claim";
+    public virtual string RetryGuidanceApplied => "Guidance applied to the last run";
+    public virtual string RetryGuidanceBy => "by {0}";
     public virtual string GoalBadge => "Goal {0}/{1}";
     public virtual string GoalDone => "Goal · {0}/{1} done";
     public virtual string RunBadge => "run {0}";
@@ -1364,6 +1370,8 @@ public class MessagesText
     public virtual string TaskRetryGone => "The task no longer exists.";
     public virtual string TaskRetryOnlyBlocked => "Only a blocked task can be retried; this task is {0}.";
     public virtual string TaskRetryChanged => "The task changed while the retry was being applied; reload and try again.";
+    public virtual string TaskRetryGuidanceTooLong => "The retry note must be at most {0} characters.";
+    public virtual string TaskRetryGuidanceRequiresHuman => "Only a human can attach a note to a retry.";
     public virtual string ProjectGoneWithId => "No project exists with id {0}.";
     public virtual string AutonomyAlreadyActive => "A session is already active for this project. Stop it from the banner before starting another one.";
 }

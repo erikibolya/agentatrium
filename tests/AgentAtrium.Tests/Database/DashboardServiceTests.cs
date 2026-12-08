@@ -237,6 +237,10 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
             task.Status = WorkItemStatus.Blocked;
             task.StopReason = TaskStopReason.MaxAttempts;
             task.StopDetail = "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.";
+            task.RetryGuidance = "Reuse the existing empty-state helper.";
+            task.RetryGuidanceActor = "human";
+            task.RetryGuidancePending = true;
+            task.RetryGuidanceUpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-3);
             await db.SaveChangesAsync();
         }
 
@@ -249,6 +253,11 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(
             "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.",
             card.StopDetail);
+        Assert.Equal("Reuse the existing empty-state helper.", card.RetryGuidance);
+        Assert.Equal("human", card.RetryGuidanceActor);
+        Assert.True(card.RetryGuidancePending);
+        Assert.NotNull(card.RetryGuidanceUpdatedAt);
+        Assert.Null(card.RetryGuidanceAppliedAt);
     }
 
     [Fact]

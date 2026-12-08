@@ -1755,6 +1755,75 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Equal(RunStatus.Succeeded, stored.Run.Status);
     }
 
+    [Fact]
+    public async Task Execute_RetryWithGuidance_RendersItOnceAndStillPassesThroughReview()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(
+            repo,
+            attempt: 2,
+            task: task =>
+            {
+                task.RetryGuidance = "The last attempt missed the empty-state test. Add it before touching the selector.";
+                task.RetryGuidanceActor = "human";
+                task.RetryGuidanceUpdatedAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+                task.RetryGuidancePending = true;
+            });
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.Contains("## Human guidance for this retry", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.Contains("The last attempt missed the empty-state test.", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.Contains("acceptance criteria still win", stored.Run.PromptText, StringComparison.Ordinal);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        // The note was applied to this attempt exactly once and the human guidance did not skip
+        // the review gate: a successful run still ends in Review, not Done.
+        Assert.False(task.RetryGuidancePending);
+        Assert.NotNull(task.RetryGuidanceAppliedAt);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+    }
+
+    [Fact]
+    public async Task Execute_RetryAfterGuidanceWasApplied_DoesNotRepeatTheNote()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(
+            repo,
+            attempt: 2,
+            task: task =>
+            {
+                task.RetryGuidance = "This note was already consumed.";
+                task.RetryGuidanceActor = "human";
+                task.RetryGuidancePending = false;
+                task.RetryGuidanceAppliedAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+            });
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        Assert.DoesNotContain("## Human guidance for this retry", stored.Run.PromptText, StringComparison.Ordinal);
+        Assert.DoesNotContain("This note was already consumed.", stored.Run.PromptText, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("task")]
     [InlineData("project")]

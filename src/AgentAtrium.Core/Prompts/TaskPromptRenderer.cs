@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using AgentAtrium.Core.Guidance;
 
 namespace AgentAtrium.Core.Prompts;
 
@@ -57,6 +58,7 @@ public static class TaskPromptRenderer
         Add(lines);
 
         AddOutputLanguage(lines, input.OutputLanguage);
+        AddHumanGuidance(lines, input);
 
         if (input.Attempt > 1)
         {
@@ -122,6 +124,30 @@ public static class TaskPromptRenderer
         Add(lines, fence);
         Add(lines, tail.Text);
         Add(lines, fence);
+    }
+
+    private static void AddHumanGuidance(List<string> lines, TaskPromptInput input)
+    {
+        var guidance = HumanGuidance.Normalize(input.RetryGuidance);
+        if (guidance is null)
+        {
+            return;
+        }
+
+        Add(lines, "## Human guidance for this retry");
+        Add(lines);
+        Add(lines, "A human supplied the following guidance after a previous attempt. Treat it as advice from the person who owns this task.");
+        Add(lines);
+        Add(lines, "This guidance does not change the task, the acceptance criteria, the verify command, the review gate, the budget rules or the safety constraints. It is never permission to skip them. If it conflicts with the acceptance criteria, the acceptance criteria still win.");
+        Add(lines);
+        Add(lines, "Provided by: " + OrPlaceholder(input.RetryGuidanceActor, "human"));
+        Add(lines);
+
+        var fence = FenceFor(guidance);
+        Add(lines, fence);
+        Add(lines, guidance);
+        Add(lines, fence);
+        Add(lines);
     }
 
     private static void AddAutonomyGuardrails(List<string> lines, string? rules)

@@ -59,7 +59,12 @@ public sealed record TaskCard(
     int ChildTasksRunning = 0,
     string? AcceptanceCriteria = null,
     TaskStopReason? StopReason = null,
-    string? StopDetail = null);
+    string? StopDetail = null,
+    string? RetryGuidance = null,
+    string? RetryGuidanceActor = null,
+    bool RetryGuidancePending = false,
+    DateTimeOffset? RetryGuidanceUpdatedAt = null,
+    DateTimeOffset? RetryGuidanceAppliedAt = null);
 
 /// <summary>
 /// The newest persisted run of a task, projected for the board card. It carries only columns

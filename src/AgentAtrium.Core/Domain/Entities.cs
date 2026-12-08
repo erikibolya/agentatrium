@@ -205,6 +205,29 @@ public sealed class TaskItem
     public string? StopDetail { get; set; }
 
     /// <summary>
+    /// Optional human guidance attached to the retry that made this task claimable again. It is
+    /// injected into the next run prompt as advice only; it never replaces the task or its
+    /// acceptance criteria and cannot bypass verify, review, budget or safety rules.
+    /// </summary>
+    public string? RetryGuidance { get; set; }
+
+    /// <summary>The actor that supplied <see cref="RetryGuidance"/>; the retry surface writes a human.</summary>
+    public string? RetryGuidanceActor { get; set; }
+
+    /// <summary>When the current guidance note was recorded.</summary>
+    public DateTimeOffset? RetryGuidanceUpdatedAt { get; set; }
+
+    /// <summary>
+    /// True between a retry that carried a note and the next claim that renders it into the run
+    /// prompt. The board shows this as the note's pending state; the executor clears it after the
+    /// prompt is persisted, so the note is applied exactly once.
+    /// </summary>
+    public bool RetryGuidancePending { get; set; }
+
+    /// <summary>When the pending guidance was rendered into a run prompt; null while pending.</summary>
+    public DateTimeOffset? RetryGuidanceAppliedAt { get; set; }
+
+    /// <summary>
     /// Optional hard budget in USD for this task. Null disables the per-task cap; zero allows no
     /// spend and blocks the task immediately. A negative value is rejected at creation and treated
     /// as an invalid, exhausted budget if it reaches evaluation. Spend is the persisted cost of the

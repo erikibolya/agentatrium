@@ -2143,8 +2143,62 @@ public sealed class HomeLiveRenderingTests
         await host.InvokeAsync(() => host.Page.RetryBlockedTaskAsync(snapshot.Tasks.Single()));
 
         Assert.Equal([BlockedTaskId], retry.Calls);
+        Assert.Single(retry.GuidanceCalls);
+        Assert.Null(retry.GuidanceCalls[0]);
         Assert.Contains("Retrying \"Blocked verify\"", WebUtility.HtmlDecode(host.Html));
         Assert.DoesNotContain("data-testid=\"board-error\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_BlockedTask_ShowsThePendingGuidanceAndSendsTypedGuidanceOnRetry()
+    {
+        var snapshot = BuildBlockedSnapshot(
+            guidance: "Add the missing empty-state test before touching the selector.",
+            pending: true);
+        var retry = new RecordingTaskRetryService();
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot, snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            retry: retry);
+
+        var html = host.Html;
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"needs-attention-guidance\"", html);
+        Assert.Contains("data-guidance-pending=\"true\"", html);
+        Assert.Contains("Guidance pending", rendered);
+        Assert.Contains("Add the missing empty-state test before touching the selector.", rendered);
+        Assert.Contains("data-testid=\"needs-attention-guidance-input\"", html);
+        Assert.Contains("data-testid=\"needs-attention-retry-with-guidance\"", html);
+
+        await host.InputAsync(
+            "needs-attention-guidance-input",
+            "Try the focused empty-state test first.");
+        await host.ClickAsync("needs-attention-retry-with-guidance");
+
+        Assert.Equal([BlockedTaskId], retry.Calls);
+        Assert.Equal(["Try the focused empty-state test first."], retry.GuidanceCalls);
+        Assert.Contains("Retrying \"Blocked verify\"", WebUtility.HtmlDecode(host.Html));
+        Assert.DoesNotContain("data-testid=\"board-error\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_BlockedTask_ShowsAnAppliedGuidanceNoteAsApplied()
+    {
+        var snapshot = BuildBlockedSnapshot(
+            guidance: "The previous run already received this note.",
+            pending: false);
+
+        var html = await RenderHtmlAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"needs-attention-guidance\"", html);
+        Assert.Contains("data-guidance-pending=\"false\"", html);
+        Assert.Contains("Guidance applied to the last run", rendered);
+        Assert.Contains("The previous run already received this note.", rendered);
     }
 
     [Fact]
@@ -2205,7 +2259,9 @@ public sealed class HomeLiveRenderingTests
         Assert.DoesNotContain("Needs attention", WebUtility.HtmlDecode(html));
     }
 
-    private static DashboardSnapshot BuildBlockedSnapshot()
+    private static DashboardSnapshot BuildBlockedSnapshot(
+        string? guidance = null,
+        bool pending = false)
     {
         var blocked = new TaskCard(
             BlockedTaskId,
@@ -2221,7 +2277,12 @@ public sealed class HomeLiveRenderingTests
             Now.AddHours(-2),
             LatestRun: null,
             StopReason: TaskStopReason.VerifyFailed,
-            StopDetail: "Attempt 2 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.");
+            StopDetail: "Attempt 2 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.",
+            RetryGuidance: guidance,
+            RetryGuidanceActor: guidance is null ? null : TaskRetryActors.Human,
+            RetryGuidancePending: pending,
+            RetryGuidanceUpdatedAt: guidance is null ? null : Now.AddMinutes(-5),
+            RetryGuidanceAppliedAt: guidance is null || pending ? null : Now.AddMinutes(-4));
 
         return BuildSnapshot(
             "Live project",
@@ -2658,14 +2719,18 @@ public sealed class HomeLiveRenderingTests
     {
         public List<Guid> Calls { get; } = [];
 
+        public List<string?> GuidanceCalls { get; } = [];
+
         public TaskRetryResult Next { get; set; } = TaskRetryResult.Retried(Guid.Empty);
 
         public Task<TaskRetryResult> RetryBlockedAsync(
             Guid taskId,
+            string? guidance = null,
             string actor = TaskRetryActors.Human,
             CancellationToken cancellationToken = default)
         {
             Calls.Add(taskId);
+            GuidanceCalls.Add(guidance);
             return Task.FromResult(Next.Succeeded ? Next with { TaskId = taskId } : Next);
         }
     }
@@ -2674,6 +2739,7 @@ public sealed class HomeLiveRenderingTests
     {
         public Task<TaskRetryResult> RetryBlockedAsync(
             Guid taskId,
+            string? guidance = null,
             string actor = TaskRetryActors.Human,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(TaskRetryResult.Retried(taskId));
@@ -2858,6 +2924,35 @@ public sealed class HomeLiveRenderingTests
                 testId,
                 "onchange",
                 new ChangeEventArgs { Value = value });
+
+        /// <summary>Dispatches the real <c>oninput</c> handler the browser would fire while typing.</summary>
+        public Task InputAsync(string testId, string value) =>
+            _renderer.DispatchEventAsync(
+                _home.ComponentId,
+                "data-testid",
+                testId,
+                "oninput",
+                new ChangeEventArgs { Value = value });
+
+        /// <summary>Dispatches a real click and waits for the render the handler schedules.</summary>
+        public async Task ClickAsync(string testId)
+        {
+            Task nextRender = Task.CompletedTask;
+
+            await _renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                nextRender = _renderer.NextRenderAsync();
+                await _renderer.DispatchEventAsync(
+                    _home.ComponentId,
+                    "data-testid",
+                    testId,
+                    "onclick",
+                    new MouseEventArgs());
+                await Page.SetParametersAsync(_parameters);
+            });
+
+            await nextRender.WaitAsync(TimeSpan.FromSeconds(10));
+        }
 
         public async Task InvokeAsync(Func<Task> action)
         {

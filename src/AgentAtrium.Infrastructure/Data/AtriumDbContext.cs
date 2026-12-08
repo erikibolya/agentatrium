@@ -114,6 +114,8 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.LeaseOwner).HasMaxLength(200);
             entity.Property(x => x.ClaimedAgentId);
             entity.Property(x => x.StopReason).HasConversion<string>().HasMaxLength(64);
+            entity.Property(x => x.RetryGuidance).HasMaxLength(2000);
+            entity.Property(x => x.RetryGuidanceActor).HasMaxLength(200);
             entity.Property(x => x.BudgetUsd).HasPrecision(18, 2);
             entity.Property(x => x.WorkScope).HasMaxLength(120);
             entity.HasIndex(x => x.ClaimedAgentId);

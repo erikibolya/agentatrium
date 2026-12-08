@@ -916,6 +916,23 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<Guid>("ProjectId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("RetryGuidance")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("RetryGuidanceActor")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset?>("RetryGuidanceAppliedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("RetryGuidancePending")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("RetryGuidanceUpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid?>("RoleId")
                         .HasColumnType("uuid");
 
