@@ -404,6 +404,8 @@ public sealed class CzechLoopText : LoopText
     public override string ProjectLabel => "Projekt";
     public override string UpdatedBy => "aktualizováno {0}, autor {1}";
     public override string WaitingForWork => "Čekám na práci · smyčka se automaticky znovu spustí, jakmile bude úkol připraven.";
+    public override string ChangedWhileApplying => "Smyčka se změnila během akce {0}; nyní je {1}. Načtěte znovu a zkuste to.";
+    public override string CannotApplyWhile => "Akci {0} nelze provést, dokud je smyčka {1}.";
 
     public override string ActionName(string action) => action switch
     {
@@ -448,6 +450,15 @@ public sealed class CzechProjectPanelText : ProjectPanelText
     public override string ActiveSessions => "{0} aktivních relací";
     public override string DirectoryUnknown => "adresář neznámý";
     public override string NoTool => "Neběží žádný nástroj";
+    public override string WorkerNotConfigured => "OpenCode workera '{0}' není nastaven pro živé čtení.";
+    public override string WorkerConnectedSessions => "OpenCode workera '{0}' je připojen s {1} aktivními relacemi.";
+    public override string WorkersConnected => "OpenCode workerů {0} je připojeno.";
+    public override string WorkerProbeNoAnswer => "Worker '{0}' neodpověděl na živou kontrolu.";
+    public override string OpenCodeNotQueried => "OpenCode zatím nebyl dotázán.";
+    public override string WorkerUnreachable => "OpenCode workera '{0}' není dostupný: {1}";
+    public override string WorkerProbeLate => "OpenCode workera '{0}' neodpověděl na živou kontrolu do {1} s.";
+    public override string WorkerEmptyState => "Worker vrátil prázdný živý stav.";
+    public override string WorkerProbeFailed => "Worker '{0}' nevrátil živý stav OpenCode: {1}";
     public override string RunningTool => "{0} · {1}";
     public override string Running => "běží";
     public override string LastEvent => "poslední událost {0}";
@@ -591,6 +602,7 @@ public sealed class CzechOfficeText : OfficeText
     public override string OpenCodeUnavailable => "OpenCode není dostupný";
     public override string OpenCodeError => "Chyba OpenCode";
     public override string GeneratedImageUnavailableDetail => "Část obrázku OpenCode neměla použitelnou adresu ani cestu.";
+    public override string FloorLabel => "Patro 01 · Provoz";
     public override string RoomsDecoration => "Místnosti jsou dekorace. Koordinace probíhá v úkolech a revizi.";
     public override string DeskTag => "Stůl {0}";
     public override string SelectDesk => "Vybrat {0}";
@@ -656,6 +668,29 @@ public sealed class CzechDeskText : DeskText
     public override string ReadPolicy => "Pravidlo čtení";
     public override string ReadPolicyText => "Čte se nejnovější aktivní uložený běh agenta, a to pouze jeho uložená relace OpenCode. Obnovování je omezeno na {0} a zastaví se, když opustíte stůl nebo OpenCode přejde offline.";
     public override string SingleRead => "jedno čtení";
+    public override string TranscriptNoRun => "Pro tohoto agenta neexistuje žádný aktivní uložený běh. Monitor zůstane prázdný, dokud skutečný běh nezačne.";
+    public override string TranscriptNoSession => "Aktivní běh zatím neuložil id relace OpenCode. Přepis nelze načíst.";
+    public override string TranscriptTruncated => "Zobrazuji nejnovějších {0} zpráv relace.";
+    public override string TranscriptUnknownSession => "OpenCode už relaci '{0}' nezná. Uložený běh zůstává důkazem.";
+    public override string TranscriptUnavailable => "OpenCode není dostupný: {0}";
+    public override string TranscriptUnreadable => "OpenCode vrátil nečitelný přepis: {0}";
+    public override string TranscriptImageUnavailable => "Vygenerovaný obrázek není dostupný: část OpenCode nemá URL ani cestu.";
+    public override string DeskOf => "stůl · {0}";
+    public override string ActiveRun => "Aktivní běh";
+    public override string UnnamedTask => "Úkol bez názvu";
+    public override string Session => "Relace";
+    public override string NoReadableParts => "V této zprávě nejsou žádné čitelné části.";
+    public override string ThinkingBubble => "Přemýšlí";
+    public override string TranscriptUser => "Vy";
+    public override string TranscriptAgent => "Agent";
+    public override string TranscriptSystem => "Relace";
+    public override string TranscriptTool => "Nástroj";
+    public override string TranscriptMessage => "Zpráva";
+    public override string PartThinking => "Přemýšlí";
+    public override string PartToolCall => "Volání nástroje";
+    public override string PartGeneratedImage => "Vygenerovaný obrázek";
+    public override string ToolStatusUnknown => "stav neznámý";
+    public override string TranscriptImageNoSource => "Tato obrazová část neměla použitelnou URL ani cestu.";
 }
 
 public sealed class CzechRunsText : RunsText
@@ -775,6 +810,10 @@ public sealed class CzechReviewText : ReviewText
     public override string DecisionHint => "Zde se nabízí pouze běh schválený recenzentem. Schválení sloučí větev běhu do {0} a po úspěšném sloučení odstraní worktree. AgentAtrium nikdy automaticky nesloučí main ani master. Zamítnutí ponechá worktree a vrátí úkol do fronty s touto zpětnou vazbou.";
     public override string DefaultBranch => "výchozí větve projektu";
     public override string PendingHint => "Verdikt recenzenta zatím není zaznamenán. Ovládací prvky schválit/zamítnout se odemknou, až schvalovací brána zapíše trvalý verdikt (včetně typované chyby recenzenta).";
+    public override string DecisionPersisted => "Rozhodnutí bylo uloženo.";
+    public override string DecisionNotApplied => "Rozhodnutí nebylo použito.";
+    public override string DecisionAppliedNoRead => "Rozhodnutí bylo použito, ale běh se nepodařilo znovu načíst.";
+    public override string CouldNotRead => "Běh a jeho revizi se nepodařilo načíst.";
 }
 
 public sealed class CzechSettingsText : SettingsText
@@ -859,6 +898,10 @@ public sealed class CzechSettingsText : SettingsText
     public override string RestoreAria => "Obnovit projekt {0}";
     public override string ArchiveAria => "Archivovat projekt {0}";
     public override string DeleteAria => "Trvale smazat projekt {0}";
+    public override string AgentColourInvalid => "Barva agenta je povinná a může mít nejvýše {0} znaků.";
+    public override string AgentDeskNegative => "Index stolu nesmí být záporný.";
+    public override string AgentDeskTaken => "Stůl {0} už obsadil jiný agent.";
+    public override string ChangeSavedNoRead => "Změna byla uložena, ale projekt se nepodařilo znovu načíst.";
 }
 
 public sealed class CzechProjectsText : ProjectsText
@@ -904,6 +947,10 @@ public sealed class CzechProjectsText : ProjectsText
     public override string ActionsFor => "Akce projektu {0}";
     public override string ViewRunHistory => "Zobrazit historii běhů";
     public override string NewProjectHint => "Nový projekt dostane výchozí soupisku z globální knihovny rolí (Aria, Milo, Nova, Iris, Lina). Smyčka startuje zastavená; spusťte ji na nástěnce, až bude první úkol připraven.";
+    public override string RoleLibraryEmpty => "Knihovna rolí je prázdná; nejprve naplňte databázi.";
+    public override string ReviewerRoleMissingNoName => "Knihovna rolí nemá roli Recenzent.";
+    public override string DefaultBranchNotSingle => "Výchozí větev je povinná a musí to být jediný název větve.";
+    public override string WorkerRevoked => "Vybraný worker neexistuje nebo je odvolaný.";
 }
 
 public sealed class CzechLifecycleText : LifecycleText
@@ -966,6 +1013,13 @@ public sealed class CzechLifecycleText : LifecycleText
     public override string ReplacementSelected => "Nástěnka po smazání otevře {0}.";
     public override string TypeConfirm => "Napište \"{0}\" pro potvrzení";
     public override string RestoreNote => "Smyčka zůstane zastavená, takže žádná práce nezačne, dokud nestisknete Start. Úkoly, běhy, agenti, důkazy, vstupní soubory, worktree a větve se nemění.";
+    public override string ArchivedNotice => "Projekt \"{0}\" byl archivován. Obnovte ho v Projekty › Archivované.";
+    public override string DeletedNotice => "Projekt \"{0}\" byl smazán. Repozitář v {1} byl zachován.";
+    public override string RestoredNotice => "Projekt \"{0}\" byl obnoven. Až budete chtít, aby smyčka běžela, stiskněte Start.";
+    public override string RequestFailed => "Požadavek selhal dřív, než se dostal do databáze. Nic se nezměnilo.";
+    public override string ActiveRunBlockerPlain => "Projekt má aktivní běh. Zastavte běh a počkejte, až skončí, než projekt smažete.";
+    public override string LeaseBlockerPlain => "Supervizor drží živý pronájem úkolu v projektu \"{0}\". Zastavte smyčku nebo počkejte, až pronájem vyprší, a zkuste to znovu.";
+    public override string SessionBlockerPlain => "OpenCode hlásí aktivní relaci pro \"{0}\". Přerušte ji a počkejte, až bude nečinná, než projekt smažete.";
     public override string ArchiveProject => "Archivovat projekt";
     public override string DeleteProject => "Trvale smazat projekt";
     public override string RestoreProject => "Obnovit projekt";
@@ -995,6 +1049,9 @@ public sealed class CzechWorkersText : WorkersText
     public override string UnknownMachine => "neznámý stroj";
     public override string UnknownOs => "neznámý OS";
     public override string Never => "nikdy";
+    public override string NameInvalid => "Název workera je povinný a může mít nejvýše {0} znaků.";
+    public override string NameTaken => "Worker jménem '{0}' už existuje.";
+    public override string Gone => "Worker už neexistuje.";
 }
 
 public sealed class CzechErrorsText : ErrorsText
@@ -1240,4 +1297,9 @@ public sealed class CzechMessagesText : MessagesText
     public override string BudgetCapRange => "Strop rozpočtu musí být mezi ${0:0.00} a ${1:0.00}.";
     public override string EnterMaxProposals => "Zadejte maximální počet návrhů.";
     public override string MaxProposalsRange => "Maximální počet návrhů musí být mezi {0} a {1}.";
+    public override string TaskRetryGone => "Úkol už neexistuje.";
+    public override string TaskRetryOnlyBlocked => "Znovu zkusit lze jen blokovaný úkol; tento úkol je {0}.";
+    public override string TaskRetryChanged => "Úkol se změnil během opakování; načtěte znovu a zkuste to.";
+    public override string ProjectGoneWithId => "Neexistuje žádný projekt s id {0}.";
+    public override string AutonomyAlreadyActive => "Pro tento projekt už běží relace. Než spustíte další, zastavte ji v banneru.";
 }

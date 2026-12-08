@@ -130,7 +130,7 @@
                                         @if (IsLastActive(project))
                                         {
                                             <p id="@LastActiveReasonId(project)" data-testid="project-archive-last-active" class="px-3 pb-2 text-[10px] leading-4 text-[#fca5a5]">
-                                                This is the only active project. At least one project must stay active, so archive is unavailable. Delete it with a replacement instead.
+                                                @UiText.Lifecycle.LastActive
                                             </p>
                                         }
                                         <button type="button"

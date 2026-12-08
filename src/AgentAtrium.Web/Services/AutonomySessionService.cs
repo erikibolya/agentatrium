@@ -121,8 +121,8 @@ public sealed class AutonomySessionService(
         catch (ArgumentException exception)
         {
             return AutonomyActionResult.Failure(
-                exception.Message,
-                [new AutonomyFieldError("timezone", exception.Message)],
+                string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.UnknownTimeZone, timeZoneId),
+                [new AutonomyFieldError("timezone", string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.UnknownTimeZone, timeZoneId))],
                 input.ProjectId is { } failedProjectId
                     ? await GetBoardAsync(failedProjectId, cancellationToken)
                     : null);

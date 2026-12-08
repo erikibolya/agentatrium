@@ -7,8 +7,10 @@
    and navigate normally, so the rendered navigation DOM and geometry never change with the view.
    The selected project travels in every Board/Office/Runs href so switching category keeps the
    project control on the same selection instead of falling back to the default project.
-   The language links are ordinary anchors: ?lang=cs is persisted by the server to the cookie and
-   the singleton row, then redirected to the current page, so the whole UI and html lang switch. *@
+   The language links keep a real href for no-JS and middle-click, but the click is handled in the
+   circuit and forces a full page load. Interactive routing would otherwise navigate inside the
+   circuit, so the server middleware that persists ?lang=cs to the cookie and the singleton row
+   would never run; a forced load runs it and starts the next circuit in the chosen language. *@
 <nav data-testid="app-nav"
      aria-label="@UiText.Nav.Primary"
      class="flex w-full items-center gap-1 rounded-xl border border-[#334155] bg-[#0f172a] p-1 md:w-auto">
@@ -57,12 +59,16 @@
            lang="en"
            aria-label="@UiText.Nav.EnglishName"
            aria-current="@(AtriumCulture.CurrentCode == AtriumLanguages.English ? "true" : null)"
+           @onclick="() => SelectLanguage(AtriumLanguages.English)"
+           @onclick:preventDefault="true"
            class="@LanguageClass(AtriumLanguages.English)">@UiText.Nav.English</a>
         <a href="@LanguageHref(AtriumLanguages.Czech)"
            data-testid="language-cs"
            lang="cs"
            aria-label="@UiText.Nav.CzechName"
            aria-current="@(AtriumCulture.CurrentCode == AtriumLanguages.Czech ? "true" : null)"
+           @onclick="() => SelectLanguage(AtriumLanguages.Czech)"
+           @onclick:preventDefault="true"
            class="@LanguageClass(AtriumLanguages.Czech)">@UiText.Nav.Czech</a>
     </span>
 </nav>
@@ -103,6 +109,14 @@
     private static string LanguageClass(string code) => AtriumCulture.CurrentCode == code
         ? "inline-flex items-center justify-center rounded-md bg-[#38bdf8]/15 px-2 py-1.5 text-[11px] font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition"
         : "inline-flex items-center justify-center rounded-md px-2 py-1.5 text-[11px] font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white";
+
+    /// <summary>
+    /// Forces a full page load to the chosen language. The server persists the choice to the
+    /// cookie and the singleton row and redirects to the same page, so the next request and
+    /// circuit start in the chosen language. The href stays for no-JS and open-in-new-tab.
+    /// </summary>
+    private void SelectLanguage(string code) =>
+        Navigation.NavigateTo(LanguageHref(code), forceLoad: true);
 
     /// <summary>
     /// Keeps the current page and its query string, replaces any previous choice and adds the new

@@ -403,7 +403,7 @@ public sealed class ProjectSettingsService(
             .SingleOrDefaultAsync(row => row.Id == input.RoleId, cancellationToken);
         if (role is null)
         {
-            return "Choose an existing role for the agent.";
+            return UiText.Messages.ChooseExistingRole;
         }
 
         if (string.IsNullOrWhiteSpace(role.AgentName))
@@ -414,7 +414,7 @@ public sealed class ProjectSettingsService(
         var name = Clean(input.DisplayName);
         if (name.Length == 0 || name.Length > MaxAgentNameLength)
         {
-            return $"Agent display name is required and must be at most {MaxAgentNameLength} characters.";
+            return string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.AgentNameInvalid, MaxAgentNameLength);
         }
 
         var initials = Clean(input.Initials);
@@ -426,7 +426,7 @@ public sealed class ProjectSettingsService(
         var color = Clean(input.Color);
         if (color.Length == 0 || color.Length > MaxColorLength)
         {
-            return $"Agent colour is required and must be at most {MaxColorLength} characters.";
+            return string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.AgentColourInvalid, MaxColorLength);
         }
 
         var avatar = Clean(input.Avatar);
@@ -446,7 +446,7 @@ public sealed class ProjectSettingsService(
 
         if (input.DeskIndex < 0)
         {
-            return "Desk index must not be negative.";
+            return UiText.Settings.AgentDeskNegative;
         }
 
         if (await db.Agents.AnyAsync(
@@ -455,7 +455,7 @@ public sealed class ProjectSettingsService(
                        (!excludeAgentId.HasValue || row.Id != excludeAgentId.Value),
                 cancellationToken))
         {
-            return $"Desk {input.DeskIndex} is already occupied by another agent.";
+            return string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.AgentDeskTaken, input.DeskIndex);
         }
 
         if (input.WorkerId is { } workerId)
@@ -465,7 +465,7 @@ public sealed class ProjectSettingsService(
                 .SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
             if (worker is null || worker.RevokedAt is not null)
             {
-                return "The selected agent worker does not exist or is revoked.";
+                return UiText.Projects.WorkerRevoked;
             }
         }
 
@@ -519,7 +519,7 @@ public sealed class ProjectSettingsService(
         var view = await GetAsync(projectId, cancellationToken);
         if (view is null)
         {
-            return Failure("The change was saved but the project could not be re-read.");
+            return Failure(UiText.Settings.ChangeSavedNoRead);
         }
 
         signal.Signal();

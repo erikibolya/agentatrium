@@ -519,6 +519,37 @@ public sealed class ProjectLifecycleDialogTests
         }
     }
 
+    [Fact]
+    public async Task DeleteDialog_CzechCulture_RendersCzechCopyAndLocalizedMismatch()
+    {
+        var service = new RecordingLifecycleService
+        {
+            DeleteResult = ProjectDeleteResult.Success(Counts(1, 1, 1, 1, 1, 1, 1, 1, 1), ReplacementId)
+        };
+        var completed = new List<ProjectLifecycleDialogOutcome>();
+        var (provider, renderer) = CreateRenderer(service);
+
+        await using (provider)
+        await using (renderer)
+        using (new CultureScope("cs"))
+        {
+            var component = await RenderDeleteAsync(renderer, completed);
+            var html = renderer.GetHtml(component.ComponentId);
+
+            Assert.Contains("Trvale smazat \"Alpha\"?", html);
+            Assert.Contains("Co zůstane", html);
+            Assert.Contains("Název projektu rozlišuje velká a malá písmena.", html);
+            Assert.Contains("Před smazáním vyberte náhradní projekt.", html);
+            Assert.DoesNotContain("What will be kept", html);
+            Assert.DoesNotContain("The project name is case-sensitive.", html);
+
+            await component.Component.SetNameAsync("alpha");
+            html = renderer.GetHtml(component.ComponentId);
+            Assert.Contains("Název projektu nesouhlasí.", html);
+            Assert.DoesNotContain("The project name does not match.", html);
+        }
+    }
+
     private static async Task<RenderedComponent<ProjectLifecycleDialog>> RenderDeleteAsync(
         ComponentTestRenderer renderer,
         List<ProjectLifecycleDialogOutcome> completed,
@@ -644,4 +675,26 @@ public sealed class ProjectLifecycleDialogTests
     private sealed record RestoreCall(Guid ProjectId, string Actor);
 
     private sealed record DeleteCall(Guid ProjectId, string Actor, string Confirmation, Guid? ReplacementProjectId);
+
+    /// <summary>Applies one UI culture for the duration of a render and restores the previous one.</summary>
+    private sealed class CultureScope : IDisposable
+    {
+        private readonly System.Globalization.CultureInfo _previousCulture;
+        private readonly System.Globalization.CultureInfo _previousUiCulture;
+
+        public CultureScope(string culture)
+        {
+            var resolved = System.Globalization.CultureInfo.GetCultureInfo(culture);
+            _previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+            _previousUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+            System.Globalization.CultureInfo.CurrentCulture = resolved;
+            System.Globalization.CultureInfo.CurrentUICulture = resolved;
+        }
+
+        public void Dispose()
+        {
+            System.Globalization.CultureInfo.CurrentCulture = _previousCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = _previousUiCulture;
+        }
+    }
 }

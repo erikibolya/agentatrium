@@ -264,7 +264,7 @@ else
                             <div class="min-w-0">
                                 <p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Board.SelectedTask</p>
                                 <h2 class="mt-1.5 truncate text-[15px] font-semibold text-white" title="@selectedTask.Title">@selectedTask.Title</h2>
-                                <p class="mt-1 truncate text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@selectedTask.Role · @DisplayStatus(selectedTask)</p>
+                                <p class="mt-1 truncate text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Roles.Display(selectedTask.Role) · @DisplayStatus(selectedTask)</p>
                                 <div data-testid="sidebar-priority" class="mt-2 flex items-center gap-2">
                                     <span class="font-mono text-[10px] uppercase tracking-[0.14em] text-[#64748b]">@UiText.Common.Priority</span>
                                     <TaskPriorityControl Task="selectedTask"
@@ -306,7 +306,7 @@ else
                                                 @onclick="() => SelectTaskAsync(child)">
                                             <span class="min-w-0">
                                                 <span class="block truncate text-[12px] text-[#e2e8f0]">@child.Title</span>
-                                                <span class="block text-[10px] uppercase tracking-[0.12em] text-[#64748b]">@child.Role · @child.Status</span>
+                                                <span class="block text-[10px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Roles.Display(child.Role) · @UiText.Status.TaskLabel(child.Status)</span>
                                             </span>
                                             <span class="shrink-0 font-mono text-[10px] text-[#94a3b8]">P@(child.Priority)</span>
                                         </button>
@@ -424,7 +424,7 @@ else
                                 <AgentAvatar Initials="@selectedAgent.Initials" Color="@selectedAgent.Color" Size="44" />
                                 <div class="min-w-0">
                                     <p class="truncate text-[15px] font-semibold text-white">@selectedAgent.Name</p>
-                                    <p class="truncate text-[11px] uppercase tracking-[0.18em] text-[#94a3b8]">@selectedAgent.Role</p>
+                                    <p class="truncate text-[11px] uppercase tracking-[0.18em] text-[#94a3b8]">@UiText.Roles.Display(selectedAgent.Role)</p>
                                 </div>
                             </div>
                             <StatusPill State="selectedAgent.State" />

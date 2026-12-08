@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Localization;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Supervisor;
@@ -839,4 +840,14 @@ internal sealed class NoOpReviewGate : IReviewGate
         Calls++;
         return Task.FromResult(ReviewGateResult.Skipped);
     }
+}
+
+/// <summary>
+/// A persisted language source with one fixed code. Supervisor tests use it to prove a prompt
+/// reads the durable setting instead of the ambient culture of the test process.
+/// </summary>
+internal sealed class FixedLanguageSettingSource(string language) : ILanguageSettingSource
+{
+    public Task<string> GetLanguageAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(language);
 }

@@ -442,6 +442,8 @@ public class LoopText
     public virtual string ProjectLabel => "Project";
     public virtual string UpdatedBy => "updated {0} by {1}";
     public virtual string WaitingForWork => "Waiting for work · the loop restarts automatically when a task is ready.";
+    public virtual string ChangedWhileApplying => "The loop changed while {0} was being applied; it is now {1}. Reload and try again.";
+    public virtual string CannotApplyWhile => "Cannot {0} the loop while it is {1}.";
 
     /// <summary>The user-facing name of a loop action; the action code itself stays unchanged.</summary>
     public virtual string ActionName(string action) => action switch
@@ -487,6 +489,15 @@ public class ProjectPanelText
     public virtual string ActiveSessions => "{0} active session(s)";
     public virtual string DirectoryUnknown => "directory unknown";
     public virtual string NoTool => "No tool running";
+    public virtual string WorkerNotConfigured => "Worker '{0}' OpenCode is not configured for live reads.";
+    public virtual string WorkerConnectedSessions => "Worker '{0}' OpenCode is connected with {1} active session(s).";
+    public virtual string WorkersConnected => "Workers {0} OpenCode are connected.";
+    public virtual string WorkerProbeNoAnswer => "Worker '{0}' did not answer the live probe.";
+    public virtual string OpenCodeNotQueried => "OpenCode has not been queried yet.";
+    public virtual string WorkerUnreachable => "Worker '{0}' OpenCode is unreachable: {1}";
+    public virtual string WorkerProbeLate => "Worker '{0}' OpenCode has not answered the live probe within {1} s.";
+    public virtual string WorkerEmptyState => "The worker returned an empty live state.";
+    public virtual string WorkerProbeFailed => "Worker '{0}' did not return a live OpenCode state: {1}";
     public virtual string RunningTool => "{0} · {1}";
     public virtual string Running => "running";
     public virtual string LastEvent => "last event {0}";
@@ -630,6 +641,7 @@ public class OfficeText
     public virtual string OpenCodeUnavailable => "OpenCode unavailable";
     public virtual string OpenCodeError => "OpenCode error";
     public virtual string GeneratedImageUnavailableDetail => "The OpenCode image part had no usable URL or path.";
+    public virtual string FloorLabel => "Floor 01 · Operations";
     public virtual string RoomsDecoration => "Rooms are decoration. Coordination happens in tasks and review.";
     public virtual string DeskTag => "Desk {0}";
     public virtual string SelectDesk => "Select {0}";
@@ -695,6 +707,29 @@ public class DeskText
     public virtual string ReadPolicy => "Read policy";
     public virtual string ReadPolicyText => "The newest active persisted run by agent is read, then only its stored OpenCode session. Polling is bounded to {0} and stops when you leave the desk or OpenCode goes offline.";
     public virtual string SingleRead => "a single read";
+    public virtual string TranscriptNoRun => "No active persisted run for this agent. The monitor stays empty until a real run starts.";
+    public virtual string TranscriptNoSession => "The active run has not persisted an OpenCode session id yet. No transcript can be read.";
+    public virtual string TranscriptTruncated => "Showing the newest {0} messages of the session.";
+    public virtual string TranscriptUnknownSession => "OpenCode no longer knows session '{0}'. The persisted run remains the evidence.";
+    public virtual string TranscriptUnavailable => "OpenCode is unavailable: {0}";
+    public virtual string TranscriptUnreadable => "OpenCode returned an unreadable transcript: {0}";
+    public virtual string TranscriptImageUnavailable => "Generated image unavailable: the OpenCode part has no URL or path.";
+    public virtual string DeskOf => "{0}'s desk";
+    public virtual string ActiveRun => "Active run";
+    public virtual string UnnamedTask => "Unnamed task";
+    public virtual string Session => "Session";
+    public virtual string NoReadableParts => "No readable parts in this message.";
+    public virtual string ThinkingBubble => "Thinking";
+    public virtual string TranscriptUser => "You";
+    public virtual string TranscriptAgent => "Agent";
+    public virtual string TranscriptSystem => "Session";
+    public virtual string TranscriptTool => "Tool";
+    public virtual string TranscriptMessage => "Message";
+    public virtual string PartThinking => "Thinking";
+    public virtual string PartToolCall => "Tool call";
+    public virtual string PartGeneratedImage => "Generated image";
+    public virtual string ToolStatusUnknown => "status unknown";
+    public virtual string TranscriptImageNoSource => "This image part carried no usable URL or path.";
 }
 
 public class RunsText
@@ -814,6 +849,10 @@ public class ReviewText
     public virtual string DecisionHint => "Only a reviewer-approved run is offered here. Approve merges the run branch into {0} and prunes the worktree after a successful merge. AgentAtrium never auto-merges main or master. A reject keeps the worktree and returns the task to the queue with this feedback.";
     public virtual string DefaultBranch => "the project default branch";
     public virtual string PendingHint => "The reviewer verdict is not recorded yet. The approve/reject controls unlock when the review gate writes its durable verdict (including a typed reviewer error).";
+    public virtual string DecisionPersisted => "The decision was persisted.";
+    public virtual string DecisionNotApplied => "The decision was not applied.";
+    public virtual string DecisionAppliedNoRead => "The decision was applied but the run could not be re-read.";
+    public virtual string CouldNotRead => "The run and its review could not be read.";
 }
 
 public class SettingsText
@@ -898,6 +937,10 @@ public class SettingsText
     public virtual string RestoreAria => "Restore project {0}";
     public virtual string ArchiveAria => "Archive project {0}";
     public virtual string DeleteAria => "Delete project {0} permanently";
+    public virtual string AgentColourInvalid => "Agent colour is required and must be at most {0} characters.";
+    public virtual string AgentDeskNegative => "Desk index must not be negative.";
+    public virtual string AgentDeskTaken => "Desk {0} is already occupied by another agent.";
+    public virtual string ChangeSavedNoRead => "The change was saved but the project could not be re-read.";
 }
 
 public class ProjectsText
@@ -943,6 +986,10 @@ public class ProjectsText
     public virtual string ActionsFor => "Project actions for {0}";
     public virtual string ViewRunHistory => "View run history";
     public virtual string NewProjectHint => "A new project gets the default roster from the global role library (Aria, Milo, Nova, Iris, Lina). The loop starts stopped; start it on the board when the first task is ready.";
+    public virtual string RoleLibraryEmpty => "The role library is empty; seed the database first.";
+    public virtual string ReviewerRoleMissingNoName => "The role library has no Reviewer role.";
+    public virtual string DefaultBranchNotSingle => "Default branch is required and must be a single branch name.";
+    public virtual string WorkerRevoked => "The selected worker does not exist or is revoked.";
 }
 
 public class LifecycleText
@@ -1008,6 +1055,13 @@ public class LifecycleText
     public virtual string ArchiveProject => "Archive project";
     public virtual string DeleteProject => "Delete project permanently";
     public virtual string RestoreProject => "Restore project";
+    public virtual string ArchivedNotice => "Project \"{0}\" archived. Restore it from Projects › Archived.";
+    public virtual string DeletedNotice => "Project \"{0}\" deleted. The repository checkout at {1} was kept.";
+    public virtual string RestoredNotice => "Project \"{0}\" restored. Press Start when you want the loop to run.";
+    public virtual string RequestFailed => "The request failed before it reached the database. Nothing was changed.";
+    public virtual string ActiveRunBlockerPlain => "The project has an active run. Stop the run and wait until it ends before deleting \"{0}\".";
+    public virtual string LeaseBlockerPlain => "The supervisor holds a live lease on a task in \"{0}\". Stop the loop or wait for the lease to expire, then try again.";
+    public virtual string SessionBlockerPlain => "OpenCode reports an active session for \"{0}\". Interrupt it and wait until it is idle before deleting \"{0}\".";
 }
 
 public class WorkersText
@@ -1034,6 +1088,9 @@ public class WorkersText
     public virtual string UnknownMachine => "unknown machine";
     public virtual string UnknownOs => "unknown OS";
     public virtual string Never => "never";
+    public virtual string NameInvalid => "Worker name is required and must be at most {0} characters.";
+    public virtual string NameTaken => "A worker named '{0}' already exists.";
+    public virtual string Gone => "The worker no longer exists.";
 }
 
 public class ErrorsText
@@ -1288,4 +1345,9 @@ public class MessagesText
     public virtual string BudgetCapRange => "Budget cap must be between ${0:0.00} and ${1:0.00}.";
     public virtual string EnterMaxProposals => "Enter the maximum proposals.";
     public virtual string MaxProposalsRange => "Max proposals must be between {0} and {1}.";
+    public virtual string TaskRetryGone => "The task no longer exists.";
+    public virtual string TaskRetryOnlyBlocked => "Only a blocked task can be retried; this task is {0}.";
+    public virtual string TaskRetryChanged => "The task changed while the retry was being applied; reload and try again.";
+    public virtual string ProjectGoneWithId => "No project exists with id {0}.";
+    public virtual string AutonomyAlreadyActive => "A session is already active for this project. Stop it from the banner before starting another one.";
 }

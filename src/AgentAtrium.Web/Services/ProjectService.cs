@@ -1,5 +1,6 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Web.Localization;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgentAtrium.Web.Services;
@@ -62,22 +63,22 @@ public sealed class ProjectService(
 
         if (name.Length is 0 or > 120)
         {
-            return ProjectCreateResult.Failed("Project name is required and must be at most 120 characters.");
+            return ProjectCreateResult.Failed(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.ProjectNameInvalid, 120));
         }
 
         if (repoPath.Length is 0 or > 1024)
         {
-            return ProjectCreateResult.Failed("Repository path is required and must be at most 1024 characters.");
+            return ProjectCreateResult.Failed(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.RepositoryPathInvalid, 1024));
         }
 
         if (branch.Length > 200 || branch.Contains(' ', StringComparison.Ordinal))
         {
-            return ProjectCreateResult.Failed("Default branch is required and must be a single branch name.");
+            return ProjectCreateResult.Failed(UiText.Projects.DefaultBranchNotSingle);
         }
 
         if (input.BudgetUsd < 0)
         {
-            return ProjectCreateResult.Failed("Budget must be zero or greater.");
+            return ProjectCreateResult.Failed(UiText.Messages.ValidationBudget);
         }
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
@@ -86,7 +87,7 @@ public sealed class ProjectService(
                 project => project.Name.ToLower() == name.ToLower(),
                 cancellationToken))
         {
-            return ProjectCreateResult.Failed($"A project named '{name}' already exists.");
+            return ProjectCreateResult.Failed(string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Messages.ProjectNameTaken, name));
         }
 
         if (input.DefaultWorkerId is { } workerId &&
@@ -94,20 +95,20 @@ public sealed class ProjectService(
                 worker => worker.Id == workerId && worker.RevokedAt == null,
                 cancellationToken))
         {
-            return ProjectCreateResult.Failed("The selected worker does not exist or is revoked.");
+            return ProjectCreateResult.Failed(UiText.Projects.WorkerRevoked);
         }
 
         var roles = await db.Roles.AsNoTracking().ToListAsync(cancellationToken);
         if (roles.Count == 0)
         {
-            return ProjectCreateResult.Failed("The role library is empty; seed the database first.");
+            return ProjectCreateResult.Failed(UiText.Projects.RoleLibraryEmpty);
         }
 
         var reviewer = roles.FirstOrDefault(role =>
             string.Equals(role.Name, "Reviewer", StringComparison.OrdinalIgnoreCase));
         if (reviewer is null)
         {
-            return ProjectCreateResult.Failed("The role library has no Reviewer role.");
+            return ProjectCreateResult.Failed(UiText.Projects.ReviewerRoleMissingNoName);
         }
 
         var project = new Project

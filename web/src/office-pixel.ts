@@ -933,7 +933,7 @@ function drawDesks(scene: Container, current: Session): void {
   for (const desk of desks) {
     const position = deskSeatAt(desk.seat, desks.length);
     const selected = desk.agentId === selectedTarget;
-    drawDeskPlaque(scene, desk, position.x, position.y, selected);
+    drawDeskPlaque(scene, desk, position.x, position.y, selected, current.state);
   }
 
   if (selectedDesk) {
@@ -1002,7 +1002,8 @@ function drawDeskPlaque(
   desk: OfficeDesk,
   x: number,
   y: number,
-  selected: boolean
+  selected: boolean,
+  office: OfficeState
 ): void {
   const plaque = plaqueRectAt(x, y);
   const chip = chipRectAt(x, y);
@@ -1026,7 +1027,7 @@ function drawDeskPlaque(
     desk.state === "Idle" || desk.state === "Offline" ? 0.22 : 0.92
   );
   label(scene, ring.glyph.toUpperCase(), chip.x + 13, chip.y + 14, 9, PALETTE.ink, "700", 0.5);
-  label(scene, stateLabel(desk.state, current.state).toUpperCase(), chip.x + 50, chip.y + 14, 7, PALETTE.ink, "700", 0.5);
+  label(scene, stateLabel(desk.state, office).toUpperCase(), chip.x + 50, chip.y + 14, 7, PALETTE.ink, "700", 0.5);
 }
 
 function drawStateRing(

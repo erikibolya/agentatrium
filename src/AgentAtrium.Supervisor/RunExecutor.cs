@@ -620,6 +620,7 @@ public sealed class RunExecutor(
         var handle = worktree.Handle!;
         var promptWorktree = await workerPaths.MapAsync(run.WorkerId, handle.Path, cancellationToken);
         var promptRepository = await workerPaths.MapAsync(run.WorkerId, project.RepoPath, cancellationToken);
+        var outputLanguage = await ResolveOutputLanguageAsync("orchestrator", cancellationToken);
 
         string prompt;
         try
@@ -635,7 +636,8 @@ public sealed class RunExecutor(
                 Roles = assignable
                     .Select(candidate => new OrchestratorRoleOption(candidate.Name, candidate.Purpose))
                     .ToArray(),
-                ExistingTasks = existingTasks
+                ExistingTasks = existingTasks,
+                OutputLanguage = outputLanguage
             });
         }
         catch (ArgumentException ex)
@@ -1571,18 +1573,7 @@ public sealed class RunExecutor(
         string evidencePath,
         CancellationToken cancellationToken)
     {
-        string? outputLanguage = null;
-        try
-        {
-            outputLanguage = await (language ?? EnglishLanguageSettingSource.Instance)
-                .GetLanguageAsync(cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            logger.LogWarning(
-                ex,
-                "The persisted output language could not be read; the builder prompt falls back to English.");
-        }
+        var outputLanguage = await ResolveOutputLanguageAsync("builder", cancellationToken);
 
         try
         {
@@ -1613,6 +1604,28 @@ public sealed class RunExecutor(
         catch (ArgumentException ex)
         {
             return new PromptResult(null, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Reads the operator's persisted output language for a prompt that produces prose a person
+    /// reads. A missing or broken setting leaves the prompt in English instead of failing the run,
+    /// and the reason names the surface so the log is actionable.
+    /// </summary>
+    private async Task<string?> ResolveOutputLanguageAsync(string surface, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await (language ?? EnglishLanguageSettingSource.Instance)
+                .GetLanguageAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                ex,
+                "The persisted output language could not be read; the {Surface} prompt falls back to English.",
+                surface);
+            return null;
         }
     }
 

@@ -8,6 +8,7 @@ using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Infrastructure.Data.Queue;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
+using AgentAtrium.Web.Components.Layout;
 using AgentAtrium.Web.Components.Pages;
 using AgentAtrium.Web.Infrastructure;
 using AgentAtrium.Web.Localization;
@@ -74,6 +75,93 @@ public sealed class LocalizationRenderingTests(PostgresFixture fixture) : Databa
         var english = WebUtility.HtmlDecode(await RenderPageAsync(typeof(Home), directory, [], "en"));
         Assert.Contains("aria-label=\"Language\"", english);
         Assert.Contains(">EN</a>", english);
+    }
+
+    [Fact]
+    public async Task ClickingTheLanguageLink_ForcesAFullLoad_PersistsTheChoice_AndRendersCzech()
+    {
+        var graph = await SeedGraphAsync();
+        var directory = new SingleProjectDirectory(graph.Project.Id, graph.Project.Name);
+
+        // 1. The click in the header. Start on the runs page with a query so the switch must keep
+        // the addressable page instead of dropping the filter.
+        var navigation = new StubNavigationManager("http://localhost/runs?filter=review");
+
+        var navServices = new ServiceCollection();
+        navServices.AddLogging();
+        navServices.AddSingleton<NavigationManager>(navigation);
+        await using var navProvider = navServices.BuildServiceProvider();
+        await using var renderer = new ComponentTestRenderer(navProvider);
+
+        using (CultureScope.Use("en"))
+        {
+            var nav = await renderer.RenderAsync<AppNavigation>(
+                ParameterView.FromDictionary(new Dictionary<string, object?> { ["Current"] = "runs" }));
+            var html = renderer.GetHtml(nav.ComponentId);
+            Assert.Contains("data-testid=\"language-switcher\"", html);
+            Assert.Contains("/runs?filter=review&lang=cs", WebUtility.HtmlDecode(html));
+
+            await renderer.Dispatcher.InvokeAsync(() => renderer.ClickAsync(nav.ComponentId, "language-cs"));
+        }
+
+        // The click must leave the circuit with a forced full page load; in-circuit navigation
+        // would skip the server middleware that stores the choice.
+        var switchedTo = Assert.Single(navigation.Navigations);
+        Assert.Equal("/runs?filter=review&lang=cs", switchedTo);
+        Assert.True(Assert.Single(navigation.ForceLoads));
+
+        // 2. The forced load reaches the real middleware: it sets the cookie, persists the
+        // singleton row and redirects to the same page without the query key.
+        await using var storeProvider = BuildStoreServices();
+        var builder = new ApplicationBuilder(storeProvider);
+        builder.UseAtriumLanguageSelection();
+        var pipeline = builder.Build();
+
+        var context = new DefaultHttpContext
+        {
+            RequestServices = storeProvider,
+            Request =
+            {
+                Scheme = "http",
+                Host = new HostString("localhost"),
+                Path = "/runs",
+                QueryString = new QueryString("?filter=review&lang=cs")
+            }
+        };
+        context.Response.Body = new MemoryStream();
+
+        await pipeline(context);
+
+        Assert.Equal(StatusCodes.Status302Found, context.Response.StatusCode);
+        Assert.Equal("/runs?filter=review", context.Response.Headers.Location.ToString());
+        Assert.Contains("atrium-lang=cs", context.Response.Headers.SetCookie.ToString());
+
+        var store = storeProvider.GetRequiredService<LanguageSettingStore>();
+        Assert.Equal("cs", await store.GetLanguageAsync());
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.LanguageSettings.SingleAsync(
+                setting => setting.Id == LanguageSetting.SingletonId);
+            Assert.Equal("cs", row.Language);
+        }
+
+        // 3. The reload. The request provider resolves the cookie; the applied culture drives the
+        // html lang and the whole rendered page, not only the switcher.
+        var reload = new DefaultHttpContext();
+        reload.Request.Headers.Cookie = "atrium-lang=cs";
+        var choice = await new AtriumRequestCultureProvider().DetermineProviderCultureResult(reload);
+        var language = Assert.Single(choice!.Cultures).Value;
+
+        using (CultureScope.Use(language))
+        {
+            Assert.Equal("cs", AtriumCulture.HtmlLanguageCode);
+            var czech = WebUtility.HtmlDecode(await RenderPageAsync(typeof(Home), directory, [], language));
+            Assert.Contains(">Nástěnka</a>", czech);
+            Assert.Contains(">Kancelář</a>", czech);
+            Assert.Contains(">Běhy</a>", czech);
+            Assert.Contains("aria-current=\"true\"", czech);
+            Assert.DoesNotContain(">Board</a>", czech);
+        }
     }
 
     [Fact]

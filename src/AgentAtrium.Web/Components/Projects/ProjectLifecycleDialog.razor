@@ -464,7 +464,7 @@
             return error switch
             {
                 ProjectLifecycleError.NameMismatch =>
-                    $"The project name does not match. Type \"{Project.Name}\" exactly to enable Delete project permanently.",
+                    string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.NameMismatchHint, Project.Name),
                 ProjectLifecycleError.HumanOnly => HumanOnlyCopy,
                 ProjectLifecycleError.ReplacementRequired => ReplacementRequiredCopy,
                 ProjectLifecycleError.ReplacementInvalid => ReplacementInvalidCopy,
@@ -505,8 +505,14 @@
             RegexOptions.Singleline);
 
         return match.Success
-            ? $"Run {match.Groups["id"].Value} is {match.Groups["status"].Value} for \"{match.Groups["title"].Value}\". Stop the run and wait until it ends before deleting \"{Project.Name}\"."
-            : $"The project has an active run. Stop the run and wait until it ends before deleting \"{Project.Name}\".";
+            ? string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                UiText.Lifecycle.ActiveRunBlocker,
+                match.Groups["id"].Value,
+                match.Groups["status"].Value,
+                match.Groups["title"].Value,
+                Project.Name)
+            : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.ActiveRunBlockerPlain, Project.Name);
     }
 
     private string LiveLeaseBlocker(string? message)
@@ -517,8 +523,12 @@
             RegexOptions.Singleline);
 
         return match.Success
-            ? $"The supervisor holds a live lease on \"{match.Groups["title"].Value}\" until {match.Groups["until"].Value}. Stop the loop or wait for the lease to expire, then try again."
-            : $"The supervisor holds a live lease on a task in \"{Project.Name}\". Stop the loop or wait for the lease to expire, then try again.";
+            ? string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                UiText.Lifecycle.LeaseBlocker,
+                match.Groups["title"].Value,
+                match.Groups["until"].Value)
+            : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.LeaseBlockerPlain, Project.Name);
     }
 
     private string ActiveSessionBlocker(string? message)
@@ -529,15 +539,22 @@
             RegexOptions.Singleline);
 
         return match.Success
-            ? $"OpenCode reports session {match.Groups["id"].Value} as active for \"{Project.Name}\". Interrupt it and wait until it is idle before deleting \"{Project.Name}\"."
-            : $"OpenCode reports an active session for \"{Project.Name}\". Interrupt it and wait until it is idle before deleting \"{Project.Name}\".";
+            ? string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                UiText.Lifecycle.SessionBlocker,
+                match.Groups["id"].Value,
+                Project.Name,
+                Project.Name)
+            : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.SessionBlockerPlain, Project.Name);
     }
 
     private static string CleanupFailureCopy(string? message)
     {
+        // These markers parse the service refusal (an English machine message with the offending
+        // paths); the rendered copy is always the localized catalog string below.
         const string prefix = "could not be removed: ";
         const string suffix = ". The repository checkout was kept.";
-        var errors = "some workspace artifacts";
+        var errors = UiText.Lifecycle.SomeArtifacts;
 
         if (!string.IsNullOrWhiteSpace(message))
         {
@@ -701,7 +718,7 @@
         catch (Exception)
         {
             _errorReason = "request_failed";
-            _error = "The request failed before it reached the database. Nothing was changed.";
+            _error = UiText.Lifecycle.RequestFailed;
             await OnRefused.InvokeAsync();
         }
         finally
@@ -729,7 +746,7 @@
         await OnCompleted.InvokeAsync(new ProjectLifecycleDialogOutcome(
             Action,
             ProjectLifecycleError.None,
-            $"Project \"{Project.Name}\" archived. Restore it from Projects › Archived.",
+            string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.ArchivedNotice, Project.Name),
             null));
     }
 
@@ -770,7 +787,7 @@
         await OnCompleted.InvokeAsync(new ProjectLifecycleDialogOutcome(
             Action,
             ProjectLifecycleError.None,
-            $"Project \"{Project.Name}\" deleted. The repository checkout at {Project.RepoPath} was kept.",
+            string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.DeletedNotice, Project.Name, Project.RepoPath),
             result.ReplacementProjectId));
     }
 
@@ -786,7 +803,7 @@
         await OnCompleted.InvokeAsync(new ProjectLifecycleDialogOutcome(
             Action,
             ProjectLifecycleError.None,
-            $"Project \"{Project.Name}\" restored. Press Start when you want the loop to run.",
+            string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Lifecycle.RestoredNotice, Project.Name),
             null));
     }
 

@@ -223,7 +223,7 @@
                             </div>
                             <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
                                 <p class="font-mono text-[9px] text-slate-500">
-                                    @draft.View.RoleName · @draft.View.RunCount run(s) · effective @draft.View.EffectiveModel
+                                    @string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.AgentRuns, UiText.Roles.Display(draft.View.RoleName), draft.View.RunCount, draft.View.EffectiveModel)
                                 </p>
                                 <div class="flex gap-2">
                                     <button type="submit" class="@SmallButtonClass">@UiText.Settings.SaveAgent</button>

@@ -346,12 +346,12 @@
 
             if (result.Succeeded)
             {
-                _message = result.Message ?? "The decision was persisted.";
+                _message = result.Message ?? UiText.Review.DecisionPersisted;
                 _feedback = string.Empty;
             }
             else
             {
-                _error = result.Message ?? "The decision was not applied.";
+                _error = result.Message ?? UiText.Review.DecisionNotApplied;
             }
         }
         finally

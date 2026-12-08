@@ -1,4 +1,4 @@
-#pragma warning disable BL0006 // Test-only renderer walks the render tree directly.
+﻿#pragma warning disable BL0006 // Test-only renderer walks the render tree directly.
 using System.Reflection;
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
@@ -68,7 +68,7 @@ public sealed class PixelOfficeViewRenderingTests
         Assert.Contains("data-office-action=\"zoom-in\"", html);
         Assert.Contains("data-testid=\"office-live\"", html);
         Assert.Contains("data-live=\"live\"", html);
-        Assert.Contains("Floor 01 · Operations", html);
+        Assert.Contains("Floor 01 · Operations", System.Net.WebUtility.HtmlDecode(html));
         Assert.Contains("data-testid=\"office-selection\"", html);
         Assert.Contains($"data-agent-id=\"{selected}\"", html);
         Assert.Contains("Wire the OpenCode event stream", html);
