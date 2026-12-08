@@ -250,6 +250,27 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
     }
 
     [Fact]
+    public async Task RetryBlocked_WithGuidanceAndNoRun_PersistsTheNoteWithoutInventingARun()
+    {
+        var graph = await SeedGraphAsync();
+        await BlockTaskAsync(graph.Task.Id, TaskStopReason.VerifyFailed);
+
+        var result = await CreateService().RetryBlockedAsync(
+            graph.Task.Id,
+            "No run exists yet, but the diagnosis still applies.");
+
+        Assert.True(result.Succeeded);
+        var task = await ReadTaskAsync(graph.Task.Id);
+        Assert.Equal(WorkItemStatus.Ready, task.Status);
+        Assert.Equal("No run exists yet, but the diagnosis still applies.", task.RetryGuidance);
+        Assert.Equal(TaskRetryActors.Human, task.RetryGuidanceActor);
+        Assert.True(task.RetryGuidancePending);
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(0, await db.Runs.CountAsync(run => run.TaskId == graph.Task.Id));
+    }
+
+    [Fact]
     public async Task RetryBlocked_WithoutGuidance_KeepsTheCurrentBehaviorAndLeavesGuidanceEmpty()
     {
         var graph = await SeedGraphAsync();
@@ -330,7 +351,13 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
             .FirstAsync();
         using var payload = JsonDocument.Parse(retried.PayloadJson);
         Assert.Equal("First diagnosis.", payload.RootElement.GetProperty("previousGuidance").GetString());
+        Assert.Equal(TaskRetryActors.Human, payload.RootElement.GetProperty("previousGuidanceActor").GetString());
+        Assert.Equal(
+            Now,
+            payload.RootElement.GetProperty("previousGuidanceUpdatedAt").GetDateTimeOffset());
+        Assert.True(payload.RootElement.GetProperty("previousGuidancePending").GetBoolean());
         Assert.Equal("Second diagnosis.", payload.RootElement.GetProperty("guidance").GetString());
+        Assert.Equal(TaskRetryActors.Human, payload.RootElement.GetProperty("guidanceActor").GetString());
         Assert.True(payload.RootElement.GetProperty("guidanceReplaced").GetBoolean());
     }
 
@@ -360,7 +387,9 @@ public sealed class TaskRetryServiceTests(PostgresFixture fixture) : DatabaseTes
             .FirstAsync();
         using var payload = JsonDocument.Parse(retried.PayloadJson);
         Assert.Equal("Keep this note.", payload.RootElement.GetProperty("previousGuidance").GetString());
+        Assert.Equal(TaskRetryActors.Human, payload.RootElement.GetProperty("previousGuidanceActor").GetString());
         Assert.Equal("Keep this note.", payload.RootElement.GetProperty("guidance").GetString());
+        Assert.Equal(TaskRetryActors.Human, payload.RootElement.GetProperty("guidanceActor").GetString());
         Assert.False(payload.RootElement.GetProperty("guidanceReplaced").GetBoolean());
     }
 

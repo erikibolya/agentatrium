@@ -46,6 +46,7 @@ public sealed class HomeLiveRenderingTests
     private static readonly Guid DoneStepTwoId = Guid.Parse("d4444444-4444-4444-8444-444444444444");
     private static readonly Guid TabRunId = Guid.Parse("e1111111-1111-4111-8111-111111111111");
     private static readonly Guid BlockedTaskId = Guid.Parse("b1111111-1111-4111-8111-111111111111");
+    private static readonly Guid GuidanceTaskId = Guid.Parse("b2222222-2222-4222-8222-222222222222");
 
     [Fact]
     public async Task Home_RendersThePersistedRunEvidenceAndNotTheRemovedFakeScript()
@@ -2202,6 +2203,45 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
+    public async Task Home_ReadyTaskWithPendingGuidance_ShowsThePendingBannerOutsideTheBlockedPanel()
+    {
+        var snapshot = BuildGuidanceSnapshot(WorkItemStatus.Ready, pending: true);
+
+        var html = await RenderHtmlAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.Contains("data-testid=\"retry-guidance-pending\"", html);
+        Assert.Contains($"data-task-id=\"{GuidanceTaskId}\"", html);
+        Assert.Contains("data-testid=\"retry-guidance-pending-item\"", html);
+        Assert.Contains("data-guidance-pending=\"true\"", html);
+        Assert.Contains("Guidance pending", rendered);
+        Assert.Contains("The next run must add the missing empty-state test.", rendered);
+        Assert.Contains("data-testid=\"task-retry-guidance\"", html);
+        // The task is no longer Blocked, so the needs-attention panel is absent; the pending
+        // banner is what keeps the note visible until the next claim applies it.
+        Assert.DoesNotContain("data-testid=\"needs-attention\"", html);
+    }
+
+    [Fact]
+    public async Task Home_ReadyTaskWithAppliedGuidance_ShowsItOnTheRowAndDropsThePendingBanner()
+    {
+        var snapshot = BuildGuidanceSnapshot(WorkItemStatus.Ready, pending: false);
+
+        var html = await RenderHtmlAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService());
+        var rendered = WebUtility.HtmlDecode(html);
+
+        Assert.DoesNotContain("data-testid=\"retry-guidance-pending\"", html);
+        Assert.Contains("data-testid=\"task-retry-guidance\"", html);
+        Assert.Contains("data-guidance-pending=\"false\"", html);
+        Assert.Contains("Guidance applied to the last run", rendered);
+        Assert.Contains("The next run must add the missing empty-state test.", rendered);
+    }
+
+    [Fact]
     public async Task Home_RetryThatRestartsTheGatedLoop_SaysSo()
     {
         var snapshot = BuildBlockedSnapshot();
@@ -2291,6 +2331,37 @@ public sealed class HomeLiveRenderingTests
             latestRun: null) with
         {
             Tasks = BoardOrdering.Sort([blocked])
+        };
+    }
+
+    private static DashboardSnapshot BuildGuidanceSnapshot(WorkItemStatus status, bool pending)
+    {
+        var task = new TaskCard(
+            GuidanceTaskId,
+            "Retried with guidance",
+            "Programmer",
+            status,
+            1,
+            "Milo",
+            "MI",
+            "#67e8f9",
+            pending ? null : Now.AddMinutes(-2),
+            "The task is on the board after a retry.",
+            Now.AddHours(-2),
+            LatestRun: null,
+            RetryGuidance: "The next run must add the missing empty-state test.",
+            RetryGuidanceActor: TaskRetryActors.Human,
+            RetryGuidancePending: pending,
+            RetryGuidanceUpdatedAt: Now.AddMinutes(-5),
+            RetryGuidanceAppliedAt: pending ? null : Now.AddMinutes(-4));
+
+        return BuildSnapshot(
+            "Live project",
+            "Placeholder",
+            [Agent(AriaId, "Aria", AgentState.Idle, null)],
+            latestRun: null) with
+        {
+            Tasks = BoardOrdering.Sort([task])
         };
     }
 

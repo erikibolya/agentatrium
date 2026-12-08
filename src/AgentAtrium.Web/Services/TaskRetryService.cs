@@ -121,6 +121,10 @@ public sealed class TaskRetryService(
         string? previousStopDetail = null;
         string? title = null;
         string? previousGuidance = null;
+        string? previousGuidanceActor = null;
+        DateTimeOffset? previousGuidanceUpdatedAt = null;
+        bool previousGuidancePending = false;
+        DateTimeOffset? previousGuidanceAppliedAt = null;
         string? nextGuidanceActor = null;
         DateTimeOffset? nextGuidanceUpdatedAt = null;
         DateTimeOffset? nextGuidanceAppliedAt = null;
@@ -181,6 +185,10 @@ public sealed class TaskRetryService(
             // A new note replaces the previous one. A retry without a note keeps the existing
             // guidance untouched, including a note that is still waiting to be applied.
             previousGuidance = task.RetryGuidance;
+            previousGuidanceActor = task.RetryGuidanceActor;
+            previousGuidanceUpdatedAt = task.RetryGuidanceUpdatedAt;
+            previousGuidancePending = task.RetryGuidancePending;
+            previousGuidanceAppliedAt = task.RetryGuidanceAppliedAt;
             guidanceReplaced = nextGuidance is not null && !string.IsNullOrWhiteSpace(previousGuidance);
             nextGuidanceActor = nextGuidance is null ? task.RetryGuidanceActor : actor;
             nextGuidanceUpdatedAt = nextGuidance is null ? task.RetryGuidanceUpdatedAt : now;
@@ -245,8 +253,13 @@ public sealed class TaskRetryService(
                         previousStopReason = previousStopReason?.ToString(),
                         previousStopDetail,
                         previousGuidance,
+                        previousGuidanceActor,
+                        previousGuidanceUpdatedAt,
+                        previousGuidancePending,
+                        previousGuidanceAppliedAt,
                         guidance = nextGuidance ?? previousGuidance,
                         guidanceActor = nextGuidanceActor,
+                        guidanceUpdatedAt = nextGuidanceUpdatedAt,
                         guidancePending = nextGuidancePending,
                         guidanceAppliedAt = nextGuidanceAppliedAt,
                         guidanceReplaced,
@@ -265,6 +278,21 @@ public sealed class TaskRetryService(
                     runId,
                     taskId);
             }
+        }
+        else
+        {
+            // A blocked task without any run has no run timeline to attach the retry event to. The
+            // task row still carries the current note and its actor; this log keeps the old/new
+            // actors of a replacement auditable without inventing a run. The note text is not
+            // logged.
+            logger.LogInformation(
+                "Task {TaskId} ({Title}) retried by {Actor} without a run timeline. Guidance replaced: {GuidanceReplaced}; previous actor: {PreviousActor}; new actor: {NewActor}.",
+                taskId,
+                title,
+                actor,
+                guidanceReplaced,
+                previousGuidanceActor ?? "(none)",
+                nextGuidanceActor ?? "(none)");
         }
 
         signal.Signal();

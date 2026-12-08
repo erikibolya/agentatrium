@@ -238,6 +238,8 @@ public sealed class CzechTaskText : TaskText
     public override string RetryGuidancePending => "Poznámka čeká · použije se při dalším převzetí";
     public override string RetryGuidanceApplied => "Poznámka použitá v posledním běhu";
     public override string RetryGuidanceBy => "od {0}";
+    public override string RetryGuidancePendingTitle => "Poznámka čeká na další běh";
+    public override string RetryGuidancePendingHint => "Lidská poznámka se přidá do promptu dalšího běhu jako rada. Kritéria, revize, ověření a rozpočty platí dál.";
     public override string GoalBadge => "Cíl {0}/{1}";
     public override string GoalDone => "Cíl · hotovo {0}/{1}";
     public override string RunBadge => "běh {0}";

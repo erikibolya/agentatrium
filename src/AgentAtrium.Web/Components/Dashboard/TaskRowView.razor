@@ -79,6 +79,20 @@
                     <span class="truncate">@RunDisplay.Text(evidenceRun.BranchName) · @CommitShort(evidenceRun)</span>
                 </span>
             }
+            @if (!string.IsNullOrWhiteSpace(Task.RetryGuidance))
+            {
+                @* The note stays on the task after the retry moves it out of Blocked. Pending means
+                   the next claim has not rendered it yet; applied names the run that did. *@
+                <span data-testid="task-retry-guidance"
+                      data-guidance-pending="@(Task.RetryGuidancePending ? "true" : "false")"
+                      title="@Task.RetryGuidance"
+                      class="mt-1 flex min-w-0 items-center gap-1.5 font-mono text-[9px] @(Task.RetryGuidancePending ? "text-[#7dd3fc]" : "text-[#64748b]")">
+                    <span class="shrink-0 rounded-full border px-1.5 py-0.5 uppercase tracking-[0.08em] @(Task.RetryGuidancePending ? "border-[#38bdf8]/30 bg-[#38bdf8]/10" : "border-[#334155] bg-[#1e293b]")">
+                        @(Task.RetryGuidancePending ? UiText.Task.RetryGuidancePending : UiText.Task.RetryGuidanceApplied)
+                    </span>
+                    <span class="truncate">@Task.RetryGuidance</span>
+                </span>
+            }
             @if (Task.Status == WorkItemStatus.Blocked)
             {
                 <span data-testid="task-stop-reason"
