@@ -252,7 +252,13 @@ wait_reopened() {
 
   if [ "$state" = "Resumed" ]; then
     print_status "$response"
-    echo "::warning::Atrium reports Resumed but resumedBy='${resumed_by:-none}', not 'startup': a restart cannot be proven." >&2
+    if [ "$resumed_by" != "startup" ]; then
+      echo "::warning::Atrium reports Resumed but resumedBy='${resumed_by:-none}', not 'startup': a restart cannot be proven." >&2
+    elif [ "$blocked" != "false" ]; then
+      echo "::warning::Atrium reports Resumed with resumedBy=startup but claimsBlocked='${blocked:-unknown}': the reopened gate is still blocking new work." >&2
+    else
+      echo "::warning::Atrium reports Resumed with the startup marker, but the final status could not be read." >&2
+    fi
     return 3
   fi
 

@@ -628,9 +628,10 @@ verify_running_digest() {
 # correct even when the previous tick ended in a denied drain or a failed deploy, when the old
 # drain row still carries the same creator id.
 #
-# Sets verified_state/verified_instance/verified_resumed_by/verified_reachable; returns:
+# Sets verified_state/verified_instance/verified_resumed_by/verified_blocked/verified_reachable;
+# returns:
 #   0 the new process recovered the drain at startup (Resumed, resumedBy=startup, claimsBlocked=false)
-#   3 a reachable app reports Resumed without the startup marker (restart not proven)
+#   3 the app reports Resumed but has not fully reopened (missing startup marker, or claimsBlocked)
 #   4 the app is reachable but the drain is not reopened (the old container still answers)
 #   5 the app was unreachable for the whole window
 await_reopened() {
@@ -645,6 +646,7 @@ await_reopened() {
   verified_state=""
   verified_instance=""
   verified_resumed_by=""
+  verified_blocked=""
   verified_reachable=0
 
   while :; do
@@ -659,6 +661,7 @@ await_reopened() {
       verified_state="$state"
       verified_instance="$instance"
       verified_resumed_by="$resumed_by"
+      verified_blocked="$blocked"
       unreachable_polls=0
       if [ "$state" = "Resumed" ] && [ "$resumed_by" = "startup" ] && [ "$blocked" = "false" ]; then
         return 0
@@ -713,6 +716,16 @@ finish_deploy() {
       return 5
       ;;
     3)
+      if [ "$verified_state" = "Resumed" ] && [ "$verified_resumed_by" = "startup" ]; then
+        # The new process recovered the drain at startup, but claimsBlocked never cleared: the gate
+        # is still holding new work, so the deploy is not healthy yet. Release the drain anyway so
+        # the loops are not left paused, and report the blocked gate instead of a missing marker.
+        warn "the app recovered the drain at startup but claimsBlocked='${verified_blocked:-unknown}' is not false; the reopened gate is still blocking new work."
+        maintenance_env abort >/dev/null 2>&1 || warn "the explicit abort failed; check GET /api/maintenance/status."
+        record_failed "$desired" "the app recovered the drain at startup (resumedBy=startup) but claimsBlocked stayed '${verified_blocked:-unknown}'; the deploy could not be verified."
+        fail "the deploy did not prove a healthy reopen: claimsBlocked never became false. Check GET /api/maintenance/status and the new container's logs."
+        return 4
+      fi
       # The app reports Resumed but resumedBy is not `startup`: a previous explicit resume or an
       # app that never restarted, not proof of the deploy. Release the drain anyway so the loops are
       # not left paused, and report the deploy as unverified.

@@ -142,6 +142,36 @@ public sealed class MaintenanceDeployGateTests
     }
 
     [Fact]
+    public async Task MaintenanceScript_WaitReopenedAcceptsAStartupRecovery()
+    {
+        await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Ready");
+
+        var drain = DeployScriptHarness.RunScript(
+            "deploy/komodo/atrium-maintenance.sh",
+            ["drain"],
+            app.Environment(TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, drain.ExitCode);
+
+        // The deploy restarts the app and the new process recovers the drain at startup.
+        using (var client = new HttpClient())
+        {
+            var flip = await client.PostAsync(app.BaseUrl + "/deploy-flip", content: null);
+            flip.EnsureSuccessStatusCode();
+        }
+
+        var result = DeployScriptHarness.RunScript(
+            "deploy/komodo/atrium-maintenance.sh",
+            ["wait-reopened"],
+            app.Environment(TimeSpan.FromSeconds(5)));
+
+        Assert.True(
+            result.ExitCode == 0,
+            $"wait-reopened must accept state=Resumed/resumedBy=startup/claimsBlocked=false. stdout: {result.Stdout} stderr: {result.Stderr}");
+        Assert.Contains("resumedBy=startup", result.Stdout, StringComparison.Ordinal);
+        Assert.Contains("deploy verified", result.Stdout, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task MaintenanceScript_WaitReopenedRequiresTheStartupRecoveryMarker()
     {
         await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Ready");

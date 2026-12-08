@@ -24,10 +24,11 @@ StateDirectoryMode=0750
 User=agentatrium
 Group=docker
 ExecStart=/usr/bin/env bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --once
-# A denied drain (3) and a failed deploy (4/5) leave the old container running on purpose. The
-# oneshot unit must not be marked failed for those expected gate outcomes; the state file and
-# journal carry the status. A configuration error (64) is a real failure.
-SuccessExitStatus=0 3 4 5 10
+# A denied drain (3), a failed deploy (4/5), an unreachable registry or maintenance API (2) and a
+# lock held by an overlapping run (17) leave the old container running on purpose. The oneshot unit
+# must not be marked failed for those expected gate outcomes; the state file and journal carry the
+# status. A configuration error (64) is a real failure.
+SuccessExitStatus=0 2 3 4 5 10 17
 TimeoutStartSec=30min
 Nice=10
 NoNewPrivileges=true

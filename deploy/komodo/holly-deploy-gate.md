@@ -245,6 +245,11 @@ A cron entry is equivalent:
 */5 * * * * . /etc/agentatrium/deploy-gate.env; bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --once >> /var/log/agentatrium-deploy-gate.log 2>&1
 ```
 
+The unit lists the expected gate outcomes in `SuccessExitStatus=0 2 3 4 5 10 17`, so a denied
+drain, an unreachable registry or API, a failed deploy and an overlapping run do not mark the
+timer unit failed; the state file and journal carry the status. A configuration error (`64`) and an
+unwritable state directory (`73`) still fail the unit.
+
 ## Deploy command examples
 
 The deploy command is the installation's pull-and-restart step. It must pull the GHCR image and it
@@ -312,6 +317,7 @@ healthy.
 | Deploy command fails, old app unreachable for the whole verify window | Records `status=failed` with the abort command, exits `4`. It cannot resume a dead app. | Unknown; fix the deploy and start the old container. |
 | Deploy restarts but never resumes | Polls the verify window, calls abort explicitly if possible, records `status=failed`, exits `4`. | New container is up but not reopened; the state file says so. |
 | App reports `Resumed` without `resumedBy=startup` | Treats it as an unproven restart (a previous explicit resume is not proof), aborts if possible, records `status=failed`, exits `4`. | Depends on the deploy; the state file names the missing startup marker. |
+| App reports `Resumed`/`resumedBy=startup` but `claimsBlocked` stays true | Treats it as an unverified reopen (the gate still blocks new work), aborts if possible, records `status=failed`, exits `4`. The status names `claimsBlocked`, not a missing marker. | Depends on the deploy; the state file names the blocked gate. |
 | Deploy restarts with a short unreachable window | The status and running-digest checks keep polling through the restart and record `deployed` once the new process reports `Resumed`/`resumedBy=startup`/`claimsBlocked=false`. | New container is up and verified. |
 | New instance resumes but the running digest is wrong or unreadable | Records `status=failed`, exits `5`. The app is up and resumed; fix `ATRIUM_GATE_CONTAINER` or the image tag. | New container is up; the digest check failed. |
 | Another gate run holds the lock | Exits `17`; no deploy. | Keeps running. |
@@ -399,6 +405,7 @@ sudo journalctl -u agentatrium-deploy-gate.service -n 100 --no-pager
 | `denied` on every tick | A run or reviewer session is still live. Check `remainingWork` in `GET /api/maintenance/status`; the drain aborts and resumes the loops after each denial. |
 | `failed` with "old container still runs" | The deploy command failed before the restart. The gate aborted the drain; fix the command and rerun `--once`. The old container keeps serving. |
 | `failed` with "startup-recovery marker" / `resumedBy` | The status says `Resumed` but `resumedBy` is not `startup`: the new process did not recover the drain (or a previous explicit resume is still recorded). Inspect the new container's startup logs and `MaintenanceStartupService`; the gate released the drain where possible. |
+| `failed` with "claimsBlocked" | The status says `Resumed`/`resumedBy=startup`, but `claimsBlocked` stayed true: the reopened gate still blocks new work. Check `GET /api/maintenance/status` and the new container's logs; the gate aborted the drain where possible. |
 | `failed` with "digest does not match" | `ATRIUM_GATE_CONTAINER` points at the wrong container, or the deploy pulled a different tag/digest. The app is up; fix the tag and rerun. |
 | `misconfigured` | Set `ATRIUM_MAINTENANCE_URL`, `ATRIUM_GATE_DEPLOY_COMMAND` (or `-- args`) and do not set `ATRIUM_MAINTENANCE_ENABLED=false`. |
 | `single-deployer-unverified` / exit `64` before any drain | The gate could not read or disable the Komodo Global Auto Update schedule. Check `ATRIUM_GATE_KOMODO_*` (URL, service-user key/secret, procedure id) and run `--assert-single-deployer`. Nothing was drained or restarted. |
