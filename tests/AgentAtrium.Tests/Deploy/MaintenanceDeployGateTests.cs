@@ -155,6 +155,24 @@ public sealed class MaintenanceDeployGateTests
     }
 
     [Fact]
+    public async Task MaintenanceScript_WithoutTheDeploymentKeyFailsClosedBeforeCallingTheApp()
+    {
+        await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Resumed");
+
+        var environment = new Dictionary<string, string>(app.Environment(TimeSpan.FromSeconds(5)))
+        {
+            ["ATRIUM_MAINTENANCE_KEY"] = string.Empty
+        };
+
+        var result = RunScript("deploy/komodo/atrium-maintenance.sh", ["drain"], environment);
+
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("ATRIUM_MAINTENANCE_KEY is not set", result.Stderr, StringComparison.Ordinal);
+        Assert.Contains("Maintenance__ApiKey", result.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain(app.Calls, call => call == "POST /api/maintenance/drain");
+    }
+
+    [Fact]
     public async Task MaintenanceScript_CallsDrainAndWaitsForResumeAgainstTheRealHttpApi()
     {
         await using var app = await FakeMaintenanceApp.StartAsync(drainState: "Ready", statusState: "Resumed");
@@ -166,6 +184,8 @@ public sealed class MaintenanceDeployGateTests
         Assert.Equal(0, drain.ExitCode);
         Assert.Contains("ready", drain.Stdout, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(app.Calls, call => call == "POST /api/maintenance/drain");
+        // The script must send the deployment key in the header; the real API returns 401 without it.
+        Assert.Contains(app.Calls, call => call == "key:deploy-gate-test-key");
 
         var resumed = RunScript(
             "deploy/komodo/atrium-maintenance.sh",
@@ -423,6 +443,7 @@ public sealed class MaintenanceDeployGateTests
             ["ATRIUM_MAINTENANCE_ENABLED"] = "true",
             ["ATRIUM_MAINTENANCE_DRAINED"] = "0",
             ["ATRIUM_MAINTENANCE_ACTOR"] = "deploy-gate-test",
+            ["ATRIUM_MAINTENANCE_KEY"] = "deploy-gate-test-key",
             ["ATRIUM_MAINTENANCE_TIMEOUT_SECONDS"] = Math.Max(1, (int)timeout.TotalSeconds).ToString(),
             ["ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS"] = Math.Max(1, (int)timeout.TotalSeconds).ToString(),
             ["ATRIUM_MAINTENANCE_POLL_SECONDS"] = "1"
@@ -451,9 +472,10 @@ public sealed class MaintenanceDeployGateTests
             var app = builder.Build();
             var fake = new FakeMaintenanceApp(app, drainState, statusState);
 
-            app.MapPost("/api/maintenance/drain", () =>
+            app.MapPost("/api/maintenance/drain", (HttpContext http) =>
             {
                 fake.Record("POST /api/maintenance/drain");
+                fake.Record("key:" + http.Request.Headers["X-Atrium-Maintenance-Key"].ToString());
                 var ready = string.Equals(fake.DrainState, "Ready", StringComparison.Ordinal);
                 return Results.Json(
                     new

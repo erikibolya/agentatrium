@@ -105,9 +105,11 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
                     || context.Request.Path.StartsWithSegments("/_blazor"))
                 {
                     // API callers and the Blazor circuit transport get status codes, not a login
-                    // HTML page. An anonymous page never starts a circuit: the login and
-                    // registration pages are plain SSR forms, and every app page requires the
-                    // cookie before its endpoint renders.
+                    // HTML page. App.razor renders Routes with InteractiveServer globally, so the
+                    // login and registration pages are interactive too, but their forms are plain
+                    // HTML posts and do not need the circuit. The /_blazor hub itself requires the
+                    // cookie, so an anonymous tab fails its circuit negotiation here and keeps
+                    // working as a static form instead of opening an unauthenticated circuit.
                     context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                     return Task.CompletedTask;
                 }
@@ -228,7 +230,7 @@ app.UseAuthentication();
 // drain) are also allowed through because each validates its own credential and returns 401.
 app.Use(async (context, next) =>
 {
-    if (AtriumAuthPaths.AllowsAnonymous(context.Request.Path)
+    if (AtriumAuthPaths.AllowsAnonymous(context.Request.Path, context.Request.Method)
         || context.User.Identity?.IsAuthenticated == true)
     {
         await next();

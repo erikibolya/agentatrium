@@ -123,6 +123,26 @@ public sealed class AuthWebTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AnonymousRequests_WithAStateChangingMethod_AreNotAdmittedByAStaticExtension()
+    {
+        // The static-asset rule only covers GET/HEAD. A state-changing request whose path merely
+        // ends in an asset extension must still hit the cookie gate, so a future API route cannot
+        // become anonymous because of its file name.
+        foreach (var path in new[] { "/office/office-assets.json", "/reports/weekly.css" })
+        {
+            var response = await _client.PostAsync(path, content: null);
+
+            Assert.True(
+                response.StatusCode == HttpStatusCode.Redirect,
+                $"POST {path} returned {(int)response.StatusCode} instead of the login redirect.");
+            Assert.StartsWith(
+                "/login?returnUrl=",
+                response.Headers.Location!.ToString(),
+                StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void EveryPageEndpoint_RequiresAuthorizationExceptTheTwoAuthPages()
     {
         // The path gate is the first layer. This is the second: every routable Razor component

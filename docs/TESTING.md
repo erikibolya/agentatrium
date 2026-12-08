@@ -1155,12 +1155,14 @@ including the pre-drained CI path. If the webhook is lost after the publish, the
 (never aborted) until the scheduled or manual deploy starts the new app. A build failure
 aborts/resumes the drain because the push never started; a failed or cancelled push keeps it paused
 because the tag may already be new. Release (`main`/tag) publishes use the same gate, so an
-auto-pulling stable stack cannot restart mid-run either. `MaintenanceDeployGateTests` keeps the
-drain-before-build order, every-ref gating, the fail-closed trigger, the finish/unknown-push
-cleanup, the gated Holly wrapper and the runbook (including the first-deploy bootstrap) from
-drifting; `MaintenanceCoordinatorTests` and `MaintenanceApiTests` cover the wait, in-memory pending
-claim, timeout, pause-without-claim, gate rollback on a failed drain write and new-process resume
-paths.
+auto-pulling stable stack cannot restart mid-run either. The drain and trigger scripts send the
+deployment key in `X-Atrium-Maintenance-Key` and stop with an explicit error when the URL is set but
+the key is missing (the API would return `401`), so a missing `ATRIUM_MAINTENANCE_KEY` secret fails
+closed before any request. `MaintenanceDeployGateTests` keeps the drain-before-build order,
+every-ref gating, the key header, the fail-closed trigger, the finish/unknown-push cleanup, the
+gated Holly wrapper and the runbook (including the first-deploy bootstrap) from drifting;
+`MaintenanceCoordinatorTests` and `MaintenanceApiTests` cover the wait, in-memory pending claim,
+timeout, pause-without-claim, gate rollback on a failed drain write and new-process resume paths.
 
 The generated CSS and JS are committed so a clean checkout runs without Node. CI only verifies that the built files exist and are non-empty; it does not diff them against the committed files.
 
@@ -1274,6 +1276,7 @@ only the cookie.
 | Office and framework static files still load anonymously without a directory prefix rule | `AuthWebTests.AnonymousRequests_CanStillLoadOfficeAndFrameworkAssets` | ✅ |
 | Every page endpoint requires authorization; only `/login` and `/register` are anonymous | `AuthWebTests.EveryPageEndpoint_RequiresAuthorizationExceptTheTwoAuthPages` | ✅ |
 | The allowlist denies `/office/` and other page paths and allows only asset files | `AtriumAuthPathsTests.Allowlist_AllowsOnlyAuthHealthMachineRoutesAndStaticFiles` | ✅ |
+| A path ending in a static extension is anonymous only for GET/HEAD; POST/PUT/PATCH/DELETE still hit the cookie gate | `AtriumAuthPathsTests.StaticAssetExtension_DoesNotAdmitStateChangingMethods`, `AtriumAuthPathsTests.StaticAssetExtension_AllowsHead`, `AtriumAuthPathsTests.AuthAndMachinePrefixes_KeepTheirVerbs` and `AuthWebTests.AnonymousRequests_WithAStateChangingMethod_AreNotAdmittedByAStaticExtension` | ✅ |
 | Registration renders, posts the real form and stores a user with a password hash | `AuthWebTests.Register_ThroughTheRealForm_HashesPasswordCreatesUserAndLogoutClearsTheCookie` | ✅ |
 | A submitted `role=Admin` field is ignored; open registration stays `User` | `AuthWebTests.Registration_IgnoresASubmittedRoleAndCreatesANormalUser` | ✅ |
 | The expired-session login page explains why sign-in is required | `AuthWebTests.ExpiredLoginPage_ExplainsTheExpiredSession` | ✅ |

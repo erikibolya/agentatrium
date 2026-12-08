@@ -331,6 +331,21 @@ case "$enabled" in
     ;;
 esac
 
+# The app returns 401 for every maintenance request without its key. Fail here with an actionable
+# message instead of letting the drain look like a network/auth mystery. Still fail closed: no
+# image is published without a matching key.
+case "${1:-}" in
+  drain|wait-resumed|abort|resume|finish|status)
+    # A missing URL is reported by base_url() with the URL message; only insist on the key once
+    # there is an endpoint to call.
+    if [ -n "${ATRIUM_MAINTENANCE_URL:-}" ] && [ -z "${ATRIUM_MAINTENANCE_KEY:-}" ]; then
+      echo "::error::ATRIUM_MAINTENANCE_KEY is not set; the maintenance API returns 401 without the deployment key." >&2
+      echo "::error::Set the GitHub secret ATRIUM_MAINTENANCE_KEY to the same value as the app's Maintenance__ApiKey. See docs/AUTH.md section 6." >&2
+      exit 2
+    fi
+    ;;
+esac
+
 case "${1:-}" in
   --self-test)
     self_test

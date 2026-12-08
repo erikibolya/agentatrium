@@ -122,6 +122,10 @@ The drain endpoint only exists in the drain-capable image. If `ATRIUM_MAINTENANC
 older image, `/api/maintenance/drain` returns `404`, the gate denies, and every publish is skipped.
 Do this once, in order:
 
+0. **Before merging**, create the deployment key and set it on both sides: the GitHub secret
+   `ATRIUM_MAINTENANCE_KEY` and the app environment `Maintenance__ApiKey`. The image that ships
+   this change requires the key; the drain script exits immediately with an explicit error when the
+   secret is missing, so nothing is published until the two values match.
 1. Merge this change while no agent run is active, then publish the drain-capable image. Because
    the gate is already enabled for the first publish, set the repository variable
    `ATRIUM_MAINTENANCE_ENABLED` to `false` for exactly that one publish. The CI step logs that the

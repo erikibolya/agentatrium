@@ -10,9 +10,17 @@ Anonymous requests may reach only:
 - `GET /login` and `GET /register` (the auth pages themselves);
 - `POST /auth/login`, `POST /auth/register` and `POST /auth/logout`;
 - `GET /api/health`;
-- static **files** with a static asset extension (`.css`, `.js`, `.json`, images, fonts, …),
-  including `/js/`, `/css/`, `/office/*.png`, `/office/office-assets.json`, `/_framework`,
-  `/_content` and `/_blazor`.
+- `GET`/`HEAD` requests for static **files** with a static asset extension (`.css`, `.js`, `.json`,
+  images, fonts, …), for example `/js/theme.js`, `/office/*.png` and
+  `/office/office-assets.json`.
+
+Two more kinds of entries are allowlisted by path prefix rather than by extension:
+
+- framework paths `/_blazor`, `/_framework` and `/_content`. `/_framework` and `/_content` serve
+  static files; the `/_blazor` SignalR hub endpoint itself still requires the cookie (the fallback
+  `[Authorize]` policy applies), so an anonymous tab cannot open a circuit;
+- the machine surfaces `/api/maintenance` and `/api/worker`, which validate their own key/token and
+  return `401` without it.
 
 There is deliberately **no anonymous directory-prefix rule**. `/office/` is not a blanket entry:
 Blazor ignores a trailing slash, so `GET /office/` also matches the protected `/office` page. The
@@ -20,9 +28,9 @@ office art in that folder stays anonymous only because each request names a file
 asset extension (`.png` or the `.json` manifest). Never add a page route (or a prefix that contains
 one) to the allowlist.
 
-Every other page redirects to `/login?returnUrl=…`. Every other API returns `401`. The worker API
-and the maintenance API are machine surfaces: they are outside the cookie gate but each validates
-its own credential and returns `401` when it is missing or wrong.
+The extension rule is method-aware: only a read (GET/HEAD) can use it, so a state-changing request
+to a path that merely ends in `.json` or `.css` still needs the cookie. Every other page redirects
+to `/login?returnUrl=…`; every other API returns `401`.
 
 Authorization is enforced in two layers:
 
@@ -204,6 +212,11 @@ this.
 is `401`. The CI drain scripts send `ATRIUM_MAINTENANCE_KEY` from the repository secret
 `ATRIUM_MAINTENANCE_KEY`; configure the same value in the app environment as
 `Maintenance__ApiKey`.
+
+Because the gate fails closed, set **both** sides (app env and the GitHub secret) before the first
+publish of the image that requires the key. The drain script stops immediately with an explicit
+error when the key is missing, instead of waiting for a `401` from the app; no image is published
+until the two values match.
 
 `/api/worker/*` keeps its per-worker bearer token; the registry endpoints under `/api/workers` are
 human-facing and follow the cookie gate. Worker tokens are stored only as hashes.

@@ -27,10 +27,12 @@ public static class AtriumAuthPaths
 
     /// <summary>
     /// Static files (office art, scripts, styles, the office asset manifest, fingerprints) are
-    /// anonymous by extension. There is deliberately no directory-prefix rule: "/office/" also
-    /// matches the protected "/office" page route because Blazor ignores a trailing slash, and a
-    /// directory prefix would silently expose that page. A path without one of these extensions
-    /// always needs the cookie.
+    /// anonymous by extension, and only for safe read methods. A POST/PUT/DELETE to a path that
+    /// merely ends in ".json" must still carry the cookie: an API route may use an extension
+    /// later, and a state-changing request must never be admitted by its file name. There is
+    /// deliberately no directory-prefix rule: "/office/" also matches the protected "/office" page
+    /// route because Blazor ignores a trailing slash, and a directory prefix would silently
+    /// expose that page. A path without one of these extensions always needs the cookie.
     /// </summary>
     private static readonly string[] StaticAssetExtensions =
     [
@@ -51,7 +53,7 @@ public static class AtriumAuthPaths
         ".webmanifest"
     ];
 
-    public static bool AllowsAnonymous(PathString path)
+    public static bool AllowsAnonymous(PathString path, string? method = "GET")
     {
         var value = path.Value;
         if (string.IsNullOrEmpty(value))
@@ -68,7 +70,15 @@ public static class AtriumAuthPaths
             }
         }
 
+        if (!IsReadMethod(method))
+        {
+            return false;
+        }
+
         return StaticAssetExtensions.Any(
             extension => value.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
     }
+
+    private static bool IsReadMethod(string? method) =>
+        HttpMethods.IsGet(method) || HttpMethods.IsHead(method);
 }

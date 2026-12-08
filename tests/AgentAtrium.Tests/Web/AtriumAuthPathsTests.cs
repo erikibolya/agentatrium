@@ -33,6 +33,38 @@ public sealed class AtriumAuthPathsTests
     [InlineData("/js/theme.js", true)]
     public void Allowlist_AllowsOnlyAuthHealthMachineRoutesAndStaticFiles(string path, bool allowed)
     {
-        Assert.Equal(allowed, AtriumAuthPaths.AllowsAnonymous(new PathString(path)));
+        Assert.Equal(allowed, AtriumAuthPaths.AllowsAnonymous(new PathString(path), HttpMethods.Get));
+    }
+
+    [Theory]
+    [InlineData("POST")]
+    [InlineData("PUT")]
+    [InlineData("PATCH")]
+    [InlineData("DELETE")]
+    public void StaticAssetExtension_DoesNotAdmitStateChangingMethods(string method)
+    {
+        // A future API route that happens to end in a static asset extension must not become
+        // anonymous because of its file name. Only a real read (GET/HEAD) may use the extension
+        // rule; auth and machine prefixes keep their own method policy.
+        Assert.False(AtriumAuthPaths.AllowsAnonymous(new PathString("/office/office-assets.json"), method));
+        Assert.False(AtriumAuthPaths.AllowsAnonymous(new PathString("/some/report.css"), method));
+        // /_framework is a prefix entry on purpose (framework files, including fingerprints); the
+        // extension rule itself no longer admits a write.
+        Assert.True(AtriumAuthPaths.AllowsAnonymous(new PathString("/_framework/blazor.web.js"), method));
+    }
+
+    [Fact]
+    public void StaticAssetExtension_AllowsHead()
+    {
+        Assert.True(AtriumAuthPaths.AllowsAnonymous(new PathString("/app.css"), HttpMethods.Head));
+    }
+
+    [Fact]
+    public void AuthAndMachinePrefixes_KeepTheirVerbs()
+    {
+        Assert.True(AtriumAuthPaths.AllowsAnonymous(new PathString("/auth/login"), HttpMethods.Post));
+        Assert.True(AtriumAuthPaths.AllowsAnonymous(new PathString("/api/maintenance/drain"), HttpMethods.Post));
+        Assert.True(AtriumAuthPaths.AllowsAnonymous(
+            new PathString("/api/worker/workers/abc/runs"), HttpMethods.Post));
     }
 }
