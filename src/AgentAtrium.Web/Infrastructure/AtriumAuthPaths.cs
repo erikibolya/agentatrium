@@ -53,7 +53,12 @@ public static class AtriumAuthPaths
         ".webmanifest"
     ];
 
-    public static bool AllowsAnonymous(PathString path, string? method = "GET")
+    /// <summary>
+    /// Decides whether a request may skip the cookie requirement. <paramref name="method"/> is
+    /// required on purpose: defaulting it would let a future caller silently admit a POST through
+    /// the static-asset extension rule, so the allowlist stays method-aware by construction.
+    /// </summary>
+    public static bool AllowsAnonymous(PathString path, string method)
     {
         var value = path.Value;
         if (string.IsNullOrEmpty(value))
@@ -80,5 +85,6 @@ public static class AtriumAuthPaths
     }
 
     private static bool IsReadMethod(string? method) =>
-        HttpMethods.IsGet(method) || HttpMethods.IsHead(method);
+        method is not null
+        && (HttpMethods.IsGet(method) || HttpMethods.IsHead(method));
 }

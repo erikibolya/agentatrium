@@ -29,8 +29,10 @@ asset extension (`.png` or the `.json` manifest). Never add a page route (or a p
 one) to the allowlist.
 
 The extension rule is method-aware: only a read (GET/HEAD) can use it, so a state-changing request
-to a path that merely ends in `.json` or `.css` still needs the cookie. Every other page redirects
-to `/login?returnUrl=…`; every other API returns `401`.
+to a path that merely ends in `.json` or `.css` still needs the cookie. `AtriumAuthPaths.AllowsAnonymous`
+takes the method as a **required** argument (there is no implicit GET default), and a missing/null
+method fails closed. Every other page redirects to `/login?returnUrl=…`; every other API returns
+`401`.
 
 Authorization is enforced in two layers:
 

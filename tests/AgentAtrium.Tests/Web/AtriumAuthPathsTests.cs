@@ -60,6 +60,15 @@ public sealed class AtriumAuthPathsTests
     }
 
     [Fact]
+    public void MissingMethod_FailsClosedForStaticExtensions()
+    {
+        // The method argument is required so a caller cannot fall back to an implicit GET. A null
+        // that reaches the method at runtime must also stay closed, never act as a read.
+        Assert.False(AtriumAuthPaths.AllowsAnonymous(new PathString("/app.css"), null!));
+        Assert.False(AtriumAuthPaths.AllowsAnonymous(new PathString("/office/office-assets.json"), null!));
+    }
+
+    [Fact]
     public void AuthAndMachinePrefixes_KeepTheirVerbs()
     {
         Assert.True(AtriumAuthPaths.AllowsAnonymous(new PathString("/auth/login"), HttpMethods.Post));

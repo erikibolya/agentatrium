@@ -1277,6 +1277,7 @@ only the cookie.
 | Every page endpoint requires authorization; only `/login` and `/register` are anonymous | `AuthWebTests.EveryPageEndpoint_RequiresAuthorizationExceptTheTwoAuthPages` | ✅ |
 | The allowlist denies `/office/` and other page paths and allows only asset files | `AtriumAuthPathsTests.Allowlist_AllowsOnlyAuthHealthMachineRoutesAndStaticFiles` | ✅ |
 | A path ending in a static extension is anonymous only for GET/HEAD; POST/PUT/PATCH/DELETE still hit the cookie gate | `AtriumAuthPathsTests.StaticAssetExtension_DoesNotAdmitStateChangingMethods`, `AtriumAuthPathsTests.StaticAssetExtension_AllowsHead`, `AtriumAuthPathsTests.AuthAndMachinePrefixes_KeepTheirVerbs` and `AuthWebTests.AnonymousRequests_WithAStateChangingMethod_AreNotAdmittedByAStaticExtension` | ✅ |
+| The allowlist method is required; a missing/null method fails closed instead of acting as GET | `AtriumAuthPathsTests.MissingMethod_FailsClosedForStaticExtensions` | ✅ |
 | Registration renders, posts the real form and stores a user with a password hash | `AuthWebTests.Register_ThroughTheRealForm_HashesPasswordCreatesUserAndLogoutClearsTheCookie` | ✅ |
 | A submitted `role=Admin` field is ignored; open registration stays `User` | `AuthWebTests.Registration_IgnoresASubmittedRoleAndCreatesANormalUser` | ✅ |
 | The expired-session login page explains why sign-in is required | `AuthWebTests.ExpiredLoginPage_ExplainsTheExpiredSession` | ✅ |
