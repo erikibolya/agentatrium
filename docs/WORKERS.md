@@ -78,9 +78,11 @@ command as soon as the previous claim is handed to a lane, and each kind family 
 bounded lane:
 
 - `opencode.*` — starts with the configured floor (`OpenCodeConcurrency`, eight by default) and
-  widens to the server's roster total on every heartbeat, up to 64. A role with several agents can
-  therefore run several sessions at once without raising a local setting. Session calls for one
-  agent remain ordered by the supervisor; separate agents do not queue behind each other.
+  widens to the server's lane capacity on every heartbeat, up to 64. The lane capacity is the
+  active roster capped by the worker's effective hardware capacity, so a hire widens the lane but
+  never past what the machine can serve. A role with several agents can therefore run several
+  sessions at once without raising a local setting. Session calls for one agent remain ordered by
+  the supervisor; separate agents do not queue behind each other.
 - `opencode.*` reviewer commands — one reserved slot (`OpenCodeReviewConcurrency`). The server
   marks every command of a review session with `reviewer: true` (create-session carries the
   explicit `OpenCodeSessionKind.Review`, later calls inherit it from the returned session id), so
@@ -94,12 +96,13 @@ Each lane has its own bounded queue (16 commands by default) and its own consume
 heartbeat and the server's command-lease extension run independently of every lane, so a hung
 command cannot stop presence or lease renewal.
 
-The `opencode.*` width is a worker-side echo of the roster, not a second supervisor limit. The
+The `opencode.*` width is a worker-side echo of the safe lane, not a second supervisor limit. The
 supervisor still decides how many agents may run in parallel; the lane only has to be wide enough
 not to serialize them. The worker heartbeat returns the number of agents on the server's active
-roster; the runtime compares it with the local lane and starts extra consumers when the roster is
-larger. A hire therefore widens the live lane on the next heartbeat, without a restart. The lane
-never shrinks, and 64 is the hard ceiling for one worker; a bigger floor registers another worker.
+roster capped by the worker's effective session capacity; the runtime compares it with the local
+lane and starts extra consumers when the safe lane is larger. A hire therefore widens the live lane
+on the next heartbeat, without a restart. The lane never shrinks, and 64 is the hard ceiling for one
+worker; a bigger floor registers another worker.
 
 The configured width is a floor, not a ceiling: **OpenCode lanes (min)** in the tray settings
 (or `OpenCodeConcurrency` in `%APPDATA%\AgentAtrium\worker.json`) is passed to the runtime when the
@@ -139,10 +142,12 @@ On Windows, a merge can succeed while prune fails with `Permission denied` becau
 
 A worker reports a hardware profile and the app never schedules more sessions than the machines
 that run them can serve. The probe is cheap and bounded: it reads the runtime's logical core count,
-the physical core count when the platform exposes it (`/proc/cpuinfo` on Linux), total/available
-memory, the OS and architecture, and an optional NVIDIA GPU through a two-second `nvidia-smi` query
-when the tool is present. It never benchmarks, never blocks a heartbeat (the profile is cached and
-refreshed every 10 minutes), and never reports a GPU the host did not name.
+the physical core count when the platform exposes it (`GetLogicalProcessorInformationEx` on Windows,
+`/proc/cpuinfo` on Linux), total/available memory, the OS and architecture, and an optional NVIDIA
+GPU through a two-second `nvidia-smi` query when the tool is present. It never benchmarks, never
+blocks a heartbeat (the profile is cached and refreshed every 10 minutes), and never reports a GPU
+the host did not name. On Windows the kernel32 call is a single cheap query, not WMI, so the real
+worker host reports the same physical-core count the formula uses.
 
 The recommended capacity is conservative and deliberately simple:
 
@@ -156,29 +161,51 @@ gpuSlots = GpuVramBytes / 8 GiB                        // only when a GPU was ac
 recommended = clamp(min(cpuSlots, ramSlots, gpuSlots), 1, 12)
 ```
 
-An operator can set a per-worker cap on `/workers`. The effective cap is the override when one is
-configured, otherwise the recommendation; both values (and the formula) are shown on the worker
-card, so nothing changes silently. Clearing the override returns to the recommendation. A cap above
-the recommendation is accepted as an explicit operator choice (up to 64), which is why the page
-shows both numbers.
+An operator can set a per-worker cap on `/workers`. The override may only **lower** the effective
+cap: `effective = min(override, recommended)`. The page rejects a value above the recommendation
+(with the allowed range in the message) instead of silently changing it. Both values and the formula
+are shown on the worker card; clearing the override returns to the recommendation. A legacy row
+with an override above the recommendation is clamped on the next heartbeat, so it cannot widen the
+machine.
 
-The cap is enforced in three places:
+A worker that has never reported hardware is treated as the conservative **2-session default**
+everywhere: the worker card shows `effective 2`, the cluster pool adds 2 for it, and the claim
+predicate caps it at 2. It is never treated as unlimited. This keeps the displayed value identical
+to the value the scheduler enforces; a mixed fleet keeps the unprobed worker in the sum instead of
+silently dropping it once an upgraded worker reports a cap.
+
+CPU and RAM are not a perfect predictor of model/provider latency, so the formula does not try to
+measure latency per tick. A slow provider only makes a session hold its slot longer; the cap limits
+concurrent sessions and the supervisor waits for a free lane instead of queueing a createSession.
+The fixed reserve (two cores and 4 GiB for the OS, the worker, git and verify) plus the 12-session
+ceiling is deliberately conservative. Observed saturation is visible in the loop's
+`waiting for worker lane` status, the boost dialog's current agent count, and the per-project share
+plan; an operator can lower the override when a machine is slower than its core count suggests.
+The probe reads available RAM at probe time, so a machine already under memory pressure recommends
+fewer sessions.
+
+The cap is enforced in four places:
 
 - **Heartbeat.** The response carries the recommended and effective capacity; `AgentCapacity` is
   the roster total capped by the effective value, so a hire never widens a worker past its hardware.
+  A worker without a profile reports the conservative default instead of an unbounded lane.
 - **Claims.** The durable claim joins the agent's worker (its `WorkerId` override or the project's
   `DefaultWorkerId`) and refuses the task while the worker's `Running` tasks already equal its
   effective capacity. The task stays `Ready`; the supervisor reports `waiting for worker lane` with
   the worker name and cap instead of starting a `createSession` that would queue and time out. The
-  reviewer and live lanes keep their own reserved workers, so a review is not blocked by a full
-  run lane.
+  claim takes a transaction-scoped PostgreSQL advisory lock for each worker that can run the
+  project's work, so two supervisor instances cannot both see a free slot and oversubscribe the
+  same machine. The reviewer and live lanes keep their own reserved workers, so a review is not
+  blocked by a full run lane.
 - **Pool width.** `HardwareAwareSupervisorCapacity` reads the roster on every refill and caps the
   total pool at the sum of the online workers' effective capacities (or the roster when no worker
-  reports hardware yet). Two workers add capacity independently; a revoked worker stops counting.
-
-A temporary boost still adds logical agents for one role, but the service reduces the requested
-count to the project worker's remaining capacity and refuses a boost when the worker is already
-full. The boost dialog shows the cap and the available slots before the operator starts it.
+  is online). Two workers add capacity independently; a revoked worker stops counting. An online
+  worker without a profile contributes the conservative default.
+- **Boosts.** A temporary boost adds logical agents for one role, but the service counts every
+  active agent that resolves to the worker, across all projects sharing it, and reduces the
+  requested count to the worker's remaining capacity. It refuses a boost when the worker is already
+  full, and serializes simultaneous boosts for the same worker with an advisory lock. The boost
+  dialog shows the cap and the available slots before the operator starts it.
 
 ## Tray app
 

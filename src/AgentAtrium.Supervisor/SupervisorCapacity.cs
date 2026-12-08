@@ -44,16 +44,20 @@ public sealed class RosterSupervisorCapacity(
 
 /// <summary>
 /// The production pool width: the roster total, capped by the sum of the effective session
-/// capacities the registered workers report. A hire still raises capacity, but only while the
-/// machines that run the sessions have room; once every worker is at its limit the pool stops
-/// claiming and the extra tasks stay Ready and wait visibly.
+/// capacities of the online workers. A hire still raises capacity, but only while the machines that
+/// run the sessions have room; once every worker is at its limit the pool stops claiming and the
+/// extra tasks stay Ready and wait visibly.
 /// </summary>
 /// <remarks>
-/// A worker that has not reported hardware yet has no effective capacity and does not constrain the
-/// pool, so an old worker keeps its previous behaviour until it upgrades. A deployment with no
-/// workers at all (server-local OpenCode) also keeps the roster-only behaviour. The per-worker
-/// claim guard in the queue is the hard limit; this provider only keeps the pool from starting more
-/// pipelines than the cluster can serve.
+/// Every online worker contributes its effective capacity, including a worker that has not reported
+/// hardware yet: such a worker contributes the conservative
+/// <see cref="WorkerHardwareCapacity.DefaultWithoutProfile"/>, never an unbounded slot. A mixed
+/// fleet therefore keeps the legacy worker in the sum instead of silently dropping it the moment one
+/// upgraded worker reports a cap. A deployment with no online workers at all (server-local
+/// OpenCode, or every worker offline) keeps the roster-only behaviour so the local runtime is not
+/// accidentally capped by an unrelated offline row. The per-worker claim guard in the queue is the
+/// hard limit; this provider only keeps the pool from starting more pipelines than the cluster can
+/// serve.
 /// </remarks>
 public sealed class HardwareAwareSupervisorCapacity(
     IDbContextFactory<AtriumDbContext> factory) : ISupervisorCapacity
@@ -72,22 +76,27 @@ public sealed class HardwareAwareSupervisorCapacity(
         roster = Math.Max(1, roster);
 
         var onlineSince = now.AddSeconds(-WorkerTokens.OnlineSeconds);
-        var capacities = await db.Workers
+        var workers = await db.Workers
             .AsNoTracking()
             .Where(worker => worker.RevokedAt == null
                 && worker.LastSeenAt != null
-                && worker.LastSeenAt >= onlineSince
-                && worker.EffectiveSessionCapacity != null
-                && worker.EffectiveSessionCapacity > 0)
-            .Select(worker => worker.EffectiveSessionCapacity!.Value)
+                && worker.LastSeenAt >= onlineSince)
+            .Select(worker => new
+            {
+                worker.EffectiveSessionCapacity,
+                worker.RecommendedSessionCapacity
+            })
             .ToListAsync(cancellationToken);
 
-        if (capacities.Count == 0)
+        if (workers.Count == 0)
         {
             return roster;
         }
 
-        var clusterCapacity = capacities.Sum(capacity => (long)capacity);
+        var clusterCapacity = workers.Sum(worker =>
+            (long)WorkerHardwareCapacity.EffectiveOrDefault(
+                worker.EffectiveSessionCapacity,
+                worker.RecommendedSessionCapacity));
         return (int)Math.Max(1, Math.Min(roster, clusterCapacity));
     }
 }

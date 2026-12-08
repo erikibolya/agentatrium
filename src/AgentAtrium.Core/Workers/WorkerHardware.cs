@@ -35,7 +35,8 @@ public sealed record WorkerHardwareProfile(
 /// <summary>
 /// The conservative session recommendation for one worker and the effective value the scheduler
 /// uses. The recommendation is derived from the hardware profile; the effective value is the
-/// operator override when one is configured, otherwise the recommendation.
+/// operator override when one is configured, otherwise the recommendation. An override can only
+/// lower the recommendation: the hardware ceiling is never raised by an operator setting.
 /// </summary>
 /// <param name="RecommendedSessions">The formula's result, clamped to the platform ceiling.</param>
 /// <param name="EffectiveSessions">What the supervisor is allowed to schedule on this worker.</param>
@@ -48,6 +49,10 @@ public sealed record HardwareCapacityRecommendation(
     string Formula)
 {
     public bool UsesOverride => OverrideSessions is > 0;
+
+    /// <summary>True when the operator asked for more sessions than the hardware recommends.</summary>
+    public bool OverrideExceedsRecommendation =>
+        OverrideSessions is { } requested && requested > RecommendedSessions;
 }
 
 /// <summary>
@@ -71,8 +76,28 @@ public sealed record HardwareCapacityRecommendation(
 /// </para>
 /// <para>
 /// <c>recommended = clamp(min(cpuSlots, ramSlots, gpuSlots), 1, HardCeiling)</c>. An operator
-/// override, when set, becomes the effective value as-is (the operator is explicitly choosing a
-/// lower or higher safe limit); both values are shown in the UI so nothing changes silently.
+/// override can only lower the effective value: <c>effective = min(override, recommended)</c>.
+/// Both values are shown in the UI so nothing changes silently, and a stored legacy override above
+/// the recommendation is clamped rather than allowed to widen the machine.
+/// </para>
+/// <para>
+/// <b>Why a fixed reserve instead of measuring latency:</b> CPU and RAM do not predict model
+/// provider latency, and a per-tick latency measurement would make capacity jitter and could
+/// oversubscribe a slow provider. The fixed reserve (two cores and 4 GiB for the OS, the worker,
+/// git and verify) plus the 12-session ceiling keeps the *concurrent* session count bounded while a
+/// slow provider merely holds its slot longer. Observed saturation is not hidden: the supervisor
+/// reports "waiting for worker lane" when a worker's cap is full, the worker page shows the cap, the
+/// boost dialog shows how many agents already share it, and the operator can lower the override.
+/// Available RAM is read at probe time, so a machine already under memory pressure recommends fewer
+/// sessions. This is deliberately
+/// conservative: the cost of under-provisioning is slower throughput, the cost of oversubscribing is
+/// a createSession storm and timeouts.
+/// </para>
+/// <para>
+/// A worker that has never reported a profile has no measured hardware. It is treated as the
+/// conservative <see cref="DefaultWithoutProfile"/> cap everywhere (page, cluster pool and claim
+/// predicate), never as unlimited. That keeps the displayed effective value identical to the value
+/// the scheduler enforces.
 /// </para>
 /// </remarks>
 public static class WorkerHardwareCapacity
@@ -83,7 +108,10 @@ public static class WorkerHardwareCapacity
     /// <summary>The recommendation is never above this, regardless of a huge machine.</summary>
     public const int HardCeiling = 12;
 
-    /// <summary>The absolute accepted operator override; above the recommendation is allowed but explicit.</summary>
+    /// <summary>
+    /// The absolute input bound for an operator override before the recommendation is known. The
+    /// effective value is still clamped to the recommendation; an override can only lower a cap.
+    /// </summary>
     public const int MaxOverrideSessions = 64;
 
     /// <summary>One physical core is left for the OS, the worker process and the verify lane.</summary>
@@ -98,8 +126,25 @@ public static class WorkerHardwareCapacity
     /// <summary>VRAM budgeted for one session when a GPU is actually reported.</summary>
     public const long GpuVramPerSessionBytes = 8L * 1024 * 1024 * 1024;
 
-    /// <summary>Recommendation used by an old worker that has not reported hardware yet.</summary>
+    /// <summary>
+    /// Recommendation used by a worker that has not reported hardware yet. It is enforced, not only
+    /// displayed: the cluster pool and the claim predicate use the same fallback.
+    /// </summary>
     public const int DefaultWithoutProfile = 2;
+
+    /// <summary>
+    /// The effective cap for a persisted worker, using the conservative fallback when it has not
+    /// reported hardware. This is the one helper the page, the cluster pool and the boost service
+    /// share so a displayed value always matches enforcement.
+    /// </summary>
+    public static int EffectiveOrDefault(int? effectiveSessions, int? recommendedSessions) =>
+        Math.Max(
+            MinimumSessions,
+            effectiveSessions is > 0
+                ? effectiveSessions.Value
+                : recommendedSessions is > 0
+                    ? recommendedSessions.Value
+                    : DefaultWithoutProfile);
 
     public static HardwareCapacityRecommendation Recommend(
         WorkerHardwareProfile? profile,
@@ -109,18 +154,23 @@ public static class WorkerHardwareCapacity
             ? DefaultWithoutProfile
             : ComputeRecommended(profile);
 
-        var effective = overrideSessions is > 0
+        // An operator override is a maximum, never a way to widen the hardware ceiling. A legacy
+        // stored value above the recommendation is clamped here instead of oversubscribing.
+        var requested = overrideSessions is > 0
             ? Math.Min(overrideSessions.Value, MaxOverrideSessions)
+            : (int?)null;
+        var effective = requested is { } value
+            ? Math.Min(value, recommended)
             : recommended;
 
         var formula = profile is null
-            ? $"No hardware profile reported; a conservative default of {DefaultWithoutProfile} sessions is used."
+            ? $"No hardware profile reported; the conservative default of {DefaultWithoutProfile} sessions is enforced."
             : Describe(profile, recommended);
 
         return new HardwareCapacityRecommendation(
             recommended,
             Math.Max(MinimumSessions, effective),
-            overrideSessions is > 0 ? Math.Min(overrideSessions.Value, MaxOverrideSessions) : null,
+            requested,
             formula);
     }
 

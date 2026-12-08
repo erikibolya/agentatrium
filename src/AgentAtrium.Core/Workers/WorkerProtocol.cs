@@ -68,11 +68,14 @@ public sealed record WorkerView(
     public string Status => RevokedAt is not null ? "Revoked" : Online ? "Online" : "Offline";
 
     /// <summary>
-    /// The capacity the scheduler uses, with the conservative fallback for a worker that has not
-    /// reported hardware yet. This is display-only; the persisted value is the source of truth.
+    /// The capacity the scheduler uses. It is the persisted effective value when present, otherwise
+    /// the recommendation, otherwise the conservative no-profile default. The cluster pool and the
+    /// claim predicate use the same fallback, so the displayed value is what is enforced.
     /// </summary>
     public int SessionCapacity =>
-        EffectiveSessionCapacity ?? RecommendedSessionCapacity ?? WorkerHardwareCapacity.DefaultWithoutProfile;
+        WorkerHardwareCapacity.EffectiveOrDefault(
+            EffectiveSessionCapacity,
+            RecommendedSessionCapacity);
 }
 
 /// <summary>One command returned to a worker. The payload is a JSON object owned by its kind.</summary>

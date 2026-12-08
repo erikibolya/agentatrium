@@ -88,14 +88,25 @@ public sealed class DapperTaskQueue(
         """;
 
     /// <summary>
+    /// The cap actually enforced for a worker. A stored effective value wins; otherwise the
+    /// recommendation; otherwise the conservative no-profile default. This is the SQL twin of
+    /// <see cref="AgentAtrium.Core.Workers.WorkerHardwareCapacity.EffectiveOrDefault"/> so the page,
+    /// the pool and the claim predicate cannot disagree. The expression references
+    /// <c>cap_worker</c> and is embedded by every query that reads a worker cap.
+    /// </summary>
+    private const string WorkerEffectiveCapacitySql =
+        """GREATEST(COALESCE(NULLIF(cap_worker."EffectiveSessionCapacity", 0), NULLIF(cap_worker."RecommendedSessionCapacity", 0), 2), 1)""";
+
+    /// <summary>
     /// Blocks a candidate when the worker its agent targets already has its effective session
     /// capacity fully claimed. The load is the project's <c>Running</c> tasks (the claim sets that
     /// state in the same transaction) whose agent resolves to the same worker, plus any active run
     /// row on the worker. Counting the claimed task rather than only <c>Runs</c> closes the window
     /// between the claim and the executor inserting the run row, so a worker can never be
-    /// oversubscribed by a create-session storm.
+    /// oversubscribed by a create-session storm. A worker without a hardware profile is capped by
+    /// the same conservative default the page shows, never left unbounded.
     /// </summary>
-    private const string WorkerCapacityPredicateSql = """
+    private static readonly string WorkerCapacityPredicateSql = $"""
         NOT EXISTS (
             SELECT 1
             FROM "Workers" AS cap_worker
@@ -105,7 +116,6 @@ public sealed class DapperTaskQueue(
                        FROM "Projects" AS cap_project
                        WHERE cap_project."Id" = t."ProjectId"))
               AND cap_worker."RevokedAt" IS NULL
-              AND cap_worker."EffectiveSessionCapacity" IS NOT NULL
               AND (
                   SELECT COUNT(*)
                   FROM "TaskItems" AS busy_task
@@ -118,8 +128,24 @@ public sealed class DapperTaskQueue(
                              FROM "Projects" AS busy_project
                              WHERE busy_project."Id" = busy_task."ProjectId"))
                         = cap_worker."Id"
-              ) >= cap_worker."EffectiveSessionCapacity"
+              ) >= {WorkerEffectiveCapacitySql}
         )
+        """;
+
+    /// <summary>
+    /// The workers that can run work for a project. The claim takes a transaction-scoped advisory
+    /// lock for each one, so two supervisor instances (or a direct queue caller) cannot both see
+    /// <c>count &lt; cap</c> and claim different tasks onto the same worker. The ids are sorted so
+    /// two projects sharing several workers acquire the locks in the same order and cannot deadlock.
+    /// </summary>
+    private const string ProjectWorkerIdsSql = """
+        SELECT DISTINCT COALESCE(a."WorkerId", p."DefaultWorkerId") AS "WorkerId"
+        FROM "Agents" AS a
+        JOIN "Projects" AS p ON p."Id" = a."ProjectId"
+        WHERE a."ProjectId" = @projectId
+          AND (a."TemporaryUntil" IS NULL OR a."TemporaryUntil" > @now)
+          AND COALESCE(a."WorkerId", p."DefaultWorkerId") IS NOT NULL
+        ORDER BY 1;
         """;
 
     /// <summary>
@@ -322,7 +348,7 @@ public sealed class DapperTaskQueue(
     private static readonly string WorkerCapacityBlockedReadySql = $"""
         SELECT cap_worker."Name" AS "Worker",
                COUNT(DISTINCT t."Id")::int AS "ReadyCount",
-               cap_worker."EffectiveSessionCapacity" AS "EffectiveCapacity"
+               {WorkerEffectiveCapacitySql} AS "EffectiveCapacity"
         FROM "TaskItems" AS t
         JOIN "Agents" AS a
           ON a."ProjectId" = t."ProjectId"
@@ -339,7 +365,7 @@ public sealed class DapperTaskQueue(
           AND {ClaimablePredicateSql}
           AND NOT {WorkerCapacityPredicateSql}
           AND {ActiveProjectPredicateSql}
-        GROUP BY cap_worker."Name", cap_worker."EffectiveSessionCapacity"
+        GROUP BY cap_worker."Name", {WorkerEffectiveCapacitySql}
         ORDER BY MIN(t."Priority") ASC, MIN(t."CreatedAt") ASC, cap_worker."Name"
         LIMIT 1;
         """;
@@ -471,6 +497,16 @@ public sealed class DapperTaskQueue(
         return await InTransactionAsync(
             async (connection, transaction) =>
             {
+                // Serialize claims for the same worker before counting its load. The in-process
+                // claim gate already serializes the normal supervisor path, but the queue contract
+                // allows concurrent claimants (another supervisor instance, a host-only caller).
+                await LockProjectWorkersAsync(
+                    connection,
+                    transaction,
+                    projectId,
+                    now,
+                    cancellationToken);
+
                 var row = await connection.QuerySingleOrDefaultAsync<ClaimRow>(
                     new CommandDefinition(
                         ClaimSql,
@@ -862,6 +898,36 @@ public sealed class DapperTaskQueue(
                 return expired.Count;
             },
             cancellationToken);
+    }
+
+    /// <summary>
+    /// Takes a transaction-scoped advisory lock for every worker that can run this project's work.
+    /// The lock is released automatically on commit/rollback, so a failed or cancelled claim never
+    /// leaves a worker locked. A project with no worker (server-local OpenCode) locks nothing.
+    /// </summary>
+    private static async Task LockProjectWorkersAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var workerIds = await connection.QueryAsync<Guid>(
+            new CommandDefinition(
+                ProjectWorkerIdsSql,
+                new { projectId, now },
+                transaction,
+                cancellationToken: cancellationToken));
+
+        foreach (var workerId in workerIds)
+        {
+            await connection.ExecuteAsync(
+                new CommandDefinition(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(@key, 0));",
+                    new { key = workerId.ToString("D") },
+                    transaction,
+                    cancellationToken: cancellationToken));
+        }
     }
 
     private static Task<int> ResetRecoveredAgentAsync(

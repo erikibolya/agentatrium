@@ -21,6 +21,15 @@ public sealed class WorkerHardwareProbeTests
         Assert.True(profile.CapturedAt >= before);
         Assert.True(profile.CapturedAt <= DateTimeOffset.UtcNow.AddSeconds(1));
 
+        // Windows is the real worker host and must report its physical cores through
+        // GetLogicalProcessorInformationEx, not only through the SMT-assumption fallback. Linux
+        // reads /proc/cpuinfo. Other platforms may legitimately return null.
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
+        {
+            Assert.NotNull(profile.PhysicalCores);
+            Assert.InRange(profile.PhysicalCores!.Value, 1, profile.LogicalCores);
+        }
+
         if (profile.GpuName is null)
         {
             Assert.Null(profile.GpuVramBytes);

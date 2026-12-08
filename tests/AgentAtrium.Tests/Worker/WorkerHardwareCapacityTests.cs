@@ -108,6 +108,33 @@ public sealed class WorkerHardwareCapacityTests
     }
 
     [Fact]
+    public void Recommend_AnOverrideAboveTheRecommendationIsClampedInsteadOfOversubscribing()
+    {
+        var profile = Profile(logical: 16, physical: 8, totalRam: 32 * GiB, availableRam: 32 * GiB);
+
+        var recommendation = WorkerHardwareCapacity.Recommend(profile, overrideSessions: 10);
+
+        Assert.Equal(6, recommendation.RecommendedSessions);
+        // The operator asked for 10, but the hardware formula is a hard ceiling for scheduling.
+        Assert.Equal(6, recommendation.EffectiveSessions);
+        Assert.Equal(10, recommendation.OverrideSessions);
+        Assert.True(recommendation.OverrideExceedsRecommendation);
+    }
+
+    [Fact]
+    public void EffectiveOrDefault_MatchesTheSchedulerFallbackForAPersistedWorker()
+    {
+        Assert.Equal(6, WorkerHardwareCapacity.EffectiveOrDefault(6, 9));
+        Assert.Equal(9, WorkerHardwareCapacity.EffectiveOrDefault(null, 9));
+        Assert.Equal(
+            WorkerHardwareCapacity.DefaultWithoutProfile,
+            WorkerHardwareCapacity.EffectiveOrDefault(null, null));
+        Assert.Equal(
+            WorkerHardwareCapacity.DefaultWithoutProfile,
+            WorkerHardwareCapacity.EffectiveOrDefault(0, 0));
+    }
+
+    [Fact]
     public void Recommend_ClearingTheOverrideReturnsToTheRecommendation()
     {
         var profile = Profile(logical: 16, physical: 8, totalRam: 32 * GiB, availableRam: 32 * GiB);

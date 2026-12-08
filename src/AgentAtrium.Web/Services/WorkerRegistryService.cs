@@ -96,28 +96,16 @@ public sealed class WorkerRegistryService(
     }
 
     /// <summary>
-    /// Sets or clears the operator's session cap for a worker. The override is stored beside the
-    /// hardware recommendation, and the effective value is recomputed from both so an operator can
-    /// lower a safe limit without losing the recommendation that produced it.
+    /// Sets or clears the operator's session cap for a worker. The override is a maximum lower than
+    /// the hardware recommendation; an attempt to raise it is rejected instead of silently widening
+    /// the machine. Clearing it returns to the recommendation (or the conservative no-profile
+    /// default). Both values stay on the card so nothing changes without being visible.
     /// </summary>
     public async Task<WorkerMutationResult> SetCapacityOverrideAsync(
         Guid workerId,
         int? overrideSessions,
         CancellationToken cancellationToken = default)
     {
-        if (overrideSessions is { } requested &&
-            (requested < WorkerHardwareCapacity.MinimumSessions ||
-             requested > WorkerHardwareCapacity.MaxOverrideSessions))
-        {
-            return new WorkerMutationResult(
-                null,
-                string.Format(
-                    System.Globalization.CultureInfo.CurrentCulture,
-                    UiText.Workers.CapacityOverrideInvalid,
-                    WorkerHardwareCapacity.MinimumSessions,
-                    WorkerHardwareCapacity.MaxOverrideSessions));
-        }
-
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var worker = await db.Workers.SingleOrDefaultAsync(row => row.Id == workerId, cancellationToken);
         if (worker is null)
@@ -125,9 +113,31 @@ public sealed class WorkerRegistryService(
             return new WorkerMutationResult(null, UiText.Workers.Gone);
         }
 
+        var hardware = ParseHardware(worker.HardwareProfileJson);
+        var recommendation = WorkerHardwareCapacity.Recommend(hardware, overrideSessions);
+        var maximum = recommendation.RecommendedSessions;
+
+        if (overrideSessions is { } requested &&
+            (requested < WorkerHardwareCapacity.MinimumSessions || requested > maximum))
+        {
+            return new WorkerMutationResult(
+                null,
+                string.Format(
+                    System.Globalization.CultureInfo.CurrentCulture,
+                    UiText.Workers.CapacityOverrideInvalid,
+                    WorkerHardwareCapacity.MinimumSessions,
+                    maximum));
+        }
+
         worker.SessionCapacityOverride = overrideSessions is > 0 ? overrideSessions : null;
-        worker.EffectiveSessionCapacity = worker.SessionCapacityOverride
-            ?? worker.RecommendedSessionCapacity;
+        // A worker without a profile keeps its recommendation null; the conservative effective
+        // default is still stored so the persisted cap matches what the scheduler enforces.
+        if (hardware is not null)
+        {
+            worker.RecommendedSessionCapacity = recommendation.RecommendedSessions;
+        }
+
+        worker.EffectiveSessionCapacity = recommendation.EffectiveSessions;
         await db.SaveChangesAsync(cancellationToken);
 
         return new WorkerMutationResult(ToView(worker, time.GetUtcNow()), null);
@@ -205,23 +215,30 @@ public sealed class WorkerRegistryService(
 
         // A heartbeat without hardware comes from an older worker. Keep the profile we already
         // know instead of replacing it with null; the recommendation stays current for the stored
-        // profile and the operator override is never touched by a heartbeat.
+        // profile and the operator override is never touched by a heartbeat. A worker that has
+        // never reported a profile is recommended the conservative default, and that default is
+        // also stored as effective so the page and the scheduler agree.
+        WorkerHardwareProfile? profile;
         if (request.Hardware is { } hardware)
         {
-            var normalized = NormalizeHardware(hardware, now);
-            worker.HardwareProfileJson = JsonSerializer.Serialize(normalized);
+            profile = NormalizeHardware(hardware, now);
+            worker.HardwareProfileJson = JsonSerializer.Serialize(profile);
             worker.HardwareProbedAt = now;
-            var recommendation = WorkerHardwareCapacity.Recommend(
-                normalized,
-                worker.SessionCapacityOverride);
-            worker.RecommendedSessionCapacity = recommendation.RecommendedSessions;
-            worker.EffectiveSessionCapacity = recommendation.EffectiveSessions;
         }
-        else if (worker.SessionCapacityOverride is { } overrideOnly)
+        else
         {
-            // An override without any profile still has to mean something; keep it effective.
-            worker.EffectiveSessionCapacity = overrideOnly;
+            profile = ParseHardware(worker.HardwareProfileJson);
         }
+
+        var recommendation = WorkerHardwareCapacity.Recommend(
+            profile,
+            worker.SessionCapacityOverride);
+        if (profile is not null)
+        {
+            worker.RecommendedSessionCapacity = recommendation.RecommendedSessions;
+        }
+
+        worker.EffectiveSessionCapacity = recommendation.EffectiveSessions;
 
         worker.LastSeenAt = now;
         await db.SaveChangesAsync(cancellationToken);
@@ -232,10 +249,11 @@ public sealed class WorkerRegistryService(
         var roster = Math.Max(
             1,
             await db.Agents.CountAsync(
-                agent => agent.Project.ArchivedAt == null,
+                agent => agent.Project.ArchivedAt == null
+                    && (agent.TemporaryUntil == null || agent.TemporaryUntil > now),
                 cancellationToken));
-        var effective = worker.EffectiveSessionCapacity;
-        var agentCapacity = effective is > 0 ? Math.Min(roster, effective.Value) : roster;
+        var effective = recommendation.EffectiveSessions;
+        var agentCapacity = Math.Min(roster, effective);
 
         return new WorkerHeartbeatResponse(
             worker.Id,
@@ -245,7 +263,7 @@ public sealed class WorkerRegistryService(
             ParseCapabilities(worker.CapabilitiesJson),
             agentCapacity,
             worker.RecommendedSessionCapacity,
-            worker.EffectiveSessionCapacity);
+            effective);
     }
 
     private static WorkerView ToView(Core.Domain.WorkerNode worker, DateTimeOffset now) =>

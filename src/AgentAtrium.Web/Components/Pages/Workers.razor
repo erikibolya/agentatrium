@@ -147,7 +147,7 @@
                                     <input data-testid="worker-capacity-override"
                                            type="number"
                                            min="@WorkerHardwareCapacity.MinimumSessions"
-                                           max="@WorkerHardwareCapacity.MaxOverrideSessions"
+                                           max="@MaxOverrideFor(worker)"
                                            class="@InputClass w-32"
                                            title="@UiText.Workers.CapacityOverrideHint"
                                            value="@DraftFor(worker.Id)"
@@ -197,6 +197,15 @@
 
     /// <summary>Test/automation seam for the per-worker operator-cap input.</summary>
     public void SetCapacityDraft(Guid workerId, string draft) => _overrideDrafts[workerId] = draft;
+
+    /// <summary>
+    /// The highest operator cap the page accepts. An override may lower the recommendation but never
+    /// raise it; a worker without a profile uses the conservative default.
+    /// </summary>
+    private static int MaxOverrideFor(WorkerView worker) =>
+        worker.RecommendedSessionCapacity is > 0
+            ? worker.RecommendedSessionCapacity.Value
+            : WorkerHardwareCapacity.DefaultWithoutProfile;
 
     protected override async Task OnInitializedAsync() => await LoadAsync();
 
@@ -272,11 +281,12 @@
         {
             if (!int.TryParse(draft, out var parsed))
             {
+                var known = _workers.FirstOrDefault(worker => worker.Id == workerId);
                 _error = string.Format(
                     System.Globalization.CultureInfo.CurrentCulture,
                     UiText.Workers.CapacityOverrideInvalid,
                     WorkerHardwareCapacity.MinimumSessions,
-                    WorkerHardwareCapacity.MaxOverrideSessions);
+                    known is null ? WorkerHardwareCapacity.DefaultWithoutProfile : MaxOverrideFor(known));
                 return;
             }
 

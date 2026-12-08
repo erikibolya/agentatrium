@@ -230,21 +230,113 @@ public sealed class WorkerRegistryServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
-    public async Task SetCapacityOverrideAsync_RejectsAnUnsafeValueInsteadOfSilentlyChangingIt()
+    public async Task SetCapacityOverrideAsync_RejectsAnOffsetAboveTheRecommendation()
     {
         var service = CreateService(new ManualTimeProvider(ClockNow));
         var created = await service.CreateAsync("erik-pc");
         Assert.True(created.Succeeded);
+        await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: FakeHardware()));
 
-        var tooHigh = await service.SetCapacityOverrideAsync(
-            created.Worker!.Id,
-            WorkerHardwareCapacity.MaxOverrideSessions + 1);
+        var tooHigh = await service.SetCapacityOverrideAsync(created.Worker!.Id, 7);
 
         Assert.False(tooHigh.Succeeded);
-        Assert.Contains("between", tooHigh.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("between 1 and 6", tooHigh.Error, StringComparison.OrdinalIgnoreCase);
 
         var stored = Assert.Single(await service.GetAllAsync());
         Assert.Null(stored.SessionCapacityOverride);
+        Assert.Equal(6, stored.EffectiveSessionCapacity);
+    }
+
+    [Fact]
+    public async Task HeartbeatAsync_ClampsALegacyOverrideAboveTheRecommendation()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+
+        // Simulate a row written by an older build that allowed a 64-session override.
+        await using (var db = Database.CreateDbContext())
+        {
+            var worker = await db.Workers.SingleAsync(row => row.Id == created.Worker!.Id);
+            worker.HardwareProfileJson = System.Text.Json.JsonSerializer.Serialize(FakeHardware());
+            worker.RecommendedSessionCapacity = 6;
+            worker.SessionCapacityOverride = 64;
+            worker.EffectiveSessionCapacity = 64;
+            await db.SaveChangesAsync();
+        }
+
+        var response = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, [], Hardware: FakeHardware()));
+
+        Assert.NotNull(response);
+        Assert.Equal(6, response!.RecommendedSessionCapacity);
+        Assert.Equal(6, response.EffectiveSessionCapacity);
+        var stored = Assert.Single(await service.GetAllAsync());
+        Assert.Equal(64, stored.SessionCapacityOverride);
+        Assert.Equal(6, stored.EffectiveSessionCapacity);
+    }
+
+    [Fact]
+    public async Task HeartbeatAsync_WithoutAProfileReportsAndStoresTheConservativeDefault()
+    {
+        var clock = new ManualTimeProvider(ClockNow);
+        var service = CreateService(clock);
+        var created = await service.CreateAsync("erik-pc");
+        Assert.True(created.Succeeded);
+
+        // A four-agent roster would previously widen the worker lane to four. Without a profile
+        // the conservative default is two, and it is the same value the page and claim use.
+        await using (var db = Database.CreateDbContext())
+        {
+            var suffix = Guid.NewGuid().ToString("N");
+            var role = new Role
+            {
+                Name = $"unprobed-role-{suffix}",
+                AgentName = "unprobed-agent",
+                SystemPrompt = "test",
+                PermissionsJson = "{}"
+            };
+            var project = new Project
+            {
+                Name = $"unprobed-{suffix}",
+                RepoPath = "/tmp/agentatrium-tests",
+                DefaultBranch = "dev"
+            };
+            db.AddRange(role, project);
+            for (var index = 0; index < 4; index++)
+            {
+                db.Agents.Add(new AgentInstance
+                {
+                    Project = project,
+                    Role = role,
+                    DisplayName = $"Agent {index}",
+                    Initials = $"A{index}",
+                    Color = "#ffffff",
+                    DeskIndex = index
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var response = await service.HeartbeatAsync(
+            created.Token,
+            new WorkerHeartbeatRequest(null, null, null, []));
+
+        Assert.NotNull(response);
+        Assert.Null(response!.RecommendedSessionCapacity);
+        Assert.Equal(WorkerHardwareCapacity.DefaultWithoutProfile, response.EffectiveSessionCapacity);
+        Assert.Equal(WorkerHardwareCapacity.DefaultWithoutProfile, response.AgentCapacity);
+
+        var stored = Assert.Single(await service.GetAllAsync());
+        Assert.Null(stored.Hardware);
+        Assert.Null(stored.RecommendedSessionCapacity);
+        Assert.Equal(WorkerHardwareCapacity.DefaultWithoutProfile, stored.EffectiveSessionCapacity);
+        Assert.Equal(WorkerHardwareCapacity.DefaultWithoutProfile, stored.SessionCapacity);
     }
 
     [Fact]

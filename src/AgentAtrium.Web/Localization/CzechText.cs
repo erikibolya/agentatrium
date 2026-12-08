@@ -394,6 +394,7 @@ public sealed class CzechLoopText : LoopText
     public override string CloseLoopControls => "Zavřít ovládání smyčky";
     public override string WorkerAlive => "Worker supervizora je aktivní";
     public override string LastTick => "Poslední tik supervizora";
+    public override string WorkerStatus => "Stav workera";
     public override string QueueEmptyLabel => "Fronta je prázdná";
     public override string None => "Žádný";
     public override string DeadlineSuffix => " · termín {0}";
@@ -1072,7 +1073,7 @@ public sealed class CzechWorkersText : WorkersText
     public override string Effective => "účinné";
     public override string Override => "přepis";
     public override string CapacityOverrideLabel => "Operátorský strop";
-    public override string CapacityOverrideHint => "Prázdné pole zachová doporučení hardwaru. Plánovač nikdy nevyžádá více relací, než kolik dovoluje tento strop.";
+    public override string CapacityOverrideHint => "Prázdné pole zachová doporučení hardwaru. Strop ho může pouze snížit; plánovač nikdy nevyžádá více relací, než kolik dovoluje tento strop.";
     public override string SaveOverride => "Uložit strop";
     public override string ClearOverride => "Vymazat";
     public override string CapacityOverrideSaved => "Strop relací pro '{0}' byl upraven.";

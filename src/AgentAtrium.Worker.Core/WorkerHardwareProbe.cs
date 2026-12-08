@@ -45,13 +45,84 @@ public static class WorkerHardwareProbe
 
     private static int? TryPhysicalCores(int logical)
     {
-        if (!OperatingSystem.IsLinux())
+        if (OperatingSystem.IsWindows())
         {
-            // Windows does not expose a cheap physical-core counter without WMI. Returning null
-            // lets the planner assume two logical processors per physical core (conservative).
-            return null;
+            return TryWindowsPhysicalCores(logical);
         }
 
+        if (OperatingSystem.IsLinux())
+        {
+            return TryLinuxPhysicalCores(logical);
+        }
+
+        // Other platforms do not expose a cheap physical-core counter here; the planner then
+        // assumes two logical processors per physical core (conservative).
+        return null;
+    }
+
+    /// <summary>
+    /// Windows exposes one <c>RelationProcessorCore</c> record per physical core through
+    /// <c>GetLogicalProcessorInformationEx</c>. It is a single kernel32 call, unlike WMI, so it is
+    /// safe on the heartbeat path and does not require a separate process.
+    /// </summary>
+    private static int? TryWindowsPhysicalCores(int logical)
+    {
+        try
+        {
+            uint length = 0;
+            // The first call is expected to fail with ERROR_INSUFFICIENT_BUFFER and report the
+            // required size. A zero length means the API is unavailable, not that there are no cores.
+            _ = GetLogicalProcessorInformationEx(
+                RelationProcessorCore,
+                IntPtr.Zero,
+                ref length);
+            if (length == 0)
+            {
+                return null;
+            }
+
+            var buffer = Marshal.AllocHGlobal((int)length);
+            try
+            {
+                if (!GetLogicalProcessorInformationEx(RelationProcessorCore, buffer, ref length))
+                {
+                    return null;
+                }
+
+                var count = 0;
+                var offset = 0;
+                while (offset + 8 <= length)
+                {
+                    var relationship = Marshal.ReadInt32(buffer, offset);
+                    var size = Marshal.ReadInt32(buffer, offset + 4);
+                    if (size <= 0 || offset + size > length)
+                    {
+                        break;
+                    }
+
+                    if (relationship == RelationProcessorCore)
+                    {
+                        count++;
+                    }
+
+                    offset += size;
+                }
+
+                return count > 0 ? Math.Min(count, logical) : null;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static int? TryLinuxPhysicalCores(int logical)
+    {
         try
         {
             if (!File.Exists("/proc/cpuinfo"))
@@ -282,9 +353,19 @@ public static class WorkerHardwareProbe
         return index >= 0 ? line[(index + 1)..].Trim() : null;
     }
 
+    /// <summary><c>LOGICAL_PROCESSOR_RELATIONSHIP.RelationProcessorCore</c> from winnt.h.</summary>
+    private const int RelationProcessorCore = 0;
+
     private readonly record struct LinuxMemInfo(long Total, long Available, long Free);
 
     private readonly record struct WindowsMemory(long TotalPhys, long AvailPhys);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetLogicalProcessorInformationEx(
+        int relationshipType,
+        IntPtr buffer,
+        ref uint returnedLength);
 
     [StructLayout(LayoutKind.Sequential)]
     private sealed class MemoryStatusEx

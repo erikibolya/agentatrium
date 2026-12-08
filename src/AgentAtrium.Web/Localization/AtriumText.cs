@@ -432,6 +432,7 @@ public class LoopText
     public virtual string CloseLoopControls => "Close loop controls";
     public virtual string WorkerAlive => "Supervisor worker is alive";
     public virtual string LastTick => "Last supervisor tick";
+    public virtual string WorkerStatus => "Worker status";
     public virtual string QueueEmptyLabel => "Queue empty";
     public virtual string None => "None";
     public virtual string DeadlineSuffix => " · deadline {0}";
@@ -1111,7 +1112,7 @@ public class WorkersText
     public virtual string Effective => "effective";
     public virtual string Override => "override";
     public virtual string CapacityOverrideLabel => "Operator cap";
-    public virtual string CapacityOverrideHint => "Empty keeps the hardware recommendation. The scheduler never claims more sessions than this cap.";
+    public virtual string CapacityOverrideHint => "Empty keeps the hardware recommendation. The cap may only lower it; the scheduler never claims more sessions than this cap.";
     public virtual string SaveOverride => "Save cap";
     public virtual string ClearOverride => "Clear";
     public virtual string CapacityOverrideSaved => "Session cap for '{0}' updated.";

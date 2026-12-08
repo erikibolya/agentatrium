@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using Microsoft.EntityFrameworkCore;
@@ -38,78 +39,106 @@ public sealed class TemporaryBoostService(
                 $"A boost lasts between {MinMinutes} and {MaxMinutes} minutes.");
         }
 
-        await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var project = await db.Projects
-            .AsNoTracking()
-            .SingleOrDefaultAsync(row => row.Id == projectId && row.ArchivedAt == null, cancellationToken);
-        if (project is null)
-        {
-            return TemporaryBoostResult.Failed("The project is missing or archived.");
-        }
-
-        var role = await db.Roles
-            .AsNoTracking()
-            .SingleOrDefaultAsync(row => row.Id == roleId, cancellationToken);
-        if (role is null)
-        {
-            return TemporaryBoostResult.Failed("The selected role does not exist.");
-        }
-
-        // A boost adds logical agents, not physical sessions. When the project's worker reports an
-        // effective session capacity, the boost may not push the roster past it: the extra agents
-        // would only queue behind the worker lane and could produce create-session timeouts.
-        var capacity = await ReadCapacityAsync(db, project, cancellationToken);
-        if (capacity.EffectiveSessions is { } effective && capacity.AvailableSessions <= 0)
-        {
-            return TemporaryBoostResult.Failed(
-                $"The project worker can serve {effective} concurrent session(s); the roster already uses {capacity.ExistingAgents}. The boost was not started.");
-        }
-
-        var requested = count;
-        if (capacity.EffectiveSessions is not null)
-        {
-            count = Math.Min(count, capacity.AvailableSessions);
-        }
-
-        var now = time.GetUtcNow();
-        var until = now.AddMinutes(durationMinutes);
-        var nextDesk = await db.Agents
-            .Where(agent => agent.ProjectId == projectId)
-            .Select(agent => (int?)agent.DeskIndex)
-            .MaxAsync(cancellationToken) ?? -1;
-
-        var avatars = AgentAvatars.All;
-        for (var index = 0; index < count; index++)
-        {
-            nextDesk++;
-            var avatar = avatars[(nextDesk + index) % avatars.Count];
-            db.Agents.Add(new AgentInstance
+        // A fresh context per execution-strategy attempt: a transient retry must not replay agents
+        // tracked by a previous attempt.
+        await using var strategyDb = await factory.CreateDbContextAsync(cancellationToken);
+        var strategy = strategyDb.Database.CreateExecutionStrategy();
+        var result = await strategy.ExecuteAsync(
+            async ct =>
             {
-                ProjectId = projectId,
-                RoleId = roleId,
-                DisplayName = $"Externist {nextDesk + 1}",
-                Initials = $"EX{nextDesk + 1}",
-                Color = "#fbbf24",
-                Avatar = avatar.Id,
-                DeskIndex = nextDesk,
-                State = AgentState.Idle,
-                StateChangedAt = now,
-                CostToday = 0m,
-                TemporaryUntil = until
-            });
+                await using var db = await factory.CreateDbContextAsync(ct);
+                var project = await db.Projects
+                    .AsNoTracking()
+                    .SingleOrDefaultAsync(row => row.Id == projectId && row.ArchivedAt == null, ct);
+                if (project is null)
+                {
+                    return TemporaryBoostResult.Failed("The project is missing or archived.");
+                }
+
+                var role = await db.Roles
+                    .AsNoTracking()
+                    .SingleOrDefaultAsync(row => row.Id == roleId, ct);
+                if (role is null)
+                {
+                    return TemporaryBoostResult.Failed("The selected role does not exist.");
+                }
+
+                // Serialize boosts that share a worker. Two operators (or two projects) starting a
+                // boost at the same time must not both see the same free slots and jointly exceed
+                // the machine cap.
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+                if (project.DefaultWorkerId is { } lockedWorkerId)
+                {
+                    await db.Database.ExecuteSqlRawAsync(
+                        "SELECT pg_advisory_xact_lock(hashtextextended({0}, 0));",
+                        new object[] { lockedWorkerId.ToString("D") },
+                        ct);
+                }
+
+                // A boost adds logical agents, not physical sessions. When the project's worker
+                // reports an effective session capacity, the boost may not push the roster past
+                // it: the extra agents would only queue behind the worker lane and could produce
+                // create-session timeouts.
+                var capacity = await ReadCapacityAsync(db, project, ct);
+                if (capacity.EffectiveSessions is { } effective && capacity.AvailableSessions <= 0)
+                {
+                    return TemporaryBoostResult.Failed(
+                        $"The project worker can serve {effective} concurrent session(s); the roster already uses {capacity.ExistingAgents}. The boost was not started.");
+                }
+
+                var requested = count;
+                var effectiveCount = capacity.EffectiveSessions is not null
+                    ? Math.Min(count, capacity.AvailableSessions)
+                    : count;
+
+                var now = time.GetUtcNow();
+                var until = now.AddMinutes(durationMinutes);
+                var nextDesk = await db.Agents
+                    .Where(agent => agent.ProjectId == projectId)
+                    .Select(agent => (int?)agent.DeskIndex)
+                    .MaxAsync(ct) ?? -1;
+
+                var avatars = AgentAvatars.All;
+                for (var index = 0; index < effectiveCount; index++)
+                {
+                    nextDesk++;
+                    var avatar = avatars[(nextDesk + index) % avatars.Count];
+                    db.Agents.Add(new AgentInstance
+                    {
+                        ProjectId = projectId,
+                        RoleId = roleId,
+                        DisplayName = $"Externist {nextDesk + 1}",
+                        Initials = $"EX{nextDesk + 1}",
+                        Color = "#fbbf24",
+                        Avatar = avatar.Id,
+                        DeskIndex = nextDesk,
+                        State = AgentState.Idle,
+                        StateChangedAt = now,
+                        CostToday = 0m,
+                        TemporaryUntil = until
+                    });
+                }
+
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+
+                return new TemporaryBoostResult(
+                    null,
+                    effectiveCount,
+                    role.Name,
+                    until,
+                    RequestedCount: requested,
+                    EffectiveCapacity: capacity.EffectiveSessions);
+            },
+            cancellationToken);
+
+        if (result.Succeeded)
+        {
+            signal.Signal();
+            events.NotifyChanged();
         }
 
-        await db.SaveChangesAsync(cancellationToken);
-        signal.Signal();
-        events.NotifyChanged();
-
-        return new TemporaryBoostResult(
-            null,
-            count,
-            role.Name,
-            until,
-            RequestedCount: requested,
-            EffectiveCapacity: capacity.EffectiveSessions);
+        return result;
     }
 
     /// <summary>
@@ -139,28 +168,42 @@ public sealed class TemporaryBoostService(
             return new TemporaryBoostCapacity(null, 0, MaxAgents);
         }
 
-        var effective = await db.Workers
+        var worker = await db.Workers
             .AsNoTracking()
-            .Where(worker => worker.Id == workerId && worker.RevokedAt == null)
-            .Select(worker => worker.EffectiveSessionCapacity)
+            .Where(row => row.Id == workerId && row.RevokedAt == null)
+            .Select(row => new
+            {
+                row.EffectiveSessionCapacity,
+                row.RecommendedSessionCapacity
+            })
             .SingleOrDefaultAsync(cancellationToken);
 
-        if (effective is not > 0)
+        if (worker is null)
         {
             return new TemporaryBoostCapacity(null, 0, MaxAgents);
         }
 
+        var effective = WorkerHardwareCapacity.EffectiveOrDefault(
+            worker.EffectiveSessionCapacity,
+            worker.RecommendedSessionCapacity);
+
+        // The cap belongs to the machine, not to one project. Every active agent that resolves to
+        // this worker competes for the same sessions, including agents of other projects sharing
+        // the worker. Counting only the current project would let two projects each boost up to the
+        // full cap and oversubscribe the machine.
+        var now = time.GetUtcNow();
         var existing = await db.Agents
             .CountAsync(
-                agent => agent.ProjectId == project.Id
-                    && (agent.WorkerId == null || agent.WorkerId == workerId)
-                    && agent.Project.ArchivedAt == null,
+                agent => agent.Project.ArchivedAt == null
+                    && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+                    && (agent.WorkerId == workerId
+                        || (agent.WorkerId == null && agent.Project.DefaultWorkerId == workerId)),
                 cancellationToken);
 
         return new TemporaryBoostCapacity(
             effective,
             existing,
-            Math.Clamp(effective.Value - existing, 0, MaxAgents));
+            Math.Clamp(effective - existing, 0, MaxAgents));
     }
 
     public async Task<TemporaryBoostResult> StopAsync(
