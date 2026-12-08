@@ -79,17 +79,22 @@ run concurrently with other pipelines.
 
 ### 1.3 Bounded pipeline pool
 
-The pool width is the persisted roster, not a setting:
+The pool width is the persisted roster, measured per project:
 
 - `SupervisorWorker` reads the roster at the start of every pool pass and before every refill
-  through `ISupervisorCapacity` (`RosterSupervisorCapacity` counts the agents of active,
-  non-archived projects) and writes the count to `SupervisorRunCoordinator.SetCapacity`. While the
-  pool is busy it re-reads the roster on a short refresh interval, so a hire opens the new slot
-  inside the running pass without a process restart; an empty roster is clamped to one slot so the
+  through `ISupervisorCapacity`. `RosterSupervisorCapacity.GetProjectCapacitiesAsync` reports the
+  usable agents of every non-archived project (expired temporary agents excluded, a project with no
+  agents reported as zero). The worker sums only the projects whose loop is Running in the current
+  pass, so a Stopped, Paused or archived project contributes no slots and cannot inflate another
+  project's share. The per-project counts are passed to `SupervisorFairShare`, which caps each
+  project at its own agents. While the pool is busy it re-reads the roster on a short refresh
+  interval, so a hire, a temporary boost expiry, a pause or a resume opens or closes the slot inside
+  the running pass without a process restart. `GetCapacityAsync` remains the whole non-archived
+  roster total for callers that need it, and an empty roster is clamped to one internal lane so the
   loop can still observe and stop an empty queue. There is no durable concurrency row, no
   `Supervisor:MaxConcurrentRuns` option and no `/api/loop/settings` endpoint.
-- A wake opens up to the capacity number of builder pipelines, and one extra pipeline only when a
-  running project has a due review and no reviewer pipeline is already running. The reviewer
+- A wake opens up to the usable capacity number of builder pipelines, and one extra pipeline only
+  when a running project has a due review and no reviewer pipeline is already running. The reviewer
   pipeline is not a builder slot: the worker counts builder pipelines separately, so a finished
   builder is refilled even while a review session is in flight.
 - **Cross-project fairness.** Each builder pipeline is bound to one project. The worker allocates
@@ -97,38 +102,40 @@ The pool width is the persisted roster, not a setting:
   the builder slots still held by projects that are no longer eligible (a paused/stopped project
   or one excluded for this pass whose run is still draining); the remaining budget is split so
   every eligible running project receives `budget / projectCount` slots and the first
-  `budget % projectCount` projects in **rotation order** receive one extra. The rotation offset
-  starts at the oldest project and is then moved just past the project that received the last slot
-  in the plan that was just filled, so the next freed slot goes to the next project in line instead
-  of staying with the project that just finished. That step matters when there are more ready
-  projects than slots: a rotation window can contain two projects while only one slot is free, so a
-  cursor pinned to the window head would serve the same two projects forever while the window tail
-  stayed at zero. Stepping past the served project walks the waiting projects one completion at a
-  time, so with four ready projects and two slots each project receives its turn rather than two
-  projects renewing both slots. An equal deficit between two projects is broken by that same
-  rotation position, not by
-  the oldest-first caller order. The same order and offset always produce the same shares, so the
-  policy is deterministic rather than random. A scheduling decision therefore never hands every
-  free slot to one project
-  while another eligible project waits, even when a paused project's long run occupies part of the
-  pool. With more projects than slots the first projects in rotation order receive the slots, and a
-  project with zero slots is reported as waiting; a lone project receives the whole capacity. A
-  project that already holds
-  more runs than its current share (it was alone and filled the pool before another project became
-  ready) is **over share**: it finishes those runs but starts nothing new, and the next freed slot
-  goes to the waiting project, so the monopoly drains instead of renewing itself. A project that
-  returns `NoWork` or `Idle` (paused/stopped) is excluded for the rest of the pass and its share is
+  `budget % projectCount` projects in **rotation order** receive one extra, never past a project's
+  own usable agents. A project that reaches its cap drops out and any spare is redistributed to a
+  project with headroom; when no eligible project can claim the rest, those slots stay unused
+  instead of being displayed as phantom capacity. The rotation offset starts at the oldest project
+  and is then moved just past the project that received the last slot in the plan that was just
+  filled, so the next freed slot goes to the next project in line instead of staying with the
+  project that just finished. That step matters when there are more ready projects than slots: a
+  rotation window can contain two projects while only one slot is free, so a cursor pinned to the
+  window head would serve the same two projects forever while the window tail stayed at zero.
+  Stepping past the served project walks the waiting projects one completion at a time, so with
+  four ready projects and two slots each project receives its turn rather than two projects renewing
+  both slots. An equal deficit between two projects is broken by that same rotation position, not by
+  the oldest-first caller order. The same order, offset and caps always produce the same shares, so
+  the policy is deterministic rather than random. A scheduling decision therefore never hands every
+  free slot to one project while another eligible project waits, even when a paused project's long
+  run occupies part of the pool. With more projects than usable slots the first projects in
+  rotation order receive the slots, and a project with zero slots is reported as waiting; a lone
+  project may use every slot its own agents can staff. A project that already holds more runs than
+  its current share (it was alone and filled the pool before another project became ready) is
+  **over share**: it finishes those runs but starts nothing new, and the next freed slot goes to the
+  waiting project, so the monopoly drains instead of renewing itself. A project that returns
+  `NoWork` or `Idle` (paused/stopped) is excluded for the rest of the pass and its share is
   released to the remaining projects; a `RanTask` completion clears the exclusions because it may
   release a dependency or the next same-scope task. When the draining project's run ends, its
   reserved slot joins the next allocation. The policy is a pure function of the ordered project
-  ids, the in-flight counts, the capacity and the rotation offset, so it is deterministic and
-  covered by `SupervisorFairShareTests`.
-- A capacity change (a hire raises the roster total) is re-read while the pool is busy on
-  `SupervisorWorker.CapacityRefreshInterval` (1 s). The next scheduling decision allocates the new
-  slot to the waiting project; runs already in flight are not cancelled or restarted. Pausing or
-  stopping a project likewise removes it from the next allocation without touching its in-flight
-  run. A deployment drain follows the same rule: the pool pass returns before reconciliation or
-  keep-alive writes and reports `draining`; in-flight runs are left to finish, not killed.
+  ids, the in-flight counts, the capacity, the rotation offset and the project caps, so it is
+  deterministic and covered by `SupervisorFairShareTests`.
+- A capacity change (a hire, a temporary boost ending, a project pause or a resume) is re-read while
+  the pool is busy on `SupervisorWorker.CapacityRefreshInterval` (1 s). The next scheduling decision
+  allocates the new slot to the project that owns the agent; runs already in flight are not
+  cancelled or restarted. Pausing or stopping a project likewise removes its agents from the next
+  allocation without touching its in-flight run. A deployment drain follows the same rule: the pool
+  pass returns before reconciliation or keep-alive writes and reports `draining`; in-flight runs are
+  left to finish, not killed.
 - The status surfaces the share plan: `SupervisorSnapshot.ProjectLoads` (and the loop API's
   `Worker.ProjectShares`) lists each eligible project's slots, active pipelines and waiting flag,
   plus a row for an ineligible project whose run still holds a slot (`Eligible: false`,
@@ -138,8 +145,9 @@ The pool width is the persisted roster, not a setting:
   **Pool shares**, with the project names resolved in one query by `LoopControlService`, so a human
   can see which project holds a slot, which one is `waiting · no slot`, which one is still finishing
   runs `over share` from a wider moment (and therefore starts nothing new) and which one is
-  `draining` after a pause/stop. The plan is the last scheduling decision, not a durable
-  reservation.
+  `draining` after a pause/stop. The panel's total is the sum of the eligible projects' real slots,
+  not the process-wide roster, so a slot no project can claim is never shown as usable. The plan is
+  the last scheduling decision, not a durable reservation.
 - The queue enforces the stricter per-role and per-agent limit atomically. A role with N agents can
   run N tasks of that role concurrently, each claimed task reserves one idle agent
   (`TaskItems.ClaimedAgentId`), and an agent never holds two active runs (queue predicate plus
