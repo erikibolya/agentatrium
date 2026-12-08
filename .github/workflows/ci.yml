@@ -12,9 +12,10 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  # A pull request may cancel its own older run. A push must not: cancelling a dev/publish run
-  # between the drain and the resume would leave every project loop paused with no new image to
-  # deploy, and a cancelled cleanup step cannot be guaranteed to run. Dev pushes queue instead.
+  # A pull request may cancel its own older run. A push must not: cancelling a publish between the
+  # image build and the tag push can leave a tag pointing at an older or partial image, and the
+  # Holly gate would then deploy a stale digest. Dev pushes queue instead. CI never drains (the
+  # Holly gate does), so there is no paused-loop cleanup to lose here.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -26,12 +27,22 @@ jobs:
         uses: actions/checkout@v7
 
       # The deploy trigger signs its own request; run the known-vector check on
-      # every PR so a broken signature is caught before a dev merge reaches Komodo.
+      # every PR so a broken signature is caught before a manual gated deploy reaches Komodo.
       - name: Test Komodo webhook signing
         run: bash deploy/komodo/trigger-auto-update.sh --self-test
 
       - name: Test Atrium deploy drain parsing
         run: bash deploy/komodo/atrium-maintenance.sh --self-test
+
+      # The Holly-side deploy gate is the only deployer. Run its offline checks on every PR so a
+      # broken digest parser, state file or lock is caught before it reaches Holly.
+      - name: Test Holly deploy gate
+        run: bash deploy/komodo/holly-deploy-gate.sh --self-test
+
+      # The gate's single-deployer guard is the only thing that disables the Komodo schedule.
+      # Catch a broken request body or response parser before it reaches Holly.
+      - name: Test Komodo schedule guard
+        run: bash deploy/komodo/komodo-schedule.sh --self-test
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
@@ -74,11 +85,18 @@ jobs:
           test -s src/AgentAtrium.Web/wwwroot/js/office-pixel.js
 
   # Publish only after the build-test job is green. A merge to dev publishes the dev image;
-  # a release tag publishes the version image and refreshes stable. The Komodo stack watches
-  # the dev tag. The app-wide drain runs BEFORE the push for every publish (dev, main and tags):
-  # a denied drain publishes no image, so the procedure's 15-minute Global Auto Update schedule
-  # cannot pull a fresh digest and restart the app mid-run. After a dev push, the trigger wakes
-  # Komodo immediately.
+  # a release tag publishes the version image and refreshes stable.
+  #
+  # This job is NOT the deploy. GitHub-hosted runners cannot resolve the LAN/VPN-only
+  # `agent-atrium.ibolya.cz`, and the maintenance API must not be exposed publicly or weakened
+  # just to let CI reach it. The app restart is therefore owned by the Holly-side gate
+  # (deploy/komodo/holly-deploy-gate.sh): it polls GHCR for a new digest, drains the app, and
+  # pulls/restarts only when the drain is Ready. A denied drain publishes the image but deploys
+  # nothing; the old container keeps running.
+  #
+  # The workflow must not trigger Komodo outside that gate. The gate disables the Komodo Global
+  # Auto Update schedule on every pass and refuses to deploy when it cannot verify that state, so
+  # this gate is the only deployer. See deploy/komodo/holly-deploy-gate.md.
   publish-image:
     needs: build-test
     if: >-
@@ -116,26 +134,9 @@ jobs:
             type=sha,prefix=sha-
             type=raw,value=stable,enable=${{ github.ref == 'refs/heads/main' }}
 
-      # The drain must run BEFORE the image is published, for every publish (dev, main and tags).
-      # A denied or timed-out drain fails this step, so neither the build nor the push starts and
-      # GHCR keeps the previous digest. The scheduled Komodo Global Auto Update then has no new
-      # digest to pull and cannot restart the app mid-run. Draining after the push (the old
-      # ordering) would leave that same image in GHCR, and the schedule would perform the very
-      # restart the drain refused. See deploy/komodo/drain-before-deploy.md.
-      - name: Drain active Atrium work before publishing
-        shell: bash
-        env:
-          ATRIUM_MAINTENANCE_URL: ${{ secrets.ATRIUM_MAINTENANCE_URL }}
-          ATRIUM_MAINTENANCE_TIMEOUT_SECONDS: ${{ vars.ATRIUM_MAINTENANCE_TIMEOUT_SECONDS }}
-          ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS: ${{ vars.ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS }}
-          ATRIUM_MAINTENANCE_ENABLED: ${{ vars.ATRIUM_MAINTENANCE_ENABLED }}
-          ATRIUM_MAINTENANCE_ACTOR: ci-deploy
-        run: bash deploy/komodo/atrium-maintenance.sh drain
-
-      # Build without pushing. A build failure is unambiguous: nothing was written to GHCR, so the
-      # cleanup below may safely release the drain. Keeping the push in its own step matters for
-      # the opposite case: a push that fails may already have updated the tag, and that outcome
-      # must not be treated as "no image was published".
+      # Build without pushing. A failure here is provably "no image", which the Holly gate sees as
+      # no new digest. There is deliberately no internal-host call in this job: the gate, not the
+      # runner, is allowed to decide whether the app may restart.
       - name: Build image
         id: build
         uses: docker/build-push-action@v6
@@ -148,9 +149,9 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # Only a successful push allows the Komodo trigger. The tag is the deployment unit, so the
-      # loop pushes every metadata tag and fails on the first error; a partial push is treated as
-      # an unknown publish outcome by the cleanup steps below.
+      # The tag is the deployment unit; the loop pushes every metadata tag and fails on the first
+      # error. A partial push is a real failure: the Holly gate may see a tag that does not match
+      # the tested commit. The next successful run repairs it.
       - name: Push image
         id: push
         shell: bash
@@ -169,56 +170,17 @@ jobs:
             exit 1
           fi
 
-      # Best-effort and dev-only: the image is already in GHCR, so a slow or unavailable Komodo
-      # must never fail the publish. The drain already ran above and the loops are paused; the
-      # trigger only sends the webhook and observes the new process resume. If the webhook fails,
-      # the drain STAYS paused (no abort): the scheduled Global Auto Update is still allowed to
-      # pull this image, and aborting would let it restart mid-run. continue-on-error keeps the
-      # publish green while the warning is visible. See deploy/komodo/auto-update.md.
-      - name: Trigger Komodo auto-update
+      - name: Explain the deploy hand-off
         if: github.ref == 'refs/heads/dev'
-        continue-on-error: true
-        shell: bash
-        env:
-          KOMODO_AUTO_UPDATE_WEBHOOK_URL: ${{ secrets.KOMODO_AUTO_UPDATE_WEBHOOK_URL }}
-          KOMODO_AUTO_UPDATE_WEBHOOK_SECRET: ${{ secrets.KOMODO_AUTO_UPDATE_WEBHOOK_SECRET }}
-          KOMODO_AUTO_UPDATE_ENABLED: ${{ vars.KOMODO_AUTO_UPDATE_ENABLED }}
-          ATRIUM_MAINTENANCE_URL: ${{ secrets.ATRIUM_MAINTENANCE_URL }}
-          ATRIUM_MAINTENANCE_TIMEOUT_SECONDS: ${{ vars.ATRIUM_MAINTENANCE_TIMEOUT_SECONDS }}
-          ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS: ${{ vars.ATRIUM_MAINTENANCE_RESUME_TIMEOUT_SECONDS }}
-          ATRIUM_MAINTENANCE_ENABLED: ${{ vars.ATRIUM_MAINTENANCE_ENABLED }}
-          ATRIUM_MAINTENANCE_DRAINED: '1'
-          ATRIUM_MAINTENANCE_ACTOR: ci-deploy
-          KOMODO_WEBHOOK_BODY: >-
-            {"ref":"${{ github.ref }}","repository":"${{ github.repository }}","after":"${{ github.sha }}","source":"github-actions"}
-        run: bash deploy/komodo/trigger-auto-update.sh
-
-      # No image was published: the drain denied, the build failed, or another step failed before
-      # the Push image step started. Nothing new exists for the schedule to pull, so releasing the
-      # drain and resuming the loops is safe. `steps.push.outcome` is only `skipped` when the push
-      # step never started; a failed or cancelled push is handled by the warning step below.
-      # `finish` only aborts a still-paused drain and is a no-op when it is Aborted/Resumed/Idle.
-      - name: Release the drain when no image was published
-        if: always() && steps.push.outcome == 'skipped'
-        continue-on-error: true
-        shell: bash
-        env:
-          ATRIUM_MAINTENANCE_URL: ${{ secrets.ATRIUM_MAINTENANCE_URL }}
-          ATRIUM_MAINTENANCE_ENABLED: ${{ vars.ATRIUM_MAINTENANCE_ENABLED }}
-          ATRIUM_MAINTENANCE_ACTOR: ci-deploy
-        run: bash deploy/komodo/atrium-maintenance.sh finish
-
-      # A failed or cancelled push may already have updated the tag. That is not proof of "no image
-      # was published", so the drain must stay paused until a human or the scheduled deploy resolves
-      # it. Resuming here would let the 15-minute schedule restart the app mid-run. The job is
-      # already red; this step only makes the required next action explicit.
-      - name: Keep the drain paused after an unknown publish outcome
-        if: >-
-          always() &&
-          (steps.push.outcome == 'failure' || steps.push.outcome == 'cancelled')
-        continue-on-error: true
         shell: bash
         run: |
-          echo "::error::The image push did not finish cleanly; the image tag may already point at the new image."
-          echo "::error::The Atrium drain stays PAUSED so no restart can interrupt a live run."
-          echo "Verify the pushed digest, then deploy (the new app resumes the loops) or run deploy/komodo/atrium-maintenance.sh abort only if the tag was not updated."
+          {
+            echo "### Image published, deploy is gated on Holly"
+            echo
+            echo "The Holly deploy gate polls GHCR, drains the Atrium app and deploys only on a"
+            echo "Ready drain. CI does not call the internal maintenance API and does not trigger"
+            echo "Komodo; the gate disables the Global Auto Update schedule on every pass, so there"
+            echo "is one deployer only."
+            echo
+            echo "Runbook: deploy/komodo/holly-deploy-gate.md"
+          } >> "$GITHUB_STEP_SUMMARY"

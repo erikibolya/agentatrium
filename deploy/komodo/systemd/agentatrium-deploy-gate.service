@@ -1,0 +1,38 @@
+[Unit]
+Description=AgentAtrium Holly deploy gate (poll GHCR, drain, deploy, verify)
+Documentation=file:///opt/agentatrium/deploy/komodo/holly-deploy-gate.md
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Adjust the checkout path if the gate is not installed at /opt/agentatrium. The checkout only
+# needs deploy/komodo; keep it on a path the service user can read.
+WorkingDirectory=/opt/agentatrium
+# The environment file must also carry the single-deployer guard credentials
+# (ATRIUM_GATE_KOMODO_URL / _API_KEY / _API_SECRET / _PROCEDURE). Without them the gate fails
+# closed (exit 64, status=single-deployer-unverified) before it drains anything.
+EnvironmentFile=/etc/agentatrium/deploy-gate.env
+# The gate records the last deployed digest and holds its lock here. systemd creates
+# /var/lib/agentatrium owned by User=:Group= before ExecStart, so the unprivileged service user can
+# persist the digest. Without a writable state directory the gate refuses to drain (exit 73)
+# instead of restarting the app on every tick.
+StateDirectory=agentatrium
+StateDirectoryMode=0750
+# The gate needs docker access for the running-image digest check and the deploy command needs
+# whatever Komodo/Compose CLI the installation uses. Prefer a dedicated group over root.
+User=agentatrium
+Group=docker
+ExecStart=/usr/bin/env bash /opt/agentatrium/deploy/komodo/holly-deploy-gate.sh --once
+# A denied drain (3), a failed deploy (4/5), an unreachable registry or maintenance API (2) and a
+# lock held by an overlapping run (17) leave the old container running on purpose. The oneshot unit
+# must not be marked failed for those expected gate outcomes; the state file and journal carry the
+# status. A configuration error (64) is a real failure.
+SuccessExitStatus=0 2 3 4 5 10 17
+TimeoutStartSec=30min
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
