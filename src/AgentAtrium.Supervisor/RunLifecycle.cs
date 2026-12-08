@@ -1184,7 +1184,7 @@ public sealed class RunLifecycle(
         var run = await LoadRunAsync(outcome.RunId, cancellationToken);
         var configurationFailure = IsConfigurationFailure(outcome.FailureReason);
         var budgetExhausted = outcome.FailureReason == RunFailureReason.BudgetExhausted;
-        var exhausted = claim.Task.AgentAttempts >= claim.Task.MaxAttempts;
+        var exhausted = TaskAttemptBudget.IsAgentBudgetExhausted(claim.Task);
         // A budget stop is never retried: the next attempt would keep spending past the limit.
         var block = configurationFailure || budgetExhausted || exhausted;
         var detail = BuildFailureDetail(outcome, claim, configurationFailure, block);
@@ -1457,7 +1457,7 @@ public sealed class RunLifecycle(
     {
         var now = time.GetUtcNow();
 
-        if (claim.Task.AgentAttempts >= claim.Task.MaxAttempts)
+        if (TaskAttemptBudget.IsAgentBudgetExhausted(claim.Task))
         {
             logger.LogWarning(
                 "Task {TaskId} attempt {Attempt} hit an active run and has no attempts left; leaving it to lease recovery instead of blocking it here.",

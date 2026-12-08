@@ -1,5 +1,6 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Reviews;
+using AgentAtrium.Web.Localization;
 
 namespace AgentAtrium.Web.Models;
 
@@ -133,9 +134,9 @@ public static class ReviewDisplay
 {
     public static string VerdictLabel(ReviewVerdict verdict) => verdict switch
     {
-        ReviewVerdict.Approve => "reviewer approved",
-        ReviewVerdict.Reject => "reviewer rejected",
-        _ => "reviewer failed"
+        ReviewVerdict.Approve => UiText.Review.ReviewerApproved,
+        ReviewVerdict.Reject => UiText.Review.ReviewerRejected,
+        _ => UiText.Review.ReviewerError
     };
 
     public static string VerdictTone(ReviewVerdict verdict) => verdict switch
@@ -151,15 +152,15 @@ public static class ReviewDisplay
         {
             return decision switch
             {
-                ReviewDecisionKind.Approve => "auto-approved by supervisor",
-                _ => "auto-retried by supervisor"
+                ReviewDecisionKind.Approve => UiText.Review.AutoApproved,
+                _ => UiText.Review.AutoRetried
             };
         }
 
         return decision switch
         {
-            ReviewDecisionKind.Approve => "approved by human",
-            _ => "rejected by human"
+            ReviewDecisionKind.Approve => UiText.Review.ApprovedByHuman,
+            _ => UiText.Review.RejectedByHuman
         };
     }
 
@@ -171,10 +172,10 @@ public static class ReviewDisplay
 
     public static string SeverityLabel(ReviewFindingSeverity severity) => severity switch
     {
-        ReviewFindingSeverity.Blocker => "blocker",
-        ReviewFindingSeverity.Major => "major",
-        ReviewFindingSeverity.Minor => "minor",
-        _ => "nit"
+        ReviewFindingSeverity.Blocker => UiText.Review.Blocker,
+        ReviewFindingSeverity.Major => UiText.Review.Major,
+        ReviewFindingSeverity.Minor => UiText.Review.Minor,
+        _ => UiText.Review.Nit
     };
 
     public static string SeverityTone(ReviewFindingSeverity severity) => severity switch

@@ -20,7 +20,9 @@ details:
 - `SPEC.md` §8/§10 use `Attempts` as shorthand for the attempt budget. The current schema splits
   the monotonic claim sequence (`TaskItems.Attempts`) from the user-visible agent budget
   (`TaskItems.AgentAttempts`) and adds a separate `InfrastructureAttempts` budget. This document
-  names all three (§5.1).
+  names all three (§5.1). A Ready or stale Running row that reaches the agent budget is now blocked
+  by `AttemptBudgetWatchdog` with `TaskStopReason.MaxAttempts`; it is never left in a silently
+  unclaimable state.
 - `ARCHITECTURE.md` §3.2 describes lease recovery as requeue-or-block at the attempt limit. The
   current queue gives the agent attempt back and spends `InfrastructureAttempts`; it blocks at
   `Supervisor:MaxInfrastructureFailures` (§4.5, §7).
@@ -64,7 +66,7 @@ run concurrently with other pipelines.
 
 | Actor | Owns | Does not own |
 |---|---|---|
-| `SupervisorWorker` | poll/recovery timers, bounded pool, `SupervisorState`, refilling a freed slot after `RanTask` | task/run transitions, merge decisions |
+| `SupervisorWorker` | poll/recovery timers, bounded pool, `SupervisorState`, fair-share allocation of every freed builder slot | task/run transitions, merge decisions |
 | `SupervisorLoop` | stop-gate evaluation, one claim, pipeline invocation, `TryStopAsync` | the executor's run writes, reviewer verdict, merge |
 | `SupervisorRunCoordinator` | claim gate, in-flight set, roster-derived pool width, reserved reviewer lane | execution or review |
 | `ITaskQueue` / `DapperTaskQueue` | durable claim, lease, requeue, block, dependency/scope predicate, expired-lease recovery | prompt, worktree, reviewer |
@@ -90,6 +92,54 @@ The pool width is the persisted roster, not a setting:
   running project has a due review and no reviewer pipeline is already running. The reviewer
   pipeline is not a builder slot: the worker counts builder pipelines separately, so a finished
   builder is refilled even while a review session is in flight.
+- **Cross-project fairness.** Each builder pipeline is bound to one project. The worker allocates
+  the free slots with `SupervisorFairShare` before starting a pipeline. The policy first reserves
+  the builder slots still held by projects that are no longer eligible (a paused/stopped project
+  or one excluded for this pass whose run is still draining); the remaining budget is split so
+  every eligible running project receives `budget / projectCount` slots and the first
+  `budget % projectCount` projects in **rotation order** receive one extra. The rotation offset
+  starts at the oldest project and is then moved just past the project that received the last slot
+  in the plan that was just filled, so the next freed slot goes to the next project in line instead
+  of staying with the project that just finished. That step matters when there are more ready
+  projects than slots: a rotation window can contain two projects while only one slot is free, so a
+  cursor pinned to the window head would serve the same two projects forever while the window tail
+  stayed at zero. Stepping past the served project walks the waiting projects one completion at a
+  time, so with four ready projects and two slots each project receives its turn rather than two
+  projects renewing both slots. An equal deficit between two projects is broken by that same
+  rotation position, not by
+  the oldest-first caller order. The same order and offset always produce the same shares, so the
+  policy is deterministic rather than random. A scheduling decision therefore never hands every
+  free slot to one project
+  while another eligible project waits, even when a paused project's long run occupies part of the
+  pool. With more projects than slots the first projects in rotation order receive the slots, and a
+  project with zero slots is reported as waiting; a lone project receives the whole capacity. A
+  project that already holds
+  more runs than its current share (it was alone and filled the pool before another project became
+  ready) is **over share**: it finishes those runs but starts nothing new, and the next freed slot
+  goes to the waiting project, so the monopoly drains instead of renewing itself. A project that
+  returns `NoWork` or `Idle` (paused/stopped) is excluded for the rest of the pass and its share is
+  released to the remaining projects; a `RanTask` completion clears the exclusions because it may
+  release a dependency or the next same-scope task. When the draining project's run ends, its
+  reserved slot joins the next allocation. The policy is a pure function of the ordered project
+  ids, the in-flight counts, the capacity and the rotation offset, so it is deterministic and
+  covered by `SupervisorFairShareTests`.
+- A capacity change (a hire raises the roster total) is re-read while the pool is busy on
+  `SupervisorWorker.CapacityRefreshInterval` (1 s). The next scheduling decision allocates the new
+  slot to the waiting project; runs already in flight are not cancelled or restarted. Pausing or
+  stopping a project likewise removes it from the next allocation without touching its in-flight
+  run. A deployment drain follows the same rule: the pool pass returns before reconciliation or
+  keep-alive writes and reports `draining`; in-flight runs are left to finish, not killed.
+- The status surfaces the share plan: `SupervisorSnapshot.ProjectLoads` (and the loop API's
+  `Worker.ProjectShares`) lists each eligible project's slots, active pipelines and waiting flag,
+  plus a row for an ineligible project whose run still holds a slot (`Eligible: false`,
+  `Slots: 0`, the held `Active` count). `SupervisorSnapshot.WaitingProjects` names the projects
+  that want a pipeline they do not hold, including a ready project that received zero slots
+  because there are more ready projects than free slots. The loop panel renders the same plan under
+  **Pool shares**, with the project names resolved in one query by `LoopControlService`, so a human
+  can see which project holds a slot, which one is `waiting · no slot`, which one is still finishing
+  runs `over share` from a wider moment (and therefore starts nothing new) and which one is
+  `draining` after a pause/stop. The plan is the last scheduling decision, not a durable
+  reservation.
 - The queue enforces the stricter per-role and per-agent limit atomically. A role with N agents can
   run N tasks of that role concurrently, each claimed task reserves one idle agent
   (`TaskItems.ClaimedAgentId`), and an agent never holds two active runs (queue predicate plus
@@ -98,13 +148,15 @@ The pool width is the persisted roster, not a setting:
   then reserves the reviewer slot when a review is due; only when no review was found does it
   consult the work source. A full builder pool never prevents a due review from starting, and a
   busy reviewer never prevents a builder claim.
-- A freed builder slot is refilled only after a pipeline that returned `RanTask`. `NoWork`, `Idle`
-  and `Stopped` results wait for the next poll, signal or in-flight completion, so an empty queue
-  cannot spin the worker. `SupervisorWorker.MaxTicksPerWake` (32) is a floor; the wake budget is
-  `max(32, capacity + 1)` so a larger roster is not silently capped.
-- A `QueueEmpty` stop ends the pass without cancelling pipelines already in flight. A human
-  Pause/Stop stops new claim attempts (a freed slot may still run a tick that observes the stop
-  and returns `Idle`); it does not abort the pipelines already running (see §4.3).
+- A freed builder slot is re-allocated after a completion. `NoWork`, `Idle` and `Stopped` results
+  exclude that project for the rest of the pass and release its share; the next eligible project
+  receives the slot. The started-pipeline budget still waits for the next poll once it is
+  exhausted, so an empty queue cannot spin the worker. `SupervisorWorker.MaxTicksPerWake` (32) is a
+  floor; the wake budget is `max(32, capacity + 1)` so a larger roster is not silently capped.
+- A `QueueEmpty` stop only stops the project that wrote it; the pass keeps the other projects
+  running. A human Pause/Stop stops new claim attempts for that project (a freed slot may still run
+  a tick that observes the stop and returns `Idle`) and releases its share; it does not abort the
+  pipelines already running (see §4.3).
 - `SupervisorState` projects `IsAlive`, `WorkerId`, `Status`, `LastTick`, `ActiveTaskIds`,
   `ActiveTaskId`, `ActiveCount`, `Capacity`, `LastRecoveryAt`, `LastRecoveredCount` and
   `LastRecoveryError`; the board/office read it through `SupervisorEvents.Changed`. The reviewer
@@ -112,7 +164,8 @@ The pool width is the persisted roster, not a setting:
   `ActiveCount`.
 
 Source: `src/AgentAtrium.Supervisor/SupervisorWorker.cs`, `SupervisorRunCoordinator.cs`,
-`SupervisorCapacity.cs`, `src/AgentAtrium.Infrastructure/Data/Queue/DapperTaskQueue.cs`,
+`SupervisorFairShare.cs`, `SupervisorCapacity.cs`,
+`src/AgentAtrium.Infrastructure/Data/Queue/DapperTaskQueue.cs`,
 `src/AgentAtrium.Supervisor/DependencyInjection.cs`.
 
 ## 2. State machines
@@ -316,7 +369,9 @@ external call, so a crash leaves recoverable evidence.
 
 **What happens.** `SupervisorLoop.ExecuteOnceAsync` re-reads the loop row under the claim gate and
 refuses to claim unless it is `Running` and the in-flight builder count is below the roster
-capacity (a due review reserves its own lane first). It
+capacity (a due review reserves its own lane first). Before this, the worker's pool pass runs the
+attempt-budget watchdog (`ITaskQueue.EnforceAttemptBudgetAsync`), so an exhausted Ready row has
+already become a visible Blocked row instead of being skipped by the claim predicate. The loop then
 evaluates the stop gates, then calls `IWorkSource.TryGetNextAsync(projectId, workerId)`.
 `QueueWorkSource` calls `ITaskQueue.TryClaimAsync`, which is one statement in a transaction:
 
@@ -663,7 +718,7 @@ scope task in Ready/Running/Review). The loop uses it to distinguish these cases
 | No claimable Ready row, no active run, no in-flight pipeline, no Review work | `Stopped(QueueEmpty)` | stop |
 | A Ready row exists but `AvailableAt` is in the future | `WaitingForRetry`/`NoWork` with the backoff | stays `Running` |
 | A Ready row is due but the work source returned nothing (another claimant/race) | `NoWork` | stays `Running`; a later tick retries |
-| A Ready row is at or above `MaxAttempts` | unclaimable; ignored | can still reach `QueueEmpty` |
+| A Ready row is at or above `MaxAttempts` | the watchdog first blocks it with `TaskStopReason.MaxAttempts`; a legacy row that appears between passes is unclaimable but never hidden | the block is visible in Needs Attention; a row found only by the claim path can still reach `QueueEmpty` until the next watchdog pass |
 | A Ready row is blocked by an unfinished dependency | unclaimable; not queued work | can still reach `QueueEmpty`; the claim loop itself does not spin (but see the keep-alive caveat below) |
 | A Ready row is blocked by an earlier same-scope `Ready`/`Running`/`Review` task | unclaimable; not queued work | can still reach `QueueEmpty`; the claim loop itself does not spin (but see the keep-alive caveat below) |
 | An active run (`Starting`/`Running`/`WaitingForApproval`) exists | `NoWork` | stays `Running` |
@@ -751,6 +806,24 @@ so the task gets exactly `MaxAttempts` normal attempts. The attempt limit is als
 claim predicate (`AgentAttempts < MaxAttempts`); a `Ready` row at the limit is unclaimable and is
 ignored by the queue-empty wait.
 
+**Watchdog invariant.** A Ready row at the limit must not stay Ready just because the claim skips
+it. `AttemptBudgetWatchdog` runs on startup, after every lease-recovery pass and on every pool
+pass, independently of the loop status (a stopped project cannot hide it). It calls
+`ITaskQueue.EnforceAttemptBudgetAsync`, one statement that blocks every Ready row with
+`AgentAttempts >= MaxAttempts` and every stale Running row with the same budget, no active run and
+no live lease. The row gets `TaskStopReason.MaxAttempts` and a detail naming the agent attempts,
+`MaxAttempts` and the claim sequence. It never compares `Attempts`, so a task whose claim sequence
+is above the maximum because of infrastructure retries but whose `AgentAttempts` is still low stays
+Ready and claimable. A live Running row is never touched: the final allowed attempt may finish and
+its own failure applies the block.
+
+**Automatic unblocking.** The watchdog and the keep-alive may only make a task Ready again when the
+agent budget is actually available. Keep-alive already requires `AgentAttempts < MaxAttempts`; the
+watchdog only blocks. The automatic reviewer retry returns to Ready only below the budget and
+blocks at it. The only path that raises the budget is an explicit human Retry, which sets
+`AgentAttempts = 0` (and repairs a non-positive `MaxAttempts` to the default) and records the old
+and new counters in `task.retried`. A direct retry therefore always produces a claimable row.
+
 **Infrastructure failure.** A worker/OpenCode lane timeout/unavailability or an expired lease is
 handled on the separate infrastructure budget: the claim's `AgentAttempts` is given back, the task
 is requeued with the backoff and the agent returns to `Idle`. The task blocks with
@@ -764,9 +837,11 @@ no run row and no agent is touched. The task is requeued with the backoff. If it
 attempts left, it is left for lease recovery rather than blocked here.
 
 **Zero/negative `MaxAttempts`.** The UI/API and delegated-plan parser never produce a value
-outside 1–10. A hand-repaired `MaxAttempts <= 0` makes a `Ready` row unclaimable
-(`AgentAttempts < MaxAttempts` is false); the loop will not run it and there is no automatic
-repair. This is a data-repair edge, not a supported budget.
+outside 1–10. A hand-repaired `MaxAttempts <= 0` is treated as exhausted
+(`AgentAttempts >= MaxAttempts`), so the watchdog blocks it as `MaxAttempts` and Needs Attention
+offers Retry. Retry repairs the maximum to `TaskAttemptBudget.DefaultMaxAttempts` and clears the
+agent budget, so the row is claimable instead of silently unclaimable. It is still not a supported
+budget; the repair exists so bad data cannot hide work.
 
 **Review rounds vs attempts.** The reviewer does not have its own round counter. A reviewer
 reject/error writes a decision and returns the task to `Ready` (or blocks at the agent budget).
@@ -979,8 +1054,10 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
     bridge may make this a first-class executor state.
 14. **Known gap — no per-task budget.** Only the project and daily budgets exist; per-task caps
     and alerts are later work.
-15. **Known gap — hand-repaired attempt limits.** A `MaxAttempts <= 0` Ready row is unclaimable
-    and is not repaired automatically; a human/data repair is required.
+15. **Resolved — hand-repaired attempt limits.** A `MaxAttempts <= 0` row is treated as exhausted
+    by the watchdog and blocked with `TaskStopReason.MaxAttempts`. The human Retry repairs the
+    maximum to `TaskAttemptBudget.DefaultMaxAttempts` while granting a fresh agent budget, so the
+    retried row is claimable instead of recreating the same silent skip.
 16. **Residual risk — keep-alive restart churn.** The keep-alive query is broader than the claim
     predicate. A stopped loop with only a dependency/scope-blocked Ready row, or a stale Review
     row, can be restarted and QueueEmpty-stopped on every poll. The claim loop itself does not
@@ -999,6 +1076,7 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
 | `SupervisorRunCoordinator.cs` | roster-derived pool width, claim gate, in-flight set, reserved reviewer lane |
 | `SupervisorKeepAlive.cs` | QueueEmpty auto-restart only |
 | `SupervisorRecovery.cs` | expired-lease recovery across non-archived projects |
+| `AttemptBudgetWatchdog.cs` | blocks exhausted Ready/stale Running rows with `MaxAttempts` independently of loop status |
 | `SupervisorCapacity.cs` | roster-derived pool width and per-role capacity read model |
 | `RunExecutor.cs` | run row, worktree, prompt/session, wait, verify, commit, success CAS |
 | `RunLifecycle.cs` | `review.pending`, retry/block, terminal agent state/cost, delegation |
@@ -1010,15 +1088,18 @@ added to a run or to the project/daily budget at all. These are known gaps, not 
 | `src/AgentAtrium.Core/Domain/RunStateMachine.cs` | run transitions |
 | `src/AgentAtrium.Core/Domain/LoopBudgetCalculator.cs` | decimal project/daily budget math |
 | `src/AgentAtrium.Core/Domain/Entities.cs` | `TaskItem`, `Run`, `ProjectLoop`, `Approval` fields |
+| `src/AgentAtrium.Core/Queue/TaskAttemptBudget.cs` | the single definition of agent-budget exhaustion and its detail |
 | `src/AgentAtrium.Core/Domain/Enums.cs` | statuses, stop reasons, review mode |
 | `src/AgentAtrium.Infrastructure/Data/Queue/DapperTaskQueue.cs` | `FOR UPDATE SKIP LOCKED` claim, lease, requeue, recovery |
 | `src/AgentAtrium.Infrastructure/Data/ProjectLoopStore.cs` | human loop transitions and `TryStopAsync` |
 | `src/AgentAtrium.Infrastructure/Git/GitWorktreeService.cs` | worktree, commit, merge, integration, prune |
 | `src/AgentAtrium.Web/Api/LoopApi.cs`, `ReviewApi.cs`, `ReviewEvidenceApi.cs` | unauthenticated local/LAN control surface |
+| `src/AgentAtrium.Web/Services/LoopControlService.cs`, `Components/Dashboard/LoopPanel.razor` | loop status view, resolved project names for the pool-share plan and the rendered **Pool shares** section |
 
 Relevant tests: `tests/AgentAtrium.Tests/Supervisor/SupervisorLoopTests.cs` (gates, queue-empty,
 budgets, repeated failure), `SupervisorPipelineTests.cs`, `SupervisorPoolTests.cs`,
-`SupervisorPoolQueueOrderingTests.cs`, `SupervisorRecoveryTests.cs`, `ReviewGateTests.cs`,
+`SupervisorPoolQueueOrderingTests.cs`, `SupervisorRecoveryTests.cs`, `AttemptBudgetWatchdogTests.cs`,
+`TaskQueueTests.cs` (enforce/claim), `TaskRetryServiceTests.cs`, `ReviewGateTests.cs`,
 `RunLifecycleTests.cs`, `RunExecutorTests.cs`, `SupervisorKeepAliveTests.cs`,
 `LoopBudgetCalculatorTests.cs`, `TaskStateMachineTests.cs`, `RunStateMachineTests.cs`,
 `Worktrees/GitWorktreeServiceTests.cs` and `Web/ReviewDecisionServiceTests.cs`.

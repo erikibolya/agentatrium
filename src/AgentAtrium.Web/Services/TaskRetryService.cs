@@ -1,7 +1,9 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Localization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -93,6 +95,10 @@ public sealed class TaskRetryService(
         TaskStopReason? previousStopReason = null;
         string? previousStopDetail = null;
         string? title = null;
+        int? previousAttempts = null;
+        int? previousAgentAttempts = null;
+        int? previousMaxAttempts = null;
+        var newMaxAttempts = TaskAttemptBudget.DefaultMaxAttempts;
 
         await using (var db = await factory.CreateDbContextAsync(cancellationToken))
         {
@@ -107,6 +113,9 @@ public sealed class TaskRetryService(
                     candidate.Title,
                     candidate.StopReason,
                     candidate.StopDetail,
+                    candidate.Attempts,
+                    candidate.AgentAttempts,
+                    candidate.MaxAttempts,
                     LatestRunId = candidate.Runs
                         .OrderByDescending(run => run.StartedAt)
                         .ThenByDescending(run => run.Id)
@@ -117,14 +126,17 @@ public sealed class TaskRetryService(
 
             if (task is null)
             {
-                return TaskRetryResult.Failed(taskId, "The task no longer exists.");
+                return TaskRetryResult.Failed(taskId, UiText.Messages.TaskRetryGone);
             }
 
             if (task.Status != WorkItemStatus.Blocked)
             {
                 return TaskRetryResult.Failed(
                     taskId,
-                    $"Only a blocked task can be retried; this task is {task.Status}.");
+                    string.Format(
+                        System.Globalization.CultureInfo.CurrentCulture,
+                        UiText.Messages.TaskRetryOnlyBlocked,
+                        UiText.Status.TaskLabel(task.Status)));
             }
 
             // The transition is planned through the shared state machine before anything is written,
@@ -136,12 +148,19 @@ public sealed class TaskRetryService(
             previousStopReason = task.StopReason;
             previousStopDetail = task.StopDetail;
             title = task.Title;
+            previousAttempts = task.Attempts;
+            previousAgentAttempts = task.AgentAttempts;
+            previousMaxAttempts = task.MaxAttempts;
+            // A hand-repaired non-positive maximum would still make AgentAttempts = 0 unclaimable
+            // (0 >= 0). Repair it here so a direct retry always produces a claimable row.
+            newMaxAttempts = TaskAttemptBudget.NormalizeMaxAttempts(task.MaxAttempts);
 
             var rows = await db.Database.ExecuteSqlInterpolatedAsync(
                 $"""
                 UPDATE "TaskItems"
                 SET "Status" = {ready},
                     "AgentAttempts" = 0,
+                    "MaxAttempts" = {newMaxAttempts},
                     "InfrastructureAttempts" = CASE
                         WHEN "StopReason" = {infrastructureFailed} THEN 0
                         ELSE "InfrastructureAttempts"
@@ -162,7 +181,7 @@ public sealed class TaskRetryService(
             {
                 return TaskRetryResult.Failed(
                     taskId,
-                    "The task changed while the retry was being applied; reload and try again.");
+                    UiText.Messages.TaskRetryChanged);
             }
         }
 
@@ -188,6 +207,12 @@ public sealed class TaskRetryService(
                         actor,
                         previousStopReason = previousStopReason?.ToString(),
                         previousStopDetail,
+                        previousAttempts,
+                        previousAgentAttempts,
+                        previousMaxAttempts,
+                        newAttempts = previousAttempts,
+                        newAgentAttempts = 0,
+                        newMaxAttempts,
                         loopRestarted,
                         retriedAt = now
                     },

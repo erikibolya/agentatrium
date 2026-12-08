@@ -1,7 +1,8 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Localization;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -91,14 +92,14 @@ public sealed class ReviewService(
         {
             return ReviewDecisionResult.Failure(
                 Map(outcome.Failure),
-                outcome.Message ?? "The decision was not applied.");
+                outcome.Message ?? UiText.Review.DecisionNotApplied);
         }
 
         var view = await GetAsync(runId, cancellationToken);
         return view is null
             ? ReviewDecisionResult.Failure(
                 ReviewDecisionError.Unexpected,
-                "The decision was applied but the run could not be re-read.")
+                UiText.Review.DecisionAppliedNoRead)
             : ReviewDecisionResult.Success(view, outcome.Message);
     }
 

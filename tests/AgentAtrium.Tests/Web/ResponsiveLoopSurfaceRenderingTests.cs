@@ -176,6 +176,16 @@ public sealed class ResponsiveLoopSurfaceRenderingTests(PostgresFixture fixture)
         if (view == "office")
         {
             Assert.Contains("data-testid=\"office\"", home.Html);
+
+            // The narrow office chrome keeps the status-ring info button, and its fixed overlay
+            // dialog does not add a column or a row to the narrow layout.
+            Assert.Contains("data-testid=\"ring-legend-trigger\"", home.Html);
+            Assert.Contains("aria-label=\"Status rings\"", home.Html);
+            await home.ClickTestIdAsync("ring-legend-trigger");
+            await home.WaitForAsync("data-testid=\"ring-legend-dialog\"");
+            Assert.Contains("max-h-[calc(100vh-2rem)] w-full max-w-lg", home.Html);
+            await home.KeyDownAsync("ring-legend-dialog", "Escape");
+            await home.WaitForGoneAsync("data-testid=\"ring-legend-dialog\"");
         }
         Assert.Contains("data-testid=\"loop-drawer\"", home.Html);
         Assert.Contains("data-responsive=\"narrow\"", home.Html);

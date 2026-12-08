@@ -1,4 +1,4 @@
-@page "/projects"
+﻿@page "/projects"
 @using AgentAtrium.Core.Domain
 @using AgentAtrium.Core.Workers
 @using AgentAtrium.Web.Components.Projects
@@ -9,7 +9,7 @@
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 
-<PageTitle>AgentAtrium — Projects</PageTitle>
+<PageTitle>@UiText.Projects.PageTitle</PageTitle>
 
 <div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased" data-testid="projects-page">
     <div inert="@(_dialogOpen ? "true" : null)">
@@ -18,7 +18,7 @@
             <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
             <div>
                 <p class="font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
-                <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Projects</p>
+                <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">@UiText.Projects.Heading</p>
             </div>
         </a>
         <div class="order-3 w-full md:order-none md:w-auto">
@@ -26,27 +26,26 @@
         </div>
         <div class="flex items-center gap-2">
             <ProjectSwitcher ProjectId="@(_activeProjects.FirstOrDefault()?.Id)" RefreshToken="@_directoryVersion" />
-            <a href="/" class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Back to board</a>
+            <a href="/" class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">@UiText.Projects.BackToBoard</a>
         </div>
     </header>
 
     <main class="mx-auto max-w-5xl p-4 lg:p-6">
         <section class="rounded-2xl border border-[#334155] bg-[#111827]/80 p-5 lg:p-6">
-            <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">Workspace</p>
-            <h1 class="mt-2 text-[26px] font-semibold text-white">Projects</h1>
+            <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">@UiText.Projects.Workspace</p>
+            <h1 class="mt-2 text-[26px] font-semibold text-white">@UiText.Projects.Heading</h1>
             <p class="mt-2 max-w-2xl text-[13px] leading-6 text-[#94a3b8]">
-                Every project owns a repository, a worker assignment, an agent roster and its own review policy.
-                Open a project on the board, or create a new one below.
+                @UiText.Projects.Subtitle
             </p>
-            <nav class="mt-4 flex flex-wrap items-center gap-2" aria-label="Project lifecycle filter">
+            <nav class="mt-4 flex flex-wrap items-center gap-2" aria-label="@UiText.Projects.FilterAria">
                 <a href="/projects"
                    data-testid="projects-filter-active"
                    aria-current="@(ShowArchived ? null : "page")"
-                   class="@FilterClass(!ShowArchived)">Active</a>
+                   class="@FilterClass(!ShowArchived)">@UiText.Projects.Active</a>
                 <a href="/projects?filter=archived"
                    data-testid="projects-filter-archived"
                    aria-current="@(ShowArchived ? "page" : null)"
-                   class="@FilterClass(ShowArchived)">Archived</a>
+                   class="@FilterClass(ShowArchived)">@UiText.Projects.Archived</a>
             </nav>
         </section>
 
@@ -64,9 +63,7 @@
             {
                 <p data-testid="@(ShowArchived ? "project-empty-archived" : "project-empty-active")"
                    class="rounded-2xl border border-dashed border-[#334155] bg-[#111827]/60 px-4 py-6 text-center text-[12px] text-[#94a3b8] md:col-span-2">
-                    @(ShowArchived
-                        ? "No archived projects. Archived projects keep their tasks, runs and workspace artifacts and can be restored."
-                        : "No active projects. Create one below, or restore an archived project from the Archived filter.")
+                    @(ShowArchived ? UiText.Projects.EmptyArchived : UiText.Projects.EmptyActive)
                 </p>
             }
             @foreach (var project in VisibleProjects)
@@ -84,33 +81,33 @@
                                     <span data-testid="project-card-archived-badge"
                                           data-archived-at="@project.ArchivedAt?.ToUniversalTime().ToString("O")"
                                           class="rounded-full border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-[#fde68a]">
-                                        Archived
+                                        @UiText.Projects.Archived
                                     </span>
                                 }
                                 else
                                 {
                                     <span data-testid="project-card-active-badge"
                                           class="rounded-full border border-[#34d399]/30 bg-[#34d399]/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-[#a7f3d0]">
-                                        Active
+                                        @UiText.Projects.Active
                                     </span>
                                 }
                             </div>
                             <p class="mt-1 font-mono text-[11px] text-[#64748b]">@project.Id</p>
                             @if (project.IsArchived)
                             {
-                                <p class="mt-1 text-[10px] text-[#94a3b8]">@($"Archived {project.ArchivedAt?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")}")</p>
+                                <p class="mt-1 text-[10px] text-[#94a3b8]">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Runs.ArchivedAt, project.ArchivedAt?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'"))</p>
                             }
                         </div>
                         <div class="relative shrink-0">
                             <button type="button"
                                     id="@MenuTriggerId(project)"
                                     data-testid="project-card-menu"
-                                    aria-label="@($"Project actions for {project.Name}")"
+                                    aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Projects.ActionsFor, project.Name)"
                                     aria-haspopup="menu"
                                     aria-expanded="@(IsMenuOpen(project) ? "true" : "false")"
                                     class="cursor-pointer rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] font-semibold text-[#cbd5e1] transition hover:border-[#38bdf8]/50 hover:text-white"
                                     @onclick="() => ToggleMenuAsync(project)"
-                                    @onkeydown="args => HandleMenuTriggerKeyDownAsync(project, args)">Project actions</button>
+                                    @onkeydown="args => HandleMenuTriggerKeyDownAsync(project, args)">@UiText.Projects.Actions</button>
                             @if (IsMenuOpen(project))
                             {
                                 <div id="@MenuListId(project)"
@@ -125,15 +122,15 @@
                                                 role="menuitem"
                                                 tabindex="@MenuItemTabIndex(project, 0)"
                                                 data-testid="project-card-archive"
-                                                aria-label="@($"Archive project {project.Name}")"
+                                                aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.ArchiveAria, project.Name)"
                                                 aria-disabled="@(IsLastActive(project) ? "true" : null)"
                                                 aria-describedby="@(IsLastActive(project) ? LastActiveReasonId(project) : null)"
                                                 class="@MenuItemClass"
-                                                @onclick="() => OpenArchive(project)">Archive project</button>
+                                                @onclick="() => OpenArchive(project)">@UiText.Projects.ArchiveProject</button>
                                         @if (IsLastActive(project))
                                         {
                                             <p id="@LastActiveReasonId(project)" data-testid="project-archive-last-active" class="px-3 pb-2 text-[10px] leading-4 text-[#fca5a5]">
-                                                This is the only active project. At least one project must stay active, so archive is unavailable. Delete it with a replacement instead.
+                                                @UiText.Lifecycle.LastActive
                                             </p>
                                         }
                                         <button type="button"
@@ -141,9 +138,9 @@
                                                 role="menuitem"
                                                 tabindex="@MenuItemTabIndex(project, 1)"
                                                 data-testid="project-card-delete"
-                                                aria-label="@($"Delete project {project.Name} permanently")"
+                                                aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.DeleteAria, project.Name)"
                                                 class="@DangerMenuItemClass"
-                                                @onclick="() => OpenDelete(project)">Delete project permanently</button>
+                                                @onclick="() => OpenDelete(project)">@UiText.Projects.DeleteProject</button>
                                     }
                                     else
                                     {
@@ -152,17 +149,17 @@
                                                 role="menuitem"
                                                 tabindex="@MenuItemTabIndex(project, 0)"
                                                 data-testid="project-card-restore"
-                                                aria-label="@($"Restore project {project.Name}")"
+                                                aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.RestoreAria, project.Name)"
                                                 class="@MenuItemClass"
-                                                @onclick="() => OpenRestore(project)">Restore project</button>
+                                                @onclick="() => OpenRestore(project)">@UiText.Projects.RestoreProject</button>
                                         <button type="button"
                                                 id="@MenuItemId(project, 1)"
                                                 role="menuitem"
                                                 tabindex="@MenuItemTabIndex(project, 1)"
                                                 data-testid="project-card-delete"
-                                                aria-label="@($"Delete project {project.Name} permanently")"
+                                                aria-label="@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Settings.DeleteAria, project.Name)"
                                                 class="@DangerMenuItemClass"
-                                                @onclick="() => OpenDelete(project)">Delete project permanently</button>
+                                                @onclick="() => OpenDelete(project)">@UiText.Projects.DeleteProject</button>
                                     }
                                 </div>
                             }
@@ -171,23 +168,23 @@
 
                     <dl class="mt-4 grid grid-cols-2 gap-2 text-[11px] text-[#94a3b8]">
                         <div>
-                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Branch</dt>
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Projects.Branch</dt>
                             <dd class="truncate text-[#cbd5e1]">@project.DefaultBranch</dd>
                         </div>
                         <div>
-                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Budget</dt>
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Projects.Budget</dt>
                             <dd class="text-[#cbd5e1]">@project.BudgetUsd.ToString("0.00") USD</dd>
                         </div>
                         <div class="col-span-2">
-                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Repository</dt>
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Projects.Repository</dt>
                             <dd class="truncate font-mono text-[10px] text-[#cbd5e1]">@project.RepoPath</dd>
                         </div>
                         <div>
-                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Tasks</dt>
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Projects.Tasks</dt>
                             <dd class="text-[#cbd5e1]">@(project.Counts?.Tasks ?? 0)</dd>
                         </div>
                         <div>
-                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">Runs</dt>
+                            <dt class="font-mono text-[9px] uppercase tracking-[0.12em] text-[#64748b]">@UiText.Projects.Runs</dt>
                             <dd class="text-[#cbd5e1]">@(project.Counts?.Runs ?? 0)</dd>
                         </div>
                     </dl>
@@ -195,15 +192,15 @@
                     <div class="mt-4 flex items-center gap-2">
                         @if (project.IsArchived)
                         {
-                            <a href="/settings/@project.Id" class="rounded-lg border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#fde68a] transition hover:border-[#fbbf24]/60">Read-only overview</a>
+                            <a href="/settings/@project.Id" class="rounded-lg border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#fde68a] transition hover:border-[#fbbf24]/60">@UiText.Projects.ReadOnlyOverview</a>
                         }
                         else
                         {
-                            <a href="/?project=@project.Id" class="rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70">Open</a>
-                            <a href="/settings/@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Settings</a>
-                            <a href="/office?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">Office</a>
+                            <a href="/?project=@project.Id" class="rounded-lg border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70">@UiText.Projects.Open</a>
+                            <a href="/settings/@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">@UiText.Projects.Settings</a>
+                            <a href="/office?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">@UiText.Projects.Office</a>
                         }
-                        <a data-testid="project-card-runs" href="/runs?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">@(project.IsArchived ? "View run history" : "Runs")</a>
+                        <a data-testid="project-card-runs" href="/runs?project=@project.Id" class="rounded-lg border border-[#334155] px-2.5 py-1.5 text-[11px] text-[#94a3b8] transition hover:text-white">@(project.IsArchived ? UiText.Projects.ViewRunHistory : UiText.Projects.Runs)</a>
                     </div>
                 </article>
             }
@@ -211,26 +208,26 @@
 
         <details data-testid="new-project-panel" class="mt-4 rounded-2xl border border-[#334155] bg-[#111827]/80 p-4 lg:p-5">
             <summary class="cursor-pointer list-none rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3.5 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70">
-                + New project
+                @UiText.Projects.NewProject
             </summary>
 
             <form class="mt-4 grid gap-3 md:grid-cols-2" @onsubmit="CreateAsync" @onsubmit:preventDefault>
                 <label>
-                    <span class="@LabelClass">Project name</span>
+                    <span class="@LabelClass">@UiText.Projects.ProjectName</span>
                     <input data-testid="new-project-name" class="@InputClass" @bind="_input.Name" />
                 </label>
                 <label>
-                    <span class="@LabelClass">Repository path (worker-local)</span>
+                    <span class="@LabelClass">@UiText.Projects.RepositoryPath</span>
                     <input data-testid="new-project-repo" class="@InputClass font-mono" @bind="_input.RepoPath" placeholder="D:\dev\MyProject" />
                 </label>
                 <label>
-                    <span class="@LabelClass">Default branch</span>
+                    <span class="@LabelClass">@UiText.Projects.DefaultBranch</span>
                     <input data-testid="new-project-branch" class="@InputClass" @bind="_input.DefaultBranch" />
                 </label>
                 <label>
-                    <span class="@LabelClass">Default worker</span>
+                    <span class="@LabelClass">@UiText.Projects.DefaultWorker</span>
                     <select data-testid="new-project-worker" class="@InputClass" @bind="_input.DefaultWorkerId">
-                        <option value="">Local OpenCode (server)</option>
+                        <option value="">@UiText.Projects.LocalOpenCode</option>
                         @foreach (var worker in _workers)
                         {
                             <option value="@worker.Id">@worker.Name @(worker.Online ? "· online" : "· offline")</option>
@@ -238,32 +235,31 @@
                     </select>
                 </label>
                 <label>
-                    <span class="@LabelClass">Setup command (optional)</span>
+                    <span class="@LabelClass">@UiText.Projects.SetupCommand</span>
                     <input class="@InputClass font-mono" @bind="_input.SetupCommand" />
                 </label>
                 <label>
-                    <span class="@LabelClass">Verify command (optional)</span>
+                    <span class="@LabelClass">@UiText.Projects.VerifyCommand</span>
                     <input data-testid="new-project-verify" class="@InputClass font-mono" @bind="_input.VerifyCommand" placeholder="dotnet build MyProject.slnx" />
                 </label>
                 <label>
-                    <span class="@LabelClass">Review mode</span>
+                    <span class="@LabelClass">@UiText.Projects.ReviewMode</span>
                     <select data-testid="new-project-review-mode" class="@InputClass" @bind="_input.ReviewMode">
                         @foreach (var mode in Enum.GetValues<ReviewMode>())
                         {
-                            <option value="@mode">@(mode == ReviewMode.Human ? "Human approval" : "Full autonomy")</option>
+                            <option value="@mode">@(mode == ReviewMode.Human ? UiText.Settings.HumanReview : UiText.Loop.FullAutonomy)</option>
                         }
                     </select>
                 </label>
                 <label>
-                    <span class="@LabelClass">Project budget (USD)</span>
+                    <span class="@LabelClass">@UiText.Projects.ProjectBudget</span>
                     <input type="number" min="0" step="0.01" class="@InputClass" @bind="_input.BudgetUsd" />
                 </label>
                 <p class="text-[11px] leading-5 text-[#94a3b8] md:col-span-2">
-                    A new project gets the default roster from the global role library (Aria, Milo, Nova, Iris, Lina).
-                    The loop starts stopped; start it on the board when the first task is ready.
+                    @UiText.Projects.NewProjectHint
                 </p>
                 <div class="md:col-span-2">
-                    <button type="submit" data-testid="new-project-submit" disabled="@_busy" class="@ButtonClass">Create project</button>
+                    <button type="submit" data-testid="new-project-submit" disabled="@_busy" class="@ButtonClass">@UiText.Projects.CreateProject</button>
                 </div>
             </form>
         </details>
@@ -358,7 +354,7 @@
         }
         catch (Exception)
         {
-            _error = "Projects could not be read from the database.";
+            _error = UiText.Projects.CouldNotRead;
         }
     }
 
@@ -398,7 +394,7 @@
         }
         catch (Exception)
         {
-            _error = "The project could not be saved to the database.";
+            _error = UiText.Projects.SaveFailed;
         }
         finally
         {

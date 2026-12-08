@@ -1,5 +1,6 @@
 using System.Globalization;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Localization;
 using AgentAtrium.Core.Prompts;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -42,7 +43,8 @@ public sealed class AutonomySessionRunner(
     IOptions<AutonomyOptions> autonomyOptions,
     TimeProvider time,
     ILogger<AutonomySessionRunner> logger,
-    MaintenanceGate? maintenanceGate = null)
+    MaintenanceGate? maintenanceGate = null,
+    ILanguageSettingSource? language = null)
 {
     private static readonly RunStatus[] TerminalRunStatuses =
     [
@@ -844,6 +846,7 @@ public sealed class AutonomySessionRunner(
         }
 
         var title = AutonomyPrompt.BuildTitle(session.Objective);
+        var outputLanguage = await ReadOutputLanguageAsync(cancellationToken);
         var proposal = new AutonomyProposal
         {
             Id = Guid.CreateVersion7(),
@@ -862,7 +865,7 @@ public sealed class AutonomySessionRunner(
             ProjectId = session.ProjectId,
             RoleId = orchestratorRoleId.Value,
             Title = title,
-            Description = AutonomyPrompt.RenderGoalDescription(session.Objective),
+            Description = AutonomyPrompt.RenderGoalDescription(session.Objective, outputLanguage),
             AcceptanceCriteria = AutonomyPrompt.AcceptanceCriteria,
             Status = WorkItemStatus.Ready,
             Priority = 2,
@@ -913,6 +916,22 @@ public sealed class AutonomySessionRunner(
             title,
             goal.Id,
             ordinal);
+    }
+
+    private async Task<string> ReadOutputLanguageAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await (language ?? EnglishLanguageSettingSource.Instance)
+                .GetLanguageAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                ex,
+                "The persisted output language could not be read; the autonomy goal falls back to English.");
+            return AtriumLanguages.Default;
+        }
     }
 
     private async Task StopSessionAsync(

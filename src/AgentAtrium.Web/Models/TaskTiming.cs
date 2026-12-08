@@ -1,5 +1,6 @@
-using System.Globalization;
+﻿using System.Globalization;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Web.Localization;
 
 namespace AgentAtrium.Web.Models;
 
@@ -12,7 +13,7 @@ namespace AgentAtrium.Web.Models;
 /// </summary>
 public static class TaskTiming
 {
-    public const string NotStarted = "Not started";
+    public static string NotStartedLabel => UiText.Task.NotStarted;
 
     public const string StartingState = "starting";
     public const string RunningState = "running";
@@ -22,11 +23,17 @@ public static class TaskTiming
 
     /// <summary>"Assigned 6 Dec 18:42" in the board's local time zone.</summary>
     public static string AssignedLabel(DateTimeOffset createdAt, TimeZoneInfo zone) =>
-        $"Assigned {ToLocal(createdAt, zone).ToString("d MMM HH:mm", CultureInfo.InvariantCulture)}";
+        string.Format(
+            CultureInfo.CurrentCulture,
+            UiText.Task.Assigned,
+            ToLocal(createdAt, zone).ToString("d MMM HH:mm", CultureInfo.InvariantCulture));
 
     /// <summary>The accessible title carries the year the compact label omits.</summary>
     public static string AssignedTitle(DateTimeOffset createdAt, TimeZoneInfo zone) =>
-        $"Assigned {ToLocal(createdAt, zone).ToString("d MMM yyyy HH:mm", CultureInfo.InvariantCulture)}";
+        string.Format(
+            CultureInfo.CurrentCulture,
+            UiText.Task.Assigned,
+            ToLocal(createdAt, zone).ToString("d MMM yyyy HH:mm", CultureInfo.InvariantCulture));
 
     /// <summary>
     /// True for a persisted run that has started but not ended. The live ticker follows these runs;
@@ -69,27 +76,46 @@ public static class TaskTiming
     /// </summary>
     public static string WorkLabel(TaskRunEvidence? run, DateTimeOffset now) => run switch
     {
-        null => NotStarted,
-        { Status: RunStatus.Running } => $"Working {Duration(now - run.StartedAt)}",
+        null => NotStartedLabel,
+        { Status: RunStatus.Running } =>
+            string.Format(CultureInfo.CurrentCulture, UiText.Task.WorkingFor, Duration(now - run.StartedAt)),
         { Status: RunStatus.Starting or RunStatus.WaitingForApproval } =>
-            $"Started {Duration(now - run.StartedAt)} ago",
-        { EndedAt: { } ended } => $"Worked {Duration(ended - run.StartedAt)}",
-        _ => "Ended"
+            string.Format(CultureInfo.CurrentCulture, UiText.Task.StartedAgo, Duration(now - run.StartedAt)),
+        { EndedAt: { } ended } =>
+            string.Format(CultureInfo.CurrentCulture, UiText.Task.Worked, Duration(ended - run.StartedAt)),
+        _ => UiText.Task.EndedLabel
     };
 
     /// <summary>A sentence for the tooltip and aria-label, anchored to the persisted timestamps.</summary>
     public static string WorkTitle(TaskRunEvidence? run, DateTimeOffset now, TimeZoneInfo zone) => run switch
     {
-        null => "Not started — no run yet",
-        { Status: RunStatus.Running } =>
-            $"Working {Duration(now - run.StartedAt)} since {ToLocal(run.StartedAt, zone).ToString("HH:mm", CultureInfo.InvariantCulture)} (run #{run.Attempt})",
-        { Status: RunStatus.Starting } =>
-            $"Started {ToLocal(run.StartedAt, zone).ToString("HH:mm", CultureInfo.InvariantCulture)}; the run is starting — {Duration(now - run.StartedAt)} elapsed (run #{run.Attempt})",
-        { Status: RunStatus.WaitingForApproval } =>
-            $"Started {ToLocal(run.StartedAt, zone).ToString("HH:mm", CultureInfo.InvariantCulture)}; the run is waiting for approval — {Duration(now - run.StartedAt)} elapsed (run #{run.Attempt})",
-        { EndedAt: { } ended } =>
-            $"Worked {Duration(ended - run.StartedAt)} from {ToLocal(run.StartedAt, zone).ToString("HH:mm", CultureInfo.InvariantCulture)} to {ToLocal(ended, zone).ToString("HH:mm", CultureInfo.InvariantCulture)} (run #{run.Attempt})",
-        _ => $"Run #{run.Attempt} ended but no end time was recorded"
+        null => UiText.Task.NotStartedHint,
+        { Status: RunStatus.Running } => string.Format(
+            CultureInfo.CurrentCulture,
+            UiText.Task.WorkingSince,
+            Duration(now - run.StartedAt),
+            ToLocal(run.StartedAt, zone).ToString("HH:mm", CultureInfo.InvariantCulture),
+            run.Attempt),
+        { Status: RunStatus.Starting } => string.Format(
+            CultureInfo.CurrentCulture,
+            UiText.Task.StartingAt,
+            ToLocal(run.StartedAt, zone).ToString("HH:mm", CultureInfo.InvariantCulture),
+            Duration(now - run.StartedAt),
+            run.Attempt),
+        { Status: RunStatus.WaitingForApproval } => string.Format(
+            CultureInfo.CurrentCulture,
+            UiText.Task.WaitingAt,
+            ToLocal(run.StartedAt, zone).ToString("HH:mm", CultureInfo.InvariantCulture),
+            Duration(now - run.StartedAt),
+            run.Attempt),
+        { EndedAt: { } ended } => string.Format(
+            CultureInfo.CurrentCulture,
+            UiText.Task.WorkedFrom,
+            Duration(ended - run.StartedAt),
+            ToLocal(run.StartedAt, zone).ToString("HH:mm", CultureInfo.InvariantCulture),
+            ToLocal(ended, zone).ToString("HH:mm", CultureInfo.InvariantCulture),
+            run.Attempt),
+        _ => string.Format(CultureInfo.CurrentCulture, UiText.Task.EndedNoTime, run.Attempt)
     };
 
     /// <summary>

@@ -28,11 +28,11 @@ public static class AutonomyPrompt
         """;
 
     /// <summary>Builds the orchestrator goal description for one autonomy proposal.</summary>
-    public static string RenderGoalDescription(string objective)
+    public static string RenderGoalDescription(string objective, string? outputLanguage = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(objective);
 
-        return $"""
+        var description = $"""
             ## Autonomy session objective
 
             {objective.Trim()}
@@ -41,6 +41,11 @@ public static class AutonomyPrompt
 
             {Rules}
             """;
+
+        var directive = PromptOutputLanguage.Directive(outputLanguage);
+        return directive.Length == 0
+            ? description
+            : description + "\n\n## Output language\n\n" + directive + "\n";
     }
 
     /// <summary>Builds the human-facing title for the proposal goal.</summary>

@@ -1,0 +1,431 @@
+@page "/metrics"
+@using System.Globalization
+@using AgentAtrium.Core.Metrics
+@using AgentAtrium.Web.Components.Metrics
+@using AgentAtrium.Web.Models
+@inject IMetricsService Metrics
+@inject IJSRuntime JS
+@inject ILogger<MetricsPage> Logger
+
+<PageTitle>AgentAtrium — Metrics</PageTitle>
+
+@{
+    var dashboard = _dashboard;
+}
+
+<div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased">
+    <header class="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[#334155] bg-[#111827]/95 px-4 py-2 backdrop-blur lg:px-6">
+        <a href="/" class="flex items-center gap-3">
+            <div class="grid h-10 w-10 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
+            <div>
+                <p class="font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
+                <p class="text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Operations metrics</p>
+            </div>
+        </a>
+        <div class="order-3 w-full md:order-none md:w-auto">
+            <AppNavigation Current="metrics" />
+        </div>
+        <a href="/settings#metrics-thresholds" class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Hiring thresholds</a>
+    </header>
+
+    <main class="mx-auto max-w-[1500px] px-4 py-6 lg:px-6">
+        <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5 lg:p-6">
+            <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+                <div>
+                    <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">Operations / Metrics</p>
+                    <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">Throughput, queues and hiring evidence</h1>
+                    <p class="mt-2 max-w-3xl text-[14px] leading-6 text-[#94a3b8]">
+                        Every number below is derived from persisted tasks, runs, run events, approvals and agents.
+                        The page explains what it measured and never prompts a hire without sustained evidence.
+                    </p>
+                </div>
+                @if (dashboard is not null)
+                {
+                    <div class="shrink-0 rounded-xl border border-[#334155] bg-[#172033] px-3 py-2 text-right">
+                        <p data-testid="metrics-range" class="font-mono text-[11px] text-[#cbd5e1]">@dashboard.Range.RangeLabel</p>
+                        <p data-testid="metrics-zone" class="mt-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[#64748b]">@dashboard.Range.PresetLabel · buckets by @dashboard.BucketLabel</p>
+                    </div>
+                }
+            </div>
+
+            <form data-testid="metrics-filter-form" class="mt-5 grid gap-3 md:grid-cols-2 xl:grid-cols-6" @onsubmit="ApplyAsync" @onsubmit:preventDefault>
+                <label class="block">
+                    <span class="mb-1 block font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">Period</span>
+                    <select data-testid="metrics-preset" class="w-full rounded-xl border border-[#334155] bg-[#0f172a] px-2.5 py-2 text-[12px] text-[#e2e8f0]" @onchange="OnPresetChangedAsync">
+                        @foreach (var preset in Enum.GetValues<MetricsPeriodPreset>())
+                        {
+                            <option value="@preset" selected="@(preset == _preset)">@PresetLabel(preset)</option>
+                        }
+                    </select>
+                </label>
+
+                <label class="block">
+                    <span class="mb-1 block font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">Project</span>
+                    <select data-testid="metrics-project" class="w-full rounded-xl border border-[#334155] bg-[#0f172a] px-2.5 py-2 text-[12px] text-[#e2e8f0]" @onchange="OnProjectChangedAsync">
+                        @if (dashboard is not null)
+                        {
+                            @foreach (var project in dashboard.Filters.Projects)
+                            {
+                                <option value="@project.Id" selected="@(project.Id == _projectId)">@project.Name</option>
+                            }
+                        }
+                    </select>
+                </label>
+
+                <label class="block">
+                    <span class="mb-1 block font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">Role</span>
+                    <select data-testid="metrics-role" class="w-full rounded-xl border border-[#334155] bg-[#0f172a] px-2.5 py-2 text-[12px] text-[#e2e8f0]" @onchange="OnRoleChangedAsync">
+                        <option value="" selected="@(_roleId is null)">All roles</option>
+                        @if (dashboard is not null)
+                        {
+                            @foreach (var role in dashboard.Filters.Roles)
+                            {
+                                <option value="@role.Id" selected="@(role.Id == _roleId)">@role.Name</option>
+                            }
+                        }
+                    </select>
+                </label>
+
+                <label class="block">
+                    <span class="mb-1 block font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">Custom from</span>
+                    <input data-testid="metrics-custom-from" type="date" value="@_customFrom" @onchange="OnCustomFromChanged" class="w-full rounded-xl border border-[#334155] bg-[#0f172a] px-2.5 py-2 text-[12px] text-[#e2e8f0]" />
+                </label>
+
+                <label class="block">
+                    <span class="mb-1 block font-mono text-[9px] uppercase tracking-[0.14em] text-[#64748b]">Custom to</span>
+                    <input data-testid="metrics-custom-to" type="date" value="@_customTo" @onchange="OnCustomToChanged" class="w-full rounded-xl border border-[#334155] bg-[#0f172a] px-2.5 py-2 text-[12px] text-[#e2e8f0]" />
+                </label>
+
+                <div class="flex items-end gap-2">
+                    <button type="submit" data-testid="metrics-apply" class="w-full rounded-xl border border-[#38bdf8]/40 bg-[#38bdf8]/10 px-3 py-2 text-[12px] font-semibold text-[#7dd3fc] transition hover:border-[#38bdf8]/70">Apply</button>
+                </div>
+            </form>
+
+            <p class="mt-2 text-[11px] leading-5 text-[#64748b]">
+                Today, this week and this month resolve in <span class="font-mono text-[#94a3b8]">@(dashboard?.Range.TimeZoneId ?? _tz)</span>. A week starts on Monday and the end boundary is exclusive.
+                The custom range includes both selected days.
+            </p>
+        </section>
+
+        @if (_loading && dashboard is null)
+        {
+            <p class="mt-6 rounded-2xl border border-[#334155] bg-[#111827] p-6 text-[14px] text-[#94a3b8]">Reading persisted metrics…</p>
+        }
+        else if (_error is not null && dashboard is null)
+        {
+            <p data-testid="metrics-error" role="alert" class="mt-6 rounded-2xl border border-[#f87171]/30 bg-[#f87171]/10 p-6 text-[14px] text-[#fecaca]">@_error</p>
+        }
+        else if (dashboard is null)
+        {
+            <section class="mt-6 rounded-2xl border border-dashed border-[#334155] bg-[#111827]/60 px-6 py-16 text-center">
+                <p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#94a3b8]">No project persisted yet</p>
+                <h2 class="mt-3 text-[22px] font-semibold text-white">There is nothing to measure.</h2>
+                <p class="mx-auto mt-2 max-w-md text-[14px] leading-6 text-[#94a3b8]">Create a project and let the supervisor record tasks and runs. This page never generates sample numbers.</p>
+                <a href="/projects" class="mt-5 inline-flex rounded-xl border border-[#334155] bg-[#172033] px-4 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white">Open projects</a>
+            </section>
+        }
+        else
+        {
+            @if (_error is not null)
+            {
+                <p data-testid="metrics-error" role="alert" class="mt-4 rounded-xl border border-[#f87171]/30 bg-[#f87171]/10 px-3 py-2 text-[12px] text-[#fecaca]">@_error</p>
+            }
+
+            @if (dashboard.EmptyReason is not null)
+            {
+                <p data-testid="metrics-empty" class="mt-4 rounded-2xl border border-dashed border-[#334155] bg-[#111827]/70 px-4 py-3 text-[13px] text-[#94a3b8]">@dashboard.EmptyReason</p>
+            }
+
+            <section class="mt-4" aria-labelledby="throughput-heading">
+                <h2 id="throughput-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#94a3b8]">Throughput · @dashboard.Range.PresetLabel</h2>
+                <div class="mt-2 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-7">
+                    <StatCard Key="created" Label="Created" Value="@dashboard.Summary.Created.ToString("N0")" Tone="text-white" Hint="Tasks created in range" />
+                    <StatCard Key="completed" Label="Completed" Value="@dashboard.Summary.Completed.ToString("N0")" Tone="text-[#34d399]" Hint="Done with CompletedAt in range" />
+                    <StatCard Key="blocked" Label="Failed / blocked" Value="@dashboard.Summary.Blocked.ToString("N0")" Tone="text-[#f87171]" Hint="Persisted transitions to Blocked" />
+                    <StatCard Key="cancelled" Label="Cancelled" Value="@dashboard.Summary.Cancelled.ToString("N0")" Tone="text-[#94a3b8]" Hint="Persisted transitions to Cancelled" />
+                    <StatCard Key="approved" Label="Reviewer approved" Value="@dashboard.Summary.ReviewerApproved.ToString("N0")" Tone="text-[#a3e635]" Hint="review approvals in range" />
+                    <StatCard Key="rate" Label="Completion rate" Value="@MetricsDisplay.Percent(dashboard.Summary.CompletionRatePercent)" Tone="text-[#7dd3fc]" Hint="Completed ÷ created" />
+                    <StatCard Key="finished-rate" Label="Finished success" Value="@MetricsDisplay.Percent(dashboard.Summary.FinishedSuccessRatePercent)" Tone="text-[#34d399]" Hint="Completed ÷ finished (completed + blocked + cancelled)" />
+                </div>
+            </section>
+
+            <section class="mt-4" aria-labelledby="duration-heading">
+                <h2 id="duration-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#94a3b8]">Duration · work vs queue</h2>
+                <div class="mt-2 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">
+                    <StatCard Key="avg-task" Label="Avg total duration" Value="@MetricsDisplay.Duration(dashboard.Summary.AverageTaskDuration)" Hint="CreatedAt → CompletedAt" />
+                    <StatCard Key="median-task" Label="Median total duration" Value="@MetricsDisplay.Duration(dashboard.Summary.MedianTaskDuration)" Hint="CreatedAt → CompletedAt" />
+                    <StatCard Key="agent-work" Label="Avg agent work" Value="@MetricsDisplay.Duration(dashboard.Summary.AverageAgentWorkDuration)" Hint="Run StartedAt → EndedAt" />
+                    <StatCard Key="queue-wait" Label="Avg queue wait" Value="@MetricsDisplay.Duration(dashboard.Summary.AverageQueueWait)" Hint="Ready → run start" />
+                    <StatCard Key="queue-wait-max" Label="Max queue wait" Value="@MetricsDisplay.Duration(dashboard.Summary.MaxQueueWait)" Hint="Worst run in range" />
+                    <StatCard Key="avg-run" Label="Avg run duration" Value="@MetricsDisplay.Duration(dashboard.Summary.AverageRunDuration)" Hint="Runs started in range" />
+                    <StatCard Key="rejection" Label="Review rejection" Value="@MetricsDisplay.Percent(dashboard.Summary.ReviewRejectionRatePercent)" Hint="Reject + error ÷ verdicts" />
+                    <StatCard Key="retry" Label="Retry rate" Value="@MetricsDisplay.Percent(dashboard.Summary.RetryRatePercent)" Hint="Runs with Attempt > 1 ÷ runs" />
+                    <StatCard Key="cost" Label="Cost in period" Value="@MetricsDisplay.Cost(dashboard.Summary.TotalCost)" Hint="Persisted Run.CostUsd" />
+                    <StatCard Key="cost-task" Label="Cost / completed task" Value="@MetricsDisplay.Cost(dashboard.Summary.CostPerCompletedTask)" Hint="Period cost ÷ completed" />
+                    <StatCard Key="runs" Label="Runs" Value="@dashboard.Summary.Runs.ToString("N0")" Hint="Started in range" />
+                </div>
+            </section>
+
+            <section class="mt-4" aria-labelledby="role-heading">
+                <div class="flex flex-wrap items-end justify-between gap-2">
+                    <h2 id="role-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#94a3b8]">Per role · queue, capacity and utilization</h2>
+                    <span class="font-mono text-[10px] uppercase tracking-[0.1em] text-[#64748b]">Utilization = busy ÷ agents × elapsed range</span>
+                </div>
+                @if (dashboard.Roles.Count == 0)
+                {
+                    <p data-testid="metrics-roles-empty" class="mt-2 rounded-2xl border border-dashed border-[#334155] bg-[#111827]/70 px-4 py-8 text-center text-[13px] text-[#94a3b8]">No role has agents, tasks or runs for this selection.</p>
+                }
+                else
+                {
+                    <div class="mt-2 overflow-x-auto rounded-2xl border border-[#334155] bg-[#111827]/70 scrollbar-thin">
+                        <table data-testid="metrics-role-table" class="min-w-full text-left">
+                            <caption class="sr-only">Per-role queue depth, queue wait, busy time and utilization for @dashboard.Range.RangeLabel</caption>
+                            <thead>
+                                <tr class="border-b border-[#334155] text-[10px] uppercase tracking-[0.14em] text-[#94a3b8]">
+                                    <th scope="col" class="px-3 py-3 font-medium">Role</th>
+                                    <th scope="col" class="px-3 py-3 font-medium">Agents</th>
+                                    <th scope="col" class="px-3 py-3 font-medium">Queue</th>
+                                    <th scope="col" class="px-3 py-3 font-medium">At capacity</th>
+                                    <th scope="col" class="px-3 py-3 font-medium">Avg wait</th>
+                                    <th scope="col" class="px-3 py-3 font-medium">Max wait</th>
+                                    <th scope="col" class="px-3 py-3 font-medium">At-capacity wait</th>
+                                    <th scope="col" class="px-3 py-3 font-medium">Busy</th>
+                                    <th scope="col" class="px-3 py-3 font-medium">Idle</th>
+                                    <th scope="col" class="px-3 py-3 font-medium">Utilization</th>
+                                    <th scope="col" class="px-3 py-3 font-medium">Completed</th>
+                                    <th scope="col" class="px-3 py-3 font-medium">Cost / done</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-[#243044]">
+                                @foreach (var role in dashboard.Roles)
+                                {
+                                    <tr data-testid="metrics-role-row" data-role="@role.RoleName" class="align-top transition hover:bg-[#1e293b]">
+                                        <th scope="row" class="px-3 py-3 text-[13px] font-medium text-white">@role.RoleName</th>
+                                        <td class="px-3 py-3 font-mono text-[12px] text-[#cbd5e1]">@role.AgentCount</td>
+                                        <td class="px-3 py-3 font-mono text-[12px] text-[#cbd5e1]">@role.QueueDepth</td>
+                                        <td class="px-3 py-3 font-mono text-[12px] text-[#cbd5e1]">@role.CapacityWaitCount</td>
+                                        <td class="px-3 py-3 font-mono text-[12px] text-[#94a3b8]">@MetricsDisplay.Duration(role.AverageQueueWait)</td>
+                                        <td class="px-3 py-3 font-mono text-[12px] text-[#94a3b8]">@MetricsDisplay.Duration(role.MaxQueueWait)</td>
+                                        <td data-testid="metrics-capacity-wait" class="px-3 py-3 font-mono text-[12px] text-[#cbd5e1]">@role.CapacityWaitLabel</td>
+                                        <td class="px-3 py-3 font-mono text-[12px] text-[#94a3b8]">@MetricsDisplay.Duration(role.BusyTime)</td>
+                                        <td class="px-3 py-3 font-mono text-[12px] text-[#94a3b8]">@MetricsDisplay.Duration(role.IdleTime)</td>
+                                        <td class="px-3 py-3">
+                                            <div class="flex items-center gap-2">
+                                                <span class="h-1.5 w-20 overflow-hidden rounded-full bg-[#243044]">
+                                                    <span class="block h-full rounded-full @UtilizationTone(role.UtilizationPercent)" style="@($"width:{Math.Clamp(role.UtilizationPercent ?? 0, 0, 100).ToString("0.#", CultureInfo.InvariantCulture)}%")"></span>
+                                                </span>
+                                                <span data-testid="metrics-utilization" class="font-mono text-[11px] text-[#cbd5e1]">@role.UtilizationLabel</span>
+                                            </div>
+                                        </td>
+                                        <td class="px-3 py-3 font-mono text-[12px] text-[#cbd5e1]">@role.Completed</td>
+                                        <td class="px-3 py-3 font-mono text-[12px] text-[#cbd5e1]">@MetricsDisplay.Cost(role.CostPerCompletedTask)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+                <p class="mt-2 text-[11px] leading-5 text-[#64748b]">
+                    Avg wait is Ready → run start and includes retry backoff. At-capacity wait is only the part where every agent of the role was busy, which is the evidence the hire check uses.
+                </p>
+            </section>
+
+            <section class="mt-4 grid gap-3 xl:grid-cols-2" aria-label="Metrics charts">
+                <BarChart Title="@($"Completed per {dashboard.BucketLabel}")" Description="@dashboard.Range.PresetLabel" Points="@dashboard.CompletedTrend" Accent="#34d399" TestId="chart-completed" EmptyText="No completed tasks in this range." />
+                <BarChart Title="Queue depth over time" Description="Ready tasks reconstructed at bucket end" Points="@dashboard.QueueDepthTrend" Accent="#38bdf8" TestId="chart-queue-depth" EmptyText="No queued work in this range." />
+                <LineChart Title="Queue wait over time" Description="Average Ready-to-run-start wait per bucket" Points="@dashboard.QueueWaitTrend" Accent="#fbbf24" TestId="chart-queue-wait" EmptyText="No runs started in this range." />
+                <LineChart Title="Cost trend" Description="Persisted Run.CostUsd started per bucket" Points="@dashboard.CostTrend" Accent="#f472b6" TestId="chart-cost" EmptyText="No run cost in this range." />
+                <BarChart Title="Utilization by role" Description="Busy agent time ÷ capacity in range" Points="@dashboard.UtilizationByRole" Accent="#a3e635" TestId="chart-utilization" EmptyText="No roles with capacity in this selection." />
+            </section>
+
+            <section class="mt-6" aria-labelledby="hiring-heading">
+                <div class="flex flex-wrap items-end justify-between gap-2">
+                    <div>
+                        <h2 id="hiring-heading" class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#94a3b8]">Hiring projection · evidence only</h2>
+                        <p class="mt-1 max-w-3xl text-[12px] leading-5 text-[#94a3b8]">
+                            A hire appears only when the role has at least @dashboard.Thresholds.MinCompletedTasks completed tasks in the lookback,
+                            and utilization ≥ @dashboard.Thresholds.UtilizationThresholdPercent% or average at-capacity wait ≥ @dashboard.Thresholds.QueueWaitThresholdMinutes min
+                            on at least @dashboard.Thresholds.EffectiveSustainedDays of @dashboard.Thresholds.LookbackDays days. Retry backoff is never counted as capacity evidence.
+                        </p>
+                    </div>
+                    <a href="/settings#metrics-thresholds" class="rounded-xl border border-[#334155] px-3 py-2 text-[11px] text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white">Edit thresholds</a>
+                </div>
+
+                @if (dashboard.Hiring.Count == 0)
+                {
+                    <p data-testid="hiring-empty" class="mt-2 rounded-2xl border border-dashed border-[#334155] bg-[#111827]/70 px-4 py-8 text-center text-[13px] text-[#94a3b8]">No role has evidence in the lookback window.</p>
+                }
+                else
+                {
+                    <div class="mt-2 grid gap-3 xl:grid-cols-2">
+                        @foreach (var hire in dashboard.Hiring)
+                        {
+                            <HiringCard Hire="@hire" ProjectId="@dashboard.ProjectId" />
+                        }
+                    </div>
+                }
+            </section>
+
+            <section class="mt-6 rounded-2xl border border-[#334155] bg-[#111827]/70 p-4">
+                <h2 class="font-mono text-[10px] uppercase tracking-[0.18em] text-[#94a3b8]">Formulas and limitations</h2>
+                <ul class="mt-2 space-y-1.5 text-[11px] leading-5 text-[#94a3b8]">
+                    @foreach (var note in dashboard.Notes)
+                    {
+                        <li>@note</li>
+                    }
+                    <li>Hiring projection: projected throughput = completed per period × (agents + extra) ÷ agents, capped at observed demand (completed + current backlog). Queue drain = backlog ÷ daily throughput. Extra cost = extra completions × observed variable cost per completed task + extra agents × configured fixed agent cost per period. Break-even = fixed added spend ÷ (configured value per completed task − observed variable cost); when no task value is configured the card says “not modelled” instead of inventing a number. Confidence rises with sample size, sustained overload and utilization.</li>
+                    <li>A role is never recommended a hire on retry backoff alone: the wait threshold applies to the at-capacity wait, and the role must have a backlog or unsatisfied demand before extra capacity can add throughput.</li>
+                </ul>
+            </section>
+        }
+    </main>
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "project")] public Guid? QueryProjectId { get; set; }
+
+    [SupplyParameterFromQuery(Name = "role")] public Guid? QueryRoleId { get; set; }
+
+    [SupplyParameterFromQuery(Name = "preset")] public string? QueryPreset { get; set; }
+
+    [SupplyParameterFromQuery(Name = "tz")] public string? QueryTimeZone { get; set; }
+
+    private MetricsDashboard? _dashboard;
+    private MetricsPeriodPreset _preset = MetricsPeriodPreset.Today;
+    private Guid? _projectId;
+    private Guid? _roleId;
+    private string _customFrom = DateOnly.FromDateTime(DateTime.Now).AddDays(-6).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    private string _customTo = DateOnly.FromDateTime(DateTime.Now).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    private string? _tz;
+    private string? _error;
+    private bool _loading;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _preset = Enum.TryParse<MetricsPeriodPreset>(QueryPreset, ignoreCase: true, out var preset)
+            ? preset
+            : MetricsPeriodPreset.Today;
+        _projectId = QueryProjectId;
+        _roleId = QueryRoleId;
+        _tz = string.IsNullOrWhiteSpace(QueryTimeZone) ? TimeZoneInfo.Local.Id : QueryTimeZone;
+        await ReloadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || !string.IsNullOrWhiteSpace(QueryTimeZone))
+        {
+            return;
+        }
+
+        try
+        {
+            var browserZone = await JS.InvokeAsync<string>("atriumTimeZone");
+            if (!string.IsNullOrWhiteSpace(browserZone) &&
+                !string.Equals(browserZone, _tz, StringComparison.OrdinalIgnoreCase))
+            {
+                _tz = browserZone;
+                await ReloadAsync();
+                StateHasChanged();
+            }
+        }
+        catch (Exception exception) when (exception is JSException or InvalidOperationException or NotSupportedException)
+        {
+            // Prerendering has no JS. The server-local zone stays the documented fallback and the
+            // page still shows it in the range line.
+            Logger.LogDebug(exception, "Browser timezone was unavailable; using the server timezone.");
+        }
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (_preset == MetricsPeriodPreset.Custom &&
+            (!TryParseDate(_customFrom, out _) || !TryParseDate(_customTo, out _)))
+        {
+            _error = "Enter both custom dates as yyyy-MM-dd, or choose a preset.";
+            return;
+        }
+
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        _loading = true;
+        _error = null;
+
+        try
+        {
+            var query = new MetricsQuery(
+                _projectId,
+                _roleId,
+                _preset,
+                _preset == MetricsPeriodPreset.Custom && TryParseDate(_customFrom, out var from) ? from : null,
+                _preset == MetricsPeriodPreset.Custom && TryParseDate(_customTo, out var to) ? to : null,
+                _tz);
+
+            _dashboard = await Metrics.GetAsync(query);
+            if (_dashboard is not null)
+            {
+                _projectId = _dashboard.ProjectId;
+                _tz = _dashboard.TimeZoneId;
+            }
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "The metrics dashboard could not be read.");
+            _error = _dashboard is null
+                ? "The metrics dashboard could not be read from the database. No numbers are shown rather than stale or invented ones."
+                : "The metrics dashboard could not be refreshed from the database. The last successful read is still shown and may be out of date.";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task OnPresetChangedAsync(ChangeEventArgs args)
+    {
+        if (Enum.TryParse<MetricsPeriodPreset>(args.Value?.ToString(), ignoreCase: true, out var preset))
+        {
+            _preset = preset;
+            await ReloadAsync();
+        }
+    }
+
+    private async Task OnProjectChangedAsync(ChangeEventArgs args)
+    {
+        _projectId = Guid.TryParse(args.Value?.ToString(), out var id) ? id : null;
+        _roleId = null;
+        await ReloadAsync();
+    }
+
+    private async Task OnRoleChangedAsync(ChangeEventArgs args)
+    {
+        _roleId = Guid.TryParse(args.Value?.ToString(), out var id) ? id : null;
+        await ReloadAsync();
+    }
+
+    private void OnCustomFromChanged(ChangeEventArgs args) => _customFrom = args.Value?.ToString() ?? string.Empty;
+
+    private void OnCustomToChanged(ChangeEventArgs args) => _customTo = args.Value?.ToString() ?? string.Empty;
+
+    private static bool TryParseDate(string value, out DateOnly date) =>
+        DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
+
+    private static string PresetLabel(MetricsPeriodPreset preset) => preset switch
+    {
+        MetricsPeriodPreset.Today => "Today",
+        MetricsPeriodPreset.ThisWeek => "This week",
+        MetricsPeriodPreset.ThisMonth => "This month",
+        _ => "Custom range"
+    };
+
+    private static string UtilizationTone(double? utilization) => utilization switch
+    {
+        >= 85 => "bg-[#f87171]",
+        >= 60 => "bg-[#fbbf24]",
+        > 0 => "bg-[#34d399]",
+        _ => "bg-[#475569]"
+    };
+}

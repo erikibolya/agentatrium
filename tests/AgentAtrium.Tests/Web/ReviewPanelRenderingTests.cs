@@ -270,7 +270,85 @@ public sealed class ReviewPanelRenderingTests(PostgresFixture fixture) : Databas
 
         Assert.Contains("data-testid=\"review-evidence-notice\"", html);
         Assert.Contains("worker could not provide visual evidence", html);
+        Assert.Contains("data-evidence-notice=\"The worker could not provide visual evidence for this run: worker offline.\"", html);
         Assert.DoesNotContain("data-testid=\"review-screenshots\"", html);
+    }
+
+    [Fact]
+    public async Task CzechReview_EvidenceNotice_RendersCatalogCopyAndKeepsTheDiagnostic()
+    {
+        var review = new ReviewEvidence(
+            Guid.NewGuid(),
+            ReviewVerdict.Approve,
+            "Approved on the diff.",
+            [],
+            "Ship it.",
+            null,
+            null,
+            "reviewer",
+            "Reviewer",
+            "ses_review",
+            "abcdef0123456789abcdef0123456789abcdef01",
+            "reviewed.txt | 1 +",
+            OfficeTestSupport.Now)
+        {
+            EvidenceNotice = "The worker could not provide visual evidence for this run: worker offline."
+        };
+        var detail = BuildDetail(review, decision: null);
+        var service = new RecordingReviewService();
+        await using var renderer = CreateRenderer(service);
+
+        string html;
+        using (new CultureScope("cs"))
+        {
+            var component = await renderer.RenderAsync<ReviewPanel>(Parameters(detail, EventCallback.Empty));
+            html = renderer.GetHtml(component.ComponentId);
+        }
+
+        // The capture warning embeds an exception, so it stays diagnostic; the visible line is Czech.
+        Assert.Contains("data-testid=\"review-evidence-notice\"", html);
+        Assert.Contains("data-evidence-notice=\"The worker could not provide visual evidence for this run: worker offline.\"", html);
+        Assert.Contains("Vizuální důkazy tohoto běhu se nepodařilo obnovit.", html);
+        Assert.DoesNotContain("worker could not provide visual evidence<", html);
+        Assert.DoesNotContain("data-testid=\"review-screenshots\"", html);
+    }
+
+    [Fact]
+    public async Task CzechReview_ErrorVerdict_RendersCatalogCopyAndKeepsTheDiagnostic()
+    {
+        var review = new ReviewEvidence(
+            Guid.NewGuid(),
+            ReviewVerdict.Error,
+            "The reviewer could not produce a verdict.",
+            [],
+            string.Empty,
+            ReviewErrorCodes.InfrastructureFailed,
+            "The reviewer failed without a message.",
+            "reviewer",
+            "Reviewer",
+            null,
+            "abcdef0123456789abcdef0123456789abcdef01",
+            null,
+            OfficeTestSupport.Now);
+        var detail = BuildDetail(review, decision: null);
+        var service = new RecordingReviewService();
+        await using var renderer = CreateRenderer(service);
+
+        string html;
+        using (new CultureScope("cs"))
+        {
+            var component = await renderer.RenderAsync<ReviewPanel>(Parameters(detail, EventCallback.Empty));
+            html = renderer.GetHtml(component.ComponentId);
+        }
+
+        // The service fallbacks are English diagnostics; the Czech panel shows catalog copy.
+        Assert.Contains("data-review-summary=\"The reviewer could not produce a verdict.\"", html);
+        Assert.Contains("data-review-error=\"The reviewer failed without a message.\"", html);
+        Assert.Contains("Recenzent pro tento běh nevydal verdikt.", html);
+        Assert.Contains("Podrobnosti chyby recenzenta jsou zaznamenány jako diagnostický důkaz.", html);
+        Assert.Contains("ReviewInfrastructureFailed", html);
+        Assert.DoesNotContain(">The reviewer could not produce a verdict.<", html);
+        Assert.DoesNotContain("The reviewer failed without a message.</span>", html);
     }
 
     [Fact]
@@ -473,4 +551,26 @@ public sealed class ReviewPanelRenderingTests(PostgresFixture fixture) : Databas
         "dev",
         review,
         decision);
+
+    /// <summary>Applies one UI culture for the duration of the call and restores the previous one.</summary>
+    private sealed class CultureScope : IDisposable
+    {
+        private readonly System.Globalization.CultureInfo _previousCulture;
+        private readonly System.Globalization.CultureInfo _previousUiCulture;
+
+        public CultureScope(string culture)
+        {
+            var resolved = System.Globalization.CultureInfo.GetCultureInfo(culture);
+            _previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+            _previousUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+            System.Globalization.CultureInfo.CurrentCulture = resolved;
+            System.Globalization.CultureInfo.CurrentUICulture = resolved;
+        }
+
+        public void Dispose()
+        {
+            System.Globalization.CultureInfo.CurrentCulture = _previousCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = _previousUiCulture;
+        }
+    }
 }

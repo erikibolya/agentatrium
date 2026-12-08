@@ -79,6 +79,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.Property<DateTimeOffset?>("StateChangedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("TemporaryUntil")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid?>("WorkerId")
                         .HasColumnType("uuid");
 
@@ -124,6 +127,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .HasColumnType("character varying(32)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Kind", "CreatedAt")
+                        .HasDatabaseName("ix_approvals_kind_created");
 
                     b.HasIndex("RunId", "Status");
 
@@ -501,6 +507,50 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                     b.ToTable("MaintenanceDrains");
                 });
 
+            modelBuilder.Entity("AgentAtrium.Core.Domain.MetricsSettings", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("AgentCostPerPeriodUsd")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<int>("ExtraAgents")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("LookbackDays")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MinCompletedTasks")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("QueueWaitThresholdMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("SustainedWindowDays")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int>("UtilizationThresholdPercent")
+                        .HasColumnType("integer");
+
+                    b.Property<decimal>("ValuePerCompletedTaskUsd")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("MetricsSettings");
+                });
+
             modelBuilder.Entity("AgentAtrium.Core.Domain.Project", b =>
                 {
                     b.Property<Guid>("Id")
@@ -756,6 +806,9 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasIndex("WorkerId");
 
+                    b.HasIndex("StartedAt", "EndedAt")
+                        .HasDatabaseName("ix_runs_started_ended");
+
                     b.HasIndex("TaskId", "StartedAt");
 
                     b.ToTable("Runs");
@@ -902,6 +955,13 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
 
                     b.HasIndex("RoleId");
 
+                    b.HasIndex("ProjectId", "CompletedAt")
+                        .HasDatabaseName("ix_tasks_project_completed")
+                        .HasFilter("\"CompletedAt\" IS NOT NULL");
+
+                    b.HasIndex("ProjectId", "CreatedAt")
+                        .HasDatabaseName("ix_tasks_project_created");
+
                     b.HasIndex("ProjectId", "Status", "Priority");
 
                     b.ToTable("TaskItems");
@@ -1014,6 +1074,26 @@ namespace AgentAtrium.Infrastructure.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("Workers");
+                });
+
+            modelBuilder.Entity("AgentAtrium.Core.Localization.LanguageSetting", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Language")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)")
+                        .HasDefaultValue("en");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("LanguageSettings");
                 });
 
             modelBuilder.Entity("AgentAtrium.Core.Domain.AgentInstance", b =>

@@ -53,7 +53,8 @@ public sealed class SupervisorWorker(
     TimeProvider time,
     ILogger<SupervisorWorker> logger,
     ISupervisorCapacity? capacity = null,
-    MaintenanceGate? maintenanceGate = null) : BackgroundService
+    MaintenanceGate? maintenanceGate = null,
+    AttemptBudgetWatchdog? attemptWatchdog = null) : BackgroundService
 {
     /// <summary>
     /// The minimum number of pipelines one poll or signal may start. The real wake budget is the
@@ -68,6 +69,25 @@ public sealed class SupervisorWorker(
     /// the entire backlog, so the wait polls the roster on this short interval.
     /// </summary>
     public static readonly TimeSpan CapacityRefreshInterval = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Set by the current pass when one of its pipelines fails. A failed pipeline leaves the
+    /// status at "error"; the final projection must not replace it with a benign idle result.
+    /// The worker runs one pass at a time, so a single field is enough.
+    /// </summary>
+    private bool _passHadFailure;
+
+    /// <summary>
+    /// Rotation cursor for the fair-share allocation: the position in the eligible project order
+    /// that the next scheduling decision serves first. After each decision it is moved to the
+    /// project just after the last one that received a slot, so the next freed slot goes to the next
+    /// project in line. When more projects are ready than there are slots that pointer walks the
+    /// waiting projects one completion at a time, so a window tail can never be starved by its own
+    /// head. When every eligible project already holds a slot it keeps rotating the spare capacity.
+    /// It is process state, not a persisted setting: a restart starts again at the oldest project,
+    /// which is deterministic.
+    /// </summary>
+    private int _shareRotation;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -147,27 +167,52 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
-    /// Runs one bounded pool pass: fill the free slots, wait for a pipeline to finish, refill after
-    /// real work and let the remaining pipelines finish. A QueueEmpty stop ends the pass without
-    /// cancelling the pipelines that are already in flight.
+    /// Runs one bounded pool pass: allocate the free slots across the running projects with the
+    /// deterministic fair-share policy, start one pipeline per allocated project, wait for a
+    /// pipeline to finish, then reallocates the freed slot. A project that reports no work releases
+    /// its share to the others inside the same pass; a capacity change opens the new slot without
+    /// cancelling the pipelines already in flight.
     /// </summary>
     /// <remarks>
-    /// Only a <see cref="LoopOutcomeKind.RanTask"/> refills slots. A no-work or idle result is
-    /// not a reason to probe the queue again in the same wake; the next poll or control signal
-    /// does that, so an empty queue cannot spin the worker. A roster change (a hire) is the other
-    /// reason to refill: the pool re-reads the roster before every refill and on a short refresh
-    /// interval while it waits, so a hire widens the running pass instead of waiting for the next
-    /// wake, which may be the whole backlog away.
+    /// Each builder pipeline is bound to exactly one project (<see cref="SupervisorLoop.ExecuteOnceAsync(Guid, CancellationToken)"/>).
+    /// The worker owns the project allocation, so two pipelines started together cannot both pick the
+    /// same oldest project and leave another project waiting: the first allocation gives every
+    /// eligible project one guaranteed slot, spare slots go to the largest deficit in rotation
+    /// order, and the rotation advances past the last project served so the next completion serves
+    /// the next project in line. With more ready projects than slots that pointer walks the waiting
+    /// projects one at a time, so no project can renew its slot while another stays at zero. Slots
+    /// still held by a project that is no longer eligible are reserved before
+    /// the eligible projects are split, so a draining paused run cannot let the oldest ready
+    /// project take every free slot while a newer ready project waits. A project that returns
+    /// <see cref="LoopOutcomeKind.NoWork"/> or <see cref="LoopOutcomeKind.Idle"/> is excluded for
+    /// the rest of the pass, which releases its share. A <see cref="LoopOutcomeKind.RanTask"/>
+    /// clears the exclusions because a finished task can release dependent or same-scope work in
+    /// another project. The started-pipeline budget (<c>max(32, capacity + 1)</c>) still bounds a
+    /// pass, so an empty queue cannot spin the worker.
     /// </remarks>
     public async Task RunPoolOnceAsync(CancellationToken cancellationToken = default)
     {
         state.MarkAlive(options.Value.WorkerId);
+        state.Tick();
+        _passHadFailure = false;
+
+        // A deployment drain owns the loop state until the new process resumes. The pool pass must
+        // not run reconciliation writes or restart a queue-empty loop during the drain, and it must
+        // not claim either. Checked before the roster refresh so the drain path has no side effect.
+        if (HaltForMaintenance())
+        {
+            return;
+        }
+
         await RefreshCapacityAsync(cancellationToken);
+        await PreparePoolPassAsync(cancellationToken);
 
         var coordinator = loop.Coordinator;
         var inFlight = new List<Pipeline>();
+        var excluded = new HashSet<Guid>();
         var starts = 0;
         var mayStart = true;
+        var last = LoopOutcome.Idle;
 
         while (true)
         {
@@ -185,39 +230,82 @@ public sealed class SupervisorWorker(
                 // capacity. The extra slot is the reviewer lane.
                 var wakeBudget = Math.Max(MaxTicksPerWake, builderBudget + 1);
 
-                // Count builder pipelines only. The extra reviewer pipeline is not a builder slot,
-                // so a review in flight must not keep a freed builder lane idle.
-                var buildersInFlight = inFlight.Count(pipeline => pipeline.IsBuilder);
-                while (buildersInFlight < builderBudget && starts < wakeBudget)
+                var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
+                    factory,
+                    cancellationToken);
+                var eligible = projectIds
+                    .Where(projectId => !excluded.Contains(projectId))
+                    .ToArray();
+
+                var inFlightByProject = BuildBuilderCounts(inFlight);
+                var rotationOffset = _shareRotation;
+                PublishSharePlan(eligible, inFlightByProject, builderBudget, rotationOffset);
+
+                // Fill every free builder slot with the project that most needs it. The pool owns
+                // this decision, so the order is deterministic even when several pipelines start
+                // together. The last served project is remembered so the next decision starts just
+                // after it and the freed slot goes to the next project in line.
+                Guid? lastServed = null;
+                while (starts < wakeBudget)
                 {
+                    var buildersInFlight = inFlight.Count(pipeline => pipeline.IsBuilder);
+                    if (buildersInFlight >= builderBudget)
+                    {
+                        break;
+                    }
+
+                    var next = SupervisorFairShare.ChooseNext(
+                        eligible,
+                        BuildBuilderCounts(inFlight),
+                        builderBudget,
+                        rotationOffset);
+                    if (next is not { } projectId)
+                    {
+                        break;
+                    }
+
                     starts++;
-                    buildersInFlight++;
-                    inFlight.Add(new Pipeline(RunPipelineAsync(cancellationToken), IsBuilder: true));
+                    lastServed = projectId;
+                    inFlight.Add(new Pipeline(
+                        RunProjectPipelineAsync(projectId, cancellationToken),
+                        projectId,
+                        IsBuilder: true));
                 }
 
                 // A full builder pool must not starve the reviewer. Add one extra pipeline only
                 // when a due review exists and no reviewer pipeline is already running; the loop
                 // still reserves the single reviewer slot, so a duplicate extra tick is a no-op.
-                if (buildersInFlight >= builderBudget
-                    && !inFlight.Any(pipeline => !pipeline.IsBuilder)
-                    && starts < wakeBudget
-                    && await HasAnyDueReviewAsync(cancellationToken))
+                if (!inFlight.Any(pipeline => !pipeline.IsBuilder) && starts < wakeBudget)
                 {
-                    starts++;
-                    inFlight.Add(new Pipeline(RunPipelineAsync(cancellationToken), IsBuilder: false));
+                    if (await FindProjectWithDueReviewAsync(cancellationToken) is { } reviewProjectId)
+                    {
+                        starts++;
+                        inFlight.Add(new Pipeline(
+                            RunReviewPipelineAsync(reviewProjectId, cancellationToken),
+                            reviewProjectId,
+                            IsBuilder: false));
+                    }
                 }
+
+                // Publish again with the pipelines actually started so the status shows which
+                // project is running and which still waits for a slot, then move the rotation just
+                // past the project served last. The next completion therefore serves the next
+                // project in line instead of handing the freed slot back to the one that finished,
+                // and with more ready projects than slots the pointer walks them one by one.
+                PublishSharePlan(eligible, BuildBuilderCounts(inFlight), builderBudget, rotationOffset);
+                _shareRotation = SupervisorFairShare.NextRotation(eligible, lastServed, rotationOffset);
             }
 
             if (inFlight.Count == 0)
             {
-                return;
+                break;
             }
 
             var completion = Task.WhenAny(inFlight.Select(pipeline => pipeline.Task));
             if (await WaitForCompletionOrCapacityChangeAsync(completion, cancellationToken))
             {
-                // The roster grew while the pool was busy. Fill the newly opened slot in this
-                // pass instead of waiting for the next wake.
+                // The roster grew while the pool was busy. Re-run the allocation so the waiting
+                // project receives the new slot in this pass instead of waiting for the next wake.
                 mayStart = true;
                 continue;
             }
@@ -226,27 +314,104 @@ public sealed class SupervisorWorker(
             var finished = inFlight.Single(pipeline => pipeline.Task == completed);
             inFlight.Remove(finished);
             var outcome = await completed;
+            last = outcome;
 
-            if (outcome.Kind == LoopOutcomeKind.Stopped)
+            // The rotation was already pointed at the waiting project when the last plan was
+            // published, so this completion only decides whether the project is eligible again.
+            switch (outcome.Kind)
             {
-                // The loop stopped itself. A human Pause/Stop is not a cancellation: let every
-                // pipeline that was already running finish before the wake returns.
-                while (inFlight.Count > 0)
-                {
-                    var remaining = await Task.WhenAny(inFlight.Select(pipeline => pipeline.Task));
-                    var draining = inFlight.Single(pipeline => pipeline.Task == remaining);
-                    inFlight.Remove(draining);
-                    await remaining;
-                }
+                case LoopOutcomeKind.RanTask:
+                    // A completion can release a dependency or the next same-scope task, so a
+                    // project that looked idle earlier deserves a new probe.
+                    excluded.Clear();
+                    mayStart = true;
+                    break;
 
-                // A finishing pipeline may have projected "running" while it drained. The stop is
-                // the authoritative result of this pass, so make the final status match it.
-                state.SetStatus(StatusFor(outcome));
-                events.NotifyChanged();
-                return;
+                default:
+                    // NoWork, Idle (paused/stopped) and Stopped (QueueEmpty, budget, ...) all mean
+                    // this project should not receive another builder slot in this pass. Its share
+                    // is released to the other projects and to the reviewer lane.
+                    excluded.Add(finished.ProjectId);
+                    mayStart = true;
+                    break;
             }
+        }
 
-            mayStart = outcome.Kind == LoopOutcomeKind.RanTask;
+        // The state keeps every concurrent pipeline. Only the last one to finish may project the
+        // final status, so a drained pool never shows a stale "running". A pipeline that failed
+        // left the status at "error"; the pool must not overwrite that with the idle result.
+        if (!coordinator.HasInFlight && !_passHadFailure)
+        {
+            state.SetStatus(StatusFor(last));
+        }
+
+        events.NotifyChanged();
+    }
+
+    /// <summary>
+    /// Publishes the current per-project share plan to the status. The plan includes the project
+    /// order, the slots it was granted and the pipelines already occupying them, so a human can see
+    /// that a project is waiting because an older project holds the spare slot. The same rotation
+    /// offset used for the next <see cref="SupervisorFairShare.ChooseNext"/> is passed in so the
+    /// published plan and the actual choices always agree.
+    /// </summary>
+    private void PublishSharePlan(
+        IReadOnlyList<Guid> eligibleProjects,
+        IReadOnlyDictionary<Guid, int> inFlightByProject,
+        int capacity,
+        int rotationOffset)
+    {
+        // Pass the in-flight counts so the plan shows (a) the slots reserved by projects that are
+        // no longer eligible and (b) the effective capacity left for the ready projects. The plan
+        // therefore matches the decision ChooseNext makes in the same pass.
+        var plan = SupervisorFairShare.Allocate(
+                eligibleProjects,
+                capacity,
+                inFlightByProject,
+                rotationOffset)
+            .Select(share => share with
+            {
+                Active = Math.Max(0, inFlightByProject.GetValueOrDefault(share.ProjectId))
+            })
+            .ToArray();
+
+        state.SetProjectLoads(plan);
+    }
+
+    private static IReadOnlyDictionary<Guid, int> BuildBuilderCounts(IReadOnlyList<Pipeline> inFlight)
+    {
+        var counts = new Dictionary<Guid, int>();
+        foreach (var pipeline in inFlight)
+        {
+            if (pipeline.IsBuilder)
+            {
+                counts[pipeline.ProjectId] = counts.GetValueOrDefault(pipeline.ProjectId) + 1;
+            }
+        }
+
+        return counts;
+    }
+
+    /// <summary>
+    /// The one-time work before the first claim of a pass: repair stale agent state and restart a
+    /// loop that stopped only because its queue was empty. Both used to run inside every project
+    /// tick; with one pipeline bound per project they run once per pass instead.
+    /// </summary>
+    private async Task PreparePoolPassAsync(CancellationToken cancellationToken)
+    {
+        // Block any exhausted Ready/stale Running row before a claim is attempted. The claim
+        // predicate would skip it silently, which is exactly the "idle Atrium with an exhausted
+        // task" failure; the watchdog turns it into a visible Needs Attention card first.
+        await RunAttemptBudgetWatchdogAsync(cancellationToken);
+        await RunReconcileAsync(cancellationToken);
+
+        var restarted = await keepAlive.RestartAsync(cancellationToken);
+        if (restarted > 0)
+        {
+            logger.LogInformation(
+                "Supervisor {WorkerId} restarted {Count} stopped loop(s) because work appeared.",
+                options.Value.WorkerId,
+                restarted);
         }
     }
 
@@ -290,10 +455,11 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
-    /// Whether any running project has a review the policy can advance now. Used only to decide
-    /// whether a full builder pool gets one extra reviewer pipeline.
+    /// The first running project with a review the policy can advance now. Used to decide which
+    /// project owns the reserved reviewer pipeline; the review lane is independent of the builder
+    /// slots, so a review cannot be blocked forever by builders from another project.
     /// </summary>
-    private async Task<bool> HasAnyDueReviewAsync(CancellationToken cancellationToken)
+    private async Task<Guid?> FindProjectWithDueReviewAsync(CancellationToken cancellationToken)
     {
         var projectIds = await SupervisorProjectSelector.FindRunningProjectIdsAsync(
             factory,
@@ -303,11 +469,11 @@ public sealed class SupervisorWorker(
         {
             if (await loop.HasDueReviewAsync(projectId, cancellationToken))
             {
-                return true;
+                return projectId;
             }
         }
 
-        return false;
+        return null;
     }
 
     /// <summary>
@@ -336,6 +502,28 @@ public sealed class SupervisorWorker(
 
             events.NotifyChanged();
         }
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when a deployment drain blocks claims. The caller must not
+    /// reconcile, restart a stopped loop or claim work; the loop row stays Running for the next
+    /// process. A drain that starts while pipelines are already in flight does not cancel them; the
+    /// status keeps showing them until they finish.
+    /// </summary>
+    private bool HaltForMaintenance()
+    {
+        if (maintenanceGate?.ClaimsBlocked != true)
+        {
+            return false;
+        }
+
+        if (!loop.Coordinator.HasInFlight)
+        {
+            state.SetStatus("draining");
+        }
+
+        events.NotifyChanged();
+        return true;
     }
 
     /// <summary>
@@ -371,9 +559,10 @@ public sealed class SupervisorWorker(
     }
 
     /// <summary>
-    /// Runs one lease-recovery attempt. A queue or database failure has already been logged and
-    /// recorded by <see cref="SupervisorRecovery"/>; the worker stays alive and retries on the next
-    /// recovery interval. Cancellation is the shutdown path.
+    /// Runs one lease-recovery attempt, then sweeps the attempt budget. Recovery can turn an
+    /// expired lease into an infrastructure requeue (which gives the agent attempt back) or into an
+    /// infrastructure block; the watchdog then applies the separate agent-budget invariant to every
+    /// remaining Ready or stale Running row. Neither failure stops the worker.
     /// </summary>
     private async Task RunRecoveryAsync(CancellationToken stoppingToken)
     {
@@ -390,6 +579,36 @@ public sealed class SupervisorWorker(
             logger.LogWarning(
                 "Supervisor lease recovery failed; the worker stays alive and retries on the next recovery interval.");
         }
+
+        await RunAttemptBudgetWatchdogAsync(stoppingToken);
+    }
+
+    /// <summary>
+    /// Runs one attempt-budget sweep. A failure is logged and retried on the next tick; it never
+    /// stops the worker or rolls back lease recovery. A test or host-only wiring without the
+    /// watchdog simply skips it.
+    /// </summary>
+    private async Task RunAttemptBudgetWatchdogAsync(CancellationToken stoppingToken)
+    {
+        if (attemptWatchdog is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await attemptWatchdog.EnforceAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(
+                ex,
+                "Attempt-budget enforcement failed; the worker stays alive and retries on the next tick.");
+        }
     }
 
     /// <summary>
@@ -403,16 +622,14 @@ public sealed class SupervisorWorker(
 
         // A deployment drain owns the loop state until the new process resumes. Do not restart a
         // queue-empty loop or run reconciliation writes during the drain; no claim happens either.
-        if (maintenanceGate?.ClaimsBlocked == true)
+        if (HaltForMaintenance())
         {
-            if (!loop.Coordinator.HasInFlight)
-            {
-                state.SetStatus("draining");
-            }
-
-            events.NotifyChanged();
             return LoopOutcome.Idle;
         }
+
+        // Exhausted Ready rows are blocked before the claim and keep-alive reads, so the board
+        // never looks idle while an unclaimable task waits.
+        await RunAttemptBudgetWatchdogAsync(cancellationToken);
 
         // A stale Error left by an older build or a crash is repaired on every tick. The task keeps
         // its stop reason; only the agent's availability is corrected.
@@ -500,11 +717,15 @@ public sealed class SupervisorWorker(
         }
     }
 
-    private async Task<LoopOutcome> RunPipelineAsync(CancellationToken cancellationToken)
+    private async Task<LoopOutcome> RunProjectPipelineAsync(
+        Guid projectId,
+        CancellationToken cancellationToken)
     {
+        state.Tick();
+
         try
         {
-            return await TickAsync(cancellationToken);
+            return await loop.ExecuteOnceAsync(projectId, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -512,10 +733,11 @@ public sealed class SupervisorWorker(
         }
         catch (Exception ex)
         {
+            _passHadFailure = true;
             logger.LogError(
                 ex,
-                "A supervisor pipeline failed; the pool keeps the other pipelines and retries on the next poll or signal.");
-            state.Tick();
+                "A supervisor pipeline for project {ProjectId} failed; the pool keeps the other pipelines and retries on the next poll or signal.",
+                projectId);
             if (!loop.Coordinator.HasInFlight)
             {
                 state.SetStatus("error");
@@ -525,6 +747,17 @@ public sealed class SupervisorWorker(
             return LoopOutcome.Idle;
         }
     }
+
+    /// <summary>
+    /// Runs the reserved reviewer pipeline for one project. It is the same project tick as a
+    /// builder pipeline, so it advances a due review first and may claim builder work when the
+    /// reviewer slot is already held. The separate lane keeps the review from starving behind a
+    /// full builder pool; the loop's reviewer reservation prevents a second concurrent review.
+    /// </summary>
+    private Task<LoopOutcome> RunReviewPipelineAsync(
+        Guid projectId,
+        CancellationToken cancellationToken) =>
+        RunProjectPipelineAsync(projectId, cancellationToken);
 
     private static string StatusFor(LoopOutcome outcome) => outcome.Kind switch
     {
@@ -537,9 +770,9 @@ public sealed class SupervisorWorker(
     };
 
     /// <summary>
-    /// One in-flight <see cref="SupervisorLoop.ExecuteOnceAsync"/> pipeline. The builder flag keeps
-    /// the reserved reviewer pipeline out of the builder-slot count so a finished builder is
-    /// refilled while a review is still running.
+    /// One in-flight supervisor pipeline bound to a project. The builder flag keeps the reserved
+    /// reviewer pipeline out of the builder-slot count so a finished builder is refilled while a
+    /// review is still running.
     /// </summary>
-    private sealed record Pipeline(Task<LoopOutcome> Task, bool IsBuilder);
+    private sealed record Pipeline(Task<LoopOutcome> Task, Guid ProjectId, bool IsBuilder);
 }

@@ -108,6 +108,7 @@ public sealed class DapperTaskQueue(
             JOIN "Agents" AS a
               ON a."ProjectId" = t."ProjectId"
              AND a."RoleId" = t."RoleId"
+             AND (a."TemporaryUntil" IS NULL OR a."TemporaryUntil" > @now)
             WHERE t."ProjectId" = @projectId
               AND t."AvailableAt" <= @now
               AND {ClaimablePredicateSql}
@@ -211,6 +212,52 @@ public sealed class DapperTaskQueue(
           AND "LeaseOwner" = @owner
           AND "Attempts" = @attempt
           AND "Status" = 'Running';
+        """;
+
+    /// <summary>
+    /// Removes every exhausted row from the claimable face of the queue. A Ready row at the agent
+    /// budget can never be claimed, so leaving it Ready is the bug this statement closes. A stale
+    /// Running row is included only when no active run and no live lease can still finish it; the
+    /// final allowed attempt keeps its live lease and is never killed by the watchdog.
+    /// </summary>
+    /// <remarks>
+    /// The detail is built in SQL from the row's own counters so one statement repairs every row
+    /// with an accurate old value. Only <c>AgentAttempts</c> is compared with <c>MaxAttempts</c>;
+    /// <c>Attempts</c> is the monotonic claim sequence and may legitimately exceed the maximum
+    /// after infrastructure retries.
+    /// </remarks>
+    private const string EnforceAttemptBudgetSql = """
+        UPDATE "TaskItems" AS t
+        SET "Status" = 'Blocked',
+            "LeaseOwner" = NULL,
+            "LeaseUntil" = NULL,
+            "ClaimedAgentId" = NULL,
+            "StopReason" = @reason,
+            "StopDetail" = CASE
+                WHEN t."Status" = 'Ready' THEN
+                    'The agent attempt budget is exhausted after ' || t."AgentAttempts" || ' of ' || t."MaxAttempts"
+                    || ' attempts (claim sequence ' || t."Attempts" || '); the task was blocked instead of left Ready, '
+                    || 'where the queue could never claim it. A human retry grants a fresh agent budget.'
+                ELSE
+                    'The task was Running with an exhausted agent attempt budget (' || t."AgentAttempts" || ' of '
+                    || t."MaxAttempts" || ', claim sequence ' || t."Attempts" || ') and no active run or live lease; '
+                    || 'it was blocked instead of left in an unclaimable state. A human retry grants a fresh agent budget.'
+            END
+        WHERE t."ProjectId" = @projectId
+          AND t."AgentAttempts" >= t."MaxAttempts"
+          AND (
+              t."Status" = 'Ready'
+              OR (
+                  t."Status" = 'Running'
+                  AND (t."LeaseOwner" IS NULL OR t."LeaseUntil" IS NULL OR t."LeaseUntil" < @now)
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM "Runs" AS active_run
+                      WHERE active_run."TaskId" = t."Id"
+                        AND active_run."Status" IN ('Starting', 'Running', 'WaitingForApproval')
+                  )
+              )
+          );
         """;
 
     /// <summary>
@@ -456,7 +503,7 @@ public sealed class DapperTaskQueue(
     {
         ArgumentNullException.ThrowIfNull(claim);
 
-        if (claim.Task.AgentAttempts >= claim.Task.MaxAttempts)
+        if (TaskAttemptBudget.IsAgentBudgetExhausted(claim.Task))
         {
             return await BlockAsync(
                 claim,
@@ -481,7 +528,7 @@ public sealed class DapperTaskQueue(
     {
         ArgumentNullException.ThrowIfNull(claim);
 
-        if (claim.Task.AgentAttempts >= claim.Task.MaxAttempts)
+        if (TaskAttemptBudget.IsAgentBudgetExhausted(claim.Task))
         {
             return await BlockAsync(
                 claim,
@@ -549,6 +596,16 @@ public sealed class DapperTaskQueue(
 
         return rows == 1;
     }
+
+    /// <inheritdoc />
+    public Task<int> EnforceAttemptBudgetAsync(
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default) =>
+        ExecuteAsync(
+            EnforceAttemptBudgetSql,
+            new { projectId, now, reason = TaskStopReason.MaxAttempts.ToString() },
+            cancellationToken);
 
     /// <inheritdoc />
     public async Task<int> CountReadyAsync(
@@ -836,7 +893,10 @@ public sealed class DapperTaskQueue(
         value is { } present ? AsUtc(present) : null;
 
     private static string ExhaustedDetail(TaskClaim claim) =>
-        $"The attempt budget is exhausted after {claim.Task.AgentAttempts} of {claim.Task.MaxAttempts} attempts; the task was blocked instead of returned to the queue.";
+        TaskAttemptBudget.ExhaustedDetail(
+            claim.Task.AgentAttempts,
+            claim.Task.MaxAttempts,
+            claim.Attempt);
 
     /// <summary>
     /// The columns the queue needs from <c>RETURNING *</c>. Dapper ignores the rest. Timestamps

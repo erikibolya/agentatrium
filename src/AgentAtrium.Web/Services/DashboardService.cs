@@ -1,8 +1,9 @@
-using AgentAtrium.Core.Domain;
+﻿using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Localization;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -85,7 +86,7 @@ public sealed class DashboardService(
                     worker.Id,
                     worker.Name,
                     WorkerOpenCodeLive.Offline(
-                        $"Worker '{worker.Name}' OpenCode is not configured for live reads.",
+                        string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerNotConfigured, worker.Name),
                         at),
                     Reachable: false))
                 .ToArray();
@@ -162,14 +163,18 @@ public sealed class DashboardService(
                 var only = results[0];
                 var sessionCount = only.Live.Sessions?.Count ?? 0;
                 return sessionCount == 0
-                    ? $"Worker '{only.WorkerName}' OpenCode is connected; no session is active."
-                    : $"Worker '{only.WorkerName}' OpenCode is connected with " +
-                      $"{sessionCount} active session(s).";
+                    ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerConnected, only.WorkerName)
+                    : string.Format(
+                        System.Globalization.CultureInfo.CurrentCulture,
+                        UiText.ProjectPanel.WorkerConnectedSessions,
+                        only.WorkerName,
+                        sessionCount);
             }
 
-            return "Workers " +
-                   string.Join(", ", results.Select(result => $"'{result.WorkerName}'")) +
-                   " OpenCode are connected.";
+            return string.Format(
+                System.Globalization.CultureInfo.CurrentCulture,
+                UiText.ProjectPanel.WorkersConnected,
+                string.Join(", ", results.Select(result => $"'{result.WorkerName}'")));
         }
 
         return string.Join(
@@ -177,8 +182,8 @@ public sealed class DashboardService(
             results.Select(result => !string.IsNullOrWhiteSpace(result.Live.Message)
                 ? result.Live.Message
                 : result.Reachable
-                    ? $"Worker '{result.WorkerName}' OpenCode is offline."
-                    : $"Worker '{result.WorkerName}' did not answer the live probe."));
+                    ? string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerOffline, result.WorkerName)
+                    : string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.ProjectPanel.WorkerProbeNoAnswer, result.WorkerName)));
     }
 
     private static bool IsActiveRun(RunStatus status) =>
@@ -217,10 +222,12 @@ public sealed class DashboardService(
             .Select(p => new ProjectSummary(p.Id, p.Name))
             .ToListAsync(cancellationToken);
 
+        var activeAt = DateTimeOffset.UtcNow;
         var agents = await db.Agents
             .AsNoTracking()
             .Include(a => a.Role)
-            .Where(a => a.ProjectId == project.Id)
+            .Where(a => a.ProjectId == project.Id
+                && (a.TemporaryUntil == null || a.TemporaryUntil > activeAt))
             .OrderBy(a => a.DeskIndex)
             .ToListAsync(cancellationToken);
 
@@ -244,6 +251,9 @@ public sealed class DashboardService(
                 t.ParentTaskId,
                 t.StopReason,
                 t.StopDetail,
+                t.Attempts,
+                t.AgentAttempts,
+                t.MaxAttempts,
                 ParentTitle = t.ParentTask != null ? t.ParentTask.Title : null,
                 LatestRun = t.Runs
                     .Where(r => r.Task.ProjectId == project.Id)
@@ -361,7 +371,10 @@ public sealed class DashboardService(
                 childStats.TryGetValue(t.Id, out var childRunning) ? childRunning.Running : 0,
                 t.AcceptanceCriteria,
                 t.StopReason,
-                t.StopDetail)));
+                t.StopDetail,
+                t.Attempts,
+                t.AgentAttempts,
+                t.MaxAttempts)));
 
         var activeWorkers = tasks
             .Where(t => t.LatestRun is { } run &&
@@ -382,7 +395,7 @@ public sealed class DashboardService(
             project.DefaultBranch,
             agentCards,
             taskCards,
-            new OpenCodeHealth(false, null, "OpenCode has not been queried yet."),
+            new OpenCodeHealth(false, null, UiText.ProjectPanel.OpenCodeNotQueried),
             0,
             supervisor.Snapshot(),
             projects),

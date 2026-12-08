@@ -5,9 +5,9 @@
 @if (Projects.Count > 1)
 {
     <label class="flex min-w-0 items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-2 py-1.5">
-        <span class="hidden font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8] sm:inline">Project</span>
+        <span class="hidden font-mono text-[10px] uppercase tracking-[0.14em] text-[#94a3b8] sm:inline">@UiText.Common.Project</span>
         <select data-testid="project-switcher"
-                aria-label="Project"
+                aria-label="@UiText.Common.Project"
                 class="min-w-0 max-w-[190px] cursor-pointer truncate border-0 bg-transparent text-[12px] font-medium text-[#e2e8f0] outline-none"
                 @onchange="SelectAsync">
             @foreach (var project in Projects)

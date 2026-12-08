@@ -1,0 +1,117 @@
+@using AgentAtrium.Web.Models
+@using AgentAtrium.Web.Services
+
+@if (Visible)
+{
+    <div class="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/70 p-4"
+         data-testid="temporary-boost-dialog">
+        <div role="dialog"
+             aria-modal="true"
+             aria-labelledby="temporary-boost-title"
+             class="w-full max-w-md rounded-2xl border border-[#334155] bg-[#111827] p-5 shadow-2xl">
+            <div class="flex items-start justify-between gap-4">
+                <div>
+                    <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-amber-200">Temporary capacity</p>
+                    <h2 id="temporary-boost-title" class="mt-1 text-[22px] font-semibold text-white">Temporary boost</h2>
+                    <p class="mt-1 text-[13px] leading-5 text-slate-400">
+                        Hire externalists for @ProjectName for a short burst. They expire automatically and never change the permanent roster.
+                    </p>
+                </div>
+                <button type="button"
+                        data-testid="temporary-boost-close"
+                        class="rounded-lg border border-[#334155] px-2 py-1 text-[12px] text-slate-300 hover:border-slate-400"
+                        @onclick="CloseAsync">×</button>
+            </div>
+
+            @if (Roles.Count == 0)
+            {
+                <p class="mt-4 text-[13px] text-amber-100">No roles are available. Hire a role first.</p>
+            }
+            else
+            {
+                <div class="mt-5 grid gap-4">
+                    <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
+                        Role
+                        <select data-testid="temporary-boost-role"
+                                class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
+                                @bind="_roleId">
+                            @foreach (var role in Roles)
+                            {
+                                <option value="@role.Id">@role.Name · @role.AgentsInProject agent(s)</option>
+                            }
+                        </select>
+                    </label>
+
+                    <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
+                        Externalists
+                        <input data-testid="temporary-boost-count"
+                               type="number"
+                               min="1"
+                               max="@TemporaryBoostService.MaxAgents"
+                               class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
+                               @bind="_count" />
+                    </label>
+
+                    <label class="grid gap-1.5 text-[11px] font-medium text-slate-300">
+                        Duration
+                        <select data-testid="temporary-boost-duration"
+                                class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[13px] text-white"
+                                @bind="_minutes">
+                            <option value="15">15 minutes</option>
+                            <option value="30">30 minutes</option>
+                            <option value="60">1 hour</option>
+                            <option value="120">2 hours</option>
+                        </select>
+                    </label>
+                </div>
+
+                @if (!string.IsNullOrWhiteSpace(Error))
+                {
+                    <p class="mt-3 text-[12px] text-red-300" data-testid="temporary-boost-error">@Error</p>
+                }
+
+                <div class="mt-5 flex items-center justify-end gap-2">
+                    <button type="button"
+                            class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-slate-300"
+                            @onclick="CloseAsync">Cancel</button>
+                    <button type="button"
+                            data-testid="temporary-boost-start"
+                            disabled="@Busy"
+                            class="rounded-xl bg-amber-300 px-4 py-2 text-[12px] font-semibold text-[#111827] disabled:opacity-50"
+                            @onclick="StartAsync">
+                        @(Busy ? "Starting…" : "Start boost")
+                    </button>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool Visible { get; set; }
+    [Parameter] public string ProjectName { get; set; } = string.Empty;
+    [Parameter] public IReadOnlyList<RoleSettingsView> Roles { get; set; } = [];
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public EventCallback<TemporaryBoostInput> OnStart { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private Guid _roleId;
+    private int _count = 2;
+    private int _minutes = 30;
+
+    protected override void OnParametersSet()
+    {
+        if (Roles.Count > 0 && (_roleId == Guid.Empty || Roles.All(role => role.Id != _roleId)))
+        {
+            _roleId = Roles[0].Id;
+        }
+    }
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+
+    private Task StartAsync() =>
+        _roleId == Guid.Empty
+            ? Task.CompletedTask
+            : OnStart.InvokeAsync(new TemporaryBoostInput(_roleId, Math.Clamp(_count, 1, TemporaryBoostService.MaxAgents), _minutes));
+}

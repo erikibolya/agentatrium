@@ -19,7 +19,15 @@ public sealed record RunListItem(
     decimal CostUsd,
     string? FailureReason,
     ReviewEvidence? Review = null,
-    ReviewDecisionEvidence? Decision = null);
+    ReviewDecisionEvidence? Decision = null,
+    Guid TaskId = default,
+    Guid ProjectId = default,
+    Guid AgentId = default,
+    string? ProjectName = null,
+    long Tokens = 0,
+    string? CommitSha = null,
+    string? BranchName = null,
+    int? VerifyExitCode = null);
 
 /// <summary>
 /// The read-only project header for a filtered run history. Archived projects are included; an
@@ -79,7 +87,9 @@ public sealed record RunDetail(
     bool IsLatestRun = true,
     IReadOnlyList<ReviewScreenshot>? Screenshots = null,
     string? WorkerName = null,
-    Guid? AutonomySessionId = null)
+    Guid TaskId = default,
+    Guid AgentId = default,
+    Guid ProjectId = default)
 {
     /// <summary>
     /// A human may decide only while the task is still in Review, the run is Succeeded, the

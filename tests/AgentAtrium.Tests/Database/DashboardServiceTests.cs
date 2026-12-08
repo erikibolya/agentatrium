@@ -237,6 +237,9 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
             task.Status = WorkItemStatus.Blocked;
             task.StopReason = TaskStopReason.MaxAttempts;
             task.StopDetail = "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.";
+            task.Attempts = 4;
+            task.AgentAttempts = 3;
+            task.MaxAttempts = 3;
             await db.SaveChangesAsync();
         }
 
@@ -249,6 +252,10 @@ public sealed class DashboardServiceTests(PostgresFixture fixture) : DatabaseTes
         Assert.Equal(
             "Attempt 3 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.",
             card.StopDetail);
+        // The card exposes the normal agent budget separately from the monotonic claim sequence.
+        Assert.Equal(4, card.Attempts);
+        Assert.Equal(3, card.AgentAttempts);
+        Assert.Equal(3, card.MaxAttempts);
     }
 
     [Fact]

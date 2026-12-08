@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using Microsoft.AspNetCore.Components;
 
 namespace AgentAtrium.Tests.Web;
@@ -25,8 +25,8 @@ public sealed class UiPolishContractTests
         }
 
         Assert.Contains("rounded-2xl", doc);
-        Assert.Contains("1600x900", doc);
-        Assert.Contains("12-14", doc);
+        Assert.Contains("1440x810", doc);
+        Assert.Contains("12–13", doc);
         Assert.Contains("ORIGINAL", doc, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -68,7 +68,7 @@ public sealed class UiPolishContractTests
         Assert.Contains("tabindex=\"-1\"", drawer);
         Assert.Contains("autofocus", drawer);
         Assert.Contains("@onkeydown=\"OnKeyDown\"", drawer);
-        Assert.Contains("Press Escape to close", drawer);
+        Assert.Contains("UiText.Loop.LoopControlsHint", drawer);
         Assert.Contains("<LoopPanel @ref=\"_panel\"", drawer);
         Assert.Contains("TestId=\"loop-panel-narrow\"", drawer);
         Assert.DoesNotContain("InputId=", drawer);
@@ -125,8 +125,8 @@ public sealed class UiPolishContractTests
         Assert.Contains("bg-[#0f172a]", razor);
         Assert.Contains("bg-[#172033]", razor);
         Assert.Contains("text-[13px]", razor);
-        Assert.Contains(">Supervisor<", razor);
-        Assert.Contains(">Team<", razor);
+        Assert.Contains("UiText.ProjectPanel.Supervisor", razor);
+        Assert.Contains("UiText.ProjectPanel.Team", razor);
         Assert.Contains("LoopPanel", razor);
         Assert.Contains("data-testid=\"project-panel\"", razor);
     }
@@ -147,7 +147,7 @@ public sealed class UiPolishContractTests
     }
 
     [Fact]
-    public void PixelCanvas_KeepsThe1600x900GridAndDropsTheDecorativeClutter()
+    public void PixelCanvas_KeepsThe1440x810GridAndDropsTheDecorativeClutter()
     {
         var canvas = ReadRepoFile("web/src/office-pixel.ts");
         var geometry = ReadRepoFile("web/src/office-geometry.ts");

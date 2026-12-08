@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Localization;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Runs;
@@ -113,6 +114,103 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
             Assert.Equal(WorkItemStatus.Running, task.Status);
         }
+    }
+
+    [Fact]
+    public async Task Execute_Orchestrator_WritesThePlanProseInThePersistedLanguage()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.AssistantReply = """
+            {"summary":"Rozdělit na implementaci a QA.","tasks":[
+              {"role":"Programmer","title":"Implementovat značku","description":"Napsat verified.marker.","acceptanceCriteria":"Ověřovací příkaz projde.","priority":1,"maxAttempts":3}
+            ]}
+            """;
+        var seeded = await SeedAsync(
+            repo,
+            claimed: false,
+            configureProject: project => project.VerifyCommand = null,
+            configureRole: role => role.Name = "Orchestrator");
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var programmer = new Role
+            {
+                Name = "Programmer",
+                AgentName = "build",
+                Model = "fake/fake-model",
+                SystemPrompt = "Implement one task.",
+                PermissionsJson = "{}"
+            };
+            db.Roles.Add(programmer);
+            db.Agents.Add(new AgentInstance
+            {
+                ProjectId = seeded.Project.Id,
+                Role = programmer,
+                DisplayName = "Milo",
+                Initials = "MI",
+                Color = "#a3e635",
+                DeskIndex = 1
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var claim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(claim);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue,
+            language: new FixedLanguageSettingSource(AtriumLanguages.Czech));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(claim!, timeout.Token);
+
+        Assert.True(outcome.Succeeded, outcome.Feedback);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+
+        // The persisted language is read by the executor, not inherited from the test process
+        // culture, and the plan JSON contract is unchanged apart from the prose directive.
+        var prompt = Assert.IsType<string>(stored.Run.PromptText);
+        Assert.Contains("## Output language", prompt);
+        Assert.Contains("in Czech (čeština)", prompt);
+        Assert.Contains("\"disposition\":\"work\"", prompt);
+        var child = Assert.Single(outcome.DelegatedTasks!);
+        Assert.Equal("Implementovat značku", child.Title);
+
+        // A Czech plan is still accepted: the directive never changes the JSON schema.
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+        Assert.Equal(WorkItemStatus.Running, task.Status);
+    }
+
+    [Fact]
+    public async Task Execute_HappyPath_WritesTheBuilderPromptInThePersistedLanguage()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.SucceedWithEdit);
+        server.EditRelativePath = "verified.marker";
+        var seeded = await SeedAsync(repo);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            language: new FixedLanguageSettingSource(AtriumLanguages.Czech));
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var outcome = await executor.ExecuteAsync(seeded.Claim, timeout.Token);
+
+        Assert.True(outcome.Succeeded, outcome.Feedback);
+        var stored = await LoadRunAsync(outcome.RunId!.Value);
+        var prompt = Assert.IsType<string>(stored.Run.PromptText);
+        Assert.Contains("## Output language", prompt);
+        Assert.Contains("in Czech (čeština)", prompt);
     }
 
     [Fact]
@@ -1920,7 +2018,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
         SupervisorOptions? settings = null,
         IWorktreeService? worktrees = null,
         IRunEventSink? events = null,
-        IDbContextFactory<AtriumDbContext>? factory = null)
+        IDbContextFactory<AtriumDbContext>? factory = null,
+        ILanguageSettingSource? language = null)
     {
         factory ??= Database.CreateFactory();
         var time = clock ?? TimeProvider.System;
@@ -1937,7 +2036,8 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             new WorkerPathMapper(factory),
             Options.Create(settings ?? Settings()),
             time,
-            NullLogger<RunExecutor>.Instance);
+            NullLogger<RunExecutor>.Instance,
+            language);
     }
 
     private RunLifecycle CreateLifecycle(
@@ -2652,6 +2752,12 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             TaskClaim claim,
             TaskStopReason reason,
             string detail,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<int> EnforceAttemptBudgetAsync(
+            Guid projectId,
+            DateTimeOffset now,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 

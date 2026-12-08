@@ -1,5 +1,6 @@
 using System.Text;
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Localization;
 using AgentAtrium.Core.OpenCode;
 using AgentAtrium.Core.Queue;
 using AgentAtrium.Core.Reviews;
@@ -39,7 +40,8 @@ public sealed class ReviewGate(
     IWorkerPathMapper workerPaths,
     IOptions<SupervisorOptions> options,
     TimeProvider time,
-    ILogger<ReviewGate> logger) : IReviewGate
+    ILogger<ReviewGate> logger,
+    ILanguageSettingSource? language = null) : IReviewGate
 {
     /// <summary>Event written after every reviewer pass, including a typed failure.</summary>
     public const string CompletedEventType = "review.completed";
@@ -814,6 +816,19 @@ public sealed class ReviewGate(
             cancellationToken);
         var promptEvidence = await workerPaths.MapAsync(context.Run.WorkerId, evidence, cancellationToken);
 
+        string? outputLanguage = null;
+        try
+        {
+            outputLanguage = await (language ?? EnglishLanguageSettingSource.Instance)
+                .GetLanguageAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                ex,
+                "The persisted output language could not be read; the reviewer prompt falls back to English.");
+        }
+
         return ReviewPromptRenderer.Render(new ReviewPromptInput
         {
             ProjectName = context.Project.Name,
@@ -833,7 +848,8 @@ public sealed class ReviewGate(
             VerifyExitCode = context.Run.VerifyExitCode,
             VerifyDurationMs = context.Run.VerifyDurationMs,
             VerifyStdout = context.Run.VerifyStdout,
-            VerifyStderr = context.Run.VerifyStderr
+            VerifyStderr = context.Run.VerifyStderr,
+            OutputLanguage = outputLanguage
         });
     }
 

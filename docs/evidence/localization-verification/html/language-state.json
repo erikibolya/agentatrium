@@ -1,0 +1,161 @@
+{
+  "capturedAt": "2026-12-08T07:51Z",
+  "start": {
+    "lang": "cs",
+    "cookie": "atrium-lang=cs",
+    "title": "AgentAtrium — Nástěnka",
+    "nav": [
+      "Nástěnka",
+      "Kancelář",
+      "Běhy",
+      "Projekty",
+      "Nastavení",
+      "Workeři"
+    ],
+    "tabs": [
+      "Aktivní 8",
+      "Hotové 3"
+    ],
+    "active": [
+      {
+        "id": "language-en",
+        "ariaCurrent": null
+      },
+      {
+        "id": "language-cs",
+        "ariaCurrent": "true"
+      }
+    ]
+  },
+  "clickEn": {
+    "navigated": true,
+    "redirects": 1,
+    "status": 200,
+    "lang": "en",
+    "cookie": "atrium-lang=en",
+    "title": "AgentAtrium — Board"
+  },
+  "reloadEn": {
+    "lang": "en",
+    "cookie": "atrium-lang=en",
+    "title": "AgentAtrium — Board",
+    "nav": [
+      "Board",
+      "Office",
+      "Runs",
+      "Projects",
+      "Settings",
+      "Workers"
+    ],
+    "tabs": [
+      "Active 8",
+      "Done 3"
+    ],
+    "active": [
+      {
+        "id": "language-en",
+        "ariaCurrent": "true"
+      },
+      {
+        "id": "language-cs",
+        "ariaCurrent": null
+      }
+    ]
+  },
+  "officeEn": {
+    "lang": "en",
+    "cookie": "atrium-lang=en",
+    "title": "AgentAtrium — Office",
+    "nav": [
+      "Board",
+      "Office",
+      "Runs",
+      "Projects",
+      "Settings",
+      "Workers"
+    ]
+  },
+  "clickCs": {
+    "navigated": true,
+    "redirects": 1,
+    "status": 200,
+    "lang": "cs",
+    "cookie": "atrium-lang=cs",
+    "title": "AgentAtrium — Kancelář"
+  },
+  "officeCs": {
+    "lang": "cs",
+    "cookie": "atrium-lang=cs",
+    "title": "AgentAtrium — Kancelář",
+    "nav": [
+      "Nástěnka",
+      "Kancelář",
+      "Běhy",
+      "Projekty",
+      "Nastavení",
+      "Workeři"
+    ],
+    "active": [
+      {
+        "id": "language-en",
+        "ariaCurrent": null
+      },
+      {
+        "id": "language-cs",
+        "ariaCurrent": "true"
+      }
+    ]
+  },
+  "runsCs": {
+    "lang": "cs",
+    "cookie": "atrium-lang=cs",
+    "title": "AgentAtrium — Historie běhů",
+    "nav": [
+      "Nástěnka",
+      "Kancelář",
+      "Běhy",
+      "Projekty",
+      "Nastavení",
+      "Workeři"
+    ]
+  },
+  "settingsCs": {
+    "lang": "cs",
+    "cookie": "atrium-lang=cs",
+    "title": "AgentAtrium — Nastavení",
+    "roleLibraryHeadings": [
+      "Designér",
+      "Orchestrátor",
+      "Programátor",
+      "QA",
+      "Recenzent"
+    ]
+  },
+  "reloadCs": {
+    "lang": "cs",
+    "cookie": "atrium-lang=cs",
+    "title": "AgentAtrium — Nástěnka",
+    "nav": [
+      "Nástěnka",
+      "Kancelář",
+      "Běhy",
+      "Projekty",
+      "Nastavení",
+      "Workeři"
+    ],
+    "tabs": [
+      "Aktivní 8",
+      "Hotové 3"
+    ],
+    "active": [
+      {
+        "id": "language-en",
+        "ariaCurrent": null
+      },
+      {
+        "id": "language-cs",
+        "ariaCurrent": "true"
+      }
+    ]
+  }
+}

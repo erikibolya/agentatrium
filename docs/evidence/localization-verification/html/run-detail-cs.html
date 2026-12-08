@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="cs"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0b1120">
+    <base href="/">
+    
+    <script>try { if (localStorage.getItem("atrium-theme") === "light") document.documentElement.classList.add("light"); } catch (e) { }</script>
+    <link rel="stylesheet" href="app.lf6ntjbxtb.css" />
+    <link rel="stylesheet" href="AgentAtrium.Web.ffs1epntsk.styles.css" />
+    <script type="importmap">{
+  "imports": {
+    "./Components/Layout/ReconnectModal.razor.js": "./Components/Layout/ReconnectModal.cyz5k529gx.razor.js",
+    "./_framework/blazor.server.js": "./_framework/blazor.server.7d17r9czpp.js",
+    "./_framework/blazor.web.js": "./_framework/blazor.web.xmryko9e6j.js",
+    "./js/intake-paste.js": "./js/intake-paste.hmcrne1ev2.js",
+    "./js/office-pixel.js": "./js/office-pixel.rsvuxbyhkb.js",
+    "./js/project-lifecycle.js": "./js/project-lifecycle.ue0futs8f5.js",
+    "./js/task-search.js": "./js/task-search.vf6tokl3tv.js",
+    "./js/theme.js": "./js/theme.eyplzd5icf.js"
+  }
+}</script>
+    <!--Blazor:{"type":"server","prerenderId":"4dd4907b93bd4d38ac3db86dd6308e0c","key":{"locationHash":"77D12F14A8105320B1AAED6AE7E689DA0EC4483270A645E84079EAA0FFDF550D:18","formattedComponentKey":""},"sequence":0,"descriptor":"CfDJ8REDACTED"}--><title>AgentAtrium &#x2014; Detail b&#x11B;hu</title><!--Blazor:{"prerenderId":"4dd4907b93bd4d38ac3db86dd6308e0c"}--></head>
+
+<body><!--Blazor:{"type":"server","prerenderId":"1bcaa4f7892b42fabe5a657d6c824e7c","key":{"locationHash":"AE318B0ABC8D5A38DBB07D8A0CEFCCB449D7B532A46AADBABEA5CBAB33E30692:21","formattedComponentKey":""},"sequence":1,"descriptor":"CfDJ8REDACTED"}--><div class="min-h-screen bg-[#0b1120] text-[#e2e8f0] antialiased">
+
+<div class="flex h-screen flex-col overflow-hidden bg-[#0b1120]"><header data-testid="app-header" class="sticky top-0 z-40 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[#334155] bg-[#111827]/95 px-4 lg:px-6"><div aria-hidden="true" class="pointer-events-none absolute inset-0 -z-10 backdrop-blur"></div>
+    <a href="/" data-testid="app-brand" class="flex min-w-0 shrink-0 items-center gap-3"><div class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#38bdf8] text-xs font-black text-[#0b1120] shadow-[0_0_28px_rgba(56,189,248,0.24)]">AA</div>
+        <div class="hidden min-w-0 sm:block"><p class="truncate font-mono text-[13px] font-bold uppercase tracking-[0.24em] text-white">AgentAtrium</p>
+            <p class="truncate text-[11px] uppercase tracking-[0.14em] text-[#94a3b8]">Provozn&#xED; patro AI</p></div></a>
+
+    <div class="min-w-0 flex-1 overflow-x-auto md:flex-none md:px-2"><nav data-testid="app-nav" aria-label="Hlavn&#xED;" class="flex w-full items-center gap-1 rounded-xl border border-[#334155] bg-[#0f172a] p-1 md:w-auto"><a href="/" data-testid="nav-board" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">N&#xE1;st&#x11B;nka</a>
+
+    <a href="/office" data-testid="nav-office" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">Kancel&#xE1;&#x159;</a>
+
+    <a href="/runs" data-testid="nav-runs" aria-current="page" class="inline-flex items-center justify-center rounded-lg bg-[#38bdf8]/15 px-3 py-2 text-xs font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition md:px-3.5">B&#x11B;hy</a>
+
+    <a href="/projects" data-testid="nav-projects" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">Projekty</a>
+
+    <a href="/settings" data-testid="nav-settings" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">Nastaven&#xED;</a>
+
+    <a href="/workers" data-testid="nav-workers" class="inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5">Worke&#x159;i</a>
+
+    <button type="button" data-testid="theme-toggle" aria-label="P&#x159;epnout sv&#x11B;tl&#xFD; re&#x17E;im" title="P&#x159;epnout sv&#x11B;tl&#xFD; re&#x17E;im" class="inline-flex items-center justify-center rounded-lg border border-[#334155] px-2.5 py-2 text-[11px] font-medium text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white" onclick="atriumToggleTheme()">
+    ◐ Motiv</button>
+
+    <span data-testid="language-switcher" role="group" aria-label="Jazyk" class="ml-1 inline-flex items-center gap-0.5 rounded-lg border border-[#334155] p-0.5"><a href="/runs/c0ffee00-0000-4000-8000-000000000001?lang=en" data-testid="language-en" lang="en" aria-label="English" __internal_preventDefault_onclick class="inline-flex items-center justify-center rounded-md px-2 py-1.5 text-[11px] font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white">EN</a>
+        <a href="/runs/c0ffee00-0000-4000-8000-000000000001?lang=cs" data-testid="language-cs" lang="cs" aria-label="&#x10C;e&#x161;tina" aria-current="true" __internal_preventDefault_onclick class="inline-flex items-center justify-center rounded-md bg-[#38bdf8]/15 px-2 py-1.5 text-[11px] font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition">CS</a></span></nav></div>
+
+    <div class="flex shrink-0 items-center gap-2 sm:gap-3"><div data-testid="app-header-actions"></div>
+        <a href="https://github.com/erikibolya/agentatrium" target="_blank" rel="noreferrer" data-testid="app-github" class="hidden rounded-xl border border-[#334155] px-3 py-2 text-xs text-[#94a3b8] transition hover:border-[#38bdf8]/50 hover:text-white sm:block">GitHub</a>
+        <div class="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[#334155] bg-[#172033] font-mono text-xs font-bold text-[#e2e8f0]">EI</div></div></header>
+
+    <main class="mx-auto w-full max-w-[1200px] flex-1 overflow-y-auto px-4 py-6 scrollbar-thin lg:px-6"><a href="/runs" class="inline-flex items-center gap-2 rounded-xl border border-[#334155] bg-[#172033] px-3 py-2 text-[12px] font-medium text-[#cbd5e1] transition hover:border-[#475569] hover:text-white"><span aria-hidden="true">←</span> Historie b&#x11B;h&#x16F;</a><section class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-5 lg:p-6"><div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"><div class="min-w-0"><p class="font-mono text-[11px] uppercase tracking-[0.24em] text-[#38bdf8]">B&#x11B;h c0ffee00</p>
+                        <h1 class="mt-2 text-[26px] font-semibold tracking-tight text-white lg:text-[32px]">Add budget guards</h1>
+                        <div class="mt-3 flex flex-wrap items-center gap-x-2 gap-y-2 text-[12px] text-[#94a3b8]"><span>AgentAtrium</span>
+                            <span class="text-[#64748b]" aria-hidden="true">/</span>
+                            <span class="inline-flex items-center gap-1.5"><div class="flex shrink-0 items-center justify-center rounded-lg font-mono font-black tracking-tight text-[#0b1120] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]" style="background-color:#67e8f9;width:22px;height:22px;font-size:10px;">MI</div>
+                                Milo</span>
+                            <span class="text-[#64748b]" aria-hidden="true">/</span>
+                            <span>Pokus #1</span>
+                            <span class="text-[#64748b]" aria-hidden="true">/</span>
+                            <span class="font-mono text-[11px] text-[#94a3b8]">relace ses_budget_evidence</span></div></div>
+                    <span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]"><span class="h-1.5 w-1.5 rounded-full bg-[#f87171]"></span>
+    Selhal</span></div>
+
+                <dl class="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6"><div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2"><dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Zah&#xE1;jeno</dt>
+                            <dd class="mt-1 truncate font-mono text-[12px] text-[#e2e8f0]" title="2026-12-08 05:01:31">2026-12-08 05:01:31</dd></div><div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2"><dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Ukon&#x10D;eno</dt>
+                            <dd class="mt-1 truncate font-mono text-[12px] text-[#e2e8f0]" title="2026-12-08 05:04:31">2026-12-08 05:04:31</dd></div><div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2"><dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Trv&#xE1;n&#xED;</dt>
+                            <dd class="mt-1 truncate font-mono text-[12px] text-[#e2e8f0]" title="3m 00s">3m 00s</dd></div><div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2"><dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">N&#xE1;klady</dt>
+                            <dd class="mt-1 truncate font-mono text-[12px] text-[#e2e8f0]" title="$1.00">$1.00</dd></div><div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2"><dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Tokeny</dt>
+                            <dd class="mt-1 truncate font-mono text-[12px] text-[#e2e8f0]" title="1,200">1,200</dd></div><div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2"><dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Pokus</dt>
+                            <dd class="mt-1 truncate font-mono text-[12px] text-[#e2e8f0]" title="#1">#1</dd></div><div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2"><dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Worker</dt>
+                            <dd class="mt-1 truncate font-mono text-[12px] text-[#e2e8f0]" title="&#x2014;">&#x2014;</dd></div></dl></section><div class="mt-4 grid gap-4 lg:grid-cols-2"><section class="rounded-2xl border border-[#334155] bg-[#111827] p-5"><h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">&#xDA;kol</h2>
+                    <p class="mt-3 whitespace-pre-wrap text-[14px] leading-6 text-[#cbd5e1]">Hard-stop a run when task, project or daily budget is exhausted.</p>
+                    <p class="mt-5 font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Krit&#xE9;ria p&#x159;ijet&#xED;</p>
+                    <p class="mt-2 whitespace-pre-wrap text-[14px] leading-6 text-[#94a3b8]">The supervisor records the stop reason and surfaces it in the UI.</p></section>
+
+                <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5"><h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Shrnut&#xED; b&#x11B;hu</h2>
+                    <p class="mt-3 whitespace-pre-wrap text-[14px] leading-6 text-[#cbd5e1]">Evidence run for the Czech budget-stop and reviewer-warning copy.</p>
+                    <div class="mt-5 grid grid-cols-2 gap-3"><div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2"><p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">N&#xE1;klady</p>
+                            <p class="mt-1 font-mono text-[12px] text-[#e2e8f0]">$1.00</p></div>
+                        <div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2"><p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Tokeny</p>
+                            <p class="mt-1 font-mono text-[12px] text-[#e2e8f0]">1,200</p></div></div></section></div><section class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-5"><div class="flex flex-wrap items-center justify-between gap-2"><h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">&#x10C;asov&#xE1; osa stavu</h2>
+                    <span class="font-mono text-[11px] uppercase tracking-[0.14em] text-[#64748b]">0 ud&#xE1;lost&#xED;</span></div>
+                <p class="mt-2 text-[12px] leading-5 text-[#64748b]">Ulo&#x17E;en&#xE9; ud&#xE1;losti b&#x11B;hu se&#x159;azen&#xE9; podle &#x10D;asu vytvo&#x159;en&#xED; a id. Zm&#x11B;ny stavu zat&#xED;m nejsou samostatn&#xFD; protokol.</p><p class="mt-3 text-[14px] text-[#94a3b8]">Nejsou zaznamen&#xE1;ny &#x17E;&#xE1;dn&#xE9; ud&#xE1;losti b&#x11B;hu.</p></section><section class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-5"><h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Prompt</h2><details class="mt-3"><summary class="cursor-pointer text-[12px] font-medium text-[#cbd5e1] transition hover:text-white">Zobrazit prompt odeslan&#xFD; agentovi</summary>
+                        <pre class="mt-3 max-h-96 overflow-auto rounded-2xl border border-[#334155] bg-black/30 p-4 font-mono text-[12px] leading-5 text-[#cbd5e1] whitespace-pre-wrap">## Output language\n\n- Write every task title, description, acceptance criteria, review summary, findings and run summary in Czech (&#x10D;e&#x161;tina).</pre></details></section><div class="mt-4 grid gap-4 lg:grid-cols-2"><section class="rounded-2xl border border-[#334155] bg-[#111827] p-5"><h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Statistika diffu</h2>
+                    <pre class="mt-3 max-h-64 overflow-auto rounded-2xl border border-[#334155] bg-black/30 p-4 font-mono text-[12px] leading-5 text-[#cbd5e1] whitespace-pre-wrap">src/Budget.cs | 12 &#x2B;&#x2B;&#x2B;--</pre></section>
+
+                <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5"><h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Commit a worktree</h2>
+                    <dl class="mt-3 space-y-3"><div><dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Commit</dt>
+                            <dd class="mt-1 break-all font-mono text-[12px] text-[#cbd5e1]">abcdef0123456789abcdef0123456789abcdef01</dd></div>
+                        <div><dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">V&#x11B;tev</dt>
+                            <dd class="mt-1 break-all font-mono text-[12px] text-[#cbd5e1]">atrium/4feebd80</dd></div>
+                        <div><dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Worktree</dt>
+                            <dd class="mt-1 break-all font-mono text-[12px] text-[#94a3b8]">&#x2014;</dd></div></dl></section></div><section class="mt-4 rounded-2xl border border-[#334155] bg-[#111827] p-5"><div class="flex flex-wrap items-center justify-between gap-2"><h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">D&#x16F;kazy ov&#x11B;&#x159;en&#xED;</h2>
+                    <span class="rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]">N&#xE1;vratov&#xFD; k&#xF3;d 1</span></div>
+
+                <dl class="mt-4 grid gap-3 sm:grid-cols-3"><div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2"><dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">P&#x159;&#xED;kaz</dt>
+                        <dd class="mt-1 break-all font-mono text-[12px] text-[#e2e8f0]">dotnet test AgentAtrium.slnx</dd></div>
+                    <div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2"><dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">N&#xE1;vratov&#xFD; k&#xF3;d</dt>
+                        <dd class="mt-1 font-mono text-[12px] text-[#e2e8f0]">1</dd></div>
+                    <div class="rounded-2xl border border-[#334155] bg-[#172033] px-3 py-2"><dt class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#94a3b8]">Trv&#xE1;n&#xED;</dt>
+                        <dd class="mt-1 font-mono text-[12px] text-[#e2e8f0]">42000 ms</dd></div></dl>
+
+                <div class="mt-4 grid gap-4 lg:grid-cols-2"><div class="rounded-2xl border border-[#334155] bg-black/20 p-4"><p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">stdout</p>
+                            <p class="mt-2 text-[14px] text-[#94a3b8]">&#x2014;</p></div><div class="rounded-2xl border border-[#334155] bg-black/20 p-4"><p class="font-mono text-[11px] uppercase tracking-[0.16em] text-[#94a3b8]">stderr</p>
+                            <p class="mt-2 text-[14px] text-[#94a3b8]">&#x2014;</p></div></div></section><div class="mt-4 grid gap-4 lg:grid-cols-2"><section class="rounded-2xl border border-[#334155] bg-[#111827] p-5"><h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Selh&#xE1;n&#xED;</h2>
+                    <p class="mt-3 break-words text-[14px] leading-6 text-[#fca5a5]">BudgetExhausted</p><div data-testid="run-budget-stop" class="mt-3 rounded-2xl border border-[#f87171]/30 bg-[#f87171]/[0.08] p-3"><p class="font-mono text-[10px] uppercase tracking-[0.16em] text-[#fca5a5]">Zastaveno rozpo&#x10D;tem</p>
+                            <p class="mt-1 text-[12px] leading-5 text-[#fecaca]">Tento b&#x11B;h narazil na limit rozpo&#x10D;tu &#xFA;kolu, projektu nebo dne. Relace byla jednou p&#x159;eru&#x161;ena, vznikl&#xE1; cena byla ulo&#x17E;ena a &#xFA;kol je zablokov&#xE1;n jako BudgetExhausted m&#xED;sto opakov&#xE1;n&#xED;, proto&#x17E;e dal&#x161;&#xED; pokus by d&#xE1;l utr&#xE1;cel.</p></div></section>
+
+                <section class="rounded-2xl border border-[#334155] bg-[#111827] p-5"><h2 class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">Zp&#x11B;tn&#xE1; vazba</h2>
+                    <p class="mt-3 whitespace-pre-wrap text-[14px] leading-6 text-[#cbd5e1]">The task budget of $1.00 is exhausted: $1.00 spent by terminal runs.</p></section></div><section data-testid="review-panel" data-can-decide="false" class="mt-4 rounded-2xl border border-violet-300/20 bg-violet-300/[0.04] p-4"><div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-mono text-[9px] uppercase tracking-[0.18em] text-violet-200/80">Revize</h3><span data-testid="review-verdict" data-verdict="Error" class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]">recenzent selhal</span></div><p class="mt-2 font-mono text-[9px] uppercase tracking-[0.14em] text-slate-500">&#xDA;kol Z&#xE1;sobn&#xED;k &#xB7; b&#x11B;h Selhal<span> &#xB7; slou&#x10D;it do dev</span></p><p data-testid="review-summary" data-review-summary="The reviewer could not produce a verdict." class="mt-2 whitespace-pre-wrap break-words text-[11px] leading-5 text-slate-300">Recenzent pro tento b&#x11B;h nevydal verdikt. Ulo&#x17E;en&#xE9; podrobnosti recenzenta jsou ponech&#xE1;ny jako diagnostick&#xFD; d&#x16F;kaz.</p><p data-testid="review-evidence-notice" data-evidence-notice="The worker could not provide visual evidence for this run: worker evidence path is unavailable." class="mt-2 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-2 text-[10px] leading-4 text-amber-100/90">Vizu&#xE1;ln&#xED; d&#x16F;kazy tohoto b&#x11B;hu se nepoda&#x159;ilo obnovit. Revize pokra&#x10D;uje s ji&#x17E; ulo&#x17E;en&#xFD;mi d&#x16F;kazy; podrobnosti zachycen&#xED; jsou ponech&#xE1;ny jako diagnostick&#xFD; d&#x16F;kaz.</p><p data-testid="review-error" data-review-error="The worker or OpenCode lane could not create the reviewer session: connection refused." role="alert" class="mt-2 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-2 text-[10px] leading-4 text-amber-100"><span class="font-mono font-semibold uppercase tracking-[0.1em]">ReviewOpenCodeFailed</span><span class="mt-1 block">Podrobnosti chyby recenzenta jsou zaznamen&#xE1;ny jako diagnostick&#xFD; d&#x16F;kaz.</span><span class="mt-1 block text-amber-100/70">Nebylo zaznamen&#xE1;no &#x17E;&#xE1;dn&#xE9; schv&#xE1;len&#xED;. Supervizor vr&#xE1;t&#xED; b&#x11B;h automaticky do fronty; lidsk&#xE9; rozhodnut&#xED; nen&#xED; pot&#x159;eba.</span></p><p data-testid="review-auto-retry" class="mt-2 rounded-xl border border-red-300/20 bg-red-300/[0.05] px-2.5 py-2 text-[10px] leading-4 text-red-100/90"><span>Recenzent u tohoto b&#x11B;hu selhal; nikdy ne&#x10D;ek&#xE1; na lidsk&#xE9; schv&#xE1;len&#xED;.</span></p><details data-testid="review-diff" class="mt-2 rounded-xl border border-white/10 bg-black/20 px-2.5 py-2"><summary class="cursor-pointer font-mono text-[8px] uppercase tracking-[0.14em] text-slate-500 transition hover:text-slate-300">Statistika diffu recenzenta</summary>
+                <pre class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap font-mono text-[9px] leading-4 text-slate-400">src/Budget.cs | 12 &#x2B;&#x2B;&#x2B;--</pre></details><p class="mt-3 font-mono text-[8px] uppercase tracking-[0.12em] text-slate-600">reviewer<span> · abcdef0</span><span> · 2026-12-08 05:41:00</span></p><p data-testid="review-not-decidable" class="mt-2 text-[10px] leading-4 text-slate-600">Lidsk&#xE9; rozhodnut&#xED; pro tento b&#x11B;h nen&#xED; dostupn&#xE9;. Schv&#xE1;lit nebo zam&#xED;tnout lze pouze nejnov&#x11B;j&#x161;&#xED; &#xFA;sp&#x11B;&#x161;n&#xFD; b&#x11B;h schv&#xE1;len&#xFD; recenzentem, jeho&#x17E; &#xFA;kol je st&#xE1;le v revizi; zam&#xED;tnut&#xE9; a selhan&#xE9; revize se opakuj&#xED; automaticky.</p></section><section class="mt-4 rounded-2xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] p-5"><p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#7dd3fc]">Schvalovac&#xED; br&#xE1;na</p>
+                <h2 class="mt-2 text-[14px] font-semibold text-white">Verdikt recenzenta a rozhodnut&#xED; &#x10D;lov&#x11B;ka jsou ulo&#x17E;eny v&#xFD;&#x161;e.</h2>
+                <p class="mt-2 max-w-3xl text-[12px] leading-5 text-[#94a3b8]">Tato str&#xE1;nka &#x10D;te trval&#xE9; <code class="font-mono text-[#cbd5e1]">Schv&#xE1;len&#xED;</code> &#x159;&#xE1;dky a stav &#xFA;kolu. Schv&#xE1;len&#xED; slou&#x10D;&#xED; v&#x11B;tev b&#x11B;hu do v&#xFD;choz&#xED; v&#x11B;tve projektu a po &#xFA;sp&#x11B;&#x161;n&#xE9;m slou&#x10D;en&#xED; odstran&#xED; worktree; zam&#xED;tnut&#xED; worktree ponech&#xE1; a vr&#xE1;t&#xED; &#xFA;kol do fronty se zp&#x11B;tnou vazbou. AgentAtrium nikdy automaticky neslou&#x10D;&#xED; main ani master a ne&#xFA;sp&#x11B;&#x161;n&#xFD; merge ponech&#xE1; &#xFA;kol v revizi.</p></section></main></div></div>
+
+<div id="blazor-error-ui" data-nosnippet class="fixed bottom-4 left-4 right-4 z-50 hidden rounded-2xl border border-red-400/30 bg-red-950/90 p-4 text-[14px] text-red-100 shadow-2xl">N&#x11B;co se pokazilo. <a href="." class="underline">Znovu na&#x10D;&#xED;st</a>
+    <button type="button" class="float-right text-red-200" onclick="this.parentElement.style.display='none'">×</button></div>
+        <!--Blazor:{"prerenderId":"1bcaa4f7892b42fabe5a657d6c824e7c"}-->
+    <script type="module" src="Components/Layout/ReconnectModal.cyz5k529gx.razor.js" b-ve9oq57q4g></script>
+
+<dialog id="components-reconnect-modal" data-nosnippet b-ve9oq57q4g><div class="components-reconnect-container" b-ve9oq57q4g><div class="components-rejoining-animation" aria-hidden="true" b-ve9oq57q4g><div b-ve9oq57q4g></div>
+            <div b-ve9oq57q4g></div></div>
+        <p class="components-reconnect-first-attempt-visible" b-ve9oq57q4g>Znovu se p&#x159;ipojuji k serveru&#x2026;</p>
+        <p class="components-reconnect-repeated-attempt-visible" b-ve9oq57q4g>Op&#x11B;tovn&#xE9; p&#x159;ipojen&#xED; selhalo&#x2026; dal&#x161;&#xED; pokus za <span id="components-seconds-to-next-attempt" b-ve9oq57q4g></span> s.</p>
+        <p class="components-reconnect-failed-visible" b-ve9oq57q4g>Op&#x11B;tovn&#xE9; p&#x159;ipojen&#xED; selhalo. Zkuste to znovu nebo na&#x10D;t&#x11B;te str&#xE1;nku.</p>
+        <button id="components-reconnect-button" class="components-reconnect-failed-visible" b-ve9oq57q4g>Zkusit znovu</button>
+        <p class="components-pause-visible" b-ve9oq57q4g>Relaci pozastavil server.</p>
+        <p class="components-resume-failed-visible" b-ve9oq57q4g>Obnoven&#xED; relace selhalo. Zkuste to znovu nebo na&#x10D;t&#x11B;te str&#xE1;nku.</p>
+        <button id="components-resume-button" class="components-pause-visible components-resume-failed-visible" b-ve9oq57q4g>Pokra&#x10D;ovat</button></div></dialog>
+    <script src="_framework/blazor.web.xmryko9e6j.js"></script>
+    <script src="js/theme.eyplzd5icf.js"></script></body></html><!--Blazor-Server-Component-State:CfDJ8REDACTED>

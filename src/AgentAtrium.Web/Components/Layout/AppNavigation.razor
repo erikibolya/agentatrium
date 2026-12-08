@@ -1,49 +1,81 @@
 @using Microsoft.AspNetCore.Components
+@inject NavigationManager Navigation
 
 @* The primary navigation is always the same anchor markup on every page. When the host owns an
    in-place switch (Board/Office on Home) it passes a callback; the link keeps its real href and
    only the default navigation is prevented. Runs, Projects, Settings and Workers keep the href
    and navigate normally, so the rendered navigation DOM and geometry never change with the view.
    The selected project travels in every Board/Office/Runs href so switching category keeps the
-   project control on the same selection instead of falling back to the default project. *@
+   project control on the same selection instead of falling back to the default project.
+   The language links keep a real href for no-JS and middle-click, but the click is handled in the
+   circuit and forces a full page load. Interactive routing would otherwise navigate inside the
+   circuit, so the server middleware that persists ?lang=cs to the cookie and the singleton row
+   would never run; a forced load runs it and starts the next circuit in the chosen language. *@
 <nav data-testid="app-nav"
-     aria-label="Primary"
+     aria-label="@UiText.Nav.Primary"
      class="flex w-full items-center gap-1 rounded-xl border border-[#334155] bg-[#0f172a] p-1 md:w-auto">
     <a href="@BoardHref"
        data-testid="nav-board"
        aria-current="@(Current == "board" ? "page" : null)"
        class="@ItemClass(Current == "board")"
        @onclick="OnBoard"
-       @onclick:preventDefault="OnBoard.HasDelegate">Board</a>
+       @onclick:preventDefault="OnBoard.HasDelegate">@UiText.Nav.Board</a>
 
     <a href="@OfficeHref"
        data-testid="nav-office"
        aria-current="@(Current == "office" ? "page" : null)"
        class="@ItemClass(Current == "office")"
        @onclick="OnOffice"
-       @onclick:preventDefault="OnOffice.HasDelegate">Office</a>
+       @onclick:preventDefault="OnOffice.HasDelegate">@UiText.Nav.Office</a>
 
     <a href="@RunsHref"
        data-testid="nav-runs"
        aria-current="@(Current == "runs" ? "page" : null)"
-       class="@ItemClass(Current == "runs")">Runs</a>
+       class="@ItemClass(Current == "runs")">@UiText.Nav.Runs</a>
+
+    <a href="/metrics"
+       data-testid="nav-metrics"
+       aria-current="@(Current == "metrics" ? "page" : null)"
+       class="@ItemClass(Current == "metrics")">Metrics</a>
 
     <a href="/projects"
        data-testid="nav-projects"
        aria-current="@(Current == "projects" ? "page" : null)"
-       class="@ItemClass(Current == "projects")">Projects</a>
+       class="@ItemClass(Current == "projects")">@UiText.Nav.Projects</a>
 
     <a href="/settings"
        data-testid="nav-settings"
        aria-current="@(Current == "settings" ? "page" : null)"
-       class="@ItemClass(Current == "settings")">Settings</a>
+       class="@ItemClass(Current == "settings")">@UiText.Nav.Settings</a>
 
     <a href="/workers"
        data-testid="nav-workers"
        aria-current="@(Current == "workers" ? "page" : null)"
-       class="@ItemClass(Current == "workers")">Workers</a>
+       class="@ItemClass(Current == "workers")">@UiText.Nav.Workers</a>
 
     <ThemeToggle />
+
+    <span data-testid="language-switcher"
+          role="group"
+          aria-label="@UiText.Nav.Language"
+          class="ml-1 inline-flex items-center gap-0.5 rounded-lg border border-[#334155] p-0.5">
+        <a href="@LanguageHref(AtriumLanguages.English)"
+           data-testid="language-en"
+           lang="en"
+           aria-label="@UiText.Nav.EnglishName"
+           aria-current="@(AtriumCulture.CurrentCode == AtriumLanguages.English ? "true" : null)"
+           @onclick="() => SelectLanguage(AtriumLanguages.English)"
+           @onclick:preventDefault="true"
+           class="@LanguageClass(AtriumLanguages.English)">@UiText.Nav.English</a>
+        <a href="@LanguageHref(AtriumLanguages.Czech)"
+           data-testid="language-cs"
+           lang="cs"
+           aria-label="@UiText.Nav.CzechName"
+           aria-current="@(AtriumCulture.CurrentCode == AtriumLanguages.Czech ? "true" : null)"
+           @onclick="() => SelectLanguage(AtriumLanguages.Czech)"
+           @onclick:preventDefault="true"
+           class="@LanguageClass(AtriumLanguages.Czech)">@UiText.Nav.Czech</a>
+    </span>
 </nav>
 
 @code {
@@ -74,4 +106,44 @@
     private static string ItemClass(bool active) => active
         ? "inline-flex items-center justify-center rounded-lg bg-[#38bdf8]/15 px-3 py-2 text-xs font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition md:px-3.5"
         : "inline-flex items-center justify-center rounded-lg px-3 py-2 text-xs font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white md:px-3.5";
+
+    /// <summary>
+    /// The active option uses the same cyan tint as the theme toggle and the active nav item; the
+    /// inactive option keeps the muted border-only treatment.
+    /// </summary>
+    private static string LanguageClass(string code) => AtriumCulture.CurrentCode == code
+        ? "inline-flex items-center justify-center rounded-md bg-[#38bdf8]/15 px-2 py-1.5 text-[11px] font-semibold text-[#7dd3fc] shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)] transition"
+        : "inline-flex items-center justify-center rounded-md px-2 py-1.5 text-[11px] font-medium text-[#94a3b8] transition hover:bg-[#1e293b] hover:text-white";
+
+    /// <summary>
+    /// Forces a full page load to the chosen language. The server persists the choice to the
+    /// cookie and the singleton row and redirects to the same page, so the next request and
+    /// circuit start in the chosen language. The href stays for no-JS and open-in-new-tab.
+    /// </summary>
+    private void SelectLanguage(string code) =>
+        Navigation.NavigateTo(LanguageHref(code), forceLoad: true);
+
+    /// <summary>
+    /// Keeps the current page and its query string, replaces any previous choice and adds the new
+    /// language. The server persists it and redirects to the same address without the key.
+    /// </summary>
+    private string LanguageHref(string code)
+    {
+        var relative = Navigation.ToBaseRelativePath(Navigation.Uri);
+        var hashIndex = relative.IndexOf('#');
+        if (hashIndex >= 0)
+        {
+            relative = relative[..hashIndex];
+        }
+
+        var queryIndex = relative.IndexOf('?');
+        var path = queryIndex < 0 ? relative : relative[..queryIndex];
+        var query = queryIndex < 0 ? string.Empty : relative[(queryIndex + 1)..];
+        var parts = query
+            .Split('&', StringSplitOptions.RemoveEmptyEntries)
+            .Where(part => !part.StartsWith("lang=", StringComparison.OrdinalIgnoreCase))
+            .Append("lang=" + code);
+
+        return (path.Length == 0 ? "/" : "/" + path) + "?" + string.Join("&", parts);
+    }
 }

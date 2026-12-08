@@ -1,0 +1,146 @@
+@using System.Globalization
+@using System.Net
+@using AgentAtrium.Web.Models
+
+@{
+    var present = Points.Where(point => point.HasValue).ToArray();
+    var allHaveValues = Points.Count > 0 && present.Length == Points.Count;
+    var max = present.Length == 0 ? 0d : present.Max(point => point.Value);
+    var chartMax = max <= 0 ? 1d : max;
+    const double width = 640;
+    const double height = 210;
+    const double left = 38;
+    const double right = 14;
+    const double top = 18;
+    const double bottom = 34;
+    var plotWidth = width - left - right;
+    var plotHeight = height - top - bottom;
+    var step = Points.Count <= 1 ? 0 : plotWidth / (Points.Count - 1);
+    var labelEvery = Points.Count <= 8 ? 1 : (int)Math.Ceiling(Points.Count / 6d);
+    var figureId = $"chart-{TestId}";
+
+    // A bucket without an observation is a gap: the line breaks there so a missing average is
+    // never drawn as the value zero, and the gap is named in the screen-reader table.
+    var segments = new List<List<int>>();
+    var currentSegment = new List<int>();
+    for (var index = 0; index < Points.Count; index++)
+    {
+        if (!Points[index].HasValue)
+        {
+            if (currentSegment.Count > 0)
+            {
+                segments.Add(currentSegment);
+                currentSegment = new List<int>();
+            }
+
+            continue;
+        }
+
+        currentSegment.Add(index);
+    }
+
+    if (currentSegment.Count > 0)
+    {
+        segments.Add(currentSegment);
+    }
+
+    string Fmt(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+    double X(int index) => left + step * index;
+    double Y(double value) => top + plotHeight - (value <= 0 ? 0 : Math.Clamp(value / chartMax, 0, 1) * plotHeight);
+    string PointsText(IReadOnlyList<int> indices) =>
+        string.Join(" ", indices.Select(index => $"{Fmt(X(index))},{Fmt(Y(Points[index].Value))}"));
+}
+
+<figure data-testid="@TestId" class="rounded-2xl border border-[#334155] bg-[#172033] p-4" aria-labelledby="@($"{figureId}-title")">
+    <figcaption id="@($"{figureId}-title")" class="flex flex-wrap items-baseline justify-between gap-2">
+        <span class="text-[14px] font-semibold text-white">@Title</span>
+        @if (!string.IsNullOrWhiteSpace(Description))
+        {
+            <span class="font-mono text-[10px] uppercase tracking-[0.12em] text-[#64748b]">@Description</span>
+        }
+    </figcaption>
+
+    @if (present.Length == 0)
+    {
+        <p data-testid="@($"{TestId}-empty")" class="mt-4 rounded-xl border border-dashed border-[#334155] px-3 py-6 text-center text-[12px] text-[#94a3b8]">@EmptyText</p>
+    }
+    else
+    {
+        @if (allHaveValues && max <= 0)
+        {
+            <p data-testid="@($"{TestId}-zero")" class="mt-2 text-[11px] text-[#94a3b8]">All values are zero for this range.</p>
+        }
+
+        <svg role="img"
+             aria-label="@($"{Title} chart: {Description}")"
+             viewBox="@($"0 0 {width.ToString(CultureInfo.InvariantCulture)} {height.ToString(CultureInfo.InvariantCulture)}")"
+             class="mt-3 h-auto w-full">
+            <title>@Title</title>
+            @for (var line = 0; line <= 4; line++)
+            {
+                var y = top + plotHeight - (plotHeight * line / 4d);
+                <line x1="@Fmt(left)" y1="@Fmt(y)" x2="@Fmt(width - right)" y2="@Fmt(y)" stroke="#243044" stroke-width="1" />
+                @AxisText(left - 6, y + 3, "end", chartMax * line / 4d)
+            }
+
+            @foreach (var segment in segments)
+            {
+                var pointsText = PointsText(segment);
+                @if (segment.Count > 1)
+                {
+                    var first = segment[0];
+                    var last = segment[^1];
+                    var area = $"{Fmt(X(first))},{Fmt(top + plotHeight)} {pointsText} {Fmt(X(last))},{Fmt(top + plotHeight)}";
+                    <polygon points="@area" fill="@Accent" opacity="0.12" />
+                    <polyline points="@pointsText" fill="none" stroke="@Accent" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />
+                }
+
+                @foreach (var index in segment)
+                {
+                    var point = Points[index];
+                    <circle data-testid="@($"{TestId}-point-{index}")" cx="@Fmt(X(index))" cy="@Fmt(Y(point.Value))" r="3" fill="@Accent">
+                        <title>@($"{point.Label}: {point.Display ?? point.Value.ToString("0.##", CultureInfo.InvariantCulture)}")</title>
+                    </circle>
+                }
+            }
+
+            @for (var index = 0; index < Points.Count; index++)
+            {
+                @if (index % labelEvery == 0)
+                {
+                    @BucketText(X(index), height - 12, Points[index].Label)
+                }
+            }
+        </svg>
+
+        <table class="sr-only">
+            <caption>@Title</caption>
+            <thead>
+                <tr><th scope="col">Bucket</th><th scope="col">Value</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var point in Points)
+                {
+                    <tr><th scope="row">@point.Label</th><td>@(point.HasValue ? point.Display ?? point.Value.ToString("0.##", CultureInfo.InvariantCulture) : "No runs started")</td></tr>
+                }
+            </tbody>
+        </table>
+    }
+</figure>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+    [Parameter] public string Description { get; set; } = string.Empty;
+    [Parameter] public IReadOnlyList<MetricChartPoint> Points { get; set; } = [];
+    [Parameter] public string Accent { get; set; } = "#38bdf8";
+    [Parameter] public string EmptyText { get; set; } = "No data in this range.";
+    [Parameter, EditorRequired] public string TestId { get; set; } = "line-chart";
+
+    private static string Fmt(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private static MarkupString AxisText(double x, double y, string anchor, double value) =>
+        (MarkupString)$"<text x=\"{Fmt(x)}\" y=\"{Fmt(y)}\" text-anchor=\"{anchor}\" fill=\"#64748b\" font-size=\"9\">{Fmt(value)}</text>";
+
+    private static MarkupString BucketText(double x, double y, string label) =>
+        (MarkupString)$"<text x=\"{Fmt(x)}\" y=\"{Fmt(y)}\" text-anchor=\"middle\" fill=\"#64748b\" font-size=\"9\">{WebUtility.HtmlEncode(label)}</text>";
+}

@@ -9,6 +9,7 @@ using AgentAtrium.Supervisor;
 using AgentAtrium.Web.Api;
 using AgentAtrium.Web.Components;
 using AgentAtrium.Web.Infrastructure;
+using AgentAtrium.Web.Mcp;
 using AgentAtrium.Web.Services;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -19,12 +20,15 @@ builder.Services.AddRazorComponents()
 builder.Services.AddAtriumHttpsRedirection();
 builder.Services.AddAtriumInfrastructure(builder.Configuration);
 builder.Services.AddAtriumSupervisor(builder.Configuration);
+builder.Services.AddAtriumLocalization();
 builder.Services.AddScoped<DashboardService>();
 builder.Services.AddScoped<IDashboardService>(services => services.GetRequiredService<DashboardService>());
 builder.Services.AddScoped<ProjectLifecycleService>();
 builder.Services.AddScoped<IProjectLifecycleService>(services => services.GetRequiredService<ProjectLifecycleService>());
 builder.Services.AddScoped<RunQueryService>();
 builder.Services.AddScoped<IRunQueryService>(services => services.GetRequiredService<RunQueryService>());
+builder.Services.AddScoped<MetricsService>();
+builder.Services.AddScoped<IMetricsService>(services => services.GetRequiredService<MetricsService>());
 builder.Services.AddScoped<DeskTranscriptService>();
 builder.Services.AddScoped<IDeskTranscriptService>(services => services.GetRequiredService<DeskTranscriptService>());
 builder.Services.AddScoped<LoopControlService>();
@@ -36,6 +40,7 @@ builder.Services.AddScoped<AutonomySessionReviewService>();
 builder.Services.AddScoped<IAutonomySessionReviewService>(
     services => services.GetRequiredService<AutonomySessionReviewService>());
 builder.Services.AddScoped<ProjectSettingsService>();
+builder.Services.AddScoped<TemporaryBoostService>();
 builder.Services.AddScoped<IProjectDirectory, ProjectDirectory>();
 builder.Services.AddScoped<ITaskService, TaskService>();
 builder.Services.AddScoped<ITaskRetryService, TaskRetryService>();
@@ -49,6 +54,10 @@ builder.Services.AddSingleton<IWorkerEvidenceFiles, WorkerCommandEvidenceFiles>(
 builder.Services.AddSingleton<WorkerOpenCodeRouter>();
 builder.Services.AddSingleton<IOpenCodeRunApi>(services => services.GetRequiredService<WorkerOpenCodeRouter>());
 
+// Read-only MCP surface for external AI clients. It reuses the dashboard, run, task, queue and
+// metrics read services and is guarded by the bearer-token/loopback middleware below.
+builder.Services.AddAtriumMcp(builder.Configuration);
+
 // Worker-owned git/verify. Projects without an assigned worker still use the local services.
 builder.Services.AddSingleton<GitWorktreeService>();
 builder.Services.AddSingleton<WorkerGitWorktreeService>();
@@ -59,9 +68,18 @@ builder.Services.AddSingleton<ICommandRunner>(services => services.GetRequiredSe
 
 var app = builder.Build();
 
+// Capture the raw peer address before forwarded headers rewrite it. The MCP loopback boundary
+// trusts only a direct local connection, never a spoofed X-Forwarded-For from the proxy network.
+app.UseAtriumClientOrigin();
+
 // Behind Traefik the TLS connection ends at the proxy and the app is reached over HTTP. Consume
 // the forwarded scheme before HSTS/https redirection so an HTTPS request is not redirected again.
 app.UseAtriumForwardedHeaders();
+
+// An explicit ?lang= choice is persisted to the cookie and the singleton row before the request
+// culture is resolved, so the redirect and every later request render in that language.
+app.UseAtriumLanguageSelection();
+app.UseRequestLocalization();
 
 if (!app.Environment.IsDevelopment())
 {
@@ -79,6 +97,10 @@ if (!app.Environment.IsDevelopment())
 
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
 app.UseAntiforgery();
+
+// The MCP endpoint is a read-only external surface. The guard runs before the transport so an
+// unauthenticated tools/list or tools/call never reaches a tool.
+app.UseAtriumMcpAuthentication();
 
 app.MapStaticAssets();
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok", service = "agentatrium" }));
@@ -113,6 +135,9 @@ app.MapWorkerApi();
 // Scheduled autonomy control. Start/stop/status only; the scheduler itself runs in the supervisor
 // background worker and never bypasses the normal queue or review gate.
 app.MapAutonomyApi();
+
+// Streamable HTTP MCP endpoint at the configured path (default /mcp). The catalog is read-only.
+app.MapAtriumMcp();
 
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
