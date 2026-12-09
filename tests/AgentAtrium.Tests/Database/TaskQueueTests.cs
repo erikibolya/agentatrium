@@ -186,6 +186,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Null(await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10)));
         Assert.Equal(0, await Queue.CountReadyAsync(project.Id));
         Assert.Null(await Queue.GetNextReadyAtAsync(project.Id));
+        Assert.Equal(1, await Queue.CountDeferredReadyAsync(project.Id));
         Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(dependent.Id)).Status);
 
         await SetStatusAsync(dependency.Id, WorkItemStatus.Done);
@@ -194,6 +195,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         var nextReadyAt = await Queue.GetNextReadyAtAsync(project.Id);
         Assert.NotNull(nextReadyAt);
         Assert.Equal(dependent.AvailableAt, nextReadyAt.Value, TimeSpan.FromMilliseconds(1));
+        Assert.Equal(0, await Queue.CountDeferredReadyAsync(project.Id));
 
         var claim = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
         Assert.NotNull(claim);
@@ -341,6 +343,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         Assert.Null(await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10)));
         Assert.Equal(0, await Queue.CountReadyAsync(project.Id));
         Assert.Null(await Queue.GetNextReadyAtAsync(project.Id));
+        Assert.Equal(1, await Queue.CountDeferredReadyAsync(project.Id));
         Assert.Equal(WorkItemStatus.Ready, (await ReadTaskAsync(later.Id)).Status);
     }
 
@@ -370,6 +373,7 @@ public sealed class TaskQueueTests(PostgresFixture fixture) : DatabaseTestBase(f
         var nextReadyAt = await Queue.GetNextReadyAtAsync(project.Id);
         Assert.NotNull(nextReadyAt);
         Assert.Equal(later.AvailableAt, nextReadyAt.Value, TimeSpan.FromMilliseconds(1));
+        Assert.Equal(0, await Queue.CountDeferredReadyAsync(project.Id));
 
         var claim = await Queue.TryClaimAsync(project.Id, "worker-1", TimeSpan.FromMinutes(10));
         Assert.NotNull(claim);

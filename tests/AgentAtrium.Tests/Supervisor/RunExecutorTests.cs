@@ -2837,6 +2837,11 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<int> CountDeferredReadyAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<UnstaffedReadyWork?> GetUnstaffedReadyAsync(
             Guid projectId,
             CancellationToken cancellationToken = default) =>
