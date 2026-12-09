@@ -662,7 +662,7 @@ public sealed class WorkerRuntimeLivenessTests
     {
         using var directory = new TemporaryDirectory();
         Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
-        var api = new QueueWorkerApiClient();
+        var api = new QueueWorkerApiClient { AgentCapacity = 2 };
         var executor = new BlockingOpenCodeExecutor();
         var options = new WorkerCommandRuntimeOptions
         {
@@ -746,6 +746,128 @@ public sealed class WorkerRuntimeLivenessTests
         await api.WaitForResultAsync(second.Id).WaitAsync(TimeSpan.FromSeconds(5));
 
         await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task OpenCodeLane_ShrinksAfterACapDropWithoutKillingActiveCommandsAndRewidens()
+    {
+        using var directory = new TemporaryDirectory();
+        Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
+        var api = new QueueWorkerApiClient { AgentCapacity = 3 };
+        var executor = new GatedOpenCodeExecutor();
+        var options = new WorkerCommandRuntimeOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(10),
+            PollFailureDelay = TimeSpan.FromMilliseconds(10),
+            ShutdownTimeout = TimeSpan.FromSeconds(5),
+            OpenCodeConcurrency = 3
+        };
+
+        await using var runtime = new WorkerRuntime(_ => api, _ => executor, options);
+        await runtime.StartAsync(new WorkerConfig
+        {
+            ServerUrl = "https://atrium.test",
+            Token = "token",
+            RepoRoot = directory.Path,
+            HeartbeatSeconds = 60,
+            OpenCodeConcurrency = 3
+        });
+        await api.FirstHeartbeat.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await WaitForLaneWidthAsync(runtime, width => width == 3);
+
+        // Two active commands hold their consumers; the third consumer is idle.
+        var first = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/one","title":"one"}""");
+        var second = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/two","title":"two"}""");
+        await executor.WaitForStartedAsync(2).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(2, executor.Active);
+
+        // A heartbeat with a lower roster/effective cap must narrow the lane. The idle consumer
+        // retires immediately; the two active ones keep running and are not cancelled.
+        api.AgentCapacity = 1;
+        await runtime.HeartbeatNowAsync();
+        await WaitForLaneWidthAsync(runtime, width => width <= 2);
+        Assert.Equal(2, executor.Active);
+        Assert.False(api.IsCompleted(first.Id));
+        Assert.False(api.IsCompleted(second.Id));
+
+        // The reported physical capacity is the machine's starting/widened width, not the throttled
+        // one, so a low roster cannot make the worker look unable to serve a later boost.
+        await runtime.HeartbeatNowAsync();
+        Assert.Equal(
+            3,
+            api.LastHeartbeatRequest!.OpenCodeLaneCapacity
+                - runtime.OpenCodeReviewLaneWidth
+                - runtime.OpenCodeLiveLaneWidth);
+
+        // Finishing the active commands drains the two consumers that were above the new target,
+        // leaving exactly the target width.
+        executor.ReleaseAll();
+        var firstResult = await api.WaitForResultAsync(first.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        var secondResult = await api.WaitForResultAsync(second.Id).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(firstResult.Success);
+        Assert.True(secondResult.Success);
+        await WaitForLaneWidthAsync(runtime, width => width == 1);
+
+        // New commands respect the lower width: only one starts even though two are waiting.
+        var third = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/three","title":"three"}""");
+        var fourth = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/four","title":"four"}""");
+        await executor.WaitForStartedAsync(3).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(150);
+        Assert.Equal(3, executor.Started);
+        Assert.Equal(1, executor.Active);
+
+        executor.ReleaseAll();
+        await WaitForLaneWidthAsync(runtime, width => width == 1);
+        await executor.WaitForStartedAsync(4).WaitAsync(TimeSpan.FromSeconds(5));
+        executor.ReleaseAll();
+        Assert.True((await api.WaitForResultAsync(third.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        Assert.True((await api.WaitForResultAsync(fourth.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+
+        // A later raise re-widens the lane and the new consumers really run concurrently.
+        api.AgentCapacity = 3;
+        await runtime.HeartbeatNowAsync();
+        await WaitForLaneWidthAsync(runtime, width => width == 3);
+
+        var fifth = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/five","title":"five"}""");
+        var sixth = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/six","title":"six"}""");
+        var seventh = api.Enqueue(
+            WorkerCommandKinds.OpenCodeCreateSession,
+            """{"directory":"/seven","title":"seven"}""");
+        await executor.WaitForStartedAsync(7).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(3, executor.Active);
+        executor.ReleaseAll();
+        Assert.True((await api.WaitForResultAsync(fifth.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        Assert.True((await api.WaitForResultAsync(sixth.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+        Assert.True((await api.WaitForResultAsync(seventh.Id).WaitAsync(TimeSpan.FromSeconds(5))).Success);
+
+        await runtime.StopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static async Task WaitForLaneWidthAsync(
+        WorkerRuntime runtime,
+        Func<int, bool> predicate)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!predicate(runtime.OpenCodeLaneWidth) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.True(
+            predicate(runtime.OpenCodeLaneWidth),
+            $"The OpenCode lane width was {runtime.OpenCodeLaneWidth}.");
     }
 
     [Fact]
@@ -937,7 +1059,7 @@ public sealed class WorkerRuntimeLivenessTests
     {
         using var directory = new TemporaryDirectory();
         Directory.CreateDirectory(Path.Combine(directory.Path, ".git"));
-        var api = new QueueWorkerApiClient();
+        var api = new QueueWorkerApiClient { AgentCapacity = 2 };
         var executor = new BlockingOpenCodeExecutor();
         // The constructor default keeps the worker serial while the saved config asks for two
         // lanes; StartAsync must use the per-start options a host derives from WorkerConfig.
@@ -1471,6 +1593,115 @@ public sealed class WorkerRuntimeLivenessTests
             }
 
             return """{"id":"ses_blocking","directory":"/work","title":"blocking"}""";
+        }
+    }
+
+    /// <summary>
+    /// A per-command gate for the OpenCode lane. It records how many commands have started and are
+    /// active, and releases the current batch so a test can watch a lane drain and re-widen without
+    /// cancelling anything.
+    /// </summary>
+    private sealed class GatedOpenCodeExecutor : IWorkerCommandExecutor
+    {
+        private readonly object _gate = new();
+        private readonly List<TaskCompletionSource> _waiters = [];
+        private readonly List<(int Count, TaskCompletionSource Completion)> _startWaiters = [];
+        private int _started;
+        private int _active;
+
+        public int Started
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _started;
+                }
+            }
+        }
+
+        public int Active
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _active;
+                }
+            }
+        }
+
+        public Task WaitForStartedAsync(int count)
+        {
+            lock (_gate)
+            {
+                if (_started >= count)
+                {
+                    return Task.CompletedTask;
+                }
+
+                var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _startWaiters.Add((count, completion));
+                return completion.Task;
+            }
+        }
+
+        public void ReleaseAll()
+        {
+            TaskCompletionSource[] waiters;
+            lock (_gate)
+            {
+                waiters = _waiters.ToArray();
+                _waiters.Clear();
+            }
+
+            foreach (var waiter in waiters)
+            {
+                waiter.TrySetResult();
+            }
+        }
+
+        public async Task<string> ExecuteAsync(
+            string kind,
+            string payloadJson,
+            CancellationToken cancellationToken = default)
+        {
+            if (WorkerCommandLanes.Resolve(kind, payloadJson) != WorkerCommandLane.OpenCode)
+            {
+                return kind == WorkerCommandKinds.GitResolveHandle
+                    ? """{"path":"/work","branch":"feat/test","workerId":"4c0f9f5e-6a16-4fc6-9d5a-3b4b2c6f7a10"}"""
+                    : "null";
+            }
+
+            var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_gate)
+            {
+                _started++;
+                _active++;
+                _waiters.Add(waiter);
+                for (var index = _startWaiters.Count - 1; index >= 0; index--)
+                {
+                    if (_startWaiters[index].Count <= _started)
+                    {
+                        _startWaiters[index].Completion.TrySetResult();
+                        _startWaiters.RemoveAt(index);
+                    }
+                }
+            }
+
+            try
+            {
+                await waiter.Task.WaitAsync(cancellationToken);
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    _active--;
+                }
+            }
+
+            return """{"id":"ses_gated","directory":"/work","title":"gated"}""";
         }
     }
 

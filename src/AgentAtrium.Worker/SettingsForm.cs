@@ -83,7 +83,7 @@ public sealed class SettingsForm : Form
         AddRow(layout, "Server path prefix", _serverPathPrefix);
         AddRow(layout, "Local path prefix", _localPathPrefix);
         AddRow(layout, "Heartbeat (s)", _heartbeatSeconds);
-        AddRow(layout, "OpenCode lanes (min)", _openCodeConcurrency);
+        AddRow(layout, "OpenCode lanes (start)", _openCodeConcurrency);
 
         var save = new Button { Text = "Save & start", AutoSize = true };
         save.Click += async (_, _) => await SaveAndStartAsync();

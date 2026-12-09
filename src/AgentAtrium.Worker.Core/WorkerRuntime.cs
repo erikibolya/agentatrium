@@ -43,9 +43,11 @@ public sealed record WorkerRuntimeStatus(
 public sealed class WorkerRuntime : IAsyncDisposable
 {
     /// <summary>
-    /// One command family and its consumers. The OpenCode lane can grow when the server reports a
-    /// larger roster; the other lanes keep their fixed width. The queue is bounded, and a claim is
-    /// made only while the lane can accept the command, so a full lane never holds up the others.
+    /// One command family and its consumers. The OpenCode lane follows the server's roster/cap
+    /// report, so it can both grow and shrink; the other lanes keep their fixed width. A shrink only
+    /// retires idle consumers: a consumer checks the target between commands, so an active command is
+    /// never cancelled. The queue is bounded, and a claim is made only while the lane can accept the
+    /// command, so a full lane never holds up the others.
     /// </summary>
     private sealed class LaneRuntime(
         WorkerCommandLane lane,
@@ -53,7 +55,16 @@ public sealed class WorkerRuntime : IAsyncDisposable
         int minimumConcurrency,
         int queueCapacity)
     {
+        private readonly Channel<byte> _wake = Channel.CreateUnbounded<byte>(
+            new UnboundedChannelOptions
+            {
+                SingleReader = false,
+                SingleWriter = false,
+                AllowSynchronousContinuations = false
+            });
         private int _deferredWrites;
+        private int _consumers;
+        private int _targetConsumers = minimumConcurrency;
 
         public WorkerCommandLane Lane { get; } = lane;
 
@@ -63,8 +74,18 @@ public sealed class WorkerRuntime : IAsyncDisposable
 
         public int QueueCapacity { get; } = queueCapacity;
 
-        /// <summary>Consumers started so far. Never decreases, so a hire only ever adds slots.</summary>
-        public int Consumers { get; set; }
+        /// <summary>
+        /// Consumers running now. It decreases only when a consumer is idle between commands, so the
+        /// lane never drops below the commands actually executing.
+        /// </summary>
+        public int Consumers => Volatile.Read(ref _consumers);
+
+        /// <summary>The width the latest server roster/cap report asks this lane to run.</summary>
+        public int TargetConsumers
+        {
+            get => Volatile.Read(ref _targetConsumers);
+            set => Volatile.Write(ref _targetConsumers, value);
+        }
 
         /// <summary>
         /// True while the bounded queue has a free slot. A claimed command waiting in a deferred
@@ -77,6 +98,43 @@ public sealed class WorkerRuntime : IAsyncDisposable
         public void ReserveDeferredWrite() => Interlocked.Increment(ref _deferredWrites);
 
         public void ReleaseDeferredWrite() => Interlocked.Decrement(ref _deferredWrites);
+
+        public void AddConsumer() => Interlocked.Increment(ref _consumers);
+
+        public void RemoveConsumer()
+        {
+            while (true)
+            {
+                var current = Volatile.Read(ref _consumers);
+                if (current == 0 ||
+                    Interlocked.CompareExchange(ref _consumers, current - 1, current) == current)
+                {
+                    return;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Wakes every consumer currently waiting on the lane. A pulse only makes them re-check the
+        /// target; it never cancels an execution in progress.
+        /// </summary>
+        public void Pulse()
+        {
+            if (_wake.Reader.Count == 0)
+            {
+                _wake.Writer.TryWrite(0);
+            }
+        }
+
+        public Task<bool> WaitForWakeAsync(CancellationToken cancellationToken) =>
+            _wake.Reader.WaitToReadAsync(cancellationToken).AsTask();
+
+        public void DrainWake()
+        {
+            while (_wake.Reader.TryRead(out _))
+            {
+            }
+        }
     }
 
     /// <summary>The upper bound on OpenCode consumers a roster can add to one worker.</summary>
@@ -500,10 +558,55 @@ public sealed class WorkerRuntime : IAsyncDisposable
         IWorkerCommandExecutor executor,
         CancellationToken cancellationToken)
     {
+        var retired = false;
         try
         {
-            await foreach (var command in lane.Queue.Reader.ReadAllAsync(cancellationToken))
+            while (!cancellationToken.IsCancellationRequested)
             {
+                // The target may have shrunk. Retiring here, between commands, means an execution
+                // already in progress is always allowed to finish and post its result.
+                if (TryRetireConsumer(lane))
+                {
+                    retired = true;
+                    return;
+                }
+
+                WorkerCommandView? command;
+                if (!lane.Queue.Reader.TryRead(out command))
+                {
+                    // Wait for either a command or a lane pulse. A pulse only makes us re-check the
+                    // target; the queue read is not consumed when the pulse wins, so no command is
+                    // lost when both complete together.
+                    var read = lane.Queue.Reader
+                        .WaitToReadAsync(cancellationToken)
+                        .AsTask();
+                    var wake = lane.WaitForWakeAsync(cancellationToken);
+                    var first = await Task.WhenAny(read, wake).ConfigureAwait(false);
+                    if (first != read)
+                    {
+                        Observe(read);
+                        lane.DrainWake();
+                        continue;
+                    }
+
+                    Observe(wake);
+                    if (!await read.ConfigureAwait(false))
+                    {
+                        return;
+                    }
+
+                    if (!lane.Queue.Reader.TryRead(out command))
+                    {
+                        // Another consumer took the item, or the channel has no item for this one.
+                        continue;
+                    }
+                }
+
+                if (command is null)
+                {
+                    continue;
+                }
+
                 try
                 {
                     await ProcessCommandAsync(command, client, executor, cancellationToken);
@@ -543,6 +646,37 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 ActiveCommand = null,
                 LastError = ex.Message
             });
+        }
+        finally
+        {
+            // A consumer can also end on channel completion or an unexpected lane error. Keep the
+            // reported width honest; the next heartbeat restarts it if the target is still higher.
+            if (!retired)
+            {
+                lock (_laneGate)
+                {
+                    lane.RemoveConsumer();
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Retires one consumer when the lane is above its target. The check and the decrement are
+    /// serialized with <see cref="ApplyRosterCapacity"/>, so concurrent retiring consumers can never
+    /// take the lane below the target or below the commands still executing.
+    /// </summary>
+    private bool TryRetireConsumer(LaneRuntime lane)
+    {
+        lock (_laneGate)
+        {
+            if (lane.Consumers <= lane.TargetConsumers)
+            {
+                return false;
+            }
+
+            lane.RemoveConsumer();
+            return true;
         }
     }
 
@@ -1045,6 +1179,10 @@ public sealed class WorkerRuntime : IAsyncDisposable
         {
             var repositories = RepoScanner.Scan(config.RepoRoot);
             var hardware = _hardware;
+            // The server's agent capacity may be narrower than the machine's physical width. The
+            // reported lane capacity is the worker's capability (used by boost planning), not the
+            // currently throttled width, so a small roster cannot make the machine look tiny.
+            var physicalRunLanes = Math.Max(_options.OpenCodeConcurrency, OpenCodeLaneWidth);
             var request = new WorkerHeartbeatRequest(
                 Environment.MachineName,
                 RuntimeInformation.OSDescription,
@@ -1054,7 +1192,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 hardware,
                 WorkerBuildInfo.BuildCommit,
                 Math.Clamp(config.HeartbeatSeconds, 1, 3600),
-                OpenCodeLaneWidth + OpenCodeReviewLaneWidth + OpenCodeLiveLaneWidth,
+                physicalRunLanes + OpenCodeReviewLaneWidth + OpenCodeLiveLaneWidth,
                 _workerInstanceId,
                 SnapshotActiveCommandIds());
 
@@ -1148,7 +1286,10 @@ public sealed class WorkerRuntime : IAsyncDisposable
         return lanes;
     }
 
-    /// <summary>The number of consumers currently running on the OpenCode run lane.</summary>
+    /// <summary>
+    /// The number of OpenCode run consumers running now. It follows the server's roster/cap report
+    /// and can shrink after a cap reduction; a consumer only leaves between commands.
+    /// </summary>
     public int OpenCodeLaneWidth
     {
         get
@@ -1188,18 +1329,22 @@ public sealed class WorkerRuntime : IAsyncDisposable
     {
         lock (_laneGate)
         {
+            // Retired consumers leave completed tasks behind; drop them so a long-lived worker that
+            // widens and narrows repeatedly does not accumulate task handles.
+            _laneTasks.RemoveAll(task => task.IsCompleted);
             while (lane.Consumers < target && !cancellationToken.IsCancellationRequested)
             {
-                lane.Consumers++;
+                lane.AddConsumer();
                 _laneTasks.Add(RunLaneAsync(lane, client, executor, cancellationToken));
             }
         }
     }
 
     /// <summary>
-    /// Widens the OpenCode lane to the server's roster total. The configured width is a floor: a
-    /// worker may run more sessions than a small roster, but never fewer than the number of agents
-    /// that may be in flight. Widening happens on heartbeat, so a hire does not need a restart.
+    /// Applies the server's roster/cap report to the OpenCode lane. The report is authoritative in
+    /// both directions: a larger roster/cap widens the lane, and a smaller one narrows it by retiring
+    /// idle consumers. A consumer only retires between commands, so a shrink never kills an active
+    /// command; new claims therefore respect the lower width as the excess consumers drain.
     /// </summary>
     private void ApplyRosterCapacity(int agentCapacity)
     {
@@ -1218,20 +1363,36 @@ public sealed class WorkerRuntime : IAsyncDisposable
             return;
         }
 
-        var target = Math.Clamp(
-            Math.Max(lane.MinimumConcurrency, agentCapacity),
-            1,
-            MaxOpenCodeLaneWidth);
-        if (target <= lane.Consumers)
+        var target = Math.Clamp(agentCapacity, 1, MaxOpenCodeLaneWidth);
+        int consumers;
+        int previousTarget;
+        lock (_laneGate)
+        {
+            previousTarget = lane.TargetConsumers;
+            lane.TargetConsumers = target;
+            if (target > lane.Consumers)
+            {
+                StartLaneConsumers(lane, target, client, executor, cts.Token);
+            }
+            else if (target < lane.Consumers)
+            {
+                lane.Pulse();
+            }
+
+            consumers = lane.Consumers;
+        }
+
+        if (target == previousTarget)
         {
             return;
         }
 
-        StartLaneConsumers(lane, target, client, executor, cts.Token);
         SetStatus(Status with
         {
-            Message = $"Widened the OpenCode lane to {lane.Consumers} for the {agentCapacity}-agent roster.",
-            OpenCodeConcurrency = lane.Consumers
+            Message = target > previousTarget
+                ? $"Widened the OpenCode lane to {target} for the {agentCapacity}-agent roster."
+                : $"Narrowed the OpenCode lane target to {target} for the {agentCapacity}-agent roster; active commands finish first.",
+            OpenCodeConcurrency = consumers
         });
     }
 
