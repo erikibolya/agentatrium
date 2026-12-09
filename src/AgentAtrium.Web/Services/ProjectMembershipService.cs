@@ -1,4 +1,5 @@
 using AgentAtrium.Core.Domain;
+using AgentAtrium.Core.Security;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Web.Localization;
 using Microsoft.EntityFrameworkCore;
@@ -13,7 +14,10 @@ public sealed record ProjectMemberView(
     AccountRole Role,
     bool CanReview,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt)
+    DateTimeOffset UpdatedAt,
+    string? CreatedBy = null,
+    string? UpdatedBy = null,
+    bool IsActive = true)
 {
     public bool IsAdmin => Role == AccountRole.Admin;
 }
@@ -26,6 +30,7 @@ public enum ProjectMembershipError
     None,
     ProjectNotFound,
     AccountNotFound,
+    AccountInactive,
     AdminRequired,
     Validation,
     Conflict
@@ -72,6 +77,8 @@ public sealed class ProjectMembershipService(
         var members = await db.ProjectMemberships
             .AsNoTracking()
             .Include(row => row.Account)
+            .Include(row => row.CreatedByAccount)
+            .Include(row => row.UpdatedByAccount)
             .Where(row => row.ProjectId == projectId)
             .OrderBy(row => row.Account.DisplayName)
             .ThenBy(row => row.AccountId)
@@ -82,7 +89,10 @@ public sealed class ProjectMembershipService(
                 row.Account.Role,
                 row.CanReview,
                 row.CreatedAt,
-                row.UpdatedAt))
+                row.UpdatedAt,
+                row.CreatedByAccount != null ? row.CreatedByAccount.DisplayName : null,
+                row.UpdatedByAccount != null ? row.UpdatedByAccount.DisplayName : null,
+                row.Account.DeactivatedAt == null))
             .ToListAsync(cancellationToken);
 
         return members;
@@ -144,17 +154,83 @@ public sealed class ProjectMembershipService(
                 UiText.Messages.MemberAccountMissing);
         }
 
+        return await SetCoreAsync(db, projectId, account, canReview, adminId.Value, cancellationToken);
+    }
+
+    /// <summary>
+    /// Shares a project by email address. The address is the only input the administrator has to
+    /// type; an unknown address and a malformed address are distinct, safe errors, and granting an
+    /// existing member updates that one row instead of creating a duplicate.
+    /// </summary>
+    public async Task<ProjectMembershipResult> GrantByEmailAsync(
+        Guid projectId,
+        string? email,
+        bool canReview,
+        CancellationToken cancellationToken = default)
+    {
+        var adminId = await access.GetAccountIdAsync(cancellationToken);
+        if (adminId is null || !await access.IsAdminAsync(cancellationToken))
+        {
+            return ProjectMembershipResult.Failed(
+                ProjectMembershipError.AdminRequired,
+                UiText.Messages.AdminOnly);
+        }
+
+        if (!AccountValidation.TryNormalizeEmail(email, out var normalizedEmail, out var emailError))
+        {
+            return ProjectMembershipResult.Failed(
+                ProjectMembershipError.Validation,
+                emailError ?? UiText.Messages.MemberEmailInvalid);
+        }
+
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        if (!await db.Projects.AsNoTracking().AnyAsync(row => row.Id == projectId, cancellationToken))
+        {
+            return ProjectMembershipResult.Failed(
+                ProjectMembershipError.ProjectNotFound,
+                UiText.Messages.ProjectGone);
+        }
+
+        var account = await db.Accounts
+            .AsNoTracking()
+            .SingleOrDefaultAsync(row => row.NormalizedEmail == normalizedEmail, cancellationToken);
+        if (account is null)
+        {
+            return ProjectMembershipResult.Failed(
+                ProjectMembershipError.AccountNotFound,
+                UiText.Messages.MemberEmailUnknown);
+        }
+
+        return await SetCoreAsync(db, projectId, account, canReview, adminId.Value, cancellationToken);
+    }
+
+    private async Task<ProjectMembershipResult> SetCoreAsync(
+        AtriumDbContext db,
+        Guid projectId,
+        Account account,
+        bool canReview,
+        Guid adminId,
+        CancellationToken cancellationToken)
+    {
+        if (account.DeactivatedAt is not null)
+        {
+            return ProjectMembershipResult.Failed(
+                ProjectMembershipError.AccountInactive,
+                UiText.Messages.MemberAccountInactive);
+        }
+
         var now = time.GetUtcNow();
         var membership = await db.ProjectMemberships.SingleOrDefaultAsync(
-            row => row.ProjectId == projectId && row.AccountId == accountId,
+            row => row.ProjectId == projectId && row.AccountId == account.Id,
             cancellationToken);
 
+        var alreadyHadAccess = membership is not null;
         if (membership is null)
         {
             membership = new ProjectMembership
             {
                 ProjectId = projectId,
-                AccountId = accountId,
+                AccountId = account.Id,
                 CanReview = canReview,
                 CreatedAt = now,
                 UpdatedAt = now,
@@ -172,16 +248,27 @@ public sealed class ProjectMembershipService(
 
         await db.SaveChangesAsync(cancellationToken);
 
+        var actor = await db.Accounts
+            .AsNoTracking()
+            .Where(row => row.Id == adminId)
+            .Select(row => row.DisplayName)
+            .SingleOrDefaultAsync(cancellationToken);
+
         return ProjectMembershipResult.Success(
             new ProjectMemberView(
-                accountId,
+                account.Id,
                 account.DisplayName,
                 account.Email,
                 account.Role,
                 membership.CanReview,
                 membership.CreatedAt,
-                membership.UpdatedAt),
-            UiText.Messages.MemberSaved);
+                membership.UpdatedAt,
+                alreadyHadAccess ? null : actor,
+                actor,
+                account.DeactivatedAt is null),
+            alreadyHadAccess
+                ? UiText.Messages.MemberAccessUpdated
+                : UiText.Messages.MemberSaved);
     }
 
     public async Task<ProjectMembershipResult> RemoveAsync(

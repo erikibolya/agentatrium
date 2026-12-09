@@ -51,6 +51,19 @@ public sealed class AtriumDbContext(DbContextOptions<AtriumDbContext> options) :
             entity.Property(x => x.IsBootstrapAdmin).HasDefaultValue(false);
             entity.Property(x => x.CreatedAt).IsRequired();
             entity.HasIndex(x => x.NormalizedEmail).IsUnique();
+
+            // The account itself is never deleted by administration; deactivation only revokes
+            // sign-in and keeps every project, task and run row. The actor is recorded and the
+            // account is set to null instead of cascading if that administrator is later removed.
+            entity.HasOne(x => x.DeactivatedByAccount)
+                .WithMany()
+                .HasForeignKey(x => x.DeactivatedByAccountId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasOne(x => x.RoleChangedByAccount)
+                .WithMany()
+                .HasForeignKey(x => x.RoleChangedByAccountId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<ProjectMembership>(entity =>

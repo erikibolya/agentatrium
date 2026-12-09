@@ -68,8 +68,17 @@ does not count as a sign-in, so a freshly bootstrapped administrator still reads
 sign-in" until someone signs in.
 
 Open registration always creates `User`. The registration form has no role field and the server
-does not read one. The only way to get an `Admin` is the environment-gated bootstrap below or the
-break-glass recovery path, both of which require server/secret access.
+does not read one. The only ways to get an `Admin` are the environment-gated bootstrap below, the
+break-glass recovery path, or an existing administrator promoting the account on `/admin/users`.
+Both bootstrap paths require server/secret access; the admin surface requires the acting admin role
+on every server-side check.
+
+An administrator can deactivate an account instead of deleting it. Deactivation sets
+`DeactivatedAt`, keeps the account, projects, tasks, runs and memberships, and rotates the security
+stamp so every cookie stops validating. Sign-in responds with the generic invalid-credentials
+result, so the public form does not disclose whether the address exists or why it cannot sign in.
+Reactivating clears the marker and issues a fresh stamp. The last active administrator cannot be
+demoted or deactivated.
 
 ### Password policy
 
@@ -119,11 +128,12 @@ browser as a real `429` instead of being re-executed as the session-protected `/
 - "Remember me" is a persistent cookie for 30 days (`RememberMeDays`).
 - The cookie carries `NameIdentifier`, display name, email, role and a security stamp.
 - On every request the cookie handler re-reads the account and rejects the cookie when the account
-  is gone or the stamp no longer matches.
+  is gone, is deactivated, or the stamp no longer matches.
 
-The security stamp is rotated by a password change and by "sign out everywhere". That invalidates
-every existing cookie on its next request, including the browser that performed the change. The
-current browser is signed out explicitly and sent back to `/login` with a clear message.
+The security stamp is rotated by a password change, "sign out everywhere", an administrative role
+change and a deactivation. That invalidates every existing cookie on its next request, including
+the browser that performed the change. The current browser is signed out explicitly and sent back
+to `/login` with a clear message.
 
 ### Blazor circuit revocation
 
