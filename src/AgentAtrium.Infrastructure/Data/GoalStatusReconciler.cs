@@ -180,8 +180,13 @@ public sealed class GoalStatusReconciler(
 
         var currentName = goal.Status.ToString();
         var statusName = status.ToString();
-        DateTimeOffset? completedAt = status == WorkItemStatus.Done ? now : null;
+        var doneTarget = status == WorkItemStatus.Done;
+        DateTimeOffset? completedAt = doneTarget ? now : null;
 
+        // The write is guarded by both the status the rule read and the child state it derived
+        // from. A child opened or closed between the read and this update therefore never gets a
+        // contradictory parent: the update matches zero rows, the row keeps its current status and
+        // the next tick re-evaluates it. Only the parent row is touched.
         var rows = await db.Database.ExecuteSqlInterpolatedAsync(
             $"""
             UPDATE "TaskItems"
@@ -194,14 +199,27 @@ public sealed class GoalStatusReconciler(
                 "StopDetail" = NULL
             WHERE "Id" = {goalId}
               AND "Status" = {currentName}
+              AND (
+                ({doneTarget} AND NOT EXISTS (
+                    SELECT 1 FROM "TaskItems" AS "open_child"
+                    WHERE "open_child"."ParentTaskId" = {goalId}
+                      AND "open_child"."Status" <> {nameof(WorkItemStatus.Done)}
+                      AND "open_child"."Status" <> {nameof(WorkItemStatus.Cancelled)}))
+                OR
+                (NOT {doneTarget} AND EXISTS (
+                    SELECT 1 FROM "TaskItems" AS "open_child"
+                    WHERE "open_child"."ParentTaskId" = {goalId}
+                      AND "open_child"."Status" <> {nameof(WorkItemStatus.Done)}
+                      AND "open_child"."Status" <> {nameof(WorkItemStatus.Cancelled)}))
+              )
             """,
             cancellationToken);
 
         if (rows != 1)
         {
-            // Another writer changed the row between the read and the conditional update. That
-            // writer either applied the same rule or a human moved the task; neither is ours to
-            // overwrite, and the next tick re-evaluates the row.
+            // Another writer changed the parent or one of its children between the read and this
+            // conditional update. That writer either applied the same rule or a human moved the
+            // task; neither is ours to overwrite, and the next tick re-evaluates the row.
             logger.LogDebug(
                 "Goal {GoalId} changed before the parent-status reconciliation could write {Target}; leaving the newer status in place.",
                 goalId,

@@ -123,6 +123,44 @@ public sealed class GoalStatusReconcilerTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task ReconcileForTaskAsync_WhenANewChildIsCreatedUnderADoneGoal_ReopensTheParent()
+    {
+        var graph = await SeedGoalAsync(
+            WorkItemStatus.Done,
+            [WorkItemStatus.Done],
+            completedAt: Clock.AddHours(-1));
+
+        var created = new TaskItem
+        {
+            ProjectId = graph.Project.Id,
+            Title = "new step",
+            Description = "test",
+            AcceptanceCriteria = "test",
+            Status = WorkItemStatus.Ready,
+            ParentTaskId = graph.Goal.Id,
+            CreatedAt = Clock,
+            AvailableAt = Clock
+        };
+
+        await using (var db = Database.CreateDbContext())
+        {
+            db.TaskItems.Add(created);
+            await db.SaveChangesAsync();
+        }
+
+        var changes = await CreateReconciler().ReconcileForTaskAsync(created.Id);
+
+        var change = Assert.Single(changes);
+        Assert.Equal(graph.Goal.Id, change.GoalId);
+        Assert.Equal(WorkItemStatus.Done, change.From);
+        Assert.Equal(WorkItemStatus.Backlog, change.To);
+
+        var parent = await ReadTaskAsync(graph.Goal.Id);
+        Assert.Equal(WorkItemStatus.Backlog, parent.Status);
+        Assert.Null(parent.CompletedAt);
+    }
+
+    [Fact]
     public async Task ReconcileAllAsync_RepeatedTicksAreIdempotentAndDoNotBumpCompletedAt()
     {
         var graph = await SeedGoalAsync(WorkItemStatus.Backlog, [WorkItemStatus.Done, WorkItemStatus.Done]);
