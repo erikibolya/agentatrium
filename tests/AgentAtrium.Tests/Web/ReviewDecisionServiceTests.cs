@@ -601,6 +601,375 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task Approve_AfterACrashedIntegration_ReusesTheRecordedTipAndLandsTheReviewedWorkOnce()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            includeConflictFile: true);
+        var integrationSha = await IntegrateConflictingDefaultBranchAsync(repo, scenario);
+
+        // The integration succeeded and its verified attempt event was recorded, then the process
+        // died before the merge retry. Only the attempt event names the integration tip.
+        var clock = new ManualTimeProvider(ClockNow);
+        await EmitIntegrationEventAsync(
+            Database,
+            clock,
+            scenario,
+            "review.integration_attempt",
+            integrationSha,
+            outcome: "Merged");
+
+        var service = ReviewScenarioFactory.CreateService(Database, clock);
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.NotNull(result.Review);
+        Assert.Equal(WorkItemStatus.Done, result.Review!.TaskStatus);
+        Assert.True(result.Review.Decision!.Merged);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, task.Status);
+        Assert.Null(task.StopReason);
+
+        // The verified integration tip, not an arbitrary branch move, became the merge subject.
+        Assert.Equal(
+            integrationSha,
+            repo.RunGit("rev-parse", "HEAD^2").StandardOutput.Trim());
+        Assert.True(File.Exists(Path.Combine(repo.Path, ReviewScenarioFactory.ChangeFile)));
+        Assert.Equal(
+            "the run branch version\n",
+            await File.ReadAllTextAsync(Path.Combine(repo.Path, ReviewScenarioFactory.ConflictFile)));
+
+        // Exactly one decision row records the approved merge.
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+        Assert.Equal(ReviewDecisionKind.Approve, payload.Decision);
+        Assert.True(payload.Merged);
+        Assert.Equal(scenario.CommitSha, payload.CommitSha);
+        Assert.Equal(1, await db.Approvals.CountAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+
+        Assert.False(Directory.Exists(scenario.Handle.Path), "The approved worktree must be pruned.");
+        Assert.False(
+            repo.RunGit("show-ref", "--verify", "--quiet", $"refs/heads/{scenario.Handle.Branch}").Succeeded,
+            "The approved branch must be deleted.");
+    }
+
+    [Fact]
+    public async Task AutonomousApprove_AfterACrashedIntegration_RetriesTheRecordedTipOnce()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            includeConflictFile: true);
+        repo.WriteFile(ReviewScenarioFactory.ConflictFile, "the main branch version\n");
+        var mainCommit = repo.Commit("test: conflicting main change");
+        Assert.True(mainCommit.Succeeded, mainCommit.ToString());
+        var defaultHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(row => row.Id == scenario.Project.Id);
+            project.ReviewMode = ReviewMode.Autonomous;
+            await db.SaveChangesAsync();
+        }
+
+        var clock = new ManualTimeProvider(ClockNow);
+        var events = new RunEventStore(Database.CreateFactory(), clock);
+
+        // The first automatic pass recorded the conflict, then integrated and died before the merge
+        // retry. The failure predates the verified integration, so the guard must count only
+        // failures after it and let this retry merge the recorded tip once.
+        await events.EmitAsync(
+            scenario.Run.Id,
+            "review.merge_failed",
+            new
+            {
+                attemptKey = $"{scenario.Project.DefaultBranch}@{defaultHead}#{scenario.CommitSha}",
+                reason = "MergeConflict"
+            });
+
+        var worktrees = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var integration = await worktrees.IntegrateDefaultBranchAsync(
+            scenario.Project,
+            scenario.Handle,
+            scenario.CommitSha,
+            WorktreeIntegrationStrategy.Ours);
+        Assert.True(integration.Succeeded, integration.Detail);
+        Assert.NotNull(integration.CommitSha);
+
+        await events.EmitAsync(
+            scenario.Run.Id,
+            "review.integration_attempt",
+            new
+            {
+                reviewedCommitSha = scenario.CommitSha,
+                integrationCommitSha = integration.CommitSha,
+                outcome = "Merged",
+                verifyExitCode = 0
+            });
+
+        var coordinator = ReviewScenarioFactory.CreateCoordinator(Database, clock);
+        var review = new ReviewGateResult(
+            ReviewGateOutcome.Approved,
+            scenario.ReviewApproval.Id,
+            new ReviewVerdictResult(ReviewVerdict.Approve, "Ship it.", [], "Ship it."),
+            null,
+            null,
+            null);
+
+        var result = await coordinator.ApplyGateResultAsync(
+            scenario.Run.Id,
+            scenario.Task.Id,
+            review);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.True(result.Applied);
+
+        await using var verify = Database.CreateDbContext();
+        var task = await verify.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, task.Status);
+        Assert.Equal(1, task.Attempts);
+
+        Assert.Equal(
+            integration.CommitSha,
+            repo.RunGit("rev-parse", "HEAD^2").StandardOutput.Trim());
+        Assert.True(
+            await verify.Approvals.AnyAsync(row =>
+                row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    [Fact]
+    public async Task Approve_WhenTheRecordedIntegrationIsAlreadyMerged_RecoversAsAlreadyMergedOnce()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve,
+            includeConflictFile: true);
+        var integrationSha = await IntegrateConflictingDefaultBranchAsync(repo, scenario);
+
+        // The integration and its merge already landed, then the decision was lost. A later retry
+        // must recognize the recorded integration as already merged instead of failing StaleCommit.
+        var worktrees = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var landed = await worktrees.MergeIntoDefaultBranchAsync(
+            scenario.Project,
+            scenario.Handle.Branch,
+            integrationSha);
+        Assert.Equal(WorktreeMergeKind.Merged, landed.Kind);
+        var defaultHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+        Assert.Equal(landed.CommitSha, defaultHead);
+
+        var clock = new ManualTimeProvider(ClockNow);
+        await EmitIntegrationEventAsync(
+            Database,
+            clock,
+            scenario,
+            "review.integration_succeeded",
+            integrationSha);
+
+        var service = ReviewScenarioFactory.CreateService(Database, clock);
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.NotNull(result.Review);
+        Assert.Equal(WorkItemStatus.Done, result.Review!.TaskStatus);
+        Assert.True(result.Review.Decision!.Merged);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Done, task.Status);
+        Assert.Equal(1, task.Attempts);
+
+        // No second merge commit: the default branch stayed exactly where the first merge left it.
+        Assert.Equal(defaultHead, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+
+        var mergedEvent = await db.RunEvents.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Type == "review.merged");
+        using var mergedPayload = JsonDocument.Parse(mergedEvent.PayloadJson);
+        Assert.Equal(
+            "AlreadyMerged",
+            mergedPayload.RootElement.GetProperty("mergeKind").GetString());
+
+        var decision = await db.Approvals.AsNoTracking().SingleAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind);
+        var payload = ReviewJson.Deserialize<ReviewDecisionPayload>(decision.PayloadJson)!;
+        Assert.True(payload.Merged);
+        Assert.Equal(defaultHead, payload.MergeCommitSha);
+        Assert.Equal(1, await db.Approvals.CountAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+    }
+
+    [Fact]
+    public async Task Approve_WhenTheRunBranchMovedToAnUnrelatedCommit_IsStaleAndNeverMerges()
+    {
+        using var repo = new ToyRepoFixture();
+        var scenario = await ReviewScenarioFactory.SeedAsync(
+            Database,
+            repo,
+            reviewerVerdict: ReviewVerdict.Approve);
+        var defaultHead = repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim();
+
+        // An unrelated commit moves the run branch after the review. A recorded integration exists,
+        // but it names a different commit, so the stale-commit guard must still refuse the move.
+        var worktrees = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        await File.WriteAllTextAsync(
+            Path.Combine(scenario.Handle.Path, "unreviewed.txt"),
+            "not reviewed\n");
+        var moved = await worktrees.CommitAllAsync(scenario.Handle, "chore: unrelated branch move");
+        Assert.NotEqual(scenario.CommitSha, moved);
+
+        var clock = new ManualTimeProvider(ClockNow);
+        await EmitIntegrationEventAsync(
+            Database,
+            clock,
+            scenario,
+            "review.integration_succeeded",
+            defaultHead);
+
+        var service = ReviewScenarioFactory.CreateService(Database, clock);
+        var result = await service.DecideAsync(
+            scenario.Run.Id,
+            ReviewDecisionKind.Approve,
+            ReviewService.HumanActor);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(ReviewDecisionError.MergeFailed, result.Error);
+        Assert.Contains("stale", result.Message, StringComparison.OrdinalIgnoreCase);
+
+        await using var db = Database.CreateDbContext();
+        var task = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == scenario.Task.Id);
+        Assert.Equal(WorkItemStatus.Review, task.Status);
+        Assert.Null(task.StopReason);
+        Assert.Equal(0, await db.Approvals.CountAsync(row =>
+            row.RunId == scenario.Run.Id && row.Kind == ReviewSchema.DecisionKind));
+        Assert.Equal(defaultHead, repo.RunGit("rev-parse", "HEAD").StandardOutput.Trim());
+        Assert.False(File.Exists(Path.Combine(repo.Path, "unreviewed.txt")));
+        Assert.True(Directory.Exists(scenario.Handle.Path), "A refused merge keeps the worktree.");
+    }
+
+    private static async Task<string> IntegrateConflictingDefaultBranchAsync(
+        ToyRepoFixture repo,
+        ReviewScenario scenario)
+    {
+        repo.WriteFile(ReviewScenarioFactory.ConflictFile, "the main branch version\n");
+        var mainCommit = repo.Commit("test: conflicting main change");
+        Assert.True(mainCommit.Succeeded, mainCommit.ToString());
+
+        var worktrees = new GitWorktreeService(NullLogger<GitWorktreeService>.Instance);
+        var integration = await worktrees.IntegrateDefaultBranchAsync(
+            scenario.Project,
+            scenario.Handle,
+            scenario.CommitSha,
+            WorktreeIntegrationStrategy.Ours);
+        Assert.True(integration.Succeeded, integration.Detail);
+        Assert.NotNull(integration.CommitSha);
+        Assert.NotEqual(scenario.CommitSha, integration.CommitSha);
+        return integration.CommitSha!;
+    }
+
+    private static Task EmitIntegrationEventAsync(
+        DatabaseHarness database,
+        TimeProvider time,
+        ReviewScenario scenario,
+        string eventType,
+        string integrationCommitSha,
+        string outcome = "Merged") =>
+        new RunEventStore(database.CreateFactory(), time).EmitAsync(
+            scenario.Run.Id,
+            eventType,
+            new
+            {
+                taskId = scenario.Task.Id,
+                actor = ReviewActors.Supervisor,
+                automatic = true,
+                attempt = 1,
+                strategy = WorktreeIntegrationStrategy.Ours.ToString(),
+                outcome,
+                verifyExitCode = 0,
+                reviewedCommitSha = scenario.CommitSha,
+                integrationCommitSha,
+                defaultBranch = scenario.Project.DefaultBranch
+            });
+
+    [Theory]
+    [InlineData("review.integration_succeeded", "Merged", true)]
+    [InlineData("review.integration_attempt", "Merged", true)]
+    [InlineData("review.integration_attempt", "AlreadyIntegrated", true)]
+    [InlineData("review.integration_attempt", "UnresolvedConflicts", false)]
+    [InlineData("review.integration_attempt", "Failed", false)]
+    public void ReadVerifiedIntegrationTip_OnlyAcceptsAVerifiedLandedAttemptForTheReviewedCommit(
+        string eventType,
+        string outcome,
+        bool accepted)
+    {
+        const string reviewed = "0123456789012345678901234567890123456789";
+        const string integration = "abcdefabcdefabcdefabcdefabcdefabcdefabcd";
+        var payload = JsonSerializer.Serialize(new
+        {
+            reviewedCommitSha = reviewed,
+            integrationCommitSha = integration,
+            outcome,
+            verifyExitCode = 0
+        });
+
+        var tip = ReviewDecisionCoordinator.ReadVerifiedIntegrationTip(eventType, payload, reviewed);
+
+        Assert.Equal(accepted, tip is not null);
+        if (accepted)
+        {
+            Assert.Equal(integration, tip);
+        }
+    }
+
+    [Fact]
+    public void ReadVerifiedIntegrationTip_RejectsAnotherReviewedCommitAFailedVerifyAndMalformedPayloads()
+    {
+        const string reviewed = "0123456789012345678901234567890123456789";
+        var otherCommit = JsonSerializer.Serialize(new
+        {
+            reviewedCommitSha = "ffffffffffffffffffffffffffffffffffffffff",
+            integrationCommitSha = "abcdefabcdefabcdefabcdefabcdefabcdefabcd",
+            outcome = "Merged",
+            verifyExitCode = 0
+        });
+        var failedVerify = JsonSerializer.Serialize(new
+        {
+            reviewedCommitSha = reviewed,
+            integrationCommitSha = "abcdefabcdefabcdefabcdefabcdefabcdefabcd",
+            outcome = "Merged",
+            verifyExitCode = 1
+        });
+
+        Assert.Null(ReviewDecisionCoordinator.ReadVerifiedIntegrationTip(
+            "review.integration_succeeded",
+            otherCommit,
+            reviewed));
+        Assert.Null(ReviewDecisionCoordinator.ReadVerifiedIntegrationTip(
+            "review.integration_attempt",
+            failedVerify,
+            reviewed));
+        Assert.Null(ReviewDecisionCoordinator.ReadVerifiedIntegrationTip(
+            "review.integration_succeeded",
+            "{not json",
+            reviewed));
+    }
+
+    [Fact]
     public async Task Approve_WithAnUnresolvableConflict_IsTypedAndLeavesTheTaskInReviewAndTheCheckoutClean()
     {
         using var repo = new ToyRepoFixture();
@@ -1552,7 +1921,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             string expectedCommitSha,
             string? message = null,
             CancellationToken cancellationToken = default,
-            Guid? workerId = null)
+            Guid? workerId = null,
+            string? integrationCommitSha = null)
         {
             _entered.TrySetResult();
             if (gateMerge)
@@ -1566,7 +1936,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
                 expectedCommitSha,
                 message,
                 cancellationToken,
-                workerId);
+                workerId,
+                integrationCommitSha);
         }
 
         public Task<WorktreeIntegrationResult> IntegrateDefaultBranchAsync(
@@ -1629,7 +2000,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
             string expectedCommitSha,
             string? message = null,
             CancellationToken cancellationToken = default,
-            Guid? workerId = null)
+            Guid? workerId = null,
+            string? integrationCommitSha = null)
         {
             var result = await inner.MergeIntoDefaultBranchAsync(
                 project,
@@ -1637,7 +2009,8 @@ public sealed class ReviewDecisionServiceTests(PostgresFixture fixture) : Databa
                 expectedCommitSha,
                 message,
                 cancellationToken,
-                workerId);
+                workerId,
+                integrationCommitSha);
 
             await File.WriteAllTextAsync(
                 Path.Combine(worktreePath, BlockerFile),

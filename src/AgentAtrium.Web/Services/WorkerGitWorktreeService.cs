@@ -154,7 +154,8 @@ public sealed class WorkerGitWorktreeService(
         string expectedCommitSha,
         string? message = null,
         CancellationToken cancellationToken = default,
-        Guid? workerId = null)
+        Guid? workerId = null,
+        string? integrationCommitSha = null)
     {
         var target = ResolveWorker(project, workerId);
         return target is null
@@ -163,11 +164,12 @@ public sealed class WorkerGitWorktreeService(
                 sourceBranch,
                 expectedCommitSha,
                 message,
-                cancellationToken)
+                cancellationToken,
+                integrationCommitSha: integrationCommitSha)
             : RemoteAsync<WorktreeMergeResult>(
                 target.Value,
                 WorkerCommandKinds.GitMerge,
-                new WorkerMergeRequest(ToRef(project), sourceBranch, expectedCommitSha, message),
+                new WorkerMergeRequest(ToRef(project), sourceBranch, expectedCommitSha, message, integrationCommitSha),
                 GitTimeout,
                 cancellationToken);
     }

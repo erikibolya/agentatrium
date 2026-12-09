@@ -138,6 +138,13 @@ public interface IWorktreeService
     /// longer equals <paramref name="expectedCommitSha"/>. A conflict is aborted so the main
     /// checkout stays usable, and is reported as a typed <see cref="WorktreeException"/>.
     /// </summary>
+    /// <remarks>
+    /// A recovered automatic integration can leave the run branch on the verified integration
+    /// commit instead of the reviewed commit. When <paramref name="integrationCommitSha"/> names
+    /// that exact recorded tip and <paramref name="expectedCommitSha"/> is an ancestor of it, the
+    /// verified integration tip is merged instead. Any other moved tip is still
+    /// <see cref="WorktreeFailureReason.StaleCommit"/>.
+    /// </remarks>
     /// <exception cref="WorktreeException">
     /// <see cref="WorktreeFailureReason.ProtectedBranch"/>,
     /// <see cref="WorktreeFailureReason.WrongBranch"/>,
@@ -153,7 +160,8 @@ public interface IWorktreeService
         string expectedCommitSha,
         string? message = null,
         CancellationToken cancellationToken = default,
-        Guid? workerId = null);
+        Guid? workerId = null,
+        string? integrationCommitSha = null);
 
     /// <summary>
     /// Merges the project default branch into the run branch inside the run worktree, so a reviewed

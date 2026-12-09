@@ -744,7 +744,8 @@ public sealed class GitWorktreeService : IWorktreeService
         string expectedCommitSha,
         string? message = null,
         CancellationToken cancellationToken = default,
-        Guid? workerId = null)
+        Guid? workerId = null,
+        string? integrationCommitSha = null)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceBranch);
@@ -825,11 +826,46 @@ public sealed class GitWorktreeService : IWorktreeService
         }
 
         var sourceTip = source.StandardOutput.Trim();
-        if (!string.Equals(sourceTip, expectedCommitSha.Trim(), StringComparison.OrdinalIgnoreCase))
+        var reviewedTip = expectedCommitSha.Trim();
+        if (!string.Equals(sourceTip, reviewedTip, StringComparison.OrdinalIgnoreCase))
         {
-            throw new WorktreeException(
-                WorktreeFailureReason.StaleCommit,
-                $"Run branch '{sourceBranch}' is at '{sourceTip}', not the approved commit '{expectedCommitSha}'. The review is stale; do not merge.");
+            // A crash after an automatic integration can leave the run branch on the verified
+            // integration commit, which contains the reviewed commit. Only that exact recorded tip
+            // is accepted, and only after proving it still contains the reviewed work; any other
+            // moved tip stays a stale review.
+            var recordedIntegrationTip = integrationCommitSha?.Trim();
+            if (string.IsNullOrEmpty(recordedIntegrationTip) ||
+                !string.Equals(sourceTip, recordedIntegrationTip, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new WorktreeException(
+                    WorktreeFailureReason.StaleCommit,
+                    $"Run branch '{sourceBranch}' is at '{sourceTip}', not the approved commit '{reviewedTip}'. The review is stale; do not merge.");
+            }
+
+            var reviewedAncestor = await RunGitAsync(
+                repositoryPath,
+                ["merge-base", "--is-ancestor", reviewedTip, sourceTip],
+                cancellationToken);
+            if (!reviewedAncestor.Succeeded)
+            {
+                if (reviewedAncestor.ExitCode != 1)
+                {
+                    throw Failure(
+                        WorktreeFailureReason.MergeFailed,
+                        $"git merge-base --is-ancestor failed for the recorded integration of '{sourceBranch}'",
+                        reviewedAncestor);
+                }
+
+                throw new WorktreeException(
+                    WorktreeFailureReason.StaleCommit,
+                    $"Run branch '{sourceBranch}' is at the recorded integration commit '{sourceTip}', but the approved commit '{reviewedTip}' is not an ancestor. The review is stale; do not merge.");
+            }
+
+            _logger.LogInformation(
+                "Run branch {Branch} is on the recorded integration commit {Integration}; the verified tip contains reviewed commit {Reviewed}.",
+                sourceBranch,
+                sourceTip,
+                reviewedTip);
         }
 
         var ancestor = await RunGitAsync(
