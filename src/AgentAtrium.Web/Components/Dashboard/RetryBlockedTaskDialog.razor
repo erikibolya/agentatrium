@@ -1,0 +1,315 @@
+@using System.Globalization
+@using AgentAtrium.Core.Domain
+@using AgentAtrium.Web.Models
+@using AgentAtrium.Web.Services
+@inject IRemediationChatService RemediationChat
+
+@* The retry flow keeps the failure explanation next to the confirm button: a human can read why
+   the task stopped, talk it through in a task-scoped read-only chat, add guidance for the next
+   attempt and then put it back in the ready queue. *@
+<div class="fixed inset-0 z-50 flex items-center justify-center bg-[#020617]/70 p-4"
+     data-testid="retry-dialog">
+    <div role="dialog"
+         aria-modal="true"
+         aria-labelledby="retry-dialog-title"
+         class="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#334155] bg-[#111827] shadow-2xl">
+        <div class="flex items-start justify-between gap-4 border-b border-[#334155] px-5 py-4">
+            <div class="min-w-0">
+                <p class="font-mono text-[10px] uppercase tracking-[0.2em] text-[#fca5a5]">@UiText.Task.NeedsAttention</p>
+                <h2 id="retry-dialog-title" class="mt-1 truncate text-[20px] font-semibold text-white" title="@Task.Title">@UiText.Failure.RetryDialogTitle</h2>
+                <p class="mt-0.5 truncate text-[12px] text-slate-400" title="@Task.Title">@Task.Title</p>
+            </div>
+            <button type="button"
+                    data-testid="retry-dialog-close"
+                    class="rounded-lg border border-[#334155] px-2 py-1 text-[12px] text-slate-300 hover:border-slate-400"
+                    @onclick="CloseAsync">×</button>
+        </div>
+
+        <div class="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+            <p class="text-[11px] leading-5 text-slate-400">@UiText.Failure.RetryDialogHint</p>
+
+            <FailureExplanationPanel Explanation="Explanation" Task="Task" />
+
+            @if (Explanation is null)
+            {
+                <p data-testid="retry-dialog-no-explanation" class="mt-2 text-[11px] leading-5 text-slate-400">
+                    @UiText.Failure.DialogNoExplanation
+                </p>
+            }
+
+            <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <button type="button"
+                        data-testid="retry-open-chat"
+                        class="rounded-xl border border-sky-300/35 bg-sky-300/10 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-sky-100 transition hover:border-sky-300/65 disabled:opacity-40"
+                        disabled="@(_chatBusy && _chat is null)"
+                        @onclick="OpenChatAsync">
+                    @UiText.RemediationChat.Open
+                </button>
+                <p class="text-[10px] leading-4 text-slate-500">@UiText.RemediationChat.ReadOnlyNotice</p>
+            </div>
+
+            @if (_chatError is not null && _chat is null)
+            {
+                <p data-testid="retry-chat-error" role="alert" class="mt-2 text-[12px] text-red-300">@_chatError</p>
+            }
+
+            @if (_chat is not null)
+            {
+                <RemediationChatPanel Chat="_chat"
+                                     Busy="@_chatBusy"
+                                     Error="@_chatError"
+                                     HandoffMessage="@_chatHandoff"
+                                     OnSend="SendChatAsync"
+                                     OnStop="StopChatAsync"
+                                     OnNewConversation="NewChatAsync"
+                                     OnUseAsGuidance="UseChatAsGuidance" />
+            }
+
+            <label class="mt-3 grid gap-1.5 text-[11px] font-medium text-slate-300">
+                @UiText.Failure.GuidanceLabel
+                <textarea data-testid="retry-guidance"
+                          rows="3"
+                          maxlength="@MaxGuidanceChars"
+                          placeholder="@UiText.Failure.GuidancePlaceholder"
+                          class="rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-[12px] text-white placeholder:text-slate-500"
+                          @bind="_guidance"></textarea>
+            </label>
+
+            @if (_validationError is not null)
+            {
+                <p data-testid="retry-guidance-error" class="mt-2 text-[12px] text-red-300">@_validationError</p>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(Error))
+            {
+                <p data-testid="retry-dialog-error" role="alert" class="mt-2 text-[12px] text-red-300">@Error</p>
+            }
+        </div>
+
+        <div class="flex items-center justify-end gap-2 border-t border-[#334155] px-5 py-3">
+            <button type="button"
+                    data-testid="retry-dialog-cancel"
+                    class="rounded-xl border border-[#334155] px-3 py-2 text-[12px] text-slate-300"
+                    @onclick="CloseAsync">@UiText.Common.Cancel</button>
+            <button type="button"
+                    data-testid="retry-dialog-confirm"
+                    disabled="@Busy"
+                    class="rounded-xl border border-[#f87171]/40 bg-[#f87171]/15 px-4 py-2 text-[12px] font-semibold uppercase tracking-[0.08em] text-[#fecaca] transition hover:border-[#f87171]/70 disabled:opacity-40"
+                    @onclick="ConfirmAsync">
+                @(Busy ? UiText.Common.Loading : UiText.Failure.ConfirmRetry)
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    public const int MaxGuidanceChars = 1000;
+
+    [Parameter, EditorRequired] public TaskCard Task { get; set; } = null!;
+
+    /// <summary>The rendered project; the chat lookup is scoped to this project.</summary>
+    [Parameter] public Guid ProjectId { get; set; }
+
+    [Parameter] public TaskFailureExplanation? Explanation { get; set; }
+
+    [Parameter] public bool Busy { get; set; }
+
+    [Parameter] public string? Error { get; set; }
+
+    [Parameter] public EventCallback<RetryTaskRequest> OnRetry { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    /// <summary>The current viewer, used only for the chat's project authorization.</summary>
+    [Inject] public IFailureViewerAccess ViewerAccess { get; set; } = new LocalAdminFailureViewerAccess();
+
+    /// <summary>Test seam for the typed guidance value.</summary>
+    public string Guidance
+    {
+        get => _guidance;
+        set => _guidance = value;
+    }
+
+    /// <summary>Test seam for the loaded remediation conversation.</summary>
+    public RemediationChatView? Chat => _chat;
+
+    private string _guidance = string.Empty;
+    private string? _validationError;
+    private RemediationChatView? _chat;
+    private bool _chatBusy;
+    private string? _chatError;
+    private string? _chatHandoff;
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+
+    private async Task OpenChatAsync()
+    {
+        _chatBusy = true;
+        _chatError = null;
+        try
+        {
+            var viewer = await ViewerAccess.GetViewerAsync();
+            var lookup = await RemediationChat.GetOrCreateAsync(
+                Task.Id,
+                ProjectId,
+                viewer);
+            _chat = lookup.Status switch
+            {
+                RemediationChatLookupStatus.Found => lookup.Chat,
+                RemediationChatLookupStatus.Forbidden => null,
+                _ => null
+            };
+
+            _chatError = lookup.Status switch
+            {
+                RemediationChatLookupStatus.Forbidden => UiText.RemediationChat.Forbidden,
+                RemediationChatLookupStatus.NotFound => UiText.RemediationChat.NotFound,
+                _ => null
+            };
+        }
+        catch (Exception ex)
+        {
+            _chatError = Describe(ex);
+        }
+        finally
+        {
+            _chatBusy = false;
+        }
+    }
+
+    private async Task SendChatAsync(string message)
+    {
+        if (_chat is null || _chatBusy)
+        {
+            return;
+        }
+
+        var previous = _chat;
+        _chatBusy = true;
+        _chatError = null;
+        // Render the waiting state before awaiting the agent, so the human sees that the chat
+        // lane is busy instead of a frozen button. The persisted row uses the same status.
+        _chat = _chat with { Status = RemediationChatStatus.Waiting };
+        StateHasChanged();
+
+        try
+        {
+            var viewer = await ViewerAccess.GetViewerAsync();
+            var result = await RemediationChat.SendAsync(
+                _chat.Id,
+                ProjectId,
+                viewer,
+                message);
+            _chat = result.Chat ?? previous;
+            _chatError = result.Succeeded ? null : result.Error;
+        }
+        catch (Exception ex)
+        {
+            _chat = previous;
+            _chatError = Describe(ex);
+        }
+        finally
+        {
+            _chatBusy = false;
+        }
+    }
+
+    private async Task StopChatAsync()
+    {
+        if (_chat is null || _chatBusy)
+        {
+            return;
+        }
+
+        _chatBusy = true;
+        _chatError = null;
+        try
+        {
+            var viewer = await ViewerAccess.GetViewerAsync();
+            var result = await RemediationChat.StopAsync(
+                _chat.Id,
+                ProjectId,
+                viewer);
+            _chat = result.Chat ?? _chat;
+            _chatError = result.Succeeded ? null : result.Error;
+        }
+        catch (Exception ex)
+        {
+            _chatError = Describe(ex);
+        }
+        finally
+        {
+            _chatBusy = false;
+        }
+    }
+
+    private async Task NewChatAsync()
+    {
+        if (_chatBusy)
+        {
+            return;
+        }
+
+        _chatBusy = true;
+        _chatError = null;
+        _chatHandoff = null;
+        try
+        {
+            var viewer = await ViewerAccess.GetViewerAsync();
+            var result = await RemediationChat.StartNewAsync(
+                Task.Id,
+                ProjectId,
+                viewer);
+            _chat = result.Chat ?? _chat;
+            _chatError = result.Succeeded ? null : result.Error;
+        }
+        catch (Exception ex)
+        {
+            _chatError = Describe(ex);
+        }
+        finally
+        {
+            _chatBusy = false;
+        }
+    }
+
+    private void UseChatAsGuidance(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        var trimmed = text.Trim();
+        var truncated = trimmed.Length > MaxGuidanceChars;
+        _guidance = truncated ? trimmed[..MaxGuidanceChars] : trimmed;
+        _validationError = null;
+        _chatHandoff = truncated
+            ? string.Format(
+                CultureInfo.CurrentCulture,
+                UiText.RemediationChat.GuidanceTruncated,
+                MaxGuidanceChars)
+            : UiText.RemediationChat.GuidanceHandoff;
+    }
+
+    private static string Describe(Exception exception) =>
+        string.IsNullOrWhiteSpace(exception.Message)
+            ? UiText.RemediationChat.AgentFailed
+            : exception.Message;
+
+    private Task ConfirmAsync()
+    {
+        _validationError = null;
+        if (_guidance.Length > MaxGuidanceChars)
+        {
+            _validationError = string.Format(
+                CultureInfo.CurrentCulture,
+                UiText.Failure.GuidanceTooLong,
+                MaxGuidanceChars);
+            return System.Threading.Tasks.Task.CompletedTask;
+        }
+
+        var guidance = string.IsNullOrWhiteSpace(_guidance) ? null : _guidance.Trim();
+        return OnRetry.InvokeAsync(new RetryTaskRequest(Task, guidance));
+    }
+}

@@ -51,9 +51,18 @@ public sealed class Project
     /// workspace artifact as read-only history. Restore clears it.
     /// </summary>
     public DateTimeOffset? ArchivedAt { get; set; }
+
+    /// <summary>
+    /// The first-party account that owns this project. Existing rows are backfilled to the
+    /// bootstrap admin on the first authenticated start; a null owner is a pre-auth row until then.
+    /// </summary>
+    public Guid? OwnerAccountId { get; set; }
+    public Account? OwnerAccount { get; set; }
+
     public List<AgentInstance> Agents { get; set; } = [];
     public List<TaskItem> Tasks { get; set; } = [];
     public List<TemporaryBoost> TemporaryBoosts { get; set; } = [];
+    public List<ProjectMembership> Memberships { get; set; } = [];
     public ProjectLoop? Loop { get; set; }
 }
 
@@ -245,6 +254,13 @@ public sealed class TaskItem
     public string? WorkScope { get; set; }
 
     /// <summary>
+    /// The account that owns this task. It is backfilled together with its project to the
+    /// bootstrap admin; per-project permissions arrive in a later slice.
+    /// </summary>
+    public Guid? OwnerAccountId { get; set; }
+    public Account? OwnerAccount { get; set; }
+
+    /// <summary>
     /// The autonomy session that created this task, when it came from an autonomy proposal. The
     /// task's <see cref="WorkScope"/> should be <see cref="AutonomyWorkScope.ForSession"/> so the
     /// session's tasks are serialized oldest-first without blocking unrelated work.
@@ -329,6 +345,21 @@ public sealed class WorkerNode
     /// worker has not reported it; a temporary boost then uses the conservative default.
     /// </summary>
     public int OpenCodeLaneCapacity { get; set; }
+
+    /// <summary>The last hardware profile the worker reported, serialized as JSON. Null until a probe.</summary>
+    public string? HardwareProfileJson { get; set; }
+
+    /// <summary>The capacity formula's result for the last reported profile.</summary>
+    public int? RecommendedSessionCapacity { get; set; }
+
+    /// <summary>An operator-configured maximum, stored separately so a reload never loses it.</summary>
+    public int? SessionCapacityOverride { get; set; }
+
+    /// <summary>The cap the scheduler enforces: the override when set, otherwise the recommendation.</summary>
+    public int? EffectiveSessionCapacity { get; set; }
+
+    /// <summary>When the hardware profile was last refreshed.</summary>
+    public DateTimeOffset? HardwareProbedAt { get; set; }
     public DateTimeOffset? LastSeenAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? RevokedAt { get; set; }

@@ -132,8 +132,8 @@ public sealed record ReviewResponse(
 public sealed record ReviewErrorResponse(string Error, string Message);
 
 /// <summary>
-/// The review HTTP surface. There is no authentication in M3: like the loop API, it is a
-/// local/LAN control surface and must not be exposed publicly before the M5 auth boundary.
+/// The review HTTP surface. Like the loop API it is protected by the first-party cookie gate; an
+/// anonymous call returns 401 before the handler runs.
 /// </summary>
 public static class ReviewApi
 {
@@ -143,9 +143,18 @@ public static class ReviewApi
 
         group.MapGet("/", async (
             Guid runId,
+            HttpContext context,
             IReviewService reviews,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeRunAsync(
+                    runId,
+                    ProjectCapability.Read,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             var view = await reviews.GetAsync(runId, cancellationToken);
             return view is null
                 ? Results.NotFound(new ReviewErrorResponse("run_not_found", $"No run exists with id {runId}."))
@@ -155,9 +164,18 @@ public static class ReviewApi
         group.MapPost("/decision", async (
             Guid runId,
             ReviewDecisionRequest request,
+            HttpContext context,
             IReviewService reviews,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeRunAsync(
+                    runId,
+                    ProjectCapability.ReviewDecision,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             if (!TryParseDecision(request.Decision, out var decision))
             {
                 return Results.BadRequest(new ReviewErrorResponse(
@@ -220,6 +238,13 @@ public static class ReviewApi
             new ReviewErrorResponse("conflict", result.Message ?? "Another decision already won.")),
         ReviewDecisionError.MergeFailed => Results.Conflict(
             new ReviewErrorResponse("merge_failed", result.Message ?? "The merge failed.")),
+        ReviewDecisionError.PreflightFailed => Results.Conflict(
+            new ReviewErrorResponse("preflight_failed", result.Message ?? "The project checkout is not ready for a merge.")),
+        ReviewDecisionError.Forbidden => Results.Json(
+            new ReviewErrorResponse(
+                "forbidden",
+                result.Message ?? "Your project membership does not include review decisions."),
+            statusCode: StatusCodes.Status403Forbidden),
         _ => Results.Problem(result.Message)
     };
 }

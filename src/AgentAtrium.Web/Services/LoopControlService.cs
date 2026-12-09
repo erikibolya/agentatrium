@@ -21,7 +21,8 @@ public sealed class LoopControlService(
     SupervisorSignal signal,
     SupervisorEvents events,
     TimeProvider time,
-    ILogger<LoopControlService> logger)
+    ILogger<LoopControlService> logger,
+    IProjectAccess? access = null)
 {
     private static readonly RunStatus[] ActiveRunStatuses =
     [
@@ -47,6 +48,11 @@ public sealed class LoopControlService(
         Guid projectId,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.Read, cancellationToken))
+        {
+            return ProjectNotFound(projectId);
+        }
+
         var project = await FindProjectAsync(projectId, cancellationToken);
         if (project is null)
         {
@@ -134,6 +140,17 @@ public sealed class LoopControlService(
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+
+        if (access is not null)
+        {
+            var check = await access.CheckAsync(projectId, ProjectCapability.ManageLoop, cancellationToken);
+            if (!check.Allowed)
+            {
+                return check.Error is ProjectAccessError.NotMember or ProjectAccessError.ProjectNotFound
+                    ? ProjectNotFound(projectId)
+                    : LoopControlResult.Failure(LoopControlError.Forbidden, UiText.Messages.AdminOnly);
+            }
+        }
 
         await using (var db = await factory.CreateDbContextAsync(cancellationToken))
         {
@@ -228,6 +245,17 @@ public sealed class LoopControlService(
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+
+        if (access is not null)
+        {
+            var check = await access.CheckAsync(projectId, ProjectCapability.ManageLoop, cancellationToken);
+            if (!check.Allowed)
+            {
+                return check.Error is ProjectAccessError.NotMember or ProjectAccessError.ProjectNotFound
+                    ? ProjectNotFound(projectId)
+                    : LoopControlResult.Failure(LoopControlError.Forbidden, UiText.Messages.AdminOnly);
+            }
+        }
 
         if (await FindProjectAsync(projectId, cancellationToken) is null)
         {

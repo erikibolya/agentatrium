@@ -4,6 +4,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Metrics;
 using AgentAtrium.Core.Reviews;
 using AgentAtrium.Infrastructure.Data;
+using AgentAtrium.Web.Localization;
 using AgentAtrium.Web.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -17,7 +18,8 @@ namespace AgentAtrium.Web.Services;
 public sealed class MetricsService(
     IDbContextFactory<AtriumDbContext> factory,
     MetricsSettingsStore settingsStore,
-    TimeProvider time) : IMetricsService
+    TimeProvider time,
+    IProjectAccess? access = null) : IMetricsService
 {
     private const string TransitionedEventType = "task.transitioned";
 
@@ -27,14 +29,27 @@ public sealed class MetricsService(
     {
         ArgumentNullException.ThrowIfNull(query);
 
+        if (query.ProjectId is { } requested &&
+            !await access.AllowsAsync(requested, ProjectCapability.Read, cancellationToken))
+        {
+            return null;
+        }
+
         var now = time.GetUtcNow();
         var settings = await settingsStore.GetAsync(cancellationToken);
         var thresholds = settings.ToThresholds();
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
+        var visibleProjectIds = await access.VisibleProjectIdsOrAllAsync(cancellationToken);
+        if (visibleProjectIds is { Count: 0 })
+        {
+            return null;
+        }
+
         var projectRows = await db.Projects
             .AsNoTracking()
+            .Where(project => visibleProjectIds == null || visibleProjectIds.Contains(project.Id))
             .OrderBy(project => project.CreatedAt)
             .ThenBy(project => project.Id)
             .Select(project => new
@@ -111,6 +126,7 @@ public sealed class MetricsService(
                 task.AvailableAt,
                 task.CompletedAt,
                 task.Attempts,
+                task.AgentAttempts,
                 task.MaxAttempts))
             .ToListAsync(cancellationToken);
 
@@ -339,10 +355,17 @@ public sealed class MetricsService(
     public Task<MetricsSettings> GetSettingsAsync(CancellationToken cancellationToken = default) =>
         settingsStore.GetAsync(cancellationToken);
 
-    public Task<MetricsSettingsResult> SaveSettingsAsync(
+    public async Task<MetricsSettingsResult> SaveSettingsAsync(
         MetricsSettingsUpdate update,
-        CancellationToken cancellationToken = default) =>
-        settingsStore.SaveAsync(update, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        if (!await access.IsAdminOrSystemAsync(cancellationToken))
+        {
+            return new MetricsSettingsResult(null, UiText.Messages.AdminOnly);
+        }
+
+        return await settingsStore.SaveAsync(update, cancellationToken);
+    }
 
     private static async Task<IReadOnlyList<TaskTransitionRow>> LoadTransitionsAsync(
         AtriumDbContext db,
@@ -752,8 +775,11 @@ public sealed class MetricsService(
         var roleRunsInRange = runsInRange.Where(run => run.RoleId == role.Id).ToArray();
         var roleTasks = tasks.Where(task => task.RoleId == role.Id).ToArray();
         var completed = roleTasks.Count(task => task.CompletedAt >= range.StartUtc && task.CompletedAt < range.EndUtc);
+        // Queue depth uses the normal agent budget, never the monotonic claim sequence: an
+        // infrastructure retry may raise Attempts above MaxAttempts while the task is still
+        // claimable.
         var queueDepth = roleTasks.Count(task =>
-            task.Status == WorkItemStatus.Ready && task.Attempts < task.MaxAttempts);
+            task.Status == WorkItemStatus.Ready && task.AgentAttempts < task.MaxAttempts);
 
         // Busy time is clipped to the elapsed part of the range. An open run ends at "now", so a
         // Today/This week/This month preset does not count the rest of the future period as busy.
@@ -1025,6 +1051,7 @@ public sealed class MetricsService(
         DateTimeOffset AvailableAt,
         DateTimeOffset? CompletedAt,
         int Attempts,
+        int AgentAttempts,
         int MaxAttempts);
 
     private sealed record RunRow(

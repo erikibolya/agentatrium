@@ -19,27 +19,37 @@ public sealed record WorkerPathMapping(
 /// The worker's physical OpenCode capacity as run + review + live sessions. Zero from an older
 /// worker means "not reported"; the server then keeps the last value or uses a conservative default.
 /// </param>
+/// <param name="Hardware">
+/// The worker's latest hardware probe. A null value means an older worker that does not probe yet;
+/// the server keeps any profile it already knows instead of inventing one.
+/// </param>
 public sealed record WorkerHeartbeatRequest(
     string? MachineName,
     string? OperatingSystem,
     string? AppVersion,
     IReadOnlyList<WorkerRepositoryInfo> Repositories,
     IReadOnlyList<WorkerPathMapping>? PathMappings = null,
+    WorkerHardwareProfile? Hardware = null,
     int OpenCodeLaneCapacity = 0);
 
 /// <summary>The authoritative worker identity returned after a heartbeat.</summary>
 /// <param name="AgentCapacity">
-/// The number of agents on the server's active roster. A worker uses it to widen its OpenCode lane
-/// so a large roster is not serialized behind a smaller local default. It is not a supervisor
-/// limit: the queue still enforces the per-role and per-agent capacity.
+/// The number of sessions the worker should be willing to run. It is the server's roster total
+/// capped by the worker's effective session capacity, so a hire never widens a worker past what its
+/// hardware can serve. It is not the supervisor limit itself: the queue still enforces the per-role,
+/// per-agent and per-worker capacity.
 /// </param>
+/// <param name="RecommendedSessionCapacity">The hardware formula's result, before an override.</param>
+/// <param name="EffectiveSessionCapacity">The cap the scheduler uses for this worker.</param>
 public sealed record WorkerHeartbeatResponse(
     Guid WorkerId,
     string Name,
     DateTimeOffset ServerTime,
     int OnlineSeconds,
     IReadOnlyList<string> Capabilities,
-    int AgentCapacity = 1);
+    int AgentCapacity = 1,
+    int? RecommendedSessionCapacity = null,
+    int? EffectiveSessionCapacity = null);
 
 /// <summary>The registry row rendered on the workers page.</summary>
 public sealed record WorkerView(
@@ -54,9 +64,23 @@ public sealed record WorkerView(
     DateTimeOffset? LastSeenAt,
     DateTimeOffset CreatedAt,
     DateTimeOffset? RevokedAt,
-    IReadOnlyList<WorkerPathMapping>? PathMappings = null)
+    IReadOnlyList<WorkerPathMapping>? PathMappings = null,
+    WorkerHardwareProfile? Hardware = null,
+    int? RecommendedSessionCapacity = null,
+    int? SessionCapacityOverride = null,
+    int? EffectiveSessionCapacity = null)
 {
     public string Status => RevokedAt is not null ? "Revoked" : Online ? "Online" : "Offline";
+
+    /// <summary>
+    /// The capacity the scheduler uses. It is the persisted effective value when present, otherwise
+    /// the recommendation, otherwise the conservative no-profile default. The cluster pool and the
+    /// claim predicate use the same fallback, so the displayed value is what is enforced.
+    /// </summary>
+    public int SessionCapacity =>
+        WorkerHardwareCapacity.EffectiveOrDefault(
+            EffectiveSessionCapacity,
+            RecommendedSessionCapacity);
 }
 
 /// <summary>One command returned to a worker. The payload is a JSON object owned by its kind.</summary>

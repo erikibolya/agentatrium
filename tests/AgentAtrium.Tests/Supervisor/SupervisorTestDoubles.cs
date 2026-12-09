@@ -216,6 +216,12 @@ internal sealed class FixedSupervisorCapacity(int capacity) : ISupervisorCapacit
 
     public Task<int> GetCapacityAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(Math.Max(1, Capacity));
+
+    // These pool tests assert a global width directly. No per-project roster is supplied, so the
+    // worker must keep the historical even split instead of inventing a project cap of zero.
+    public Task<IReadOnlyDictionary<Guid, int>> GetProjectCapacitiesAsync(
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyDictionary<Guid, int>>(new Dictionary<Guid, int>());
 }
 
 /// <summary>
@@ -820,6 +826,12 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
         CancellationToken cancellationToken = default) =>
         inner.BlockAsync(claim, reason, detail, cancellationToken);
 
+    public Task<int> EnforceAttemptBudgetAsync(
+        Guid projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default) =>
+        inner.EnforceAttemptBudgetAsync(projectId, now, cancellationToken);
+
     public Task<int> CountReadyAsync(
         Guid projectId,
         CancellationToken cancellationToken = default) =>
@@ -834,6 +846,11 @@ internal sealed class CountingTaskQueue(ITaskQueue inner) : ITaskQueue
         Guid projectId,
         CancellationToken cancellationToken = default) =>
         inner.GetUnstaffedReadyAsync(projectId, cancellationToken);
+
+    public Task<WorkerCapacityReadyWork?> GetWorkerCapacityBlockedReadyAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default) =>
+        inner.GetWorkerCapacityBlockedReadyAsync(projectId, cancellationToken);
 
     public Task<int> RecoverExpiredAsync(
         Guid projectId,

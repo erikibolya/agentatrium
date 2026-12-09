@@ -1,0 +1,118 @@
+@page "/login"
+@layout AuthLayout
+@attribute [AllowAnonymous]
+@using AgentAtrium.Core.Security
+@using AgentAtrium.Web.Infrastructure
+
+<PageTitle>Sign in · AgentAtrium</PageTitle>
+
+<section data-testid="login-card"
+         class="rounded-3xl border border-[#334155] bg-[#111827]/90 p-6 shadow-2xl shadow-black/30">
+    <p class="font-mono text-[10px] uppercase tracking-[0.24em] text-[#38bdf8]">Welcome back</p>
+    <h1 class="mt-2 text-2xl font-semibold text-white">Sign in</h1>
+    <p class="mt-2 text-[13px] leading-6 text-[#94a3b8]">
+        Use your AgentAtrium account. Sessions are HttpOnly cookies and are signed out on every
+        device when the password changes.
+    </p>
+
+    @if (Feedback is not null)
+    {
+        <p data-testid="login-feedback"
+           role="alert"
+           class="mt-4 rounded-xl border border-red-300/25 bg-red-300/[0.08] px-3 py-2 text-[12px] text-red-100">
+            @Feedback
+        </p>
+    }
+
+    <form method="post" action="/auth/login" data-testid="login-form" class="mt-5 space-y-4">
+        <AntiforgeryToken />
+        <input type="hidden" name="returnUrl" value="@SafeReturnUrl" />
+
+        <label class="block">
+            <span class="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#94a3b8]">Email</span>
+            <input data-testid="login-email"
+                   name="email"
+                   type="email"
+                   autocomplete="username"
+                   maxlength="254"
+                   required
+                   class="mt-1 w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-sm text-white outline-none transition focus:border-[#38bdf8]" />
+        </label>
+
+        <label class="block">
+            <span class="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#94a3b8]">Password</span>
+            <input data-testid="login-password"
+                   name="password"
+                   type="password"
+                   autocomplete="current-password"
+                   required
+                   class="mt-1 w-full rounded-xl border border-[#334155] bg-[#0b1120] px-3 py-2 text-sm text-white outline-none transition focus:border-[#38bdf8]" />
+        </label>
+
+        <label class="flex items-center gap-2 text-[12px] text-[#94a3b8]">
+            <input data-testid="login-remember"
+                   name="rememberMe"
+                   type="checkbox"
+                   value="true"
+                   class="h-4 w-4 rounded border-[#334155] bg-[#0b1120]" />
+            Remember me on this device
+        </label>
+
+        <button type="submit"
+                data-testid="login-submit"
+                class="w-full rounded-xl bg-[#38bdf8] px-4 py-2.5 text-sm font-semibold text-[#0b1120] transition hover:bg-[#7dd3fc]">
+            Sign in
+        </button>
+    </form>
+
+    <p class="mt-5 text-center text-[12px] text-[#94a3b8]">
+        New to AgentAtrium?
+        <a data-testid="login-register-link" href="@RegisterHref" class="font-semibold text-[#7dd3fc] hover:text-white">Create an account</a>
+    </p>
+</section>
+
+@code {
+    [SupplyParameterFromQuery(Name = "error")]
+    public string? Error { get; set; }
+
+    [SupplyParameterFromQuery(Name = "message")]
+    public string? Message { get; set; }
+
+    [SupplyParameterFromQuery(Name = "expired")]
+    public string? Expired { get; set; }
+
+    [SupplyParameterFromQuery(Name = "returnUrl")]
+    public string? ReturnUrlValue { get; set; }
+
+    private string SafeReturnUrl => ReturnUrl.Normalize(ReturnUrlValue, string.Empty);
+
+    private string RegisterHref => SafeReturnUrl.Length == 0
+        ? "/register"
+        : "/register?returnUrl=" + Uri.EscapeDataString(SafeReturnUrl);
+
+    private string? Feedback
+    {
+        get
+        {
+            if (string.Equals(Expired, "1", StringComparison.Ordinal))
+            {
+                return "Your session expired. Sign in again.";
+            }
+
+            return Error switch
+            {
+                "invalid" => "Email or password is incorrect. After several failed attempts the account is locked for 15 minutes.",
+                "antiforgery" => "The sign-in form expired. Try again.",
+                "access-denied" => "You do not have access to that page.",
+                null => Message switch
+                {
+                    "signedout" => "You have been signed out.",
+                    "password-changed" => "Your password changed. Sign in again.",
+                    "signed-out-everywhere" => "Every device has been signed out. Sign in again.",
+                    _ => null
+                },
+                _ => null
+            };
+        }
+    }
+}

@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 #
-# Gated app deploy for a non-CI path (Holly cron, a Komodo procedure or a human).
+# Gated app deploy for a one-off manual/diagnostic restart.
+#
+# Production deploys use deploy/komodo/holly-deploy-gate.sh on Holly, which also polls GHCR,
+# verifies the new instance and the reopened gate, and releases the drain when a deploy fails.
+# This wrapper is for a human/Komodo procedure that already knows the deploy command.
 #
 # Usage:
 #   ATRIUM_MAINTENANCE_URL=https://agent-atrium.ibolya.cz \
 #     bash deploy/komodo/gated-deploy.sh -- <deploy command> [args...]
 #
-# Example (use the real Komodo CLI/API command of the installation):
-#   bash deploy/komodo/gated-deploy.sh -- komodo-cli deploy agentatrium-preview
+# Example (pull the new GHCR image; a bare stack restart replays the old image):
+#   bash deploy/komodo/gated-deploy.sh -- docker compose -f compose.yaml -f compose.komodo.yaml pull app
 #
 # The script:
 #   1. runs the app-wide drain and stops if it is not Ready (exit 3; the deploy command is never
@@ -15,14 +19,13 @@
 #   2. runs the deploy command only after a Ready drain;
 #   3. waits for the new app process to report Resumed.
 #
-# A failed deploy command exits 4 and deliberately leaves the drain paused: the image may already
-# be published, so resuming would let a later restart interrupt a live run. Fix the deploy, then
-# run `atrium-maintenance.sh finish` (no image published) or let the new app resume.
+# A failed deploy command exits 4 and deliberately leaves the drain paused: it cannot know whether
+# the restart happened. Use the Holly gate for production: it proves the restart through startup
+# recovery (`resumedBy=startup`), releases the drain when the old container is still running, and
+# records a clear status.
 #
-# The scheduled Komodo Global Auto Update cannot call this script. It is safe only because the CI
-# drain runs before the image publish, so a denied drain leaves no new digest for the schedule to
-# pull. Disable the schedule, or route its deploy through this script, if any other publisher can
-# write the tag.
+# Never run the Komodo Global Auto Update schedule alongside this or the Holly gate. One deployer
+# only; see deploy/komodo/holly-deploy-gate.md.
 
 set -u
 

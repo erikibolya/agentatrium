@@ -23,6 +23,16 @@ public sealed class WorkerCommandRuntimeOptions
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// How often the worker refreshes its hardware profile. The probe is a few OS counters and a
+    /// time-bounded vendor GPU query, not a benchmark; a slow poll keeps a hot-plugged GPU or a
+    /// changed container memory limit visible without measuring every heartbeat.
+    /// </summary>
+    public TimeSpan HardwareRefreshInterval { get; init; } = DefaultHardwareRefreshInterval;
+
+    /// <summary>The default hardware refresh cadence.</summary>
+    public static TimeSpan DefaultHardwareRefreshInterval { get; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>
     /// Resolves the per-command deadline. Defaults to <see cref="WorkerCommandTimeouts.ForCommand"/>
     /// so server and worker values stay aligned.
     /// </summary>
@@ -50,6 +60,12 @@ public sealed class WorkerCommandRuntimeOptions
     /// lets the board see a session while <c>opencode.wait</c> is still blocking the OpenCode lane.
     /// </summary>
     public int OpenCodeLiveConcurrency { get; init; } = 1;
+
+    /// <summary>
+    /// The bounded lane for task-scoped remediation chats. One slot keeps chat spending and
+    /// concurrency small; a chat waits for this slot instead of taking a run or reviewer slot.
+    /// </summary>
+    public int OpenCodeChatConcurrency { get; init; } = 1;
 
     public int GitConcurrency { get; init; } = 1;
 

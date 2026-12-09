@@ -16,10 +16,11 @@ namespace AgentAtrium.Supervisor;
 /// same gate guarantees the active count cannot change underneath the decision.
 /// </para>
 /// <para>
-/// The pool width is the roster, not a global setting. The worker reads the agent count on each
-/// wake through <see cref="ISupervisorCapacity"/> and writes it here with
-/// <see cref="SetCapacity"/>. The queue itself enforces the stricter per-role and per-agent
-/// limits atomically at claim time, so this total is only how many pipelines the worker may open.
+/// The pool width is the usable roster, not a global setting. The worker reads the per-project
+/// agent counts on each wake through <see cref="ISupervisorCapacity"/> and writes the sum for the
+/// eligible projects here with <see cref="SetCapacity"/>. The queue itself enforces the stricter
+/// per-role and per-agent limits atomically at claim time, so this total is only how many pipelines
+/// the worker may open.
 /// </para>
 /// </remarks>
 public sealed class SupervisorRunCoordinator(

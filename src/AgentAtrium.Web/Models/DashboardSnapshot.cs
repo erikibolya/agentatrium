@@ -21,7 +21,9 @@ public sealed record DashboardSnapshot(
     string? OpenCodeWorkerName = null,
     DateTimeOffset? OpenCodeWorkerFetchedAt = null,
     bool OpenCodeWorkerStale = false,
-    IReadOnlyList<TemporaryBoostSummary>? TemporaryBoosts = null);
+    IReadOnlyList<TemporaryBoostSummary>? TemporaryBoosts = null,
+    bool CanManage = true,
+    bool CanReview = true);
 
 /// <summary>Active temporary capacity shown beside the permanent roster.</summary>
 public sealed record TemporaryBoostSummary(
@@ -71,7 +73,10 @@ public sealed record TaskCard(
     int ChildTasksRunning = 0,
     string? AcceptanceCriteria = null,
     TaskStopReason? StopReason = null,
-    string? StopDetail = null);
+    string? StopDetail = null,
+    int Attempts = 0,
+    int AgentAttempts = 0,
+    int MaxAttempts = 0);
 
 /// <summary>
 /// The newest persisted run of a task, projected for the board card. It carries only columns

@@ -5,8 +5,8 @@ using AgentAtrium.Web.Services;
 namespace AgentAtrium.Web.Api;
 
 /// <summary>
-/// HTTP surface for the board's loop controls. There is no authentication in M2: the endpoints
-/// are intended for a local/LAN control surface only and must not be exposed publicly.
+/// HTTP surface for the board's loop controls. The HTTP gate protects every route here with the
+/// first-party cookie; an anonymous call returns 401 before the handler runs.
 /// </summary>
 public static class LoopApi
 {
@@ -18,53 +18,115 @@ public static class LoopApi
         // an agent through the project settings surface to widen a role.
         group.MapGet("/{projectId:guid}", async (
             Guid projectId,
+            HttpContext context,
             LoopControlService loops,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.Read,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             var result = await loops.GetStatusAsync(projectId, cancellationToken);
             return result.Succeeded
                 ? Results.Ok(LoopStatusResponse.From(result.Status!))
                 : ToError(result);
         });
 
-        group.MapPost("/{projectId:guid}/start", (
+        group.MapPost("/{projectId:guid}/start", async (
             Guid projectId,
-            LoopControlService loops,
-            CancellationToken cancellationToken) =>
-            ExecuteAsync(loops.StartAsync(projectId, ProjectLoopActors.Human, cancellationToken)));
-
-        group.MapPost("/{projectId:guid}/pause", (
-            Guid projectId,
-            LoopControlService loops,
-            CancellationToken cancellationToken) =>
-            ExecuteAsync(loops.PauseAsync(projectId, ProjectLoopActors.Human, cancellationToken)));
-
-        group.MapPost("/{projectId:guid}/resume", (
-            Guid projectId,
-            LoopControlService loops,
-            CancellationToken cancellationToken) =>
-            ExecuteAsync(loops.ResumeAsync(projectId, ProjectLoopActors.Human, cancellationToken)));
-
-        group.MapPost("/{projectId:guid}/stop", (
-            Guid projectId,
-            LoopControlService loops,
-            CancellationToken cancellationToken) =>
-            ExecuteAsync(loops.StopAsync(projectId, ProjectLoopActors.Human, cancellationToken)));
-
-        group.MapPost("/{projectId:guid}/review-mode", (
-            Guid projectId,
-            ReviewModeRequest request,
+            HttpContext context,
             LoopControlService loops,
             CancellationToken cancellationToken) =>
         {
-            if (!TryParseReviewMode(request.Mode, out var mode))
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.ManageLoop,
+                    cancellationToken) is { } denied)
             {
-                return Task.FromResult<IResult>(Results.BadRequest(new LoopErrorResponse(
-                    "validation",
-                    "mode must be 'human' or 'autonomous'.")));
+                return denied;
             }
 
-            return ExecuteAsync(loops.SetReviewModeAsync(
+            return await ExecuteAsync(loops.StartAsync(projectId, ProjectLoopActors.Human, cancellationToken));
+        });
+
+        group.MapPost("/{projectId:guid}/pause", async (
+            Guid projectId,
+            HttpContext context,
+            LoopControlService loops,
+            CancellationToken cancellationToken) =>
+        {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.ManageLoop,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
+            return await ExecuteAsync(loops.PauseAsync(projectId, ProjectLoopActors.Human, cancellationToken));
+        });
+
+        group.MapPost("/{projectId:guid}/resume", async (
+            Guid projectId,
+            HttpContext context,
+            LoopControlService loops,
+            CancellationToken cancellationToken) =>
+        {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.ManageLoop,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
+            return await ExecuteAsync(loops.ResumeAsync(projectId, ProjectLoopActors.Human, cancellationToken));
+        });
+
+        group.MapPost("/{projectId:guid}/stop", async (
+            Guid projectId,
+            HttpContext context,
+            LoopControlService loops,
+            CancellationToken cancellationToken) =>
+        {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.ManageLoop,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
+            return await ExecuteAsync(loops.StopAsync(projectId, ProjectLoopActors.Human, cancellationToken));
+        });
+
+        group.MapPost("/{projectId:guid}/review-mode", async (
+            Guid projectId,
+            ReviewModeRequest request,
+            HttpContext context,
+            LoopControlService loops,
+            CancellationToken cancellationToken) =>
+        {
+            if (await context.AuthorizeProjectAsync(
+                    projectId,
+                    ProjectCapability.ManageLoop,
+                    cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
+            if (!TryParseReviewMode(request.Mode, out var mode))
+            {
+                return Results.BadRequest(new LoopErrorResponse(
+                    "validation",
+                    "mode must be 'human' or 'autonomous'."));
+            }
+
+            return await ExecuteAsync(loops.SetReviewModeAsync(
                 projectId,
                 mode,
                 ProjectLoopActors.Human,
@@ -114,6 +176,9 @@ public static class LoopApi
             new LoopErrorResponse("invalid_state", result.Message)),
         LoopControlError.Conflict => Results.Conflict(
             new LoopErrorResponse("conflict", result.Message)),
+        LoopControlError.Forbidden => Results.Json(
+            new LoopErrorResponse("forbidden", result.Message ?? "Only an administrator can change the loop."),
+            statusCode: StatusCodes.Status403Forbidden),
         _ => Results.Problem(result.Message)
     };
 }

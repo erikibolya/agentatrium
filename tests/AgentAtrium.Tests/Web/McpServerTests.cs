@@ -146,6 +146,88 @@ public sealed class AtriumMcpAuthTests
         Assert.Throws<InvalidOperationException>(() => AtriumMcpOptions.Validate(options));
     }
 
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/api")]
+    [InlineData("/api/mcp")]
+    [InlineData("/office")]
+    [InlineData("/office-preview")]
+    [InlineData("/office-preview/stream")]
+    [InlineData("/_blazor")]
+    public void McpPathOverAnAppRoute_IsRejectedAtStartup(string path)
+    {
+        // The guard authenticates the caller before the cookie gate, so an MCP path that shadowed
+        // an app route would let a machine credential replace the browser cookie there.
+        var options = new AtriumMcpOptions { Path = path, Token = new string('a', 32) };
+
+        Assert.Throws<InvalidOperationException>(() => AtriumMcpOptions.Validate(options));
+    }
+
+    /// <summary>
+    /// The reserved list is hand-maintained, so a new page could quietly become an MCP path. Derive
+    /// every routable page's first segment from the committed <c>@page</c> directives and prove each
+    /// one is refused; a page added without reserving its route fails here.
+    /// </summary>
+    [Fact]
+    public void McpPathOverEveryRealPageRoute_IsRejectedAtStartup()
+    {
+        var routes = PageRouteRoots();
+        Assert.Contains("/", routes);
+        Assert.Contains("/office-preview", routes);
+
+        foreach (var route in routes)
+        {
+            var options = new AtriumMcpOptions { Path = route, Token = new string('a', 32) };
+            var error = Record.Exception(() => AtriumMcpOptions.Validate(options));
+            Assert.True(
+                error is InvalidOperationException,
+                $"The MCP machine path '{route}' must be refused because a page route uses it.");
+        }
+    }
+
+    private static string[] PageRouteRoots()
+    {
+        var pages = Path.Combine(RepoRoot(), "src", "AgentAtrium.Web", "Components", "Pages");
+        Assert.True(Directory.Exists(pages), $"Expected the page directory at {pages}.");
+
+        var roots = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(pages, "*.razor"))
+        {
+            foreach (var line in File.ReadLines(file))
+            {
+                if (!line.StartsWith("@page", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var start = line.IndexOf('"');
+                var end = line.LastIndexOf('"');
+                Assert.True(start >= 0 && end > start, $"Malformed @page directive in {file}: {line}");
+
+                var template = line[(start + 1)..end];
+                var trimmed = template.TrimStart('/');
+                var separator = trimmed.IndexOf('/');
+                roots.Add(separator < 0 ? "/" + trimmed : "/" + trimmed[..separator]);
+            }
+        }
+
+        Assert.NotEmpty(roots);
+        return roots.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    private static string RepoRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null &&
+               !File.Exists(Path.Combine(directory.FullName, "AgentAtrium.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        Assert.NotNull(directory);
+        return directory!.FullName;
+    }
+
     [Fact]
     public void NoToken_RefusesTheLoopbackFallbackForForwardedRequests()
     {

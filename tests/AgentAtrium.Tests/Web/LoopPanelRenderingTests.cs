@@ -98,6 +98,10 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         LoopStopReason.RepeatedFailure,
         "Repeated failures",
         "The last 3 terminal runs for the project all failed.")]
+    [InlineData(
+        LoopStopReason.NoProgress,
+        "No progress",
+        "No task reached Done in the last 60 minute(s) (since 2026-12-01 08:30:00 UTC); repair the checkout and Start.")]
     public async Task StoppedLoop_RendersEverySupervisorStopGateReason(
         LoopStopReason reason,
         string label,
@@ -163,6 +167,23 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.DoesNotContain("data-loop-action=\"start\"", host.Html);
         Assert.Contains("Supervisor worker-1 is alive", host.Html);
         Assert.Contains("tick ", host.Html);
+    }
+
+    [Fact]
+    public async Task RunningLoop_RendersTheWaitingForWorkerLaneStatus()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        state.MarkAlive("worker-1");
+        state.Tick();
+        state.SetStatus("waiting for worker lane");
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id, state, time);
+
+        Assert.Contains("data-testid=\"loop-worker-status\"", host.Html);
+        Assert.Contains("Worker status: waiting for worker lane", host.Html);
     }
 
     [Fact]
@@ -458,7 +479,9 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         // single project holds more than one of the free builder slots.
         Assert.Contains("data-testid=\"loop-shares\"", host.Html);
         Assert.Contains("Pool shares", host.Html);
-        Assert.Contains("3 slots", host.Html);
+        Assert.Contains("2 usable slots", host.Html);
+        Assert.Contains("data-testid=\"loop-share-total\"", host.Html);
+        Assert.Contains("data-usable-slots=\"2\"", host.Html);
         Assert.Contains(oldestName, host.Html);
         Assert.Contains(middleName, host.Html);
         Assert.Contains("1/1 active", host.Html);
@@ -477,7 +500,7 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.Contains("draining 1", host.Html);
 
         Assert.Contains($"data-current-project=\"true\"", host.Html);
-        Assert.Contains("Ready projects share the pool", host.Html);
+        Assert.Contains("Ready projects share the usable pool", host.Html);
     }
 
     [Fact]
@@ -536,6 +559,73 @@ public sealed class LoopPanelRenderingTests(PostgresFixture fixture) : DatabaseT
         Assert.Contains("waiting · 0/1", host.Html);
         Assert.Contains("starts nothing new until those runs end", host.Html);
         Assert.Contains(monopolistName, host.Html);
+    }
+
+    [Fact]
+    public async Task RunningLoop_PoolSharePanelShowsUsableProjectSlotsNotThePhantomGlobalTotal()
+    {
+        var graph = await SeedLoopAsync(LoopStatus.Running, readyTasks: 1);
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var voiceName = $"voice-pilot-{suffix}";
+        var stoppedName = $"stopped-test-{suffix}";
+        Guid voiceId;
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var voice = new Project
+            {
+                Name = voiceName,
+                RepoPath = "/tmp/agentatrium-tests",
+                DefaultBranch = "dev"
+            };
+            var stopped = new Project
+            {
+                Name = stoppedName,
+                RepoPath = "/tmp/agentatrium-tests",
+                DefaultBranch = "dev"
+            };
+            db.Projects.AddRange(voice, stopped);
+            await db.SaveChangesAsync();
+            voiceId = voice.Id;
+        }
+
+        // The reported bug: the old panel showed the global 16-slot total while the stopped test
+        // project's 5 agents could not execute anything. Atrium has 6 agents and voice-pilot 5, so
+        // every eligible project's slots and the panel total must stop at 11.
+        var plan = SupervisorFairShare.Allocate(
+                [graph.Project.Id, voiceId],
+                capacity: 16,
+                projectCapacities: new Dictionary<Guid, int>
+                {
+                    [graph.Project.Id] = 6,
+                    [voiceId] = 5
+                })
+            .Select(share => share with { Active = 0 })
+            .ToArray();
+
+        Assert.Equal(6, plan.Single(share => share.ProjectId == graph.Project.Id).Slots);
+        Assert.Equal(5, plan.Single(share => share.ProjectId == voiceId).Slots);
+        Assert.Equal(11, plan.Sum(share => share.Slots));
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        state.MarkAlive("worker-1");
+        // The worker's old global width is left at 16 on purpose: the panel must derive the usable
+        // total from the per-project slots and never present that misleading number.
+        state.SetCapacity(16);
+        state.SetProjectLoads(plan);
+
+        await using var host = await LoopPanelHost.StartAsync(Database, graph.Project.Id, state, time);
+
+        Assert.Contains("data-testid=\"loop-share-total\"", host.Html);
+        Assert.Contains("data-usable-slots=\"11\"", host.Html);
+        Assert.Contains("11 usable slots", host.Html);
+        Assert.DoesNotContain("16 slots", host.Html);
+        Assert.DoesNotContain(stoppedName, host.Html);
+        Assert.Contains("data-slots=\"6\"", host.Html);
+        Assert.Contains("data-slots=\"5\"", host.Html);
+        Assert.Contains(voiceName, host.Html);
     }
 
     [Fact]

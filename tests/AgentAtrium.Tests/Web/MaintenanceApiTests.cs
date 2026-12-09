@@ -42,6 +42,7 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
         Assert.Equal(0, status.ReviewerSessionCount);
         Assert.True(status.ClaimsBlocked);
         Assert.Contains(graph.Project.Id, status.PausedProjectIds);
+        Assert.NotNull(status.InstanceId);
 
         await using var db = Database.CreateDbContext();
         var loop = await db.ProjectLoops.AsNoTracking().SingleAsync();
@@ -61,6 +62,10 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
         Assert.NotNull(resumedBody);
         Assert.Equal("Resumed", resumedBody.State);
         Assert.False(resumedBody.ClaimsBlocked);
+        // The drain row's instanceId is its creator and is not replaced by a resume. The Holly gate
+        // must not use it as a restart proof; startup recovery's resumedBy=startup is the marker.
+        Assert.Equal(status.InstanceId, resumedBody.InstanceId);
+        Assert.Equal("test", resumedBody.ResumedBy);
 
         await using var after = Database.CreateDbContext();
         Assert.Equal(
@@ -151,6 +156,9 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
         Assert.NotNull(status);
         Assert.Equal("Idle", status.State);
         Assert.False(status.ClaimsBlocked);
+        // No drain row exists, so there is no creator instance to report.
+        Assert.Null(status.InstanceId);
+        Assert.Null(status.ResumedBy);
         Assert.Equal(1, status.ReviewerSessionCount);
         Assert.NotEmpty(status.RemainingWork);
     }
@@ -193,6 +201,7 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
             {
                 EnvironmentName = "Development"
             });
+            builder.Configuration["Maintenance:ApiKey"] = "test-maintenance-key";
             builder.WebHost.UseUrls("http://127.0.0.1:0");
 
             var factory = database.CreateFactory();
@@ -238,6 +247,7 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
                 .Single();
 
             var client = new HttpClient { BaseAddress = new Uri(address) };
+            client.DefaultRequestHeaders.Add(MaintenanceApi.KeyHeader, "test-maintenance-key");
             return new MaintenanceApiHost(app, client);
         }
 

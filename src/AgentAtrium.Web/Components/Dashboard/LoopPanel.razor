@@ -31,6 +31,10 @@
             <span class="font-mono text-[10px] text-slate-500" title="@UiText.Loop.LastTick">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Loop.Tick, LastTick)</span>
         </div>
 
+        <p data-testid="@($"{IdPrefix}loop-worker-status")" class="mt-1 font-mono text-[10px] text-slate-400">
+            @UiText.Loop.WorkerStatus: @_status.Worker.Status
+        </p>
+
         <dl class="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] leading-5">
             <div>
                 <dt class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">@UiText.Loop.Queue</dt>
@@ -87,7 +91,10 @@
             <div class="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2" data-testid="@($"{IdPrefix}loop-shares")">
                 <div class="flex items-center justify-between gap-2">
                     <p class="font-mono text-[9px] uppercase tracking-[0.16em] text-slate-500">Pool shares</p>
-                    <span class="font-mono text-[10px] text-slate-400">@_status.Worker.Capacity slots</span>
+                    <span data-testid="@($"{IdPrefix}loop-share-total")"
+                          data-usable-slots="@UsableSlotTotal"
+                          title="Slots the eligible projects can actually claim from their own agents right now."
+                          class="font-mono text-[10px] text-slate-400">@UsableSlotTotal usable slots</span>
                 </div>
                 <ul class="mt-1.5 space-y-1">
                     @foreach (var share in _status.Shares)
@@ -108,10 +115,10 @@
                     }
                 </ul>
                 <p class="mt-1.5 text-[10px] leading-4 text-slate-500">
-                    Ready projects share the pool: a project takes a second slot only when every other ready project has one.
-                    With more ready projects than slots the extra projects wait, and the spare slot rotates on each completion.
-                    A project finishing runs above its current share starts nothing new until it drains, so the waiting project
-                    gets the next free slot. A paused project's run keeps its slot until it ends.
+                    A project's slot count is bounded by its own usable agents; a stopped, paused or archived
+                    project adds no slots to another project's share. Ready projects share the usable pool: a
+                    project takes a second slot only when every other ready project has one, and the spare slot
+                    rotates on each completion. A paused project's run keeps its slot until it ends.
                 </p>
             </div>
         }
@@ -159,11 +166,14 @@
                       class="rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] @ReviewModeTone">@ReviewModeLabel</span>
             </div>
             <p class="mt-1 text-[10px] leading-4 text-slate-500">@ReviewModeHint</p>
-            <button type="button"
-                    data-loop-action="@($"{ActionPrefix}toggle-review-mode")"
-                    disabled="@_busy"
-                    @onclick="ToggleReviewModeAsync"
-                    class="mt-2 w-full rounded-xl border border-violet-300/30 bg-violet-300/10 px-2.5 py-1.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-violet-100 transition hover:border-violet-300/50 disabled:cursor-not-allowed disabled:opacity-40">@ReviewModeAction</button>
+            @if (CanManage)
+            {
+                <button type="button"
+                        data-loop-action="@($"{ActionPrefix}toggle-review-mode")"
+                        disabled="@_busy"
+                        @onclick="ToggleReviewModeAsync"
+                        class="mt-2 w-full rounded-xl border border-violet-300/30 bg-violet-300/10 px-2.5 py-1.5 font-mono text-[9px] font-semibold uppercase tracking-[0.1em] text-violet-100 transition hover:border-violet-300/50 disabled:cursor-not-allowed disabled:opacity-40">@ReviewModeAction</button>
+            }
         </div>
 
         <p class="mt-3 font-mono text-[9px] leading-4 text-slate-600">
@@ -171,7 +181,13 @@
         </p>
 
         <div class="mt-3 flex gap-2">
-            @if (_status.Status == LoopStatus.Stopped && _status.StopReason == LoopStopReason.QueueEmpty)
+            @if (!CanManage)
+            {
+                <p data-testid="@($"{IdPrefix}loop-read-only")" class="rounded-xl border border-[#334155] px-3 py-2 text-[10px] leading-4 text-slate-500">
+                    @UiText.Messages.AdminOnly
+                </p>
+            }
+            else if (_status.Status == LoopStatus.Stopped && _status.StopReason == LoopStopReason.QueueEmpty)
             {
                 <p data-testid="@($"{IdPrefix}loop-auto-wait")" class="rounded-xl border border-[#38bdf8]/25 bg-[#38bdf8]/[0.06] px-3 py-2 text-[11px] leading-4 text-[#bae6fd]">
                     @UiText.Loop.WaitingForWork
@@ -185,7 +201,7 @@
                         disabled="@_busy"
                         @onclick="StartLoopAsync">@UiText.Loop.StartLoop</button>
             }
-            @if (_status.Status == LoopStatus.Running)
+            else if (_status.Status == LoopStatus.Running)
             {
                 <button type="button"
                         data-loop-action="@($"{ActionPrefix}pause")"
@@ -198,7 +214,7 @@
                         disabled="@_busy"
                         @onclick="StopLoopAsync">@UiText.Loop.Stop</button>
             }
-            @if (_status.Status == LoopStatus.Paused)
+            else if (_status.Status == LoopStatus.Paused)
             {
                 <button type="button"
                         data-loop-action="@($"{ActionPrefix}resume")"
@@ -226,6 +242,9 @@
 
 @code {
     [Parameter] public Guid? ProjectId { get; set; }
+
+    /// <summary>False for a regular member: the loop stays readable but every action is hidden.</summary>
+    [Parameter] public bool CanManage { get; set; } = true;
 
     /// <summary>
     /// The stable root test id. The narrow drawer uses a distinct id so a browser at a width
@@ -330,6 +349,16 @@
         UiText.Loop.ActiveRuns,
         _status?.ActiveRunCount ?? 0,
         _status?.ProjectCapacity ?? 0);
+
+    /// <summary>
+    /// The slots eligible projects can actually claim now. It is the sum of their own agent-bounded
+    /// shares, not the process-wide roster or the old global width, so a project that no project can
+    /// claim is never presented as usable capacity. An ineligible row that is still draining is
+    /// excluded; its label explains where that lane went.
+    /// </summary>
+    private int UsableSlotTotal => _status?.Shares
+        .Where(share => share.Eligible)
+        .Sum(share => Math.Max(0, share.Slots)) ?? 0;
 
     /// <summary>
     /// One line per project in the live share plan. An ineligible row is a paused/stopped project
@@ -606,6 +635,7 @@
         LoopStopReason.PausedByHuman => UiText.Loop.PausedByHuman,
         LoopStopReason.StoppedByHuman => UiText.Loop.StoppedByHuman,
         LoopStopReason.PausedForDeploy => UiText.Loop.PausedForDeploy,
+        LoopStopReason.NoProgress => UiText.Loop.NoProgress,
         _ => reason.ToString()
     };
 

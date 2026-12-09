@@ -23,7 +23,10 @@ public sealed record WorkerRuntimeStatus(
     DateTimeOffset? LastHeartbeatAt = null,
     string? LastError = null,
     string? ActiveCommand = null,
-    int OpenCodeConcurrency = 0)
+    int OpenCodeConcurrency = 0,
+    string? HardwareSummary = null,
+    int RecommendedSessionCapacity = 0,
+    int EffectiveSessionCapacity = 0)
 {
     public bool IsOnline => State == WorkerRuntimeState.Online;
 }
@@ -77,6 +80,8 @@ public sealed class WorkerRuntime : IAsyncDisposable
     private IWorkerApiClient? _client;
     private IWorkerCommandExecutor? _executor;
     private WorkerConfig? _config;
+    private Task? _hardwareLoop;
+    private volatile WorkerHardwareProfile? _hardware;
     private int _activeCommands;
     private bool _acceptStatus;
     private bool _cleanupDeferred;
@@ -160,14 +165,20 @@ public sealed class WorkerRuntime : IAsyncDisposable
             StartLaneConsumers(lane, lane.MinimumConcurrency, _client, _executor, token);
         }
 
+        // The initial probe is bounded (the only external call is a short GPU query), and the
+        // periodic refresh runs off the heartbeat path so no heartbeat ever waits on hardware.
+        _hardware = await ProbeHardwareSafeAsync(token);
+
         SetStatus(new WorkerRuntimeStatus(
             WorkerRuntimeState.Starting,
             "Connecting to the Atrium server…",
             Repositories: RepoScanner.Scan(_config.RepoRoot),
-            OpenCodeConcurrency: OpenCodeLaneWidth));
+            OpenCodeConcurrency: OpenCodeLaneWidth,
+            HardwareSummary: DescribeHardware(_hardware)));
 
         _loop = RunAsync(token);
         _commandLoop = RunCommandsAsync(_client, lanes, token);
+        _hardwareLoop = RunHardwareProbeLoopAsync(token);
     }
 
     public async Task StopAsync()
@@ -175,6 +186,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
         var cts = _cts;
         var loop = _loop;
         var commandLoop = _commandLoop;
+        var hardwareLoop = _hardwareLoop;
         List<Task> laneTasks;
         lock (_laneGate)
         {
@@ -188,6 +200,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
         _cts = null;
         _loop = null;
         _commandLoop = null;
+        _hardwareLoop = null;
         _lanes = null;
         _client = null;
         _executor = null;
@@ -202,7 +215,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
         {
             await cts.CancelAsync();
 
-            var tasks = new List<Task>(laneTasks.Count + 2);
+            var tasks = new List<Task>(laneTasks.Count + 3);
             if (loop is not null)
             {
                 tasks.Add(loop);
@@ -211,6 +224,11 @@ public sealed class WorkerRuntime : IAsyncDisposable
             if (commandLoop is not null)
             {
                 tasks.Add(commandLoop);
+            }
+
+            if (hardwareLoop is not null)
+            {
+                tasks.Add(hardwareLoop);
             }
 
             tasks.AddRange(laneTasks);
@@ -738,24 +756,32 @@ public sealed class WorkerRuntime : IAsyncDisposable
         try
         {
             var repositories = RepoScanner.Scan(config.RepoRoot);
+            var hardware = _hardware;
             var request = new WorkerHeartbeatRequest(
                 Environment.MachineName,
                 RuntimeInformation.OSDescription,
                 Assembly.GetExecutingAssembly().GetName().Version?.ToString(3),
                 repositories,
                 config.PathMappings,
+                hardware,
                 OpenCodeLaneWidth + OpenCodeReviewLaneWidth + OpenCodeLiveLaneWidth);
 
             var response = await client.HeartbeatAsync(request, cancellationToken);
             ApplyRosterCapacity(response.AgentCapacity);
+            var effective = response.EffectiveSessionCapacity ?? 0;
+            var recommended = response.RecommendedSessionCapacity ?? 0;
+            var capText = effective > 0 ? $", cap {effective} session(s)" : string.Empty;
             SetStatus(new WorkerRuntimeStatus(
                 WorkerRuntimeState.Online,
-                $"Connected as {response.Name} · {OpenCodeLaneWidth} OpenCode lanes + {OpenCodeReviewLaneWidth} reviewer.",
+                $"Connected as {response.Name} · {OpenCodeLaneWidth} OpenCode lanes + {OpenCodeReviewLaneWidth} reviewer{capText}.",
                 response.WorkerId,
                 response.Name,
                 repositories,
                 DateTimeOffset.UtcNow,
-                ActiveCommand: Status.ActiveCommand));
+                ActiveCommand: Status.ActiveCommand,
+                HardwareSummary: DescribeHardware(hardware),
+                RecommendedSessionCapacity: recommended,
+                EffectiveSessionCapacity: effective));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -794,6 +820,7 @@ public sealed class WorkerRuntime : IAsyncDisposable
             (WorkerCommandLane.OpenCode, options.OpenCodeConcurrency),
             (WorkerCommandLane.OpenCodeReview, options.OpenCodeReviewConcurrency),
             (WorkerCommandLane.OpenCodeLive, options.OpenCodeLiveConcurrency),
+            (WorkerCommandLane.OpenCodeChat, options.OpenCodeChatConcurrency),
             (WorkerCommandLane.Git, options.GitConcurrency),
             (WorkerCommandLane.CommandRun, options.CommandRunConcurrency),
             (WorkerCommandLane.FileWrite, options.FileWriteConcurrency)
@@ -911,6 +938,76 @@ public sealed class WorkerRuntime : IAsyncDisposable
             Message = $"Widened the OpenCode lane to {lane.Consumers} for the {agentCapacity}-agent roster.",
             OpenCodeConcurrency = lane.Consumers
         });
+    }
+
+    private async Task RunHardwareProbeLoopAsync(CancellationToken cancellationToken)
+    {
+        var interval = _options.HardwareRefreshInterval;
+        if (interval <= TimeSpan.Zero)
+        {
+            interval = WorkerCommandRuntimeOptions.DefaultHardwareRefreshInterval;
+        }
+
+        using var timer = new PeriodicTimer(interval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                _hardware = await ProbeHardwareSafeAsync(cancellationToken);
+                SetStatus(Status with { HardwareSummary = DescribeHardware(_hardware) });
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Normal shutdown.
+        }
+        catch (Exception ex)
+        {
+            SetStatus(Status with
+            {
+                State = WorkerRuntimeState.Online,
+                Message = "The hardware probe loop stopped; heartbeats keep the last profile.",
+                LastError = ex.Message
+            });
+        }
+    }
+
+    /// <summary>
+    /// Runs the probe with a guard: hardware discovery is telemetry, so a failure must never take
+    /// the worker offline or block a heartbeat.
+    /// </summary>
+    private static async Task<WorkerHardwareProfile?> ProbeHardwareSafeAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await WorkerHardwareProbe.ProbeAsync(cancellationToken: cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static string? DescribeHardware(WorkerHardwareProfile? hardware)
+    {
+        if (hardware is null)
+        {
+            return null;
+        }
+
+        var physical = hardware.PhysicalCores?.ToString() ?? "?";
+        var text = $"{hardware.LogicalCores} logical / {physical} physical · "
+            + $"{WorkerHardwareCapacity.FormatBytes(hardware.TotalRamBytes)} RAM";
+        if (hardware.GpuDetected)
+        {
+            text += $" · {hardware.GpuName} {WorkerHardwareCapacity.FormatBytes(hardware.GpuVramBytes ?? 0)}";
+        }
+
+        return text;
     }
 
     private static async Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)

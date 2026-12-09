@@ -3,6 +3,7 @@ using AgentAtrium.Core.Domain;
 using AgentAtrium.Core.Workers;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
+using AgentAtrium.Web.Localization;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgentAtrium.Web.Services;
@@ -21,7 +22,8 @@ public sealed class TemporaryBoostService(
     IDbContextFactory<AtriumDbContext> factory,
     SupervisorSignal signal,
     SupervisorEvents events,
-    TimeProvider time)
+    TimeProvider time,
+    IProjectAccess? access = null)
 {
     /// <summary>Hard ceiling for one boost request.</summary>
     public const int MaxAgents = 8;
@@ -54,6 +56,11 @@ public sealed class TemporaryBoostService(
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (!await access.AllowsAsync(projectId, ProjectCapability.HireAgent, cancellationToken))
+        {
+            return TemporaryBoostPreviewResult.Failed(UiText.Messages.AdminOnly);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         return await BuildPreviewAsync(db, projectId, request, time.GetUtcNow(), cancellationToken);
     }
@@ -65,6 +72,14 @@ public sealed class TemporaryBoostService(
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        if (!await access.AllowsAsync(projectId, ProjectCapability.HireAgent, cancellationToken))
+        {
+            return new TemporaryBoostStartResult(
+                null,
+                TemporaryBoostPreviewResult.Failed(UiText.Messages.AdminOnly),
+                UiText.Messages.AdminOnly);
+        }
 
         // A previous duration boost may have passed its boundary while the page was open. Settle it
         // first so the new plan counts only live temporary agents.
@@ -205,6 +220,11 @@ public sealed class TemporaryBoostService(
         string actor = TemporaryBoostActors.Human,
         CancellationToken cancellationToken = default)
     {
+        if (!await access.AllowsAsync(projectId, ProjectCapability.HireAgent, cancellationToken))
+        {
+            return new TemporaryBoostActionResults([], UiText.Messages.AdminOnly);
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var now = time.GetUtcNow();
         var query = db.TemporaryBoosts

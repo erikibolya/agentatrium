@@ -4,6 +4,7 @@ using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using AgentAtrium.Supervisor;
 using AgentAtrium.Tests.Database;
+using AgentAtrium.Web.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -399,6 +400,169 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
     }
 
     [Fact]
+    public async Task StoppedProject_ContributesNoSlots_AndEachEligibleShareStaysInsideItsOwnAgents()
+    {
+        // The reported profile: Atrium has 2 agents, voice-pilot 1 and the stopped test project 5.
+        // The old global pool counted 8 and could show the stopped project's agents as spare
+        // capacity for the other projects. Only the 3 agents of the running projects are usable.
+        var alpha = await SeedProjectAsync(
+            "alpha",
+            readyCount: 3,
+            createdAt: Now.AddMinutes(-3),
+            agentCount: 2);
+        var beta = await SeedProjectAsync(
+            "beta",
+            readyCount: 3,
+            createdAt: Now.AddMinutes(-2),
+            agentCount: 1);
+        var stopped = await SeedProjectAsync(
+            "stopped",
+            readyCount: 3,
+            createdAt: Now.AddMinutes(-1),
+            agentCount: 5,
+            loopStatus: LoopStatus.Stopped);
+
+        var time = new ManualTimeProvider(Now);
+        var (worker, state, executor, _) = CreatePool(
+            capacity: 1,
+            time: time,
+            capacitySource: new RosterSupervisorCapacity(Database.CreateFactory(), time));
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Equal(3, executor.MaxConcurrent);
+        Assert.True(
+            executor.Claims.Count(claim => claim.ProjectId == alpha.Project.Id) == 2,
+            $"alpha={alpha.Project.Id}; beta={beta.Project.Id}; stopped={stopped.Project.Id}; claims={string.Join(";", executor.Claims.Select(claim => claim.ProjectId))}");
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.DoesNotContain(executor.Claims, claim => claim.ProjectId == stopped.Project.Id);
+
+        var snapshot = state.Snapshot();
+        Assert.Equal(3, snapshot.Capacity);
+        Assert.DoesNotContain(snapshot.Loads, load => load.ProjectId == stopped.Project.Id);
+        Assert.Equal(2, snapshot.Loads.Single(load => load.ProjectId == alpha.Project.Id).Slots);
+        Assert.Equal(1, snapshot.Loads.Single(load => load.ProjectId == beta.Project.Id).Slots);
+        Assert.Equal(3, snapshot.Loads.Where(load => load.Eligible).Sum(load => load.Slots));
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task ResumingAProject_AddsItsOwnAgentsOnTheNextRefresh()
+    {
+        var alpha = await SeedProjectAsync(
+            "alpha",
+            readyCount: 4,
+            createdAt: Now.AddMinutes(-2),
+            agentCount: 1);
+        var paused = await SeedProjectAsync(
+            "paused",
+            readyCount: 4,
+            createdAt: Now.AddMinutes(-1),
+            agentCount: 3,
+            loopStatus: LoopStatus.Paused);
+
+        var time = new ManualTimeProvider(Now);
+        var (worker, state, executor, _) = CreatePool(
+            capacity: 1,
+            time: time,
+            capacitySource: new RosterSupervisorCapacity(Database.CreateFactory(), time));
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
+        Assert.Equal(alpha.Project.Id, executor.Claims[0].ProjectId);
+        Assert.Equal(1, state.Snapshot().Capacity);
+        Assert.DoesNotContain(state.Snapshot().Loads, load => load.ProjectId == paused.Project.Id);
+
+        var loops = new ProjectLoopStore(Database.CreateFactory(), time);
+        var resumed = await loops.ResumeAsync(paused.Project.Id, ProjectLoopActors.Human, Now);
+        Assert.True(resumed.Succeeded, resumed.Outcome.ToString());
+
+        await time.WaitForTimersAsync(1).WaitAsync(WaitTimeout);
+        time.Advance(SupervisorWorker.CapacityRefreshInterval);
+
+        await executor.WaitForStartedAsync(4).WaitAsync(WaitTimeout);
+
+        var snapshot = state.Snapshot();
+        Assert.Equal(4, snapshot.Capacity);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Equal(3, executor.Claims.Count(claim => claim.ProjectId == paused.Project.Id));
+        Assert.Equal(1, snapshot.Loads.Single(load => load.ProjectId == alpha.Project.Id).Slots);
+        Assert.Equal(3, snapshot.Loads.Single(load => load.ProjectId == paused.Project.Id).Slots);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
+    public async Task TemporaryBoost_AddsSlotsOnlyToItsOwnProject_AndEndingTheBoostRemovesThem()
+    {
+        var alpha = await SeedProjectAsync(
+            "alpha",
+            readyCount: 3,
+            createdAt: Now.AddMinutes(-2),
+            agentCount: 1);
+        var beta = await SeedProjectAsync(
+            "beta",
+            readyCount: 3,
+            createdAt: Now.AddMinutes(-1),
+            agentCount: 1);
+
+        var time = new ManualTimeProvider(Now);
+        var (worker, state, executor, _) = CreatePool(
+            capacity: 2,
+            time: time,
+            capacitySource: new RosterSupervisorCapacity(Database.CreateFactory(), time));
+        var pool = worker.RunPoolOnceAsync();
+
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == beta.Project.Id);
+        Assert.Equal(2, state.Snapshot().Capacity);
+
+        var events = new SupervisorEvents(NullLogger<SupervisorEvents>.Instance);
+        var boost = new TemporaryBoostService(
+            Database.CreateFactory(),
+            new SupervisorSignal(time),
+            events,
+            time);
+        var started = await boost.StartAsync(beta.Project.Id, beta.Role.Id, count: 1, durationMinutes: 30);
+        Assert.True(started.Succeeded, started.Error);
+
+        await time.WaitForTimersAsync(1).WaitAsync(WaitTimeout);
+        time.Advance(SupervisorWorker.CapacityRefreshInterval);
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        var boosted = state.Snapshot();
+        Assert.Equal(3, boosted.Capacity);
+        Assert.Single(executor.Claims, claim => claim.ProjectId == alpha.Project.Id);
+        Assert.Equal(2, executor.Claims.Count(claim => claim.ProjectId == beta.Project.Id));
+        Assert.Equal(1, boosted.Loads.Single(load => load.ProjectId == alpha.Project.Id).Slots);
+        Assert.Equal(2, boosted.Loads.Single(load => load.ProjectId == beta.Project.Id).Slots);
+
+        // Ending the boost is the same roster change as an expiry: the extra slot belongs to beta
+        // and disappears on the next refresh without cancelling beta's in-flight runs.
+        var ended = await boost.StopAsync(beta.Project.Id);
+        Assert.True(ended.Succeeded, ended.Error);
+        Assert.NotEmpty(ended.Boosts);
+
+        await time.WaitForTimersAsync(2).WaitAsync(WaitTimeout);
+        time.Advance(SupervisorWorker.CapacityRefreshInterval);
+        await time.WaitForTimersAsync(3).WaitAsync(WaitTimeout);
+
+        var afterBoost = state.Snapshot();
+        Assert.Equal(2, afterBoost.Capacity);
+        Assert.Equal(1, afterBoost.Loads.Single(load => load.ProjectId == alpha.Project.Id).Slots);
+        Assert.Equal(1, afterBoost.Loads.Single(load => load.ProjectId == beta.Project.Id).Slots);
+        Assert.True(afterBoost.Loads.Single(load => load.ProjectId == beta.Project.Id).OverShare);
+
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+    }
+
+    [Fact]
     public async Task ReviewLane_StillRunsWhileBuildersFromBothProjectsOccupyThePool()
     {
         var alpha = await SeedProjectAsync("alpha", readyCount: 1, createdAt: Now.AddMinutes(-3));
@@ -656,7 +820,8 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         string name,
         int readyCount,
         DateTimeOffset createdAt,
-        int agentCount = 1)
+        int agentCount = 1,
+        LoopStatus loopStatus = LoopStatus.Running)
     {
         await using var db = Database.CreateDbContext();
         var project = new Project
@@ -712,7 +877,15 @@ public sealed class SupervisorFairSharePoolTests(PostgresFixture fixture) : Data
         db.ProjectLoops.Add(new ProjectLoop
         {
             ProjectId = project.Id,
-            Status = LoopStatus.Running,
+            Status = loopStatus,
+            // A human stop/pause must stay stopped; the keep-alive only restarts a Stopped loop
+            // whose stop reason is QueueEmpty or absent (a fresh project).
+            StopReason = loopStatus switch
+            {
+                LoopStatus.Stopped => LoopStopReason.StoppedByHuman,
+                LoopStatus.Paused => LoopStopReason.PausedByHuman,
+                _ => null
+            },
             StartedAt = Now.AddHours(-1),
             DeadlineAt = Now.AddHours(1),
             UpdatedAt = Now.AddMinutes(-1),

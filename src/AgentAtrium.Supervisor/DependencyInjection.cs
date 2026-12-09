@@ -110,8 +110,12 @@ public static class DependencyInjection
         services.AddSingleton<SupervisorSignal>();
         services.AddSingleton<SupervisorEvents>();
         services.AddSingleton<SupervisorRunCoordinator>();
-        services.AddSingleton<ISupervisorCapacity, RosterSupervisorCapacity>();
+        // The roster is the logical pool, but the worker cluster's effective session capacity is
+        // the physical upper bound. Both are re-read on every refill so a hire or an operator
+        // override applies without a restart.
+        services.AddSingleton<ISupervisorCapacity, HardwareAwareSupervisorCapacity>();
         services.AddSingleton<SupervisorRecovery>();
+        services.AddSingleton<AttemptBudgetWatchdog>();
         services.AddSingleton<AgentStateReconciler>();
         services.AddSingleton<SupervisorKeepAlive>();
         services.AddSingleton<SupervisorLoop>();

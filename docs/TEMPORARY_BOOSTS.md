@@ -52,7 +52,9 @@ The actual scheduler still counts active temporary agents, so a boost is additiv
 The pure `TemporaryBoostPlanner` is the single source of the decision:
 
 1. Take the worker's reported OpenCode lane capacity (`Workers.OpenCodeLaneCapacity`, run + review +
-   live). When no worker has reported it, use the conservative documented default (8).
+   live). When no worker has reported it, use the conservative documented default (8). The worker
+   runtime derives that width from its hardware recommendation, so the boost cap and the scheduler's
+   hardware session cap agree.
 2. Reserve the reviewer/QA lane first. A boost can never take that lane.
 3. Subtract every permanent agent and every active temporary agent from the remaining work lanes.
 4. Cap the request by the per-boost limit, the project's active-temporary limit and the worker's
@@ -112,7 +114,7 @@ boundary and timestamps. `TemporaryBoostEvents` is an append-only UUIDv7 ledger 
 `boost.capped`, `boost.started`, `boost.stopped`, `boost.expired`, `boost.completed`,
 `boost.cleaned`).
 
-The local/LAN HTTP surface is:
+The HTTP surface is:
 
 - `GET /api/boost/{projectId}` — active and recent boosts,
 - `GET /api/boost/{projectId}/preview` — extra slots, role mix, worker cap, reviewer reserve, fair
@@ -120,8 +122,16 @@ The local/LAN HTTP surface is:
 - `POST /api/boost/{projectId}` — start,
 - `POST /api/boost/{projectId}/stop` — stop one boost or every active boost.
 
-There is no authentication layer yet (M2/M5). These routes are a human control surface and belong in
-the admin policy when auth lands; the read-only estimate would be safe for any board reader.
+The auth model is enforced on the server, not only in the component:
+
+- reading a boost needs `Read` on the project,
+- previewing, starting and stopping need `HireAgent`, which the auth model reserves for an
+  administrator or a project member the owner deliberately allowed to manage the roster,
+- the board renders the Boost action only when the same `CanManage` decision allows it.
+
+A refused call returns the standard project-access response (404 for a project the caller may not
+see, 403 for a member without the capability), so a boost cannot be started by a regular member or
+an unauthenticated caller through the API.
 
 ## Consequences
 

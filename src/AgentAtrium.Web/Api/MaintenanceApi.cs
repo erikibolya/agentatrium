@@ -1,18 +1,36 @@
+using System.Security.Cryptography;
+using System.Text;
 using AgentAtrium.Supervisor;
+using Microsoft.Extensions.Configuration;
 
 namespace AgentAtrium.Web.Api;
 
 /// <summary>
 /// Deployment maintenance surface. The deployer calls <c>POST /api/maintenance/drain</c> before
 /// pulling a new image and only restarts the app when the response is Ready. The new process (or
-/// the deployer) calls resume; startup recovery does it automatically. Like the loop API, this is
-/// a local/LAN control surface until the application authentication boundary exists.
+/// the deployer) calls resume; startup recovery does it automatically. This is a machine surface,
+/// not a human one: it requires the deployment key from <c>Maintenance:ApiKey</c> in the
+/// <see cref="KeyHeader"/> header and returns 401 otherwise.
 /// </summary>
 public static class MaintenanceApi
 {
+    public const string KeyHeader = "X-Atrium-Maintenance-Key";
+
     public static IEndpointRouteBuilder MapMaintenanceApi(this IEndpointRouteBuilder app)
     {
-        var group = app.MapGroup("/api/maintenance");
+        var group = app.MapGroup("/api/maintenance").AllowAnonymous();
+        group.AddEndpointFilter(async (context, next) =>
+        {
+            var configuration = context.HttpContext.RequestServices.GetRequiredService<IConfiguration>();
+            var configured = configuration["Maintenance:ApiKey"];
+            var provided = context.HttpContext.Request.Headers[KeyHeader].ToString();
+
+            return KeyMatches(configured, provided)
+                ? await next(context)
+                : Results.Json(
+                    new { error = "unauthorized" },
+                    statusCode: StatusCodes.Status401Unauthorized);
+        });
 
         group.MapGet("/status", async (
             MaintenanceCoordinator maintenance,
@@ -70,6 +88,19 @@ public static class MaintenanceApi
         });
 
         return app;
+    }
+
+    private static bool KeyMatches(string? configured, string? provided)
+    {
+        if (string.IsNullOrWhiteSpace(configured) || string.IsNullOrWhiteSpace(provided))
+        {
+            return false;
+        }
+
+        // Hash both sides so the comparison is fixed-length even when the supplied key differs.
+        var expected = SHA256.HashData(Encoding.UTF8.GetBytes(configured));
+        var actual = SHA256.HashData(Encoding.UTF8.GetBytes(provided));
+        return CryptographicOperations.FixedTimeEquals(expected, actual);
     }
 }
 

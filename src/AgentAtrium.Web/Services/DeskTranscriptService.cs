@@ -15,7 +15,8 @@ namespace AgentAtrium.Web.Services;
 /// </summary>
 public sealed class DeskTranscriptService(
     IDbContextFactory<AtriumDbContext> factory,
-    IOpenCodeClient openCode) : IDeskTranscriptService
+    IOpenCodeClient openCode,
+    IProjectAccess? access = null) : IDeskTranscriptService
 {
     public const int MaxTranscriptMessages = OpenCodeTranscriptLimits.DefaultMaxMessages;
 
@@ -34,6 +35,20 @@ public sealed class DeskTranscriptService(
         var messageLimit = Math.Clamp(maxMessages, 1, OpenCodeTranscriptLimits.MaxMessages);
 
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+        if (access is not null)
+        {
+            var projectId = await db.Agents
+                .AsNoTracking()
+                .Where(agent => agent.Id == agentId)
+                .Select(agent => (Guid?)agent.ProjectId)
+                .SingleOrDefaultAsync(cancellationToken);
+            if (projectId is not { } id ||
+                !await access.AllowsAsync(id, ProjectCapability.Read, cancellationToken))
+            {
+                return DeskTranscript.NoRun(agentId, UiText.Desk.TranscriptNoRun);
+            }
+        }
 
         var run = await db.Runs
             .AsNoTracking()

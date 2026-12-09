@@ -19,7 +19,8 @@ public sealed class DashboardService(
     IOpenCodeClient openCode,
     SupervisorState supervisor,
     IOpenCodeLiveState? liveState = null,
-    IWorkerOpenCodeLiveService? workerLive = null) : IDashboardService
+    IWorkerOpenCodeLiveService? workerLive = null,
+    IProjectAccess? access = null) : IDashboardService
 {
     public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
         GetSnapshotAsync(null, cancellationToken);
@@ -196,6 +197,12 @@ public sealed class DashboardService(
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
 
+        var visibleProjectIds = await access.VisibleProjectIdsOrAllAsync(cancellationToken);
+        if (visibleProjectIds is { Count: 0 })
+        {
+            return (null, []);
+        }
+
         // The board default is always an active project. An archived project may still be the
         // oldest row, but it is read-only history and must not become the visible board. An
         // explicit selection may still open an archived project as read-only history.
@@ -207,13 +214,15 @@ public sealed class DashboardService(
                 .Include(p => p.TemporaryBoosts.Where(boost =>
                     boost.Status == TemporaryBoostStatus.Active))
                 .SingleOrDefaultAsync(
-                    p => p.Id == selectedProjectId,
+                    p => p.Id == selectedProjectId &&
+                         (visibleProjectIds == null || visibleProjectIds.Contains(p.Id)),
                     cancellationToken)
             : await db.Projects
                 .AsNoTracking()
                 .Include(p => p.TemporaryBoosts.Where(boost =>
                     boost.Status == TemporaryBoostStatus.Active))
                 .Where(p => p.ArchivedAt == null)
+                .Where(p => visibleProjectIds == null || visibleProjectIds.Contains(p.Id))
                 .OrderBy(p => p.CreatedAt)
                 .ThenBy(p => p.Id)
                 .FirstOrDefaultAsync(cancellationToken);
@@ -225,6 +234,7 @@ public sealed class DashboardService(
 
         var projects = await db.Projects
             .AsNoTracking()
+            .Where(p => visibleProjectIds == null || visibleProjectIds.Contains(p.Id))
             .OrderBy(p => p.CreatedAt)
             .ThenBy(p => p.Id)
             .Select(p => new ProjectSummary(p.Id, p.Name))
@@ -261,6 +271,9 @@ public sealed class DashboardService(
                 t.ParentTaskId,
                 t.StopReason,
                 t.StopDetail,
+                t.Attempts,
+                t.AgentAttempts,
+                t.MaxAttempts,
                 ParentTitle = t.ParentTask != null ? t.ParentTask.Title : null,
                 LatestRun = t.Runs
                     .Where(r => r.Task.ProjectId == project.Id)
@@ -403,7 +416,10 @@ public sealed class DashboardService(
                 childStats.TryGetValue(t.Id, out var childRunning) ? childRunning.Running : 0,
                 t.AcceptanceCriteria,
                 t.StopReason,
-                t.StopDetail)));
+                t.StopDetail,
+                t.Attempts,
+                t.AgentAttempts,
+                t.MaxAttempts)));
 
         var activeWorkers = tasks
             .Where(t => t.LatestRun is { } run &&
@@ -417,6 +433,12 @@ public sealed class DashboardService(
                     ?? "worker"))
             .ToArray();
 
+        var projectAccess = access is null
+            ? null
+            : await access.CheckAsync(project.Id, ProjectCapability.Read, cancellationToken);
+        var canManage = projectAccess?.IsAdmin ?? true;
+        var canReview = projectAccess?.CanReview ?? true;
+
         return (new DashboardSnapshot(
             project.Id,
             project.Name,
@@ -428,7 +450,9 @@ public sealed class DashboardService(
             0,
             supervisor.Snapshot(),
             projects,
-            TemporaryBoosts: boostSummaries),
+            TemporaryBoosts: boostSummaries,
+            CanManage: canManage,
+            CanReview: canReview),
             activeWorkers);
     }
 

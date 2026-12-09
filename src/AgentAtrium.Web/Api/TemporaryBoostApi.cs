@@ -7,9 +7,10 @@ namespace AgentAtrium.Web.Api;
 /// HTTP surface for temporary capacity boosts and their estimate.
 /// </summary>
 /// <remarks>
-/// There is no authentication layer yet (M2/M5). Like the loop endpoints this is a local/LAN
-/// human control surface; when auth lands these routes belong in the admin policy. The estimate is
-/// read-only and never creates agents.
+/// Reading a boost needs project read access. Previewing, starting and stopping one needs the
+/// <see cref="ProjectCapability.HireAgent"/> capability, which the auth model reserves for an
+/// administrator or a project member the owner deliberately allowed to manage the roster. The
+/// estimate is read-only and never creates agents.
 /// </remarks>
 public static class TemporaryBoostApi
 {
@@ -19,9 +20,16 @@ public static class TemporaryBoostApi
 
         group.MapGet("/{projectId:guid}", async (
             Guid projectId,
+            HttpContext context,
             TemporaryBoostService boosts,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeProjectAsync(
+                    projectId, ProjectCapability.Read, cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             var views = await boosts.GetBoostsAsync(projectId, cancellationToken);
             var active = views.Where(view => view.IsActive).ToArray();
             return Results.Ok(new TemporaryBoostListResponse(
@@ -39,9 +47,16 @@ public static class TemporaryBoostApi
             int? minutes,
             Guid[]? taskId,
             bool? snapshot,
+            HttpContext context,
             TemporaryBoostService boosts,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeProjectAsync(
+                    projectId, ProjectCapability.HireAgent, cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             if (!TryParseMode(mode, out var parsedMode))
             {
                 return Results.BadRequest(new TemporaryBoostErrorResponse(
@@ -71,9 +86,16 @@ public static class TemporaryBoostApi
         group.MapPost("/{projectId:guid}", async (
             Guid projectId,
             TemporaryBoostApiRequest request,
+            HttpContext context,
             TemporaryBoostService boosts,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeProjectAsync(
+                    projectId, ProjectCapability.HireAgent, cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             if (!TryParseMode(request.Mode, out var mode))
             {
                 return Results.BadRequest(new TemporaryBoostErrorResponse(
@@ -111,9 +133,16 @@ public static class TemporaryBoostApi
         group.MapPost("/{projectId:guid}/stop", async (
             Guid projectId,
             Guid? boostId,
+            HttpContext context,
             TemporaryBoostService boosts,
             CancellationToken cancellationToken) =>
         {
+            if (await context.AuthorizeProjectAsync(
+                    projectId, ProjectCapability.HireAgent, cancellationToken) is { } denied)
+            {
+                return denied;
+            }
+
             var result = await boosts.StopAsync(
                 projectId,
                 boostId,

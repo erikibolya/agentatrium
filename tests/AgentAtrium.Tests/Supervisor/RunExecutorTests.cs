@@ -2822,6 +2822,12 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<int> EnforceAttemptBudgetAsync(
+            Guid projectId,
+            DateTimeOffset now,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<int> CountReadyAsync(Guid projectId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
@@ -2831,6 +2837,11 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
             throw new NotSupportedException();
 
         public Task<UnstaffedReadyWork?> GetUnstaffedReadyAsync(
+            Guid projectId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<WorkerCapacityReadyWork?> GetWorkerCapacityBlockedReadyAsync(
             Guid projectId,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();

@@ -30,7 +30,8 @@ public interface IReviewService
 /// <inheritdoc />
 public sealed class ReviewService(
     IDbContextFactory<AtriumDbContext> factory,
-    IReviewDecisionCoordinator decisions) : IReviewService
+    IReviewDecisionCoordinator decisions,
+    IProjectAccess? access = null) : IReviewService
 {
     public const string HumanActor = ReviewActors.Human;
 
@@ -38,6 +39,14 @@ public sealed class ReviewService(
         Guid runId,
         CancellationToken cancellationToken = default)
     {
+        var accessCheck = access is null
+            ? null
+            : await access.CheckRunAsync(runId, ProjectCapability.Read, cancellationToken);
+        if (accessCheck is { Allowed: false })
+        {
+            return null;
+        }
+
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var context = await LoadContextAsync(db, runId, cancellationToken);
         if (context is null)
@@ -59,8 +68,9 @@ public sealed class ReviewService(
             .Select(row => row.Id)
             .FirstOrDefaultAsync(cancellationToken);
 
+        var canReview = accessCheck?.CanReview ?? true;
         return latestRunId == runId
-            ? view
+            ? view with { CanDecide = view.CanDecide && canReview }
             : view with { CanDecide = false, IsLatestRun = false };
     }
 
@@ -71,6 +81,42 @@ public sealed class ReviewService(
         string? feedback = null,
         CancellationToken cancellationToken = default)
     {
+        if (access is not null)
+        {
+            var accessCheck = await access.CheckRunAsync(
+                runId,
+                ProjectCapability.ReviewDecision,
+                cancellationToken);
+            if (!accessCheck.Allowed)
+            {
+                // A non-member sees the same answer as an unknown run. A member without
+                // CanReview gets an explicit refusal that the API maps to 403.
+                return accessCheck.Error is ProjectAccessError.NotMember or ProjectAccessError.ProjectNotFound
+                    ? ReviewDecisionResult.Failure(
+                        ReviewDecisionError.RunNotFound,
+                        UiText.Review.DecisionNotApplied)
+                    : ReviewDecisionResult.Failure(
+                        ReviewDecisionError.Forbidden,
+                        UiText.Messages.ReviewPermissionRequired);
+            }
+        }
+
+        await using (var db = await factory.CreateDbContextAsync(cancellationToken))
+        {
+            var autonomySessionId = await db.Runs
+                .AsNoTracking()
+                .Where(row => row.Id == runId)
+                .Select(row => row.Task.AutonomySessionId)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (autonomySessionId is { } sessionId)
+            {
+                return ReviewDecisionResult.Failure(
+                    ReviewDecisionError.Conflict,
+                    $"This run belongs to autonomy session {sessionId}; decide the feature on /autonomy/sessions/{sessionId}.");
+            }
+        }
+
         var outcome = await decisions.DecideAsync(runId, decision, actor, feedback, cancellationToken);
         if (!outcome.Succeeded)
         {
@@ -94,6 +140,7 @@ public sealed class ReviewService(
         ReviewDecisionFailure.InvalidState => ReviewDecisionError.InvalidState,
         ReviewDecisionFailure.Conflict => ReviewDecisionError.Conflict,
         ReviewDecisionFailure.MergeFailed => ReviewDecisionError.MergeFailed,
+        ReviewDecisionFailure.PreflightFailed => ReviewDecisionError.PreflightFailed,
         ReviewDecisionFailure.Validation => ReviewDecisionError.Validation,
         _ => ReviewDecisionError.Unexpected
     };
@@ -113,6 +160,7 @@ public sealed class ReviewService(
             context.Task.Project.DefaultBranch,
             CanDecide: context.Task.Status == WorkItemStatus.Review &&
                        context.Run.Status == RunStatus.Succeeded &&
+                       context.Task.AutonomySessionId is null &&
                        reviewer?.Verdict == ReviewVerdict.Approve &&
                        decision is null,
             reviewer,

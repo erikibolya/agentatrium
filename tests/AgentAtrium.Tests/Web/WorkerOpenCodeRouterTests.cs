@@ -158,6 +158,79 @@ public sealed class WorkerOpenCodeRouterTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task ChatSession_IsMarkedForTheChatLane_AndNeverTheReviewerLane()
+    {
+        var registry = new WorkerRegistryService(Database.CreateFactory(), TimeProvider.System);
+        var commands = new WorkerCommandService(Database.CreateFactory(), TimeProvider.System);
+        var created = await registry.CreateAsync("chat-lane-worker");
+        Assert.True(created.Succeeded);
+        Assert.NotNull(await registry.HeartbeatAsync(
+            created.Token!,
+            new WorkerHeartbeatRequest("PC", "Windows", "0.1.0", [])));
+
+        await using var db = Database.CreateDbContext();
+        var graph = await TestData.SeedTaskGraphAsync(db);
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            Status = RunStatus.Failed,
+            Attempt = 1,
+            WorktreePath = "/server/chat-worktree",
+            BranchName = "atrium/chat",
+            WorkerId = created.Worker!.Id,
+            StartedAt = DateTimeOffset.UtcNow
+        };
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+
+        var router = new WorkerOpenCodeRouter(
+            Database.CreateFactory(),
+            commands,
+            new StubHttpClientFactory(),
+            NullLogger<OpenCodeRunApi>.Instance);
+
+        var create = router.CreateSessionAsync(
+            "/server/chat-worktree",
+            "Remediation: a blocked run",
+            OpenCodeSessionKind.Chat);
+        var createCommand = await NextAsync(commands, created.Worker.Id);
+        Assert.Equal(WorkerCommandKinds.OpenCodeCreateSession, createCommand.Kind);
+        using (var payload = JsonDocument.Parse(createCommand.PayloadJson))
+        {
+            Assert.True(payload.RootElement.GetProperty("chat").GetBoolean());
+            Assert.False(payload.RootElement.GetProperty("reviewer").GetBoolean());
+        }
+
+        Assert.True(await commands.CompleteAsync(
+            created.Worker.Id,
+            createCommand.Id,
+            new WorkerCommandResultRequest(
+                true,
+                JsonSerializer.Serialize(
+                    new OpenCodeCreatedSession("ses_chat", "/server/chat-worktree", "Remediation"),
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                null)));
+        await create;
+
+        // The session kind is remembered, so a later prompt stays on the chat lane and never
+        // occupies the reviewer's reserved lane.
+        var prompt = router.PromptAsync("ses_chat", "Explain the failure.");
+        var promptCommand = await NextAsync(commands, created.Worker.Id);
+        using (var payload = JsonDocument.Parse(promptCommand.PayloadJson))
+        {
+            Assert.True(payload.RootElement.GetProperty("chat").GetBoolean());
+            Assert.False(payload.RootElement.TryGetProperty("reviewer", out _));
+        }
+
+        Assert.True(await commands.CompleteAsync(
+            created.Worker.Id,
+            promptCommand.Id,
+            new WorkerCommandResultRequest(true, "null", null)));
+        await prompt;
+    }
+
+    [Fact]
     public async Task CreateSession_WithoutAWorker_FallsBackToTheLocalOpenCode()
     {
         await using var server = await AgentAtrium.Tests.Fixtures.FakeOpenCodeServer.StartAsync(

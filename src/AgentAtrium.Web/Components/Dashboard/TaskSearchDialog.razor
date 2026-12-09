@@ -2,7 +2,7 @@
 @using Microsoft.AspNetCore.Components.Web
 
 @* A search-first command palette over the live board snapshot. It reads no database and only ever
-   ranks the active task set, so the modal cannot surface work the board hides. *@
+   ranks the Queued ∪ In progress pool, so the modal cannot surface work the board hides. *@
 <div class="fixed inset-0 z-50 flex items-start justify-center bg-black/70 p-4 pt-[8vh] backdrop-blur-sm"
      data-testid="search-dialog"
      @onclick="CloseAsync">
@@ -150,7 +150,7 @@
     /// <summary>The keyboard cursor into <see cref="Results"/>.</summary>
     public int ActiveIndex => _activeIndex;
 
-    /// <summary>The active task set the dialog ranks, exposed for scope assertions.</summary>
+    /// <summary>The Queued ∪ In progress pool the dialog ranks, exposed for scope assertions.</summary>
     public IReadOnlyList<TaskCard> ActiveTasks => _activeTasks;
 
     private bool IsEmptyQuery => string.IsNullOrWhiteSpace(_query);

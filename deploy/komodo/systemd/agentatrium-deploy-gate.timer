@@ -1,0 +1,15 @@
+[Unit]
+Description=Run the AgentAtrium Holly deploy gate every five minutes
+Documentation=file:///opt/agentatrium/deploy/komodo/holly-deploy-gate.md
+
+[Timer]
+# Poll GHCR independently of the Komodo schedule. Persistent=true catches up after downtime.
+# Enable only after `holly-deploy-gate.sh --assert-single-deployer` passes: the gate's guard
+# disables the Komodo Global Auto Update schedule and refuses to deploy when it cannot.
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+Unit=agentatrium-deploy-gate.service
+
+[Install]
+WantedBy=timers.target

@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Text.Json;
 using AgentAtrium.Web.Infrastructure;
 using Microsoft.Extensions.Options;
@@ -56,6 +57,18 @@ public static class AtriumMcpAuthenticationExtensions
                         context.RequestAborted);
                     return;
                 }
+
+                // The guard is the authentication boundary for this machine surface. Give an
+                // authorised caller a real principal so the cookie gate and the endpoint
+                // [Authorize] fallback admit it without a browser cookie. The identity is scoped
+                // to requests under the configured MCP path; every other route keeps the cookie
+                // requirement because this middleware branch does not run for it.
+                context.User = new ClaimsPrincipal(new ClaimsIdentity(
+                [
+                    new Claim(ClaimTypes.NameIdentifier, "atrium-mcp"),
+                    new Claim(ClaimTypes.Name, "AgentAtrium MCP"),
+                    new Claim(ClaimTypes.Role, "Mcp")
+                ], authenticationType: "AtriumMcp"));
 
                 context.Response.Headers.CacheControl = "no-store";
                 await next();
