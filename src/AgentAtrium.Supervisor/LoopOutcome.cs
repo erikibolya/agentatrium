@@ -206,4 +206,37 @@ public sealed record LoopOutcome
 
     public static LoopOutcome Stopped(LoopStopReason reason, string? detail = null) =>
         new(LoopOutcomeKind.Stopped, null, null, null, reason, detail, null);
+
+    /// <summary>
+    /// A <see cref="LoopOutcomeKind.NoWork"/> tick that advanced one review in the reserved
+    /// reviewer lane. The loop stays Running; the worker only projects the result and status hint.
+    /// </summary>
+    public static LoopOutcome Reviewed(ReviewGateResult review, string detail) =>
+        new(
+            LoopOutcomeKind.NoWork,
+            null,
+            null,
+            null,
+            null,
+            null,
+            detail,
+            review,
+            LoopWaitKind.Review);
+
+    /// <summary>
+    /// Attaches the reviewer result to an outcome that already ran the builder. The direct
+    /// single-tick host path uses this after it has completed the builder pipeline and run the
+    /// reviewer outside the builder slot.
+    /// </summary>
+    public LoopOutcome WithReview(ReviewGateResult review) =>
+        new(
+            Kind,
+            Work,
+            RunOutcome,
+            LifecycleResult,
+            StopReason,
+            StopDetail,
+            NoWorkDetail,
+            review,
+            WaitKind);
 }

@@ -2218,6 +2218,104 @@ public sealed class SupervisorLoopTests(PostgresFixture fixture) : DatabaseTestB
         await first.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
+    [Fact]
+    public async Task ExecuteBuilderOnce_ReviewPending_ReleasesTheSlotAndLeavesTheReviewToTheLane()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Review,
+            availableAt: Now.AddMinutes(-1),
+            attempts: 1);
+        var work = new WorkItem(
+            graph.Task.Id,
+            graph.Project.Id,
+            graph.Task.Title,
+            TestClaim.For(graph.Task));
+        var source = new RecordingWorkSource { Next = work };
+        var executor = new RecordingRunExecutor();
+        var lifecycle = new RecordingRunLifecycle
+        {
+            Result = new RunLifecycleResult
+            {
+                Action = RunLifecycleAction.ReviewPending,
+                FromStatus = WorkItemStatus.Running,
+                ToStatus = WorkItemStatus.Review
+            }
+        };
+        var reviewGate = new RecordingReviewGate();
+        var loop = CreateLoop(
+            source,
+            new ManualTimeProvider(Now),
+            executor,
+            lifecycle,
+            reviewGate: reviewGate);
+
+        var builder = await loop.ExecuteBuilderOnceAsync(graph.Project.Id);
+
+        // The builder pipeline reports the run and leaves the reviewer to its own lane: the
+        // in-flight slot is already released and no reviewer session was started.
+        Assert.Equal(LoopOutcomeKind.RanTask, builder.Kind);
+        Assert.Equal(RunLifecycleAction.ReviewPending, builder.LifecycleResult!.Action);
+        Assert.Equal(ReviewGateOutcome.Skipped, builder.Review!.Outcome);
+        Assert.Empty(reviewGate.Calls);
+        Assert.False(loop.Coordinator.HasInFlight);
+        Assert.Equal(0, loop.Coordinator.ActiveCount);
+
+        var reviewed = await loop.ReviewPendingRunAsync(
+            builder.Work!.Claim!,
+            builder.RunOutcome!);
+
+        Assert.Equal(LoopOutcomeKind.NoWork, reviewed.Kind);
+        Assert.Equal(LoopWaitKind.Review, reviewed.WaitKind);
+        Assert.Equal(ReviewGateOutcome.Approved, reviewed.Review!.Outcome);
+        Assert.Single(reviewGate.Calls);
+        Assert.NotNull(reviewed.Review.ApprovalId);
+        Assert.False(loop.Coordinator.ReviewInFlight);
+    }
+
+    [Fact]
+    public async Task ExecuteBuilderOnce_WithADueReview_DoesNotStopQueueEmptyAndLeavesItForTheLane()
+    {
+        var graph = await SeedProjectWithLoopAsync(
+            LoopStatus.Running,
+            null,
+            null,
+            taskStatus: WorkItemStatus.Review,
+            availableAt: Now.AddMinutes(-1));
+        await AddRunsAsync(graph, RunStatus.Succeeded);
+
+        var reviewGate = new RecordingReviewGate();
+        var loop = CreateLoop(
+            new RecordingWorkSource(),
+            new ManualTimeProvider(Now),
+            reviewGate: reviewGate);
+
+        var builder = await loop.ExecuteBuilderOnceAsync(graph.Project.Id);
+
+        // No builder work is claimable, but a due review is not an empty queue: the builder lane
+        // reports the wait and never starts the reviewer itself.
+        Assert.Equal(LoopOutcomeKind.NoWork, builder.Kind);
+        Assert.Equal(LoopWaitKind.Review, builder.WaitKind);
+        Assert.Empty(reviewGate.Calls);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var row = await db.ProjectLoops.SingleAsync();
+            Assert.Equal(LoopStatus.Running, row.Status);
+            Assert.Null(row.StopReason);
+        }
+
+        var advanced = await loop.ExecuteReviewOnceAsync(graph.Project.Id);
+
+        Assert.Equal(LoopOutcomeKind.NoWork, advanced.Kind);
+        Assert.Equal(ReviewGateOutcome.Approved, advanced.Review!.Outcome);
+        Assert.Single(reviewGate.Calls);
+        Assert.Contains("review gate advanced", advanced.NoWorkDetail, StringComparison.OrdinalIgnoreCase);
+        Assert.False(loop.Coordinator.ReviewInFlight);
+    }
+
     private SupervisorLoop CreateLoop(
         IWorkSource source,
         TimeProvider time,

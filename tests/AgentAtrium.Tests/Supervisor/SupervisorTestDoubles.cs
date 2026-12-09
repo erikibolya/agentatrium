@@ -724,11 +724,29 @@ internal sealed class BlockingReviewGate : IReviewGate
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<bool> _release =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly object _gate = new();
+    private readonly List<(Guid? RunId, Guid TaskId, ReviewGateResult Result)> _reviews = [];
     private int _calls;
 
     public Task Started => _started.Task;
 
     public int Calls => Volatile.Read(ref _calls);
+
+    /// <summary>
+    /// One entry per completed reviewer call, in completion order. It records the exact run and the
+    /// returned approval so a pool test can prove each completed builder run was reviewed once
+    /// instead of only counting the calls that were still blocked.
+    /// </summary>
+    public IReadOnlyList<(Guid? RunId, Guid TaskId, ReviewGateResult Result)> Reviews
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _reviews.ToArray();
+            }
+        }
+    }
 
     public Task<ReviewGateResult> ReviewAsync(
         RunOutcome outcome,
@@ -745,13 +763,19 @@ internal sealed class BlockingReviewGate : IReviewGate
         _started.TrySetResult(true);
         await _release.Task.WaitAsync(cancellationToken);
 
-        return new ReviewGateResult(
+        var result = new ReviewGateResult(
             ReviewGateOutcome.Approved,
             outcome.RunId,
             null,
             null,
             null,
             $"reviewed {taskId:N}");
+        lock (_gate)
+        {
+            _reviews.Add((outcome.RunId, taskId, result));
+        }
+
+        return result;
     }
 
     public void Complete() => _release.TrySetResult(true);

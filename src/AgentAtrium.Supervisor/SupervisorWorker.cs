@@ -1,3 +1,5 @@
+using AgentAtrium.Core.Queue;
+using AgentAtrium.Core.Runs;
 using AgentAtrium.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
@@ -96,6 +98,16 @@ public sealed class SupervisorWorker(
     private int _shareRotation;
 
     /// <summary>
+    /// Completed builder runs whose reviewer has not taken the reserved review lane yet. This is
+    /// the worker's minimal review seam: each entry is the exact claim and run outcome the executor
+    /// produced, so the reviewer sees the same task, run and retained worktree. The builder pipeline
+    /// has already released its slot when the entry is queued; the single reviewer lane admits one
+    /// entry at a time and a busy lane leaves the entry here for the next allocation instead of
+    /// starting a second reviewer or holding a builder slot.
+    /// </summary>
+    private readonly Queue<PendingReview> _pendingReviews = new();
+
+    /// <summary>
     /// The last usable agent count read per project. It is process state refreshed on every
     /// scheduling decision and on the short interval while the pool is busy, so a hire, a temporary
     /// boost expiry, a pause or a resume is visible inside the running pass. A project missing from
@@ -177,8 +189,9 @@ public sealed class SupervisorWorker(
     /// cancelling the pipelines already in flight.
     /// </summary>
     /// <remarks>
-    /// Each builder pipeline is bound to exactly one project (<see cref="SupervisorLoop.ExecuteOnceAsync(Guid, CancellationToken)"/>).
-    /// The worker owns the project allocation, so two pipelines started together cannot both pick the
+    /// Each builder pipeline is bound to exactly one project
+    /// (<see cref="SupervisorLoop.ExecuteBuilderOnceAsync(Guid, CancellationToken)"/>). The worker
+    /// owns the project allocation, so two pipelines started together cannot both pick the
     /// same oldest project and leave another project waiting: the first allocation gives every
     /// eligible project one guaranteed slot, spare slots go to the largest deficit in rotation
     /// order, and the rotation advances past the last project served so the next completion serves
@@ -192,6 +205,13 @@ public sealed class SupervisorWorker(
     /// clears the exclusions because a finished task can release dependent or same-scope work in
     /// another project. The started-pipeline budget (<c>max(32, capacity + 1)</c>) still bounds a
     /// pass, so an empty queue cannot spin the worker.
+    /// <para>
+    /// The reviewer is a separate pipeline, never part of a builder. A builder that leaves a
+    /// succeeded run in Review queues its exact claim and run outcome; the next allocation starts
+    /// the reviewer in the reserved lane even when the builder was the last pipeline. The single
+    /// reviewer lane admits one entry at a time, and the queue survives a busy lane until the next
+    /// allocation.
+    /// </para>
     /// </remarks>
     public async Task RunPoolOnceAsync(CancellationToken cancellationToken = default)
     {
@@ -293,12 +313,26 @@ public sealed class SupervisorWorker(
                         IsBuilder: true));
                 }
 
-                // A full builder pool must not starve the reviewer. Add one extra pipeline only
-                // when a due review exists and no reviewer pipeline is already running; the loop
-                // still reserves the single reviewer slot, so a duplicate extra tick is a no-op.
-                if (!inFlight.Any(pipeline => !pipeline.IsBuilder) && starts < wakeBudget)
+                // A pending review is a completed run whose builder slot has already been released.
+                // It is admitted before a new scheduled review and is not subject to the builder
+                // wake budget: the pass must not end with a due review still queued. The extra
+                // pipeline is still not a builder and the loop still reserves the single reviewer
+                // slot, so a duplicate tick is a no-op.
+                if (!inFlight.Any(pipeline => !pipeline.IsBuilder) &&
+                    !loop.Coordinator.ReviewInFlight)
                 {
-                    if (await FindProjectWithDueReviewAsync(cancellationToken) is { } reviewProjectId)
+                    if (_pendingReviews.Count > 0)
+                    {
+                        var pending = _pendingReviews.Dequeue();
+                        starts++;
+                        inFlight.Add(new Pipeline(
+                            RunPendingReviewPipelineAsync(pending, cancellationToken),
+                            pending.ProjectId,
+                            IsBuilder: false,
+                            PendingReview: pending));
+                    }
+                    else if (starts < wakeBudget &&
+                        await FindProjectWithDueReviewAsync(cancellationToken) is { } reviewProjectId)
                     {
                         starts++;
                         inFlight.Add(new Pipeline(
@@ -345,6 +379,25 @@ public sealed class SupervisorWorker(
             inFlight.Remove(finished);
             var outcome = await completed;
             last = outcome;
+
+            // A builder that leaves a succeeded run in Review queues its reviewer now, after the
+            // builder pipeline completed and released its slot. The exact claim and outcome are
+            // retained so the reserved lane reviews the same task, run and worktree. A pending
+            // review that could not take the lane (another tick held it) also goes back to the
+            // queue; it is retried on the next allocation.
+            if (outcome.Kind == LoopOutcomeKind.RanTask &&
+                outcome.LifecycleResult?.Action == RunLifecycleAction.ReviewPending &&
+                outcome.RunOutcome is { Succeeded: true } runOutcome &&
+                outcome.Work?.Claim is { } claim)
+            {
+                _pendingReviews.Enqueue(new PendingReview(claim, runOutcome));
+            }
+            else if (finished.PendingReview is { } pending &&
+                     outcome.Kind == LoopOutcomeKind.NoWork &&
+                     outcome.Review is null)
+            {
+                _pendingReviews.Enqueue(pending);
+            }
 
             // The rotation was already pointed at the waiting project when the last plan was
             // published, so this completion only decides whether the project is eligible again.
@@ -858,7 +911,44 @@ public sealed class SupervisorWorker(
     private int ProjectCapacity(Guid projectId) =>
         Math.Max(0, _projectCapacities.GetValueOrDefault(projectId));
 
-    private async Task<LoopOutcome> RunProjectPipelineAsync(
+    private Task<LoopOutcome> RunProjectPipelineAsync(
+        Guid projectId,
+        CancellationToken cancellationToken) =>
+        RunPipelineAsync(
+            () => loop.ExecuteBuilderOnceAsync(projectId, cancellationToken),
+            projectId,
+            cancellationToken);
+
+    /// <summary>
+    /// Runs the reserved reviewer pipeline for a due review already visible in durable state (crash
+    /// recovery, a reviewer retry, or a review that existed when the pass started). It is review
+    /// lane only: it never claims builder work, and the separate pipeline keeps a review from
+    /// starving behind a full builder pool. The loop's reviewer reservation prevents a second
+    /// concurrent review.
+    /// </summary>
+    private Task<LoopOutcome> RunReviewPipelineAsync(
+        Guid projectId,
+        CancellationToken cancellationToken) =>
+        RunPipelineAsync(
+            () => loop.ExecuteReviewOnceAsync(projectId, cancellationToken),
+            projectId,
+            cancellationToken);
+
+    /// <summary>
+    /// Runs the reviewer for a completed builder run queued by the pool. The builder slot is
+    /// already free; the exact claim and run outcome are passed through so the reviewer sees the
+    /// same task, run and retained worktree.
+    /// </summary>
+    private Task<LoopOutcome> RunPendingReviewPipelineAsync(
+        PendingReview pending,
+        CancellationToken cancellationToken) =>
+        RunPipelineAsync(
+            () => loop.ReviewPendingRunAsync(pending.Claim, pending.RunOutcome, cancellationToken),
+            pending.ProjectId,
+            cancellationToken);
+
+    private async Task<LoopOutcome> RunPipelineAsync(
+        Func<Task<LoopOutcome>> pipeline,
         Guid projectId,
         CancellationToken cancellationToken)
     {
@@ -866,7 +956,7 @@ public sealed class SupervisorWorker(
 
         try
         {
-            return await loop.ExecuteOnceAsync(projectId, cancellationToken);
+            return await pipeline();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -889,17 +979,6 @@ public sealed class SupervisorWorker(
         }
     }
 
-    /// <summary>
-    /// Runs the reserved reviewer pipeline for one project. It is the same project tick as a
-    /// builder pipeline, so it advances a due review first and may claim builder work when the
-    /// reviewer slot is already held. The separate lane keeps the review from starving behind a
-    /// full builder pool; the loop's reviewer reservation prevents a second concurrent review.
-    /// </summary>
-    private Task<LoopOutcome> RunReviewPipelineAsync(
-        Guid projectId,
-        CancellationToken cancellationToken) =>
-        RunProjectPipelineAsync(projectId, cancellationToken);
-
     private static string StatusFor(LoopOutcome outcome) => outcome.Kind switch
     {
         LoopOutcomeKind.RanTask => "running",
@@ -912,9 +991,26 @@ public sealed class SupervisorWorker(
     };
 
     /// <summary>
+    /// One completed builder run whose reviewer has not taken the reserved lane yet. The exact
+    /// claim and run outcome are retained so the reviewer works on the same task, run and worktree
+    /// after the builder pipeline released its slot. The queue is process state; after a restart
+    /// the durable Review task and Succeeded run remain the source of truth and the review lane
+    /// recovers them through <see cref="FindProjectWithDueReviewAsync"/>.
+    /// </summary>
+    private sealed record PendingReview(TaskClaim Claim, RunOutcome RunOutcome)
+    {
+        public Guid ProjectId => Claim.ProjectId;
+    }
+
+    /// <summary>
     /// One in-flight supervisor pipeline bound to a project. The builder flag keeps the reserved
     /// reviewer pipeline out of the builder-slot count so a finished builder is refilled while a
-    /// review is still running.
+    /// review is still running. <see cref="PendingReview"/> is set only on a pending-review
+    /// pipeline and lets a busy single-reviewer lane put the entry back without losing it.
     /// </summary>
-    private sealed record Pipeline(Task<LoopOutcome> Task, Guid ProjectId, bool IsBuilder);
+    private sealed record Pipeline(
+        Task<LoopOutcome> Task,
+        Guid ProjectId,
+        bool IsBuilder,
+        PendingReview? PendingReview = null);
 }

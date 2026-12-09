@@ -96,7 +96,7 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         var factory = Database.CreateFactory();
         var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
         var executor = new GatedRunExecutor();
-        var lifecycle = new RecordingRunLifecycle { Result = ReviewPending() };
+        var lifecycle = new ReviewPendingLifecycle(factory);
         var review = new BlockingReviewGate();
         var worker = CreateWorker(
             state,
@@ -614,6 +614,122 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         await pool.WaitAsync(WaitTimeout);
     }
 
+    [Fact]
+    public async Task ReviewPending_ReleasesTheBuilderSlotBeforeTheReviewBlocks()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Running);
+        await AddReadyTasksAsync(graph, count: 3);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var factory = Database.CreateFactory();
+        var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
+        var executor = new GatedRunExecutor();
+        var lifecycle = new ReviewPendingLifecycle(factory);
+        var review = new BlockingReviewGate();
+        var worker = CreateWorker(
+            state,
+            time,
+            new QueueWorkSource(queue, Options.Create(options)),
+            executor,
+            lifecycle,
+            review,
+            options,
+            capacity: 2);
+
+        var pool = worker.RunPoolOnceAsync();
+
+        // Two builders start; the third Ready task waits for a builder slot.
+        await executor.WaitForStartedAsync(2).WaitAsync(WaitTimeout);
+        Assert.Equal(2, executor.Claims.Count);
+        Assert.Equal(2, executor.MaxConcurrent);
+
+        // Complete one builder. Its lifecycle leaves the task in Review, and the reviewer starts
+        // in the reserved lane rather than inside the builder pipeline.
+        executor.ReleaseNext();
+        await review.Started.WaitAsync(WaitTimeout);
+        Assert.Equal(1, review.Calls);
+
+        // The freed builder slot is refilled while the review is still blocked. With capacity 2 an
+        // inline reviewer would leave only one builder running and this third task would wait; the
+        // reviewer must not consume a builder slot.
+        await executor.WaitForStartedAsync(3).WaitAsync(WaitTimeout);
+
+        Assert.Equal(1, review.Calls);
+        Assert.Equal(3, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+        Assert.Equal(2, executor.MaxConcurrent);
+        Assert.Equal(3, executor.StartedCount);
+
+        // Releasing the review lets the reviewer and the remaining builders finish.
+        review.Complete();
+        executor.ReleaseAll();
+        await pool.WaitAsync(WaitTimeout);
+
+        // Every completed builder run reached Review exactly once and was reviewed exactly once;
+        // no builder was re-claimed to run its own reviewer.
+        var reviewed = review.Reviews;
+        Assert.Equal(3, reviewed.Count);
+        Assert.Equal(3, reviewed.Select(entry => entry.RunId).Distinct().Count());
+        Assert.Equal(3, reviewed.Select(entry => entry.TaskId).Distinct().Count());
+        Assert.All(reviewed, entry => Assert.NotNull(entry.Result.ApprovalId));
+        Assert.Equal(3, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            3,
+            await db.TaskItems.AsNoTracking().CountAsync(task =>
+                task.ProjectId == graph.Project.Id && task.Status == WorkItemStatus.Review));
+    }
+
+    [Fact]
+    public async Task LastBuilderCompletion_StillRunsTheReviewWhenThePoolWouldEnd()
+    {
+        var graph = await SeedGraphAsync(LoopStatus.Running);
+        await AddReadyTasksAsync(graph, count: 1);
+
+        var time = new ManualTimeProvider(Now);
+        var state = new SupervisorState(time);
+        var options = new SupervisorOptions { WorkerId = WorkerId };
+        var factory = Database.CreateFactory();
+        var queue = new AgentAtrium.Infrastructure.Data.Queue.DapperTaskQueue(factory, time);
+        var executor = new GatedRunExecutor();
+        var lifecycle = new ReviewPendingLifecycle(factory);
+        var review = new BlockingReviewGate();
+        var worker = CreateWorker(
+            state,
+            time,
+            new QueueWorkSource(queue, Options.Create(options)),
+            executor,
+            lifecycle,
+            review,
+            options,
+            capacity: 1);
+
+        var pool = worker.RunPoolOnceAsync();
+        await executor.WaitForStartedAsync(1).WaitAsync(WaitTimeout);
+
+        // The only builder completes. The pool has no builder left and no other queued work, so
+        // this is the last pipeline; the queued review must still start before the pass returns.
+        executor.ReleaseNext();
+        await review.Started.WaitAsync(WaitTimeout);
+
+        Assert.Equal(1, review.Calls);
+
+        review.Complete();
+        await pool.WaitAsync(WaitTimeout);
+
+        var reviewed = Assert.Single(review.Reviews);
+        Assert.NotNull(reviewed.Result.ApprovalId);
+        Assert.Equal(1, executor.Claims.Select(claim => claim.TaskId).Distinct().Count());
+
+        await using var db = Database.CreateDbContext();
+        Assert.Equal(
+            1,
+            await db.TaskItems.AsNoTracking().CountAsync(task =>
+                task.ProjectId == graph.Project.Id && task.Status == WorkItemStatus.Review));
+    }
+
     private SupervisorWorker CreateWorker(
         SupervisorState state,
         TimeProvider time,
@@ -678,6 +794,57 @@ public sealed class SupervisorPoolTests(PostgresFixture fixture) : DatabaseTestB
         FromStatus = WorkItemStatus.Running,
         ToStatus = WorkItemStatus.Review
     };
+
+    /// <summary>
+    /// Lifecycle double for pool tests that need the builder's task to leave Running and free its
+    /// agent so the next Ready task can claim the freed slot. It leaves the task in Review like the
+    /// real ReviewPending lifecycle. It intentionally does not insert a run row: the pool's
+    /// pending-review seam carries the executor's exact claim and outcome, so the test isolates the
+    /// builder-slot behaviour without relying on the durable review scheduler. The one-review-per-run
+    /// assertions use <see cref="BlockingReviewGate.Reviews"/>.
+    /// </summary>
+    private sealed class ReviewPendingLifecycle(IDbContextFactory<AtriumDbContext> factory) : IRunLifecycle
+    {
+        public async Task<RunLifecycleResult> ApplyAsync(
+            RunOutcome outcome,
+            TaskClaim claim,
+            CancellationToken cancellationToken = default)
+        {
+            await using var db = await factory.CreateDbContextAsync(cancellationToken);
+
+            var task = await db.TaskItems.SingleAsync(
+                candidate => candidate.Id == claim.TaskId,
+                cancellationToken);
+            var agentId = task.ClaimedAgentId ?? claim.ClaimedAgentId;
+
+            task.Status = WorkItemStatus.Review;
+            task.ClaimedAgentId = null;
+            task.LeaseOwner = null;
+            task.LeaseUntil = null;
+
+            if (agentId is { } id)
+            {
+                var agent = await db.Agents.SingleOrDefaultAsync(
+                    candidate => candidate.Id == id,
+                    cancellationToken);
+                if (agent is not null)
+                {
+                    agent.State = AgentState.Idle;
+                    agent.CurrentTask = null;
+                }
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+
+            return new RunLifecycleResult
+            {
+                Action = RunLifecycleAction.ReviewPending,
+                FromStatus = WorkItemStatus.Running,
+                ToStatus = WorkItemStatus.Review,
+                RunId = outcome.RunId
+            };
+        }
+    }
 
     private static WorkItem WorkFor(TaskGraph graph, string title)
     {
