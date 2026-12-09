@@ -42,6 +42,14 @@ public enum RunFailureReason
     VerifyFailed,
 
     /// <summary>
+    /// The verify command left the worktree dirty, so the commit the reviewer would be given is
+    /// not the tree that was verified. The run commit was written before verify and is kept
+    /// together with the verify output and the dirty worktree; the output is never folded into
+    /// the reviewed commit.
+    /// </summary>
+    VerifyDirtyTree,
+
+    /// <summary>
     /// The task lease was lost before the run finished. This is an infrastructure failure: the
     /// worker, database or queue coordination lost the renewal, not the task. It is retried on the
     /// separate infrastructure budget and never counts as a task-attributable failure in the

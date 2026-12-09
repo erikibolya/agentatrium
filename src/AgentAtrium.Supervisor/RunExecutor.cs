@@ -38,7 +38,10 @@ namespace AgentAtrium.Supervisor;
 /// <para>
 /// Checkpoints are persisted before the next external call: the run row first, then the resolved
 /// worktree handle, the created worktree, prompt, session, prompt-send (with the live agent state),
-/// idle result, diff, verify result and terminal status. The worktree handle is written with
+/// idle result, diff, verify result and terminal status. The run commit is written to git before
+/// verify, so the reviewer is given exactly the tree verify ran on; a verify that leaves the
+/// worktree dirty fails the run with <see cref="RunFailureReason.VerifyDirtyTree"/> instead of
+/// folding unverified output into that commit. The worktree handle is written with
 /// <c>CancellationToken.None</c> before git runs, and <c>EnsureWithResultAsync</c> adopts or
 /// recreates state left by a crash. Terminal status writes are conditional on the expected active
 /// status, so a recovery writer always wins over a late executor update. The worktree is never
@@ -434,12 +437,6 @@ public sealed class RunExecutor(
                 $"The run produced no changes in worktree '{handle.Path}'.");
         }
 
-        var verify = await RunVerifyAsync(execution, project, handle, heartbeat);
-        if (verify is not null)
-        {
-            return verify;
-        }
-
         if (heartbeat.Failure is not null)
         {
             return await FailAsync(execution,
@@ -451,14 +448,16 @@ public sealed class RunExecutor(
         {
             return await FailAsync(execution,
                 RunFailureReason.LeaseLost,
-                "The task lease was lost before the run could be finalized.");
+                "The task lease was lost before the run tree could be committed for verification.");
         }
 
         string commitSha;
         try
         {
-            // The executor commits only what the agent left uncommitted. An agent that already
-            // committed is fine: HEAD is then the run's commit.
+            // Commit the agent's tree before verify, so the verify command runs on exactly the
+            // commit the reviewer is given. An agent that already committed is fine: HEAD is
+            // then the run's commit. Anything verify writes afterwards is rejected below and is
+            // never folded into this commit.
             commitSha = await worktrees.CommitAllAsync(
                 handle,
                 "chore: record remaining changes for task " + claim.Task.Id,
@@ -488,6 +487,66 @@ public sealed class RunExecutor(
             return await FailAsync(execution,
                 ClassifyWorktreeFailure(ex),
                 $"The run could not be committed: {DescribeWorktreeFailure(ex)}");
+        }
+
+        if (heartbeat.LeaseLost)
+        {
+            return await FailAsync(execution,
+                RunFailureReason.LeaseLost,
+                "The task lease was lost before the run was verified.");
+        }
+
+        if (heartbeat.Failure is not null)
+        {
+            return await FailAsync(execution,
+                RunFailureReason.Unexpected,
+                $"The lease heartbeat failed before verify: {heartbeat.Failure.Message}");
+        }
+
+        var verify = await RunVerifyAsync(execution, project, handle, heartbeat);
+        if (verify is not null)
+        {
+            return verify;
+        }
+
+        // The reviewed commit must be exactly the tree verify ran on. Verify is allowed to write
+        // ignored files, but any tracked or untracked change makes the commit and the verified
+        // tree diverge; fail with a typed reason and keep both the commit and the verify output.
+        bool dirty;
+        try
+        {
+            dirty = await worktrees.IsDirtyAsync(handle, heartbeat.Token);
+        }
+        catch (OperationCanceledException) when (heartbeat.LeaseLost)
+        {
+            return await FailAsync(execution,
+                RunFailureReason.LeaseLost,
+                "The task lease was lost while checking the worktree after verify.");
+        }
+        catch (WorktreeException ex)
+        {
+            return await FailAsync(execution,
+                ClassifyWorktreeFailure(ex),
+                $"The worktree could not be checked after verify: {DescribeWorktreeFailure(ex)}");
+        }
+
+        if (dirty)
+        {
+            await EmitSafeAsync(
+                run.Id,
+                "verify.dirty",
+                new
+                {
+                    command = project.VerifyCommand?.Trim(),
+                    commitSha,
+                    worktreePath = handle.Path,
+                    branch = handle.Branch
+                },
+                CancellationToken.None);
+
+            return await FailAsync(execution,
+                RunFailureReason.VerifyDirtyTree,
+                $"The verify command left uncommitted changes in worktree '{handle.Path}', so the commit the reviewer would see ('{commitSha}') is not the tree that was verified. The run was not accepted; the commit and the verify output are kept for inspection.");
         }
 
         if (heartbeat.LeaseLost)
