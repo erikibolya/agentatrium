@@ -2567,7 +2567,7 @@ public sealed class HomeLiveRenderingTests
     }
 
     [Fact]
-    public async Task Home_BlockedTask_RendersNeedsAttentionWithTheStopReasonAndRetriesIt()
+    public async Task Home_BlockedTask_RendersTheSummaryAndResolveActionWithoutRawDiagnostics()
     {
         var snapshot = BuildBlockedSnapshot();
         var retry = new RecordingTaskRetryService();
@@ -2590,16 +2590,22 @@ public sealed class HomeLiveRenderingTests
         Assert.Contains($"data-task-id=\"{BlockedTaskId}\"", html);
         Assert.Contains("data-stop-reason=\"VerifyFailed\"", html);
         Assert.Contains("Verify failed", rendered);
-        Assert.Contains("data-testid=\"needs-attention-detail\"", html);
-        Assert.Contains("Attempt 2 of 3 ended Failed", rendered);
+        Assert.Contains("data-testid=\"needs-attention-summary\"", html);
+        Assert.Contains("This task stopped before it passed", rendered);
+        Assert.Contains("data-testid=\"needs-attention-history\"", html);
         Assert.Contains("data-testid=\"needs-attention-attempts\"", html);
         // The panel shows the normal agent budget, never the monotonic claim sequence.
         Assert.Contains("data-agent-attempts=\"3\"", html);
         Assert.Contains("data-max-attempts=\"3\"", html);
         Assert.Contains("agent attempts 3 / 3", rendered);
-        Assert.Contains("data-testid=\"needs-attention-retry\"", html);
-        Assert.Contains("Retry", rendered);
-        Assert.Contains("A blocked task needs a human", rendered);
+        Assert.Contains("data-testid=\"needs-attention-resolve\"", html);
+        Assert.Contains(">Resolve<", rendered);
+        Assert.Contains("needs a decision", rendered);
+
+        // The raw diagnostics live only in the dialog's collapsed technical section.
+        Assert.DoesNotContain("data-testid=\"failure-explanation\"", html);
+        Assert.DoesNotContain("data-testid=\"needs-attention-detail\"", html);
+        Assert.DoesNotContain(">VerifyFailed<", rendered);
 
         // The blocked row also explains itself inside the board list.
         Assert.Contains("data-testid=\"task-stop-reason\"", html);
@@ -2607,12 +2613,12 @@ public sealed class HomeLiveRenderingTests
         await host.InvokeAsync(() => host.Page.RetryBlockedTaskAsync(snapshot.Tasks.Single()));
 
         Assert.Equal([BlockedTaskId], retry.Calls);
-        Assert.Contains("Retrying \"Blocked verify\"", WebUtility.HtmlDecode(host.Html));
+        Assert.Contains("Resolved \"Blocked verify\"", WebUtility.HtmlDecode(host.Html));
         Assert.DoesNotContain("data-testid=\"board-error\"", host.Html);
     }
 
     [Fact]
-    public async Task Home_BlockedTask_RendersWhyThisStoppedWithSummaryEvidenceAndActions()
+    public async Task Home_BlockedTask_ShowsThePlainSummaryAndWhatTheOrchestratorTried()
     {
         var projectId = Guid.Parse("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
         var snapshot = BuildBlockedSnapshot() with { ProjectId = projectId };
@@ -2628,24 +2634,21 @@ public sealed class HomeLiveRenderingTests
         var html = host.Html;
         var rendered = WebUtility.HtmlDecode(html);
 
-        Assert.Contains("data-testid=\"failure-explanation\"", html);
-        Assert.Contains("data-cause=\"verify_failed\"", html);
-        Assert.Contains("data-classification=\"Code\"", html);
-        Assert.Contains("Why this stopped", rendered);
+        Assert.Contains("data-testid=\"needs-attention-summary\"", html);
         Assert.Contains("The run failed its verify command (exit 1)", rendered);
-        Assert.Contains("data-testid=\"failure-summary\"", html);
-        Assert.Contains("data-testid=\"failure-evidence-item\"", html);
-        Assert.Contains("dotnet test AgentAtrium.slnx", rendered);
-        Assert.Contains("data-testid=\"failure-next-step\"", html);
-        Assert.Contains("Fix the failing build or test, then retry.", rendered);
-        Assert.Contains("data-testid=\"failure-raw-diagnostics\"", html);
-        // Raw diagnostics stay collapsed: the wall of logs is not in the visible card.
-        Assert.Contains("<details", html);
-        Assert.DoesNotContain("<details open", html);
+        Assert.Contains("data-testid=\"needs-attention-history\"", html);
+        Assert.Contains("Automatic retry stopped after 3 of 3 attempts", rendered);
+
+        // The card never renders the explanation panel, its raw verify command or the code pill.
+        Assert.DoesNotContain("data-testid=\"failure-explanation\"", html);
+        Assert.DoesNotContain("dotnet test AgentAtrium.slnx", rendered);
+        Assert.DoesNotContain("/tmp/worktrees/blocked-verify", rendered);
+        Assert.DoesNotContain(">VerifyFailed<", rendered);
+        Assert.DoesNotContain("<details", html);
     }
 
     [Fact]
-    public async Task Home_RetryAction_OpensTheDialogWithTheExplanationAndPersistsGuidance()
+    public async Task Home_ResolveAction_OpensTheDialogWithContextAndSendsCustomGuidance()
     {
         var projectId = Guid.Parse("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
         var snapshot = BuildBlockedSnapshot() with { ProjectId = projectId };
@@ -2660,24 +2663,119 @@ public sealed class HomeLiveRenderingTests
             retry: retry,
             explanations: explanations);
 
-        await host.ClickAsync("needs-attention-retry");
+        await host.ClickAsync("needs-attention-resolve");
 
         var html = host.Html;
         var rendered = WebUtility.HtmlDecode(html);
-        Assert.Contains("data-testid=\"retry-dialog\"", html);
-        Assert.Contains("data-testid=\"failure-explanation\"", html);
+        Assert.Contains("data-testid=\"resolve-dialog\"", html);
+        Assert.Contains("Resolve blocked task", rendered);
+        Assert.Contains("data-testid=\"resolve-context\"", html);
+        Assert.Contains("data-testid=\"resolve-context-description\"", html);
+        Assert.Contains("The task stopped at the verify gate.", rendered);
+        Assert.Contains("data-testid=\"resolve-context-acceptance\"", html);
+        Assert.Contains("The parser test passes and the null guard stays.", rendered);
+        Assert.Contains("data-testid=\"resolve-context-latest-run\"", html);
+        Assert.Contains("data-testid=\"resolve-context-reviewer\"", html);
+        Assert.Contains("data-testid=\"resolve-what-happened\"", html);
         Assert.Contains("The run failed its verify command (exit 1)", rendered);
-        Assert.Contains("data-testid=\"retry-guidance\"", html);
-        Assert.Contains("data-testid=\"retry-dialog-confirm\"", html);
+        Assert.Contains("Automatic retry stopped after 3 of 3 attempts", rendered);
 
-        await host.ChangeAsync("retry-guidance", "Fix the parser test and keep the new null check.");
-        await host.ClickAsync("retry-dialog-confirm");
+        // The remaining actions are human decisions; automatic repair is never offered.
+        Assert.Contains("data-testid=\"resolve-option-retry-with-guidance\"", html);
+        Assert.Contains("data-testid=\"resolve-option-cancel\"", html);
+        Assert.DoesNotContain("resolve-option-auto-repair", html);
+        Assert.DoesNotContain("Let the orchestrator repair it", rendered);
+
+        // The technical wall is present only inside a collapsed details element.
+        Assert.Contains("data-testid=\"resolve-technical-details\"", html);
+        Assert.Contains("data-testid=\"failure-explanation\"", html);
+        Assert.Contains("<details", html);
+        Assert.DoesNotContain("<details open", html);
+        Assert.Contains("data-testid=\"resolve-discuss\"", html);
+        Assert.True(
+            html.IndexOf("resolve-technical-details", StringComparison.Ordinal) <
+            html.IndexOf("resolve-discuss", StringComparison.Ordinal));
+
+        Assert.Contains("data-testid=\"resolve-guidance\"", html);
+        Assert.Contains("data-testid=\"resolve-dialog-confirm\"", html);
+
+        await host.ChangeAsync("resolve-guidance", "Fix the parser test and keep the new null check.");
+        await host.ClickAsync("resolve-dialog-confirm");
 
         Assert.Equal([BlockedTaskId], retry.Calls);
+        Assert.Empty(retry.CancelCalls);
         Assert.Equal(["Fix the parser test and keep the new null check."], retry.Guidance);
-        // A successful retry closes the dialog and reports the persisted result.
-        Assert.DoesNotContain("data-testid=\"retry-dialog\"", host.Html);
-        Assert.Contains("Retrying \"Blocked verify\"", WebUtility.HtmlDecode(host.Html));
+        // A successful resolution closes the dialog and reports the persisted result.
+        Assert.DoesNotContain("data-testid=\"resolve-dialog\"", host.Html);
+        Assert.Contains("Resolved \"Blocked verify\"", WebUtility.HtmlDecode(host.Html));
+    }
+
+    [Fact]
+    public async Task Home_ResolveCancel_CancelsTheTaskAndDoesNotRetryIt()
+    {
+        var projectId = Guid.Parse("ffffffff-ffff-4fff-8fff-ffffffffffff");
+        var snapshot = BuildBlockedSnapshot() with { ProjectId = projectId };
+        var explanations = new FixedExplanationService();
+        explanations.Items[BlockedTaskId] = BuildVerifyFailureExplanation(projectId);
+        var retry = new RecordingTaskRetryService();
+
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            retry: retry,
+            explanations: explanations);
+
+        await host.ClickAsync("needs-attention-resolve");
+        await host.ClickAsync("resolve-option-cancel");
+        Assert.Contains(">Cancel task<", WebUtility.HtmlDecode(host.Html));
+        await host.ClickAsync("resolve-dialog-confirm");
+
+        Assert.Equal([BlockedTaskId], retry.CancelCalls);
+        Assert.Empty(retry.Calls);
+        Assert.Contains("Cancelled \"Blocked verify\"", WebUtility.HtmlDecode(host.Html));
+        Assert.DoesNotContain("data-testid=\"resolve-dialog\"", host.Html);
+        Assert.DoesNotContain("data-testid=\"board-error\"", host.Html);
+    }
+
+    [Fact]
+    public async Task Home_ResolveCancelFailure_ReportsTheRealErrorAndKeepsTheTask()
+    {
+        var snapshot = BuildBlockedSnapshot();
+        var retry = new RecordingTaskRetryService
+        {
+            NextCancel = TaskRetryResult.Failed(BlockedTaskId, "The task changed while the cancellation was being applied.")
+        };
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero,
+            retry: retry);
+
+        await host.ClickAsync("needs-attention-resolve");
+        await host.ClickAsync("resolve-option-cancel");
+        await host.ClickAsync("resolve-dialog-confirm");
+
+        var html = host.Html;
+        Assert.Contains("data-testid=\"board-error\"", html);
+        Assert.Contains("The task changed while the cancellation was being applied.", WebUtility.HtmlDecode(html));
+        Assert.Contains("data-testid=\"resolve-dialog\"", html);
+        Assert.Empty(retry.Calls);
+    }
+
+    [Fact]
+    public async Task Home_ResolveForANonManager_DoesNotRenderTheDialogOrAction()
+    {
+        var snapshot = BuildBlockedSnapshot() with { CanManage = false };
+        await using var host = await HomeHost.StartAsync(
+            new SequenceDashboardService(snapshot),
+            new FakeRunQueryService(),
+            TimeSpan.Zero);
+
+        var html = host.Html;
+        Assert.Contains("data-testid=\"needs-attention-summary\"", html);
+        Assert.DoesNotContain("data-testid=\"needs-attention-resolve\"", html);
+        Assert.DoesNotContain("data-testid=\"resolve-dialog\"", html);
     }
 
     [Fact]
@@ -2756,7 +2854,8 @@ public sealed class HomeLiveRenderingTests
             StopReason: TaskStopReason.VerifyFailed,
             StopDetail: "Attempt 2 of 3 ended Failed (VerifyFailed); the task is blocked and needs a human.",
             AgentAttempts: 3,
-            MaxAttempts: 3);
+            MaxAttempts: 3,
+            AcceptanceCriteria: "The parser test passes and the null guard stays.");
 
         return BuildSnapshot(
             "Live project",
@@ -3303,7 +3402,11 @@ public sealed class HomeLiveRenderingTests
     {
         public List<Guid> Calls { get; } = [];
 
+        public List<Guid> CancelCalls { get; } = [];
+
         public TaskRetryResult Next { get; set; } = TaskRetryResult.Retried(Guid.Empty);
+
+        public TaskRetryResult NextCancel { get; set; } = TaskRetryResult.Cancelled(Guid.Empty);
 
         public Task<TaskRetryResult> RetryBlockedAsync(
             Guid taskId,
@@ -3314,6 +3417,17 @@ public sealed class HomeLiveRenderingTests
             Calls.Add(taskId);
             Guidance.Add(guidance);
             return Task.FromResult(Next.Succeeded ? Next with { TaskId = taskId } : Next);
+        }
+
+        public Task<TaskRetryResult> CancelBlockedAsync(
+            Guid taskId,
+            string actor = TaskRetryActors.Human,
+            CancellationToken cancellationToken = default)
+        {
+            CancelCalls.Add(taskId);
+            return Task.FromResult(NextCancel.Succeeded
+                ? NextCancel with { TaskId = taskId }
+                : NextCancel);
         }
 
         public List<string?> Guidance { get; } = [];
@@ -3327,6 +3441,12 @@ public sealed class HomeLiveRenderingTests
             string? guidance = null,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(TaskRetryResult.Retried(taskId));
+
+        public Task<TaskRetryResult> CancelBlockedAsync(
+            Guid taskId,
+            string actor = TaskRetryActors.Human,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(TaskRetryResult.Cancelled(taskId));
     }
 
     private sealed class SelectingDashboardService(DashboardSnapshot first, DashboardSnapshot second) : IDashboardService
