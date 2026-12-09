@@ -502,7 +502,7 @@ public sealed class GitWorktreeServiceTests
     }
 
     [Fact]
-    public async Task Create_PrefersTheOriginDefaultBranchWhenItExists()
+    public async Task Create_PrefersTheLocalIntegrationDefaultWhenOriginExists()
     {
         using var repo = new ToyRepoFixture();
         var remote = repo.RunGit(
@@ -519,15 +519,14 @@ public sealed class GitWorktreeServiceTests
 
         var handle = await CreateService().CreateAsync(project, task);
 
-        Assert.Equal("origin/" + ToyRepoFixture.BaseBranch, handle.BaseRef);
+        Assert.Equal(ToyRepoFixture.BaseBranch, handle.BaseRef);
+        Assert.False(handle.BaseRef.StartsWith("origin/", StringComparison.Ordinal));
 
-        var originSha = repo.RunGit(
-            "rev-parse",
-            $"refs/remotes/origin/{ToyRepoFixture.BaseBranch}");
+        var localSha = repo.RunGit("rev-parse", $"refs/heads/{ToyRepoFixture.BaseBranch}");
         var headSha = Git(repo, handle.Path, "rev-parse", "HEAD");
-        Assert.True(originSha.Succeeded, originSha.ToString());
+        Assert.True(localSha.Succeeded, localSha.ToString());
         Assert.True(headSha.Succeeded, headSha.ToString());
-        Assert.Equal(originSha.StandardOutput.Trim(), headSha.StandardOutput.Trim());
+        Assert.Equal(localSha.StandardOutput.Trim(), headSha.StandardOutput.Trim());
     }
 
     [Fact]

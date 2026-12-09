@@ -30,10 +30,10 @@ public static class ReturnUrl
             return fallback;
         }
 
-        if (Uri.TryCreate(candidate, UriKind.Absolute, out _))
-        {
-            return fallback;
-        }
+        // Do not use Uri.TryCreate(..., UriKind.Absolute) here: on Unix a rooted path such as
+        // "/projects" is a valid absolute file URI, so that check would reject every local return
+        // URL in production and CI. The leading-slash, protocol-relative and backslash checks
+        // above already reject absolute and hostile URLs.
 
         if (candidate.StartsWith("/login", StringComparison.OrdinalIgnoreCase)
             || candidate.StartsWith("/register", StringComparison.OrdinalIgnoreCase))
