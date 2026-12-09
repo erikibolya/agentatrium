@@ -1686,6 +1686,8 @@ public class RemediationChatText
     public virtual string AgentFailed => "The remediation chat could not complete the exchange. Your messages are saved.";
     public virtual string ReadOnlyViolation =>
         "The worktree changed during a read-only exchange, so this chat stopped and the agent's answer was discarded. The task was not changed; start a new conversation.";
+    public virtual string GuardUnavailable =>
+        "The read-only guard could not inspect the worker checkout, so the exchange was not trusted and this chat stopped. No answer was accepted; start a new conversation when the worker is reachable.";
     public virtual string Stopped => "Conversation stopped by the human. The task was not changed.";
     public virtual string UnassignedRole => "Unassigned";
 }
