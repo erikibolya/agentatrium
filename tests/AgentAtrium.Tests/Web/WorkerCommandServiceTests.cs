@@ -442,6 +442,63 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
     }
 
     [Fact]
+    public async Task ExpiredRunningCommand_WithoutPending_IsFailedByNextAsync()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var commandId = await InsertRunningCommandAsync(
+            workerId,
+            start.AddMinutes(-20),
+            start.AddMinutes(-1));
+
+        // No Pending command is claimable, so the old claim transaction rolled the stale-lease
+        // sweep back and left this orphan Running forever.
+        Assert.Null(await commands.NextAsync(workerId));
+
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == commandId);
+        Assert.Equal(WorkerCommandStatus.Failed, row.Status);
+        Assert.Equal(WorkerCommandFailureReason.CommandLeaseExpired, row.FailureReason);
+        Assert.Contains("lease expired", row.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(start, row.CompletedAt);
+        Assert.Null(row.LeaseUntil);
+    }
+
+    [Fact]
+    public async Task ExpiredRunningCommand_WithoutPending_IsFailedByTheMaintenanceSweep()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var factory = Database.CreateFactory();
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var commandId = await InsertRunningCommandAsync(
+            workerId,
+            start.AddMinutes(-20),
+            start.AddMinutes(-1));
+
+        var failed = await commands.FailStaleCommandsAsync();
+
+        var stale = Assert.Single(failed);
+        Assert.Equal(commandId, stale.CommandId);
+        Assert.Equal(WorkerCommandFailureReason.CommandLeaseExpired, stale.Reason);
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == commandId);
+        Assert.Equal(WorkerCommandStatus.Failed, row.Status);
+        Assert.Equal(WorkerCommandFailureReason.CommandLeaseExpired, row.FailureReason);
+        Assert.Equal(start, row.CompletedAt);
+        Assert.Null(row.LeaseUntil);
+        var audit = await db.PlatformMaintenanceActions.AsNoTracking().SingleAsync();
+        Assert.Equal(PlatformMaintenanceActionKinds.StaleWorkerCommandFailed, audit.Kind);
+        Assert.Equal(commandId, audit.WorkerCommandId);
+    }
+
+    [Fact]
     public async Task LivePendingCommand_WithAFutureDeadline_IsStillClaimable()
     {
         var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
@@ -511,6 +568,95 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
         Assert.Equal(WorkerCommandStatus.Completed, row.Status);
         Assert.Equal("""{"value": 42}""", row.ResultJson);
         Assert.Null(row.FailureReason);
+    }
+
+    [Fact]
+    public async Task SweepThatLosesTheCompletionRace_AuditsOnlyTheRowItActuallyFailed()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var gate = new TerminalUpdateGate();
+        var factory = Database.CreateRetryingFactory(
+            builder => builder.AddInterceptors(gate));
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var completedByWorkerId = await InsertRunningCommandAsync(
+            workerId,
+            start.AddMinutes(-20),
+            start.AddMinutes(-1));
+        var abandonedId = await InsertRunningCommandAsync(
+            workerId,
+            start.AddMinutes(-19),
+            start.AddMinutes(-1));
+
+        var sweep = commands.FailStaleCommandsAsync();
+        await gate.Entered.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The oldest candidate completes after the sweep read it but before its terminal write.
+        Assert.NotNull(await commands.CompleteAsync(
+            workerId,
+            completedByWorkerId,
+            new WorkerCommandResultRequest(true, """{"value":42}""", null)));
+
+        gate.Release();
+        var failed = await sweep.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var stale = Assert.Single(failed);
+        Assert.Equal(abandonedId, stale.CommandId);
+        await using var db = Database.CreateDbContext();
+        var rows = await db.WorkerCommands.AsNoTracking().ToDictionaryAsync(command => command.Id);
+        Assert.Equal(WorkerCommandStatus.Completed, rows[completedByWorkerId].Status);
+        Assert.Equal("""{"value": 42}""", rows[completedByWorkerId].ResultJson);
+        Assert.Equal(WorkerCommandStatus.Failed, rows[abandonedId].Status);
+        Assert.Equal(
+            WorkerCommandFailureReason.CommandLeaseExpired,
+            rows[abandonedId].FailureReason);
+
+        // Only the row whose terminal update applied may have an audit row. Recording the first
+        // candidate before its conditional update would falsely claim that the completed result was
+        // failed by maintenance.
+        var audit = await db.PlatformMaintenanceActions.AsNoTracking().SingleAsync();
+        Assert.Equal(PlatformMaintenanceActionKinds.StaleWorkerCommandFailed, audit.Kind);
+        Assert.Equal(abandonedId, audit.WorkerCommandId);
+    }
+
+    [Fact]
+    public async Task HeartbeatLeaseExtensionThatRacesTheSweep_KeepsTheCommandRunning()
+    {
+        var start = new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
+        var clock = new ManualTimeProvider(start);
+        var gate = new TerminalUpdateGate();
+        var factory = Database.CreateRetryingFactory(
+            builder => builder.AddInterceptors(gate));
+        var registry = new WorkerRegistryService(factory, clock);
+        var commands = new WorkerCommandService(factory, clock, new PlatformMaintenanceAuditStore(factory));
+        var workerId = await CreateWorkerAsync(registry);
+        var commandId = await InsertRunningCommandAsync(
+            workerId,
+            start.AddMinutes(-20),
+            start.AddMinutes(-1));
+
+        var sweep = commands.FailStaleCommandsAsync();
+        await gate.Entered.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The heartbeat renews the lease the sweep observed as expired, before the sweep's
+        // conditional terminal write runs.
+        var lease = await commands.ExtendLeasesAsync(workerId, Guid.CreateVersion7(), [commandId]);
+        Assert.Equal(1, lease.Extended);
+        Assert.Equal(0, lease.Failed);
+
+        gate.Release();
+        var failed = await sweep.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Empty(failed);
+        await using var db = Database.CreateDbContext();
+        var row = await db.WorkerCommands.AsNoTracking().SingleAsync(command => command.Id == commandId);
+        Assert.Equal(WorkerCommandStatus.Running, row.Status);
+        Assert.Equal(start + WorkerCommandTimeouts.CommandLease, row.LeaseUntil);
+        Assert.Null(row.FailureReason);
+        Assert.Null(row.CompletedAt);
+        Assert.Empty(await db.PlatformMaintenanceActions.AsNoTracking().ToListAsync());
     }
 
     [Fact]
@@ -654,6 +800,28 @@ public sealed class WorkerCommandServiceTests(PostgresFixture fixture) : Databas
         Assert.Equal(WorkerCommandFailureReason.WorkerInstanceAbandoned, row.FailureReason);
         Assert.Null(row.ResultJson);
         Assert.Contains("active", row.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<Guid> InsertRunningCommandAsync(
+        Guid workerId,
+        DateTimeOffset createdAt,
+        DateTimeOffset leaseUntil)
+    {
+        var commandId = Guid.CreateVersion7();
+        await using var db = Database.CreateDbContext();
+        db.WorkerCommands.Add(new WorkerCommand
+        {
+            Id = commandId,
+            WorkerId = workerId,
+            Kind = "test.echo",
+            PayloadJson = "{}",
+            Status = WorkerCommandStatus.Running,
+            CreatedAt = createdAt,
+            StartedAt = createdAt,
+            LeaseUntil = leaseUntil
+        });
+        await db.SaveChangesAsync();
+        return commandId;
     }
 
     private async Task<Guid> InsertPendingCommandAsync(
