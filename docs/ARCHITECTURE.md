@@ -154,9 +154,49 @@ The board controls the loop through one scoped `LoopControlService`, which owns 
 
 The HTTP surface mirrors the service: `GET /api/loop/{projectId}` and `POST /api/loop/{projectId}/start|pause|resume|stop`, with 404 for an unknown project and 409 for an invalid or conflicting transition. The status payload reports the process-wide `capacity`, the rendered project's `projectCapacity`, and a `roles` array (`role`, `agents`, `busy`, `available`) read from the roster. The old `/api/loop/settings` endpoint is removed. The HTTP boundary now requires a first-party cookie session: an anonymous `/api/loop` request returns `401`, and the board redirects to `/login`. See `docs/AUTH.md`.
 
+### 3.6b Temporary capacity boosts
+
+A boost is project-scoped and never edits the permanent roster. `TemporaryBoost` has two modes:
+`Duration` ends at `ExpiresAt`; `TaskSet` stores an immutable task-id snapshot and ends when every
+snapshot task is `Done`, `Blocked` or `Cancelled`, or when a human stops it. Temporary externalists
+are ordinary `AgentInstances` with `TemporaryBoostId`, `TemporaryUntil` and a role/avatar/desk;
+every permanent-roster read (hiring projection, metrics, project directory, desk allocation)
+excludes them, while the queue still counts active ones as real capacity.
+
+`TemporaryBoostPlanner` is the pure capacity policy. It reserves the reviewer lane, subtracts the
+worker's reported `OpenCodeLaneCapacity` (run + review + live) and the permanent/active temporary
+agents from the remaining work lanes, applies the per-boost and per-project caps, and applies a fair
+share when another project has claimable work. The preview API and the start path use the same plan;
+a capped request starts the safe maximum with a visible warning instead of opening more sessions
+than the worker can serve. The PostgreSQL claim and `RunExecutor` both reject a temporary agent for a
+task outside its task-set snapshot, and the claim also checks the boost status/`ExpiresAt`, so a
+stopped or expired boost stops new claims immediately while in-flight runs finish.
+
+`TemporaryBoostReaper` evaluates persisted rows at startup and every 15 seconds. Ending a boost
+writes its status and audit events, deletes temporary agents with no run history (releasing desks),
+and retains agents with run history by deactivating them and moving them to a reserved high desk
+range. `docs/TEMPORARY_BOOSTS.md` is the design note; `GET /api/boost/{projectId}/preview`,
+`POST /api/boost/{projectId}` and `POST /api/boost/{projectId}/stop` are the local/LAN surface until
+the auth boundary lands.
+
 ### 3.6a Deployment drain (app restart safety)
 
 `MaintenanceCoordinator` implements `POST /api/maintenance/drain`, `GET /api/maintenance/status`, `POST /api/maintenance/resume` and `POST /api/maintenance/abort`. The drain is app-wide: it closes an in-memory `MaintenanceGate` before writing rows, pauses every Running project loop with `LoopStopReason.PausedForDeploy`, and waits for three live-work counts — runs in `Starting/ Running/ WaitingForApproval`, in-memory supervisor claims registered before their Run row exists, and `Review` tasks whose latest run succeeded with no reviewer verdict yet (the reviewer session in flight or lost before its verdict). A reviewer-approved run waiting for a human decision is durable and does not hold the deploy. `BeginDrainAsync` takes the supervisor claim gate around the count read, so a claim cannot register between the read and the gate close. `Ready` requires every count to be zero; the deadline records `TimedOut` with the remaining work and keeps the loops paused. `MaintenanceDrains` persists the instance id, paused project ids and the report, so the next app process resumes exactly the deploy-paused loops at startup and marks the row `Resumed`; a human pause is never overridden. The supervisor loop, worker tick and autonomy scheduler consult the gate, so no claim, review advance or proposal is created while a drain is active. CI builds and publishes the image after its tests and does not call the internal API. The production restart is owned by `deploy/komodo/holly-deploy-gate.sh` on Holly: on every pass it disables and verifies the Komodo Global Auto Update schedule (`komodo-schedule.sh`), polls GHCR, drains with wait, pulls/restarts only on `Ready`, and polls the status for the whole verify window until the new process reports `Resumed` with `resumedBy=startup` and `claimsBlocked=false` (a compose restart is briefly unreachable; the drain row's `instanceId` is its creator and is not a restart proof), then records the digest. A denied drain and a failed deploy with the old container still reachable leave the old app running and release the drain, so a failed deploy cannot leave the loops paused while the old process is alive; an unreachable app is reported and left for an explicit abort. The gate disables the live Komodo schedule itself and refuses to deploy when it cannot verify that state (`status=single-deployer-unverified`, exit `64`), so it is the only deployer; the stack template keeps `auto_update = false`. `deploy/komodo/holly-deploy-gate.md` documents the wiring, the single-deployer guard, the lock and the failure table, and `deploy/komodo/drain-before-deploy.md` documents the API, timeout/abort rule and bootstrap.
+
+### 3.6b Platform checkout sync
+
+`ProjectSyncService` is a hosted background service (`ProjectSync:PollIntervalSeconds`, 60 s by
+default). It iterates active projects with a `DefaultWorkerId`, skips a project while an active run
+or an in-flight supervisor claim belongs to it, and inspects the worker-local integration checkout
+through `git.inspectCheckout`. It merges the remote default through `git.syncCheckout` and reuses or
+creates one fresh `chore/auto-sync-*` branch at the local head. It then pushes the branch through
+`forge.publishAutoSync` and opens the PR with the worker's authenticated `gh`; a stale
+`origin/chore/auto-sync-*` PR is backed up as `atrium-backup/*`, closed, and its remote branch deleted
+before a fresh branch and PR replace it. The PR body states that the branch is reviewer-approved
+local dev and that CI is the gate. Every result is a typed `ProjectSyncReport` in
+`ProjectSyncStateStore`, exposed at `GET /api/projects/{id}/sync-state`; a skipped, blocked or failed
+step is reported honestly and the checkout is never force-pushed or deleted without a backup. See
+`docs/CHECKOUT_SYNC.md`.
 
 ### 3.7 Run executor (M2.10)
 

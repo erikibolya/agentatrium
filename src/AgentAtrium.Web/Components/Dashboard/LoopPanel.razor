@@ -75,8 +75,9 @@
                         <li data-role="@role.Role"
                             data-agents="@role.Agents"
                             data-busy="@role.Busy"
+                            data-temporary="@role.TemporaryAgents"
                             class="flex items-center justify-between gap-2 font-mono text-[10px] text-slate-400">
-                            <span class="truncate">@UiText.Roles.Display(role.Role)</span>
+                            <span class="truncate">@UiText.Roles.Display(role.Role)@(role.TemporaryAgents > 0 ? $" · +{role.TemporaryAgents} temp" : string.Empty)</span>
                             <span class="@(role.Available == 0 ? "text-amber-200" : "text-lime-200")">@string.Format(System.Globalization.CultureInfo.CurrentCulture, UiText.Loop.BusyCount, role.Busy, role.Agents)</span>
                         </li>
                     }

@@ -36,6 +36,34 @@
         </div>
     </div>
 
+    @if (Snapshot.ProjectSync is { } sync)
+    {
+        <section data-testid="project-sync"
+                 data-sync-state="@sync.State"
+                 class="border-b border-[#334155] p-5">
+            <div class="flex items-center justify-between gap-2">
+                <p class="font-mono text-[11px] uppercase tracking-[0.2em] text-[#94a3b8]">@UiText.ProjectPanel.RepositorySync</p>
+                <span data-testid="project-sync-state"
+                      class="shrink-0 rounded-full border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.08em] @SyncTone(sync.State)">@sync.State</span>
+            </div>
+            <div class="mt-3 rounded-2xl border border-[#334155] bg-[#172033] p-4">
+                <p data-testid="project-sync-message" class="text-[12px] leading-5 text-[#cbd5e1]">@sync.Message</p>
+                @if (sync.Branch is { Length: > 0 } syncBranch)
+                {
+                    <p data-testid="project-sync-branch" class="mt-2 truncate font-mono text-[10px] text-[#94a3b8]" title="@syncBranch">@syncBranch</p>
+                }
+                @if (sync.PullRequestUrl is { Length: > 0 } pullRequestUrl)
+                {
+                    <a data-testid="project-sync-pr"
+                       href="@pullRequestUrl"
+                       target="_blank"
+                       rel="noreferrer"
+                       class="mt-2 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.1em] text-[#7dd3fc] transition hover:text-white">@UiText.ProjectPanel.PullRequest</a>
+                }
+            </div>
+        </section>
+    }
+
     <div class="flex-1 overflow-y-auto p-5 scrollbar-thin">
         <section data-testid="project-panel-team" aria-labelledby="project-panel-team-heading">
             <div class="flex items-center justify-between gap-2">
@@ -287,8 +315,26 @@
         _ => "bg-[#475569]"
     };
 
+    /// <summary>The last platform sync result is evidence, so its tone never claims success for a block.</summary>
+    private static string SyncTone(ProjectSyncState state) => state switch
+    {
+        ProjectSyncState.Published or ProjectSyncState.Superseded
+            or ProjectSyncState.Synchronized or ProjectSyncState.UpToDate => "border-[#34d399]/30 bg-[#34d399]/10 text-[#6ee7b7]",
+        ProjectSyncState.Busy or ProjectSyncState.Disabled or ProjectSyncState.NoWorker
+            or ProjectSyncState.NoRemote => "border-[#fbbf24]/30 bg-[#fbbf24]/10 text-[#fde68a]",
+        ProjectSyncState.Blocked or ProjectSyncState.Failed => "border-[#f87171]/30 bg-[#f87171]/10 text-[#fecaca]",
+        _ => "border-[#334155] bg-[#1e293b] text-[#94a3b8]"
+    };
+
     private static string FormatTime(DateTimeOffset value) =>
         value.ToLocalTime().ToString("HH:mm:ss");
+
+    private static string BoostExpiryLabel(TemporaryBoostSummary boost) =>
+        boost.Mode == TemporaryBoostMode.TaskSet
+            ? $" · {boost.RemainingTaskSetTasks ?? 0} task(s) left"
+            : boost.ExpiresAt is { } expires
+                ? $" · until {expires.ToLocalTime():HH:mm}"
+                : string.Empty;
 
     public Task SelectAgentAsync(Guid id) => OnSelectAgent.InvokeAsync(id);
 }

@@ -20,7 +20,8 @@ public sealed class DashboardService(
     SupervisorState supervisor,
     IOpenCodeLiveState? liveState = null,
     IWorkerOpenCodeLiveService? workerLive = null,
-    IProjectAccess? access = null) : IDashboardService
+    IProjectAccess? access = null,
+    ProjectSyncStateStore? syncState = null) : IDashboardService
 {
     public Task<DashboardSnapshot?> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
         GetSnapshotAsync(null, cancellationToken);
@@ -206,13 +207,21 @@ public sealed class DashboardService(
         // The board default is always an active project. An archived project may still be the
         // oldest row, but it is read-only history and must not become the visible board. An
         // explicit selection may still open an archived project as read-only history.
+        // The active boosts ride along with the project row (one command), so a board refresh
+        // does not add a sixth read just to show temporary capacity.
         var project = projectId is { } selectedProjectId
-            ? await db.Projects.AsNoTracking().SingleOrDefaultAsync(
-                p => p.Id == selectedProjectId &&
-                     (visibleProjectIds == null || visibleProjectIds.Contains(p.Id)),
-                cancellationToken)
+            ? await db.Projects
+                .AsNoTracking()
+                .Include(p => p.TemporaryBoosts.Where(boost =>
+                    boost.Status == TemporaryBoostStatus.Active))
+                .SingleOrDefaultAsync(
+                    p => p.Id == selectedProjectId &&
+                         (visibleProjectIds == null || visibleProjectIds.Contains(p.Id)),
+                    cancellationToken)
             : await db.Projects
                 .AsNoTracking()
+                .Include(p => p.TemporaryBoosts.Where(boost =>
+                    boost.Status == TemporaryBoostStatus.Active))
                 .Where(p => p.ArchivedAt == null)
                 .Where(p => visibleProjectIds == null || visibleProjectIds.Contains(p.Id))
                 .OrderBy(p => p.CreatedAt)
@@ -237,7 +246,9 @@ public sealed class DashboardService(
             .AsNoTracking()
             .Include(a => a.Role)
             .Where(a => a.ProjectId == project.Id
-                && (a.TemporaryUntil == null || a.TemporaryUntil > activeAt))
+                && (a.TemporaryUntil == null || a.TemporaryUntil > activeAt)
+                && (a.TemporaryBoostId == null
+                    || a.TemporaryBoost!.Status == TemporaryBoostStatus.Active))
             .OrderBy(a => a.DeskIndex)
             .ToListAsync(cancellationToken);
 
@@ -301,6 +312,29 @@ public sealed class DashboardService(
             })
             .ToListAsync(cancellationToken);
 
+        // Active boosts are first-class capacity evidence. The rows came with the project and the
+        // per-task statuses came with the board read, so this projection adds no command.
+        var taskStatuses = tasks.ToDictionary(task => task.Id, task => task.Status);
+        var boostSummaries = project.TemporaryBoosts
+            .Where(boost => boost.Status == TemporaryBoostStatus.Active
+                && (boost.ExpiresAt == null || boost.ExpiresAt > activeAt))
+            .OrderBy(boost => boost.CreatedAt)
+            .ThenBy(boost => boost.Id)
+            .Select(boost => new TemporaryBoostSummary(
+                boost.Id,
+                boost.Mode,
+                boost.GrantedAgents,
+                boost.ExpiresAt,
+                boost.Mode == TemporaryBoostMode.TaskSet
+                    ? boost.TaskSetTaskIds.Count(id =>
+                        !taskStatuses.TryGetValue(id, out var status)
+                        || status is not (WorkItemStatus.Done
+                            or WorkItemStatus.Blocked
+                            or WorkItemStatus.Cancelled))
+                    : null,
+                boost.Warning))
+            .ToArray();
+
         // Child progress is a separate grouped read so the board card can say "2/3 done" and
         // show that a collapsed goal has a step running, without shipping every child row or
         // inventing a count from the visible columns. Cancelled children are not progress.
@@ -333,7 +367,9 @@ public sealed class DashboardService(
                 a.StateChangedAt,
                 a.CostToday,
                 a.Avatar,
-                AgentAvatars.RowFor(a.Avatar)))
+                AgentAvatars.RowFor(a.Avatar),
+                a.TemporaryBoostId != null,
+                a.TemporaryBoostId))
             .ToList();
 
         var taskCards = BoardOrdering.Sort(
@@ -415,8 +451,10 @@ public sealed class DashboardService(
             0,
             supervisor.Snapshot(),
             projects,
+            TemporaryBoosts: boostSummaries,
             CanManage: canManage,
-            CanReview: canReview),
+            CanReview: canReview,
+            ProjectSync: syncState?.Get(project.Id)),
             activeWorkers);
     }
 

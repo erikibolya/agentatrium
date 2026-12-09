@@ -66,7 +66,23 @@ public sealed class ProjectAuthorizationTests(PostgresFixture fixture) : IAsyncL
             HttpStatusCode.Forbidden,
             (await memberClient.PostAsync($"/api/loop/{shared.ProjectId}/start", content: null)).StatusCode);
 
+        // A temporary boost is roster management: reading it uses project read access, but
+        // previewing or starting one needs the HireAgent capability, which is admin-only here.
+        Assert.Equal(
+            HttpStatusCode.OK,
+            (await memberClient.GetAsync($"/api/boost/{shared.ProjectId}")).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.Forbidden,
+            (await memberClient.GetAsync(
+                $"/api/boost/{shared.ProjectId}/preview?mode=duration&roleId={Guid.NewGuid()}&count=1")).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.NotFound,
+            (await memberClient.GetAsync($"/api/boost/{hidden.ProjectId}")).StatusCode);
+
         using var adminClient = await SignInAsync("admin@example.test");
+        Assert.Equal(
+            HttpStatusCode.OK,
+            (await adminClient.GetAsync($"/api/boost/{hidden.ProjectId}")).StatusCode);
         Assert.Equal(
             HttpStatusCode.OK,
             (await adminClient.GetAsync($"/api/loop/{shared.ProjectId}")).StatusCode);

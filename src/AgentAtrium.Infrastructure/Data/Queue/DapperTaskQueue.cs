@@ -170,6 +170,20 @@ public sealed class DapperTaskQueue(
               ON a."ProjectId" = t."ProjectId"
              AND a."RoleId" = t."RoleId"
              AND (a."TemporaryUntil" IS NULL OR a."TemporaryUntil" > @now)
+             AND (
+                 a."TemporaryBoostId" IS NULL
+                 OR EXISTS (
+                     SELECT 1
+                     FROM "TemporaryBoosts" AS boost
+                     WHERE boost."Id" = a."TemporaryBoostId"
+                       AND boost."Status" = 'Active'
+                       AND (boost."ExpiresAt" IS NULL OR boost."ExpiresAt" > @now)
+                       AND (
+                           boost."Mode" = 'Duration'
+                           OR boost."TaskSetTaskIds" ? t."Id"::text
+                       )
+                 )
+             )
             WHERE t."ProjectId" = @projectId
               AND t."AvailableAt" <= @now
               AND {ClaimablePredicateSql}
@@ -333,6 +347,21 @@ public sealed class DapperTaskQueue(
             FROM "Agents" AS roster_agent
             WHERE roster_agent."ProjectId" = t."ProjectId"
               AND roster_agent."RoleId" = t."RoleId"
+              AND (roster_agent."TemporaryUntil" IS NULL OR roster_agent."TemporaryUntil" > @now)
+              AND (
+                  roster_agent."TemporaryBoostId" IS NULL
+                  OR EXISTS (
+                      SELECT 1
+                      FROM "TemporaryBoosts" AS staffed_boost
+                      WHERE staffed_boost."Id" = roster_agent."TemporaryBoostId"
+                        AND staffed_boost."Status" = 'Active'
+                        AND (staffed_boost."ExpiresAt" IS NULL OR staffed_boost."ExpiresAt" > @now)
+                        AND (
+                            staffed_boost."Mode" = 'Duration'
+                            OR staffed_boost."TaskSetTaskIds" ? t."Id"::text
+                        )
+                  )
+              )
         )
         """;
 
@@ -733,7 +762,7 @@ public sealed class DapperTaskQueue(
         var nextReadyAt = await db.Database.GetDbConnection().ExecuteScalarAsync<DateTime?>(
             new CommandDefinition(
                 NextReadyAtSql,
-                new { projectId },
+                new { projectId, now = _time.GetUtcNow() },
                 cancellationToken: cancellationToken));
 
         return AsUtc(nextReadyAt);

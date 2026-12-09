@@ -61,6 +61,7 @@ public sealed class Project
 
     public List<AgentInstance> Agents { get; set; } = [];
     public List<TaskItem> Tasks { get; set; } = [];
+    public List<TemporaryBoost> TemporaryBoosts { get; set; } = [];
     public List<ProjectMembership> Memberships { get; set; } = [];
     public ProjectLoop? Loop { get; set; }
 }
@@ -158,6 +159,15 @@ public sealed class AgentInstance
     /// capacity, claim and display read filters expired temporary agents.
     /// </summary>
     public DateTimeOffset? TemporaryUntil { get; set; }
+
+    /// <summary>
+    /// The temporary boost that created this externalist. Null on the permanent roster; a non-null
+    /// value keeps the agent out of the hiring projection, the permanent cost baseline and every
+    /// permanent-roster count. The boost row is retained as audit history.
+    /// </summary>
+    public Guid? TemporaryBoostId { get; set; }
+    public TemporaryBoost? TemporaryBoost { get; set; }
+
     public List<Run> Runs { get; set; } = [];
 }
 
@@ -330,6 +340,12 @@ public sealed class WorkerNode
     public string CapabilitiesJson { get; set; } = "[]";
     public string PathMappingsJson { get; set; } = "[]";
 
+    /// <summary>
+    /// The worker's reported OpenCode lane width as run + review + live sessions. Zero means the
+    /// worker has not reported it; a temporary boost then uses the conservative default.
+    /// </summary>
+    public int OpenCodeLaneCapacity { get; set; }
+
     /// <summary>The last hardware profile the worker reported, serialized as JSON. Null until a probe.</summary>
     public string? HardwareProfileJson { get; set; }
 
@@ -344,7 +360,6 @@ public sealed class WorkerNode
 
     /// <summary>When the hardware profile was last refreshed.</summary>
     public DateTimeOffset? HardwareProbedAt { get; set; }
-
     public DateTimeOffset? LastSeenAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? RevokedAt { get; set; }

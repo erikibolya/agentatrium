@@ -239,6 +239,13 @@ public sealed class WorkerRegistryService(
         worker.PathMappingsJson = JsonSerializer.Serialize(NormalizePathMappings(request.PathMappings));
         worker.CapabilitiesJson = """["worker"]""";
 
+        // The worker reports its physical run + review + live lane width. A temporary boost uses it
+        // so a human cannot ask for more sessions than this worker can actually serve.
+        if (request.OpenCodeLaneCapacity > 0)
+        {
+            worker.OpenCodeLaneCapacity = Math.Clamp(request.OpenCodeLaneCapacity, 1, 256);
+        }
+
         // A heartbeat without hardware comes from an older worker. Keep the profile we already
         // know instead of replacing it with null; the recommendation stays current for the stored
         // profile and the operator override is never touched by a heartbeat. A worker that has
@@ -269,14 +276,18 @@ public sealed class WorkerRegistryService(
         worker.LastSeenAt = now;
         await db.SaveChangesAsync(cancellationToken);
 
-        // The roster total is the supervisor's logical pool. The worker lane is the smaller of
-        // that total and this worker's effective session capacity, so a hire cannot widen a
-        // machine past what its hardware can safely run.
+        // The roster total is the supervisor's logical pool. It includes the active temporary
+        // externalists (so a boost is additive) but excludes stopped boosts and expired rows,
+        // which are history. The worker lane is the smaller of that total and this worker's
+        // effective session capacity, so a hire cannot widen a machine past what its hardware can
+        // safely run.
         var roster = Math.Max(
             1,
             await db.Agents.CountAsync(
                 agent => agent.Project.ArchivedAt == null
-                    && (agent.TemporaryUntil == null || agent.TemporaryUntil > now),
+                    && (agent.TemporaryUntil == null || agent.TemporaryUntil > now)
+                    && (agent.TemporaryBoostId == null
+                        || agent.TemporaryBoost!.Status == AgentAtrium.Core.Domain.TemporaryBoostStatus.Active),
                 cancellationToken));
         var effective = recommendation.EffectiveSessions;
         var agentCapacity = Math.Min(roster, effective);
