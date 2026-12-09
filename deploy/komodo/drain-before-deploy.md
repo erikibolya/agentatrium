@@ -61,7 +61,7 @@ Update schedule on every pass; the stack template keeps `auto_update = false`. O
 | Endpoint | Purpose |
 |---|---|
 | `POST /api/maintenance/drain` | Blocks claims, pauses every running loop, then waits for live work. `{"timeoutSeconds":300,"wait":true}`. |
-| `GET /api/maintenance/status` | Live state, active run count, reviewer-session count, review-decision count, live worker-command count, paused project ids, instance id and a remaining-work list. |
+| `GET /api/maintenance/status` | Live state, active run count, reviewer-session count, review-decision count, live worker-command count, paused project ids, instance id and a remaining-work list. The state is `Blocked`, never `Idle`, while the claim gate is closed without an active drain row. |
 | `POST /api/maintenance/resume` | Marks the deploy successful and resumes the loops this drain paused. |
 | `POST /api/maintenance/abort` | Cancels the deploy, resumes the paused loops and records any work that was still live. |
 

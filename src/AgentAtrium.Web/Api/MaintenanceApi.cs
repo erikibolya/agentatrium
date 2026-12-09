@@ -8,9 +8,11 @@ namespace AgentAtrium.Web.Api;
 /// <summary>
 /// Deployment maintenance surface. The deployer calls <c>POST /api/maintenance/drain</c> before
 /// pulling a new image and only restarts the app when the response is Ready. The new process (or
-/// the deployer) calls resume; startup recovery does it automatically. This is a machine surface,
-/// not a human one: it requires the deployment key from <c>Maintenance:ApiKey</c> in the
-/// <see cref="KeyHeader"/> header and returns 401 otherwise.
+/// the deployer) calls resume; startup recovery does it automatically. <c>GET /status</c> reports
+/// <c>Blocked</c> when the claim gate is closed without an active drain row, so no client treats a
+/// missing drain as idle work. This is a machine surface, not a human one: it requires the
+/// deployment key from <c>Maintenance:ApiKey</c> in the <see cref="KeyHeader"/> header and
+/// returns 401 otherwise.
 /// </summary>
 public static class MaintenanceApi
 {

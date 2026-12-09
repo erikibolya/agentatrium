@@ -315,6 +315,46 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
         Assert.NotEmpty(status.RemainingWork);
     }
 
+    [Fact]
+    public async Task StatusReportsBlockedInsteadOfIdleWhileTheClaimGateIsClosedWithoutADrainRow()
+    {
+        // A9: with no drain row the status used to say Idle even when the in-process gate was
+        // closed, so a client branching on the state believed work could be claimed. The typed
+        // Blocked state keeps the HTTP projection honest, and resume is the documented release.
+        await SeedProjectAsync(WorkItemStatus.Ready);
+        var gate = new MaintenanceGate();
+        gate.BlockClaims();
+        await using var host = await MaintenanceApiHost.StartAsync(Database, gate);
+
+        var status = await host.Client.GetFromJsonAsync<MaintenanceStatusView>(
+            "/api/maintenance/status");
+
+        Assert.NotNull(status);
+        Assert.Equal(nameof(MaintenanceStatusState.Blocked), status.State);
+        Assert.True(status.ClaimsBlocked);
+        Assert.True(status.IsBlocked);
+        Assert.False(status.IsIdle);
+        Assert.Null(status.DrainId);
+        Assert.Contains("no deployment drain row", status.Message, StringComparison.OrdinalIgnoreCase);
+
+        var resumed = await host.Client.PostAsJsonAsync(
+            "/api/maintenance/resume",
+            new MaintenanceActorApiRequest("test"));
+        Assert.Equal(HttpStatusCode.OK, resumed.StatusCode);
+        var resumedBody = await resumed.Content.ReadFromJsonAsync<MaintenanceStatusView>();
+        Assert.NotNull(resumedBody);
+        Assert.Equal(nameof(MaintenanceStatusState.Idle), resumedBody.State);
+        Assert.True(resumedBody.IsIdle);
+        Assert.False(resumedBody.IsBlocked);
+        Assert.False(resumedBody.ClaimsBlocked);
+
+        var after = await host.Client.GetFromJsonAsync<MaintenanceStatusView>(
+            "/api/maintenance/status");
+        Assert.NotNull(after);
+        Assert.Equal(nameof(MaintenanceStatusState.Idle), after.State);
+        Assert.False(after.ClaimsBlocked);
+    }
+
     /// <summary>Seeds a project with one task and a Running loop, then applies the task status.</summary>
     private async Task<TaskGraph> SeedProjectAsync(WorkItemStatus taskStatus)
     {
@@ -347,7 +387,9 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
 
         public HttpClient Client => _client;
 
-        public static async Task<MaintenanceApiHost> StartAsync(DatabaseHarness database)
+        public static async Task<MaintenanceApiHost> StartAsync(
+            DatabaseHarness database,
+            MaintenanceGate? gate = null)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -358,7 +400,7 @@ public sealed class MaintenanceApiTests(PostgresFixture fixture) : DatabaseTestB
 
             var factory = database.CreateFactory();
             var time = TimeProvider.System;
-            var gate = new MaintenanceGate();
+            gate ??= new MaintenanceGate();
 
             builder.Services.AddRouting();
             builder.Services.AddSingleton<IDbContextFactory<AtriumDbContext>>(factory);
