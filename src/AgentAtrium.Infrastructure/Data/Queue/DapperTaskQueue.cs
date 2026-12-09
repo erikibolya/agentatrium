@@ -560,7 +560,7 @@ public sealed class DapperTaskQueue(
         """;
 
     private const string SelectLatestRunSql = """
-        SELECT "Status", "AgentInstanceId"
+        SELECT "Status", "AgentInstanceId", "CommitSha"
         FROM "Runs"
         WHERE "TaskId" = @taskId
         ORDER BY "Attempt" DESC, "StartedAt" DESC, "Id" DESC
@@ -999,12 +999,24 @@ public sealed class DapperTaskQueue(
                         string.Equals(
                             latestRun.Status,
                             RunStatus.Succeeded.ToString(),
-                            StringComparison.Ordinal))
+                            StringComparison.Ordinal) &&
+                        !string.IsNullOrWhiteSpace(latestRun.CommitSha))
                     {
                         // A run finished successfully just before its executor could commit the
                         // task transition. Success wins over expiry: move the task to Review and
-                        // never requeue a task whose latest run succeeded. The run is terminal, so
-                        // its agent is Idle; a crash may have left the Working start state behind.
+                        // never requeue a task whose latest run succeeded.
+                        //
+                        // Only a builder success qualifies: it records the commit in the same
+                        // transaction as Running -> Review, so this recovery path sees a commit.
+                        // An orchestrator run is marked Succeeded without a commit and applies its
+                        // goal transition, children and cost in a later lifecycle transaction. A
+                        // crash between them leaves exactly that shape, and sending the goal to
+                        // code review would fail the reviewer with CommitMissing and reject the
+                        // task without replaying the plan. Falling through requeues it on the
+                        // infrastructure budget instead, so the orchestrator is asked again.
+                        //
+                        // The run is terminal, so its agent is Idle; a crash may have left the
+                        // Working start state behind.
                         if (!TaskStateMachine.CanTransition(
                                 WorkItemStatus.Running,
                                 WorkItemStatus.Review))
@@ -1031,6 +1043,10 @@ public sealed class DapperTaskQueue(
                         continue;
                     }
 
+                    // Everything else - including a Succeeded orchestrator run that recorded no
+                    // commit because its delegation transaction never ran - is an unfinished
+                    // attempt: fail only the active orphan runs (a terminal Succeeded row is left
+                    // untouched as evidence) and requeue the task on the infrastructure budget.
                     var failedRuns = (await connection.QueryAsync<OrphanRunRow>(
                         new CommandDefinition(
                             FailOrphanRunsSql,
@@ -1348,5 +1364,6 @@ public sealed class DapperTaskQueue(
     {
         public string? Status { get; set; }
         public Guid AgentInstanceId { get; set; }
+        public string? CommitSha { get; set; }
     }
 }

@@ -191,6 +191,164 @@ public sealed class RunExecutorTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task Execute_OrchestratorCrashBeforeDelegation_RecoveryRequeuesAndTheReplayedPlanCompletesTheGoal()
+    {
+        using var repo = new ToyRepoFixture();
+        await using var server = await FakeOpenCodeServer.StartAsync(FakeOpenCodeMode.Succeed);
+        server.AssistantReply = """
+            {"summary":"Split into implementation and QA.","tasks":[
+              {"role":"Programmer","title":"Implement the marker","description":"Write verified.marker.","acceptanceCriteria":"The verify command passes.","priority":1,"maxAttempts":3},
+              {"role":"Programmer","title":"Test the marker","description":"Check verified.marker.","acceptanceCriteria":"The marker exists.","priority":2,"maxAttempts":3}
+            ]}
+            """;
+        var seeded = await SeedAsync(
+            repo,
+            claimed: false,
+            configureProject: project => project.VerifyCommand = null,
+            configureRole: role => role.Name = "Orchestrator");
+
+        // The orchestrator can only delegate to roles that have an agent in this project.
+        await using (var db = Database.CreateDbContext())
+        {
+            var programmer = new Role
+            {
+                Name = "Programmer",
+                AgentName = "build",
+                Model = "fake/fake-model",
+                SystemPrompt = "Implement one task.",
+                PermissionsJson = "{}"
+            };
+            db.Roles.Add(programmer);
+            db.Agents.Add(new AgentInstance
+            {
+                ProjectId = seeded.Project.Id,
+                Role = programmer,
+                DisplayName = "Milo",
+                Initials = "MI",
+                Color = "#a3e635",
+                DeskIndex = 1
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var queue = new DapperTaskQueue(Database.CreateFactory());
+        var claim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker",
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(claim);
+
+        using var client = CreateClient(server);
+        var executor = CreateExecutor(
+            new OpenCodeRunApi(client, NullLogger<OpenCodeRunApi>.Instance),
+            queue: queue);
+
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        var first = await executor.ExecuteAsync(claim!, timeout.Token);
+
+        Assert.True(first.Succeeded, first.Feedback);
+        Assert.True(first.CompletesTask);
+        Assert.Equal(2, first.DelegatedTasks!.Count);
+
+        // This is exactly the R5 crash window: the orchestrator run is Succeeded with no commit,
+        // while the goal is still Running and no child exists because the lifecycle never ran.
+        var crashAt = DateTimeOffset.UtcNow;
+        await using (var db = Database.CreateDbContext())
+        {
+            var run = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == first.RunId!.Value);
+            Assert.Equal(RunStatus.Succeeded, run.Status);
+            Assert.Null(run.CommitSha);
+
+            var goal = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+            Assert.Equal(WorkItemStatus.Running, goal.Status);
+            Assert.Equal(0, await db.TaskItems.CountAsync(row => row.ParentTaskId == seeded.Task.Id));
+
+            // The process crashed before the next heartbeat; lease recovery now owns the goal.
+            await db.TaskItems
+                .Where(row => row.Id == seeded.Task.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(
+                    row => row.LeaseUntil,
+                    (DateTimeOffset?)crashAt.AddMinutes(-1)));
+        }
+
+        var recovered = await queue.RecoverExpiredAsync(seeded.Project.Id, crashAt);
+        Assert.Equal(1, recovered);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var goal = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+
+            // Requeued, not sent to code review with a missing commit.
+            Assert.Equal(WorkItemStatus.Ready, goal.Status);
+            Assert.Null(goal.LeaseOwner);
+            Assert.Null(goal.LeaseUntil);
+            Assert.Null(goal.StopReason);
+            Assert.Null(goal.StopDetail);
+            Assert.Equal(0, goal.AgentAttempts);
+            Assert.Equal(1, goal.InfrastructureAttempts);
+
+            // The finished orchestrator run stays Succeeded; no child was invented by recovery.
+            var run = await db.Runs.AsNoTracking().SingleAsync(row => row.Id == first.RunId!.Value);
+            Assert.Equal(RunStatus.Succeeded, run.Status);
+            Assert.Null(run.CommitSha);
+            Assert.Equal(0, await db.TaskItems.CountAsync(row => row.ParentTaskId == seeded.Task.Id));
+
+            // The next tick happens after the recovery backoff.
+            await db.TaskItems
+                .Where(row => row.Id == seeded.Task.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(
+                    row => row.AvailableAt,
+                    crashAt.AddMinutes(-1)));
+        }
+
+        var replayClaim = await queue.TryClaimAsync(
+            seeded.Project.Id,
+            "test-worker-2",
+            TimeSpan.FromMinutes(10),
+            cancellationToken: CancellationToken.None);
+        Assert.NotNull(replayClaim);
+        Assert.Equal(2, replayClaim!.Attempt);
+        Assert.Equal(WorkItemStatus.Running, replayClaim.Task.Status);
+
+        // The replayed orchestrator produces the same plan, and the lifecycle now applies it. The
+        // goal becomes Done with two children instead of failing the reviewer with CommitMissing.
+        var replay = await executor.ExecuteAsync(replayClaim, timeout.Token);
+        Assert.True(replay.Succeeded, replay.Feedback);
+        Assert.True(replay.CompletesTask);
+        Assert.Equal(2, replay.DelegatedTasks!.Count);
+        Assert.NotEqual(first.RunId, replay.RunId);
+
+        var lifecycle = CreateLifecycle();
+        var applied = await lifecycle.ApplyAsync(replay, replayClaim, timeout.Token);
+        Assert.Equal(RunLifecycleAction.Delegated, applied.Action);
+        Assert.True(applied.AgentUpdated);
+
+        await using (var db = Database.CreateDbContext())
+        {
+            var goal = await db.TaskItems.AsNoTracking().SingleAsync(row => row.Id == seeded.Task.Id);
+            Assert.Equal(WorkItemStatus.Done, goal.Status);
+            Assert.NotNull(goal.CompletedAt);
+            Assert.Null(goal.StopReason);
+
+            var children = await db.TaskItems
+                .AsNoTracking()
+                .Where(row => row.ParentTaskId == seeded.Task.Id)
+                .OrderBy(row => row.Priority)
+                .ToListAsync();
+            Assert.Equal(2, children.Count);
+            Assert.All(children, child => Assert.Equal(WorkItemStatus.Ready, child.Status));
+            Assert.Equal(
+                new[] { "Implement the marker", "Test the marker" },
+                children.Select(child => child.Title).ToArray());
+
+            var agent = await db.Agents.AsNoTracking().SingleAsync(row => row.Id == seeded.Agent.Id);
+            Assert.Equal(AgentState.Idle, agent.State);
+            Assert.Null(agent.CurrentTask);
+        }
+    }
+
+    [Fact]
     public async Task Execute_HappyPath_WritesTheBuilderPromptInThePersistedLanguage()
     {
         using var repo = new ToyRepoFixture();

@@ -966,6 +966,15 @@ public sealed class RunExecutor(
         };
     }
 
+    /// <summary>
+    /// Marks a finished orchestrator run Succeeded. This is deliberately a separate transaction
+    /// from the lifecycle transaction that moves the goal and creates its children, so a crash in
+    /// between leaves a Succeeded run with no commit while the goal is still Running. Lease
+    /// recovery recognises exactly that shape (Succeeded, no commit) as a delegation crash and
+    /// requeues the goal instead of sending it to code review. The row must therefore never carry
+    /// a commit here: a commit is what distinguishes a builder success, which recovery keeps for
+    /// review.
+    /// </summary>
     private async Task<bool> TrySetDelegatedRunSucceededAsync(
         ExecutionState execution,
         string summary,

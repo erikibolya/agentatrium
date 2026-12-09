@@ -215,9 +215,12 @@ public interface ITaskQueue
     /// <see cref="TaskItem.InfrastructureAttempts"/> advances, because a dead worker is the same
     /// infrastructure class as an unavailable worker. Only after the queue's maximum infrastructure
     /// failures is the task blocked with <see cref="TaskStopReason.InfrastructureFailed"/>. When the
-    /// latest run for the task is already <see cref="RunStatus.Succeeded"/>, the task is moved
-    /// <see cref="WorkItemStatus.Running"/> -> <see cref="WorkItemStatus.Review"/> and is never
-    /// requeued: a successful run is the stronger fact.
+    /// latest run for the task is already <see cref="RunStatus.Succeeded"/> with a recorded commit,
+    /// the task is moved <see cref="WorkItemStatus.Running"/> -> <see cref="WorkItemStatus.Review"/>
+    /// and is never requeued: a builder success wrote the commit in the same transaction as that
+    /// transition, so it is the stronger fact. A Succeeded run without a commit is an orchestrator
+    /// delegation crash (run success and goal/children/cost are separate transactions): the goal is
+    /// requeued on the infrastructure budget so the plan is replayed, never sent to code review.
     /// </summary>
     /// <returns>The number of expired leases recovered.</returns>
     Task<int> RecoverExpiredAsync(
