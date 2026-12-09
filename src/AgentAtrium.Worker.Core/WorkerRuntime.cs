@@ -887,7 +887,9 @@ public sealed class WorkerRuntime : IAsyncDisposable
                 command.Kind,
                 completion.Outcome == WorkerCommandCompletionOutcome.NotFound
                     ? $"Command {localOutcome} locally, but the server no longer has a live command row."
-                    : $"Command {localOutcome} locally, but the server did not accept the result.",
+                    : completion.Outcome == WorkerCommandCompletionOutcome.TooLarge
+                        ? $"Command {localOutcome} locally, but the result was too large for the server and was not stored."
+                        : $"Command {localOutcome} locally, but the server did not accept the result.",
                 completion.Error ?? $"The server returned {completion.Outcome}.");
         }
         catch (CompletionPostException ex)

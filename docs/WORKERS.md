@@ -165,7 +165,9 @@ abandoned work actually ends.
 
 A project whose `RepoPath` is a worker-local checkout does not need a shared mount and should have no server-prefix mapping. A worker that shares a Holly mount (the earlier preview setup) can keep the `/workspace` mapping for prompts; the worktree path the server stores is already worker-local.
 
-Evidence capture is still server-side: a worker-owned worktree's `.agentatrium/evidence` files are not visible to the server, so the gallery needs a worker evidence command in the next slice.
+Evidence capture for a worker-owned run is delegated to the worker: `files.prepareEvidence` creates the ignored `.agentatrium/evidence` folder and `files.captureEvidence` returns the manifest and accepted images as base64. The server copies them into its durable evidence store. The completion route accepts up to 64 MiB, so the ~33 MiB base64 JSON of the existing 25 MiB capture cap fits with almost two times margin instead of hitting Kestrel's 30,000,000-byte default. A result above 56 MiB or a body above the route limit is rejected with the typed `TooLarge` outcome, never a silent loss. The worker keeps its five-minute execution deadline while the server waits two extra minutes for the post, and the client's completion budget is five minutes.
+
+Once the waiting caller has read a capture, the completed `WorkerCommands` row is compacted to a short receipt (path, file count and byte count). The evidence store is the only durable copy of the bytes, so the database does not retain a duplicate base64 snapshot. Terminal non-live command receipts are deleted after seven days by platform maintenance; project deletion removes terminal `files.write` and evidence receipts for the project's runs immediately. Ordinary git/OpenCode receipts stay as diagnostic history.
 
 On Windows, a merge can succeed while prune fails with `Permission denied` because the local OpenCode server still holds the worktree directory for the builder or reviewer session. The decision records `merged=true` with `pruneError`; do not redo the merge. Close the session (or restart the local OpenCode server), then retry prune. A second retry after the first `git worktree remove` partially succeeded can report "is not a working tree" because git removed the registration before failing on the files; the folder can then be deleted manually. Closing the session before prune is the next fix.
 
@@ -274,7 +276,7 @@ For a worker that runs on the same host as the server, leave the path mappings e
 
 ## Next slices
 
-1. **Evidence and visual review on worker-owned checkouts.** Add a worker command that captures the prepared screenshots and manifest (and serves the bytes), so the review gallery works when the repository is not mounted on the server.
+1. **Evidence retention and serving.** Keep the durable evidence store bounded per project and stream worker-captured images through the review API; the capture/upload path and its 64 MiB completion transport are in place.
 2. **Claims and leases.** Let a worker claim task work directly (`next`/heartbeat/release) instead of only receiving OpenCode commands; the server caps concurrency and keeps one branch owner.
 3. **Live activity.** Add a worker activity endpoint with the last step/log lines and a live session transcript in the run page.
 4. **Assignment UI.** The current `/settings` selects one worker for a project and an optional override per agent. Add online/repo matching and fallback when the assigned worker is offline.

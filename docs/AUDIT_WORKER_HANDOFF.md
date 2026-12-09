@@ -48,7 +48,7 @@ deploy, or leave the platform unable to recover.
 | W10 | Medium | confirmed | One bounded lane queue blocks the single claim loop; a full OpenCode lane starves Git/verify/live commands and callers time out before execution starts. | `WorkerRuntime.cs:354-360`, `842-851`; `WorkerCommandRuntimeOptions.cs:76-77`; `WorkerCommandService.cs:169-179` |
 | W11 | Medium | suspicion | Intake attachments are written to the project default worker, not necessarily the orchestrator's worker; a separate orchestrator checkout references missing files. | `TaskIntakeService.cs:118-145`, `169-172`; `RunExecutor.cs:1211`, `1244` |
 | W12 | Medium | confirmed | Revocation only sets `RevokedAt`; a command can still be claimed in the auth-to-claim window, and in-flight work continues. | `WorkerApi.cs:86-92`; `WorkerCommandService.cs:169-188`; `WorkerRegistryService.cs:167-186`; `WorkerCommandService.cs:301-321` |
-| W13 | Low-Med | confirmed | A 25 MB evidence result becomes ~33 MB JSON, above Kestrel's 30 MB default and the 20 s client timeout; terminal non-live `WorkerCommands` are retained forever. | `ReviewEvidence.cs:47-50`; `WorkerApi.cs:96-112`; `WorkerApiClient.cs:54`; `WorkerCommandService.cs:341-369`; `ProjectLifecycleService.cs:960-999` |
+| W13 | Low-Med | fixed | A 25 MB evidence result becomes ~33 MB JSON, above Kestrel's 30 MB default, so a maximum capture could fail with 413; terminal non-live `WorkerCommands` (including full base64 evidence results) are retained forever and project deletion expires only Pending commands. | `ReviewEvidence.cs:47-50`; `WorkerApi.cs:96-112`; `WorkerApiClient.cs:54`; `WorkerCommandService.cs:341-369`; `ProjectLifecycleService.cs:960-999` |
 | W14 | Low | confirmed | Path mapping loses the local root on an exact prefix and is case/separator-sensitive; `Z:\` can become drive-relative `Z:`. | `WorkerPathMapper.cs:43-63`; `Worker.Core/WorkerRuntime` mapper `33-57` |
 | W15 | Low | confirmed | The router returns the requested server directory instead of the worker's actual session directory, so the directory guard compares a path with itself. | `WorkerOpenCodeRouter.cs:87-89`; `RunExecutor.cs:1828-1835`; `ReviewGate.cs:242-255` |
 | W16 | Low-Med | suspicion | The repeated-merge guard needs `TryReadDefaultBranchHeadAsync` through the project repo path; worker projects fall back to the server-local runner or null, disabling the cap. | `ReviewDecisionCoordinator.cs:476-479`, `1224-1254`; `WorkerCommandRunner.cs:25-42` |
@@ -343,6 +343,11 @@ medium items not detailed:
   calling the long-run starvation solved.
 - **Maintenance key drift** and **stale deployed `atrium-maintenance.sh`**:
   fixed on Holly; app/gate status returns 200. Add a single-source check.
+- **W13 evidence transport and retention**: the completion route accepts 64 MiB so a 25 MiB
+  capture (~33 MiB base64) fits, the worker client keeps a five-minute post budget, 413 maps to
+  a typed `TooLarge` outcome, completed capture rows are compacted to a short summary, terminal
+  non-live receipts age out after seven days, and project deletion removes terminal evidence
+  receipts for the project's runs.
 - **Image pin/revert**: not fixed; the running app is on the new digest, but the
   stack `.env` is unpinned. This is the top operational risk.
 - **Gate idle wrapper/double cron**: not fixed; reported in G1/G2.

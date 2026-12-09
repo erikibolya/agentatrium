@@ -96,6 +96,14 @@ public sealed class WorkerCommandService(
     private static readonly TimeSpan LiveCommandRetention = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan LivePruneInterval = TimeSpan.FromMinutes(1);
 
+    // The evidence bytes are persisted by ReviewEvidenceStore. Keeping the full base64 snapshot in
+    // the command row as well would retain a second copy of up to 25 MiB per capture forever, so
+    // the completed row is reduced to this short summary as soon as the waiting caller has read
+    // the transport payload. The result JSON is already in memory at that point; the durable copy
+    // is the evidence store.
+    private const string CompactedEvidenceNote =
+        "Evidence bytes were persisted in the server evidence store; this receipt keeps only a summary.";
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly ConcurrentDictionary<Guid, DateTimeOffset> _lastLivePrune = new();
@@ -194,7 +202,16 @@ public sealed class WorkerCommandService(
 
                     if (command.Status == WorkerCommandStatus.Completed)
                     {
-                        return command.ResultJson ?? "null";
+                        var resultJson = command.ResultJson ?? "null";
+                        if (IsEvidenceCaptureKind(kind) && command.ResultJson is not null)
+                        {
+                            // The caller now owns the transport payload. Keep only a small
+                            // reference so the database does not retain a second copy of the
+                            // screenshots that ReviewEvidenceStore already persisted.
+                            await CompactEvidenceResultAsync(db, commandId, command.ResultJson);
+                        }
+
+                        return resultJson;
                     }
 
                     if (command.Status == WorkerCommandStatus.Failed)
@@ -513,6 +530,11 @@ public sealed class WorkerCommandService(
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
         var now = time.GetUtcNow();
 
+        // Age out terminal receipts before loading the stale candidates. This is the periodic
+        // bound that keeps evidence/command history from growing forever; live and pending rows
+        // are excluded by the predicate.
+        await PruneTerminalCommandsAsync(db, now, cancellationToken);
+
         // The broad pre-filter uses the smallest accepted window, so it cannot hide a worker that is
         // stale under a shorter interval. Each candidate is then checked against its own worker's
         // derived window below.
@@ -699,6 +721,18 @@ public sealed class WorkerCommandService(
     {
         ArgumentNullException.ThrowIfNull(result);
 
+        if (result.Success && WorkerCommandLimits.IsResultTooLarge(result.ResultJson))
+        {
+            // A direct caller (or a future transport) must not write a JSONB value above the
+            // transport bound. The row is left untouched; the typed outcome tells the caller the
+            // result was dropped rather than applied.
+            return new WorkerCommandCompletionResult(
+                commandId,
+                WorkerCommandCompletionOutcome.TooLarge,
+                null,
+                $"The command result exceeds the {WorkerCommandLimits.CompletionResultChars}-character limit and was not stored.");
+        }
+
         var now = time.GetUtcNow();
         var status = result.Success
             ? WorkerCommandStatus.Completed
@@ -747,7 +781,9 @@ public sealed class WorkerCommandService(
         return command.Status switch
         {
             WorkerCommandStatus.Completed when result.Success &&
-                SameResult(command.ResultJson, result.ResultJson) =>
+                (SameResult(command.ResultJson, result.ResultJson) ||
+                 (IsEvidenceCaptureKind(command.Kind) &&
+                  IsCompactedEvidenceResult(command.ResultJson))) =>
                 new WorkerCommandCompletionResult(
                     commandId,
                     WorkerCommandCompletionOutcome.AlreadyCompleted,
@@ -1033,6 +1069,126 @@ public sealed class WorkerCommandService(
                     .SetProperty(command => command.CompletedAt, now)
                     .SetProperty(command => command.LeaseUntil, (DateTimeOffset?)null),
                 cancellationToken);
+    }
+
+    private static bool IsEvidenceCaptureKind(string kind) =>
+        string.Equals(kind, WorkerCommandKinds.FileCaptureEvidence, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Replaces a completed evidence-capture result with a short receipt after the waiter has read
+    /// it. The update repeats the Completed predicate so it cannot overwrite a concurrent terminal
+    /// failure, and it never touches any other kind. The stored marker is recognized by
+    /// <see cref="CompleteAsync"/> so a duplicate post stays an idempotent success.
+    /// </summary>
+    private static async Task CompactEvidenceResultAsync(
+        AtriumDbContext db,
+        Guid commandId,
+        string resultJson)
+    {
+        var summary = CompactEvidenceResult(resultJson);
+        await db.WorkerCommands
+            .Where(command =>
+                command.Id == commandId &&
+                command.Status == WorkerCommandStatus.Completed)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(command => command.ResultJson, summary),
+                CancellationToken.None);
+    }
+
+    private static string CompactEvidenceResult(string resultJson)
+    {
+        string? path = null;
+        var files = 0;
+        long bytes = 0;
+        try
+        {
+            using var document = JsonDocument.Parse(resultJson);
+            var root = document.RootElement;
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                if (root.TryGetProperty("path", out var pathElement))
+                {
+                    path = pathElement.GetString();
+                }
+
+                if (root.TryGetProperty("files", out var filesElement) &&
+                    filesElement.ValueKind == JsonValueKind.Array)
+                {
+                    files = filesElement.GetArrayLength();
+                    foreach (var file in filesElement.EnumerateArray())
+                    {
+                        if (file.ValueKind == JsonValueKind.Object &&
+                            file.TryGetProperty("byteLength", out var lengthElement) &&
+                            lengthElement.TryGetInt64(out var length))
+                        {
+                            bytes += length;
+                        }
+                    }
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // A malformed transport result is still replaced; the summary just cannot describe it.
+        }
+
+        return JsonSerializer.Serialize(
+            new
+            {
+                compacted = true,
+                note = CompactedEvidenceNote,
+                path,
+                files,
+                bytes
+            },
+            JsonOptions);
+    }
+
+    private static bool IsCompactedEvidenceResult(string? resultJson)
+    {
+        if (string.IsNullOrWhiteSpace(resultJson))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(resultJson);
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty("compacted", out var compacted) &&
+                compacted.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Deletes terminal non-live receipts beyond <see cref="WorkerCommandLimits.TerminalRetention"/>.
+    /// Pending and running rows are live work and are never aged out here; live polls keep their
+    /// own short window in <see cref="PruneLiveCommandsAsync"/>.
+    /// </summary>
+    public async Task<int> PruneTerminalCommandsAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(cancellationToken);
+        return await PruneTerminalCommandsAsync(db, time.GetUtcNow(), cancellationToken);
+    }
+
+    private static Task<int> PruneTerminalCommandsAsync(
+        AtriumDbContext db,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var cutoff = now - WorkerCommandLimits.TerminalRetention;
+        return db.WorkerCommands
+            .Where(command =>
+                command.Kind != WorkerCommandKinds.OpenCodeLive &&
+                (command.Status == WorkerCommandStatus.Completed ||
+                 command.Status == WorkerCommandStatus.Failed) &&
+                ((command.CompletedAt != null && command.CompletedAt < cutoff) ||
+                 (command.CompletedAt == null && command.CreatedAt < cutoff)))
+            .ExecuteDeleteAsync(cancellationToken);
     }
 
     /// <summary>

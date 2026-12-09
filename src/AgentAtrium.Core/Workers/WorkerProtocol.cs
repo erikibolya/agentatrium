@@ -180,7 +180,14 @@ public enum WorkerCommandCompletionOutcome
     NotRunning,
 
     /// <summary>The server no longer has a row for this command (404/410).</summary>
-    NotFound
+    NotFound,
+
+    /// <summary>
+    /// The completion body was rejected by the server's size limit (413). The command is not
+    /// retried because a smaller retry cannot succeed; the local result stays visible in the
+    /// worker's last error so the loss is not silent.
+    /// </summary>
+    TooLarge
 }
 
 /// <summary>
@@ -253,6 +260,42 @@ public static class WorkerCommandKinds
 
     /// <summary>Reads the run's evidence folder on the worker and uploads it to the server.</summary>
     public const string FileCaptureEvidence = "files.captureEvidence";
+}
+
+/// <summary>
+/// Transport and retention bounds shared by the worker completion endpoint, the worker client and
+/// platform maintenance. They do not change what evidence may contain; they only size the base64
+/// transport for the existing 25 MiB capture cap and bound the retained command receipts.
+/// </summary>
+public static class WorkerCommandLimits
+{
+    /// <summary>
+    /// Kestrel's default request-body limit is 30,000,000 bytes, below the roughly 33.3 MiB base64
+    /// JSON of a maximum 25 MiB evidence capture. 64 MiB keeps a margin of almost two times the
+    /// largest capture (<see cref="Reviews.ReviewEvidenceLimits.MaxBase64TransportBytes"/>) so a
+    /// normal capture, its manifest and the JSON envelope cannot reach the limit.
+    /// </summary>
+    public const long CompletionBodyBytes = 64L * 1024 * 1024;
+
+    /// <summary>
+    /// The largest result string the completion endpoint stores. It is below the request-body
+    /// limit so a body that fits the transport but carries an absurd manifest is rejected with a
+    /// typed outcome before a huge JSONB value is written.
+    /// </summary>
+    public const int CompletionResultChars = 56 * 1024 * 1024;
+
+    /// <summary>The client budget for posting one completion, including a maximum evidence payload.</summary>
+    public static readonly TimeSpan CompletionPostTimeout = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// How long a terminal non-live command row is kept as a diagnostic receipt. Live polls keep
+    /// their own five-minute retain window; pending and running rows are never aged out here.
+    /// </summary>
+    public static readonly TimeSpan TerminalRetention = TimeSpan.FromDays(7);
+
+    /// <summary>True when a result string must be rejected instead of stored.</summary>
+    public static bool IsResultTooLarge(string? resultJson) =>
+        resultJson is { Length: > CompletionResultChars };
 }
 
 /// <summary>Request to create a worker and its one-time token.</summary>

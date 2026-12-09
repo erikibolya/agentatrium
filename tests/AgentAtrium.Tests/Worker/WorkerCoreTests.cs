@@ -148,6 +148,22 @@ public sealed class WorkerCoreTests
     }
 
     [Fact]
+    public async Task WorkerApiClient_MapsAnOversizedCompletionToATypedTerminalOutcome()
+    {
+        var handler = new RecordingHandler { StatusCode = HttpStatusCode.RequestEntityTooLarge };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://atrium.test/") };
+        using var client = new WorkerApiClient(http);
+
+        var result = await client.CompleteCommandAsync(
+            Guid.NewGuid(),
+            new WorkerCommandResultRequest(true, "null", null));
+
+        Assert.Equal(WorkerCommandCompletionOutcome.TooLarge, result.Outcome);
+        Assert.Null(result.Status);
+        Assert.Contains("limit", result.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task WorkerApiClient_ParsesAnIdempotentCompletionAck()
     {
         var commandId = Guid.CreateVersion7();
