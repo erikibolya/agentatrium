@@ -1148,7 +1148,8 @@ completes the decision; a human reject in that window is possible and would retu
 |---|---|---|
 | Crash before the run row is inserted | `TaskItems` is `Running` with a lease and `Attempts` | lease expiry -> `RecoverExpiredAsync`: no orphan run, task requeued/blocks on infrastructure budget; agent reset |
 | Crash after `Starting`/`Running` run row | run row, task lease, `run.started` | orphan run -> `Failed`/`LeaseExpired`, `run.failed`, pending approvals expired, task requeued (30 s) or blocked at `MaxInfrastructureFailures`; agent `Idle`/`Error` |
-| Crash after the executor's success transaction but before `RunLifecycle` | task `Review`, run `Succeeded`, commit/worktree, `run.succeeded`/`worktree.retained`; no `review.pending` | the loop's review-advance path runs the reviewer for the succeeded run; the lifecycle cost marker is not replayed, so `AgentInstance.CostToday` can miss this cost (run row/project budget still count it) |
+| Crash leaves the run `Succeeded` with a commit but the task still `Running` when its lease expires | run `Succeeded` + commit, task `Running`, no `review.pending` | `RecoverExpiredAsync` moves `Running -> Review` and writes the `review.pending` marker and the run's agent cost in the same recovery transaction; a repeated recovery or a late lifecycle finds the marker and adds no second cost |
+| Crash after the executor's success transaction but before `RunLifecycle`, with the task already `Review` | task `Review`, run `Succeeded`, commit/worktree, `run.succeeded`/`worktree.retained`; no `review.pending` | the loop's review-advance path runs the reviewer for the succeeded run; this shape is already past lease recovery, so the lifecycle cost marker is still not replayed and `AgentInstance.CostToday` can miss this cost (run row/project budget still count it) |
 | Crash after `review.pending` but before the reviewer | `review.pending` marker, agent cost, task `Review` | next tick sees no `review` approval and starts the reviewer; the marker makes lifecycle idempotency safe |
 | Reviewer crashes/times out before a durable approval | task `Review`, run `Succeeded`, no approval or an infrastructure error | next tick retries the reviewer; an infrastructure error is retried on `InfrastructureAttempts` and blocks after `MaxInfrastructureFailures`; a reviewer configuration or run-evidence failure blocks with `ReviewerConfigFailed` and does not spend a builder attempt; an output error is recorded and the policy returns the task to `Ready`/`Blocked` |
 | Missing reviewer role or invalid reviewer model | typed `ReviewerRoleMissing`/`ReviewerRoleInvalid`/`ReviewerModelInvalid`, `ApprovalStatus.Pending` review approval, no reviewer session | the policy blocks the task with `ReviewerConfigFailed`, keeps the completed run/worktree and writes `review.configuration_failed`; no builder rerun and no new agent attempt |
@@ -1168,12 +1169,15 @@ completes the decision; a human reject in that window is possible and would retu
 **Cost-cache gaps.** Two paths deliberately keep the run row as the source of truth and do not
 update the display cache:
 
-1. `RecoverExpiredAsync` does not add the recovered run's `CostUsd` to `AgentInstance.CostToday`;
-   the run row and project budget count it.
-2. A crash after the executor success transaction but before `RunLifecycle` means no
-   `review.pending` marker is written; the review-advance path starts the reviewer but does not
-   replay the lifecycle cost, so `CostToday` can miss that run's cost. The run row/project budget
-   still count it.
+1. For a failed/requeued orphan run, `RecoverExpiredAsync` does not add the recovered run's
+   `CostUsd` to `AgentInstance.CostToday`; the run row and project budget count it. The
+   committed-success path that recovery moves to `Review` is the exception: it writes the
+   `review.pending` marker and the run's agent cost together, exactly once per run.
+2. A crash after the executor success transaction but before `RunLifecycle`, with the task already
+   back in `Review`, means no `review.pending` marker is written; the review-advance path starts
+   the reviewer but does not replay the lifecycle cost, so `CostToday` can miss that run's cost.
+   The run row/project budget still count it. The `Running` shape of the same crash is covered by
+   lease recovery above.
 
 In addition, the reviewer session cost is written to `Runs.ReviewCostUsd` and the
 `RunReviewCosts` ledger, so the project/daily/task gates count it. The approval payload remains

@@ -602,6 +602,39 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
     }
 
     [Fact]
+    public async Task Apply_SuccessAfterLeaseRecovery_FindsTheMarkerAndDoesNotAddTheCostAgain()
+    {
+        // The crash window: the run succeeded with its commit but the executor never committed the
+        // task transition, so recovery moves the task to Review and writes the lifecycle evidence.
+        // The late lifecycle application must then be a no-op rather than charge the run twice.
+        var graph = await SeedGraphAsync();
+        var claim = await ClaimAsync(graph);
+        var run = await PersistSucceededRunAwaitingRecoveryAsync(graph, claim, cost: 0.25m);
+
+        var recovered = await Queue.RecoverExpiredAsync(
+            graph.Project.Id,
+            DateTimeOffset.UtcNow);
+
+        Assert.Equal(1, recovered);
+        Assert.Equal(WorkItemStatus.Review, (await ReadTaskAsync(graph.Task.Id)).Status);
+        Assert.Equal(SeedCost + 0.25m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
+        Assert.Single(
+            await ReadEventsAsync(run.Id),
+            row => row.Type == RunLifecycle.ReviewPendingEventType);
+
+        var result = await CreateLifecycle(autoCompleteReview: false)
+            .ApplyAsync(RunOutcome.FromRun(run), claim);
+
+        Assert.Equal(RunLifecycleAction.NoOp, result.Action);
+        Assert.False(result.AgentUpdated);
+        Assert.Equal(0m, result.CostAddedUsd);
+        Assert.Equal(SeedCost + 0.25m, (await ReadAgentAsync(graph.Agent.Id)).CostToday);
+        Assert.Single(
+            await ReadEventsAsync(run.Id),
+            row => row.Type == RunLifecycle.ReviewPendingEventType);
+    }
+
+    [Fact]
     public async Task Apply_SuccessWithProductionRetryingContext_CompletesReviewAndUpdatesTheAgent()
     {
         var graph = await SeedGraphAsync();
@@ -1597,6 +1630,49 @@ public sealed class RunLifecycleTests(PostgresFixture fixture) : DatabaseTestBas
             SET "Status" = {review},
                 "LeaseOwner" = NULL,
                 "LeaseUntil" = NULL
+            WHERE "Id" = {graph.Task.Id}
+              AND "Status" = 'Running'
+              AND "Attempts" = {claim.Attempt}
+            """);
+
+        Assert.Equal(1, rows);
+        return run;
+    }
+
+    /// <summary>
+    /// Reproduces the recovery crash window: the run is already Succeeded with its commit, but the
+    /// task is still Running under a lease that has expired. Recovery, not the lifecycle, must
+    /// apply the review-pending evidence.
+    /// </summary>
+    private async Task<Run> PersistSucceededRunAwaitingRecoveryAsync(
+        TaskGraph graph,
+        TaskClaim claim,
+        decimal cost)
+    {
+        await using var db = Database.CreateDbContext();
+        var run = new Run
+        {
+            TaskId = graph.Task.Id,
+            AgentInstanceId = graph.Agent.Id,
+            OpenCodeSessionId = $"ses_{Guid.NewGuid():N}",
+            Status = RunStatus.Succeeded,
+            Attempt = claim.Attempt,
+            WorktreePath = "/tmp/agentatrium-tests/worktree",
+            BranchName = $"atrium/{graph.Task.Id:N}",
+            CommitSha = new string('b', 40),
+            Summary = "the fake agent completed the task",
+            StartedAt = Clock,
+            EndedAt = Clock.AddMinutes(5),
+            CostUsd = cost
+        };
+
+        db.Runs.Add(run);
+        await db.SaveChangesAsync();
+
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "TaskItems"
+            SET "LeaseUntil" = {Clock.AddMinutes(-1)}
             WHERE "Id" = {graph.Task.Id}
               AND "Status" = 'Running'
               AND "Attempts" = {claim.Attempt}

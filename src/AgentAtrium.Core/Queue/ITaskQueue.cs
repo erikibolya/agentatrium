@@ -218,9 +218,12 @@ public interface ITaskQueue
     /// latest run for the task is already <see cref="RunStatus.Succeeded"/> with a recorded commit,
     /// the task is moved <see cref="WorkItemStatus.Running"/> -> <see cref="WorkItemStatus.Review"/>
     /// and is never requeued: a builder success wrote the commit in the same transaction as that
-    /// transition, so it is the stronger fact. A Succeeded run without a commit is an orchestrator
-    /// delegation crash (run success and goal/children/cost are separate transactions): the goal is
-    /// requeued on the infrastructure budget so the plan is replayed, never sent to code review.
+    /// transition, so it is the stronger fact. That path records the same <c>review.pending</c>
+    /// marker and run agent cost as a normal builder success, in the same recovery transaction and
+    /// exactly once per run: a run that already carries the marker is not charged again. A Succeeded
+    /// run without a commit is an orchestrator delegation crash (run success and goal/children/cost
+    /// are separate transactions): the goal is requeued on the infrastructure budget so the plan is
+    /// replayed, never sent to code review.
     /// </summary>
     /// <returns>The number of expired leases recovered.</returns>
     Task<int> RecoverExpiredAsync(
